@@ -109,6 +109,15 @@ struct DanmakuSettingsPanel: View {
                 .onChange(of: viewModel.danmuSettings.danmuAreaIndex) { _, _ in
                     viewModel.applyDanmuSettings()
                 }
+
+                if usesFullUI {
+                    Picker("弹幕避让", selection: $viewModel.danmuSettings.avoidanceMode) {
+                        ForEach(DanmakuAvoidanceMode.allCases) { mode in
+                            Text(mode.title)
+                                .tag(mode)
+                        }
+                    }
+                }
             }
 
             Section("关键词屏蔽") {

@@ -19,6 +19,7 @@ struct DanmuView: NSViewRepresentable {
     var speed: CGFloat
     var paddingTop: CGFloat
     var paddingBottom: CGFloat
+    var protectedZones: [DanmakuProtectedZone] = []
 
     func makeNSView(context: Context) -> DanmakuView {
         let view = DanmakuView(frame: CGRect(origin: .zero, size: size))
@@ -29,6 +30,9 @@ struct DanmuView: NSViewRepresentable {
         view.trackHeight = fontSize * 1.2 + 12
         view.paddingTop = paddingTop
         view.paddingBottom = paddingBottom
+        if usesBitmapRendering {
+            view.protectedZones = protectedZones
+        }
         view.layer?.masksToBounds = true
         view.play()
         coordinator.attach(view: view)
@@ -49,6 +53,9 @@ struct DanmuView: NSViewRepresentable {
         nsView.trackHeight = fontSize * 1.2 + 12
         nsView.paddingTop = paddingTop
         nsView.paddingBottom = paddingBottom
+        if usesBitmapRendering {
+            nsView.protectedZones = protectedZones
+        }
         nsView.layer?.masksToBounds = true
         if nsView.status != .play {
             nsView.play()

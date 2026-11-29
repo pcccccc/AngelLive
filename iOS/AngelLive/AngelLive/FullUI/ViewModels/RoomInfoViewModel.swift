@@ -46,6 +46,7 @@ final class RoomInfoViewModel {
     let subtitlePlayback = LiveSubtitlePlaybackState()
     var currentRoom: LiveModel
     var currentPlayURL: URL?
+    private(set) var playbackMediaRevision = 0
     var isLoading = false
     var playError: Error?
     var playErrorMessage: String?
@@ -183,6 +184,7 @@ final class RoomInfoViewModel {
 
     @MainActor
     private func recordAssignedSource() {
+        playbackMediaRevision &+= 1
         guard !playbackDiagnosticsEnded,
               let args = currentRoomPlayArgs, args.indices.contains(currentCdnIndex) else { return }
         awaitingReconnectProgress = playbackDiagnostics.hasStartedPlayback

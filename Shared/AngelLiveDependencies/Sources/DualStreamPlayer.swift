@@ -22,6 +22,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     private let container = UIView(frame: .zero)
     private let renderClock: DualStreamRenderClock
     private var primary: any MediaPlayerProtocol
+    var danmakuVideoBackend: any MediaPlayerProtocol { primary }
     private var primaryNeedsStop = true
     private var audio: (any MediaPlayerProtocol)?
     private var options: PlayerOptions?

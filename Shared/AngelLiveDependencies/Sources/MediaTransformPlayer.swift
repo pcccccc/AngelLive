@@ -71,6 +71,7 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
     // An ownership record for nonisolated deinit only; normal access remains main-owned.
     private let lifetime = OSAllocatedUnfairLock(initialState: Lifetime())
     @MainActor private var inner: KSMEPlayer?
+    @MainActor var danmakuVideoBackend: KSMEPlayer? { inner }
     @MainActor private var container: UIView
     @MainActor private weak var hostDelegate: MediaPlayerDelegate?
     @MainActor private var url: URL

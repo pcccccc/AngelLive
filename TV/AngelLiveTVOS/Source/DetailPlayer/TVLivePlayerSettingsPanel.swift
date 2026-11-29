@@ -48,6 +48,7 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
 
     enum Item: Hashable {
         case enabled, color, size(Int), alpha(Int), speed(Int), area(Int), keywords
+        case avoidance(DanmakuAvoidanceMode)
         case subtitleEnabled, language, resource, translate, quality(DefaultPlaybackQuality)
         case close, danmaku, subtitles, playback, sleepTimer, sleepTimerOption(Int), statistics, favorite
     }
@@ -217,6 +218,7 @@ private protocol TVPanelDanmakuSettings: AnyObject {
     var danmuSpeed: Double { get set }
     var danmuSpeedIndex: Int { get set }
     var danmuAreaIndex: Int { get set }
+    var avoidanceMode: DanmakuAvoidanceMode { get set }
     var blockedKeywords: [String] { get }
     func keywordSheet(isPresented: Binding<Bool>) -> DanmakuKeywordBlocklistSheet
 }
@@ -304,6 +306,12 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
                 ForEach(DanmuSettingModel.danmuAreaArray.indices, id: \.self) { index in
                     row("\(DanmuSettingModel.danmuAreaArray[index])", item: .area(index), opensPanel: false,
                         isSelected: settings.danmuAreaIndex == index) { settings.danmuAreaIndex = index }
+                }
+            }
+            section("弹幕避让") {
+                ForEach(DanmakuAvoidanceMode.allCases) { mode in
+                    row("\(mode.title)", item: .avoidance(mode), opensPanel: false,
+                        isSelected: settings.avoidanceMode == mode) { settings.avoidanceMode = mode }
                 }
             }
             row("屏蔽关键词", item: .keywords, value: "\(settings.blockedKeywords.count)") { showsKeywords = true }

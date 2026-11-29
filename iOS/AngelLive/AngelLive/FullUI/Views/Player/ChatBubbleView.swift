@@ -11,6 +11,7 @@ import AngelLiveCore
 /// 聊天气泡视图（自适应形状，短消息用胶囊，长消息用圆角矩形）
 struct ChatBubbleView: View {
     let message: ChatMessage
+    var wrapsAllText = false
 
     // 判断是否使用胶囊形状（短消息）
     private var shouldUseCapsule: Bool {
@@ -38,6 +39,7 @@ struct ChatBubbleView: View {
             Text(message.message)
                 .font(.caption2)
                 .foregroundStyle(.yellow.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: wrapsAllText)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -66,18 +68,24 @@ struct ChatBubbleView: View {
 
     // 用户消息视图
     private var userMessageView: some View {
-        HStack(alignment: .top, spacing: 8) {
-            // 用户名
-            Text(message.userName)
-                .font(.caption.bold())
-                .foregroundStyle(randomUserColor(for: message.userName))
-                .lineLimit(1)
+        let nickname = Text(message.userName)
+            .font(.caption.bold())
+            .foregroundStyle(randomUserColor(for: message.userName))
+        let content = Text(message.message)
+            .font(.caption)
+            .foregroundStyle(Color(white: 0.9))
 
-            // 消息内容
-            Text(message.message)
-                .font(.caption)
-                .foregroundStyle(Color(white: 0.9))
-                .fixedSize(horizontal: false, vertical: true)
+        return Group {
+            if wrapsAllText {
+                // A single paragraph lets a long name use the whole first line.
+                Text("\(nickname)  \(content)")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    nickname.lineLimit(1)
+                    content.fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

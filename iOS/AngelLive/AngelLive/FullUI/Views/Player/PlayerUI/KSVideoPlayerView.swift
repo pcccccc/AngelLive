@@ -24,6 +24,10 @@ public struct KSVideoPlayerView: View {
     private let subtitleDataSource: SubtitleDataSource?
     private let liftCycleBlock: ((KSVideoPlayer.Coordinator, Bool) -> Void)?
     private let showsControlLayer: Bool
+    private let danmakuAvoidance: DanmakuSmartAvoidanceController?
+    private let danmakuAvoidanceInput: DanmakuAvoidanceInput?
+    private let playerFrame: CGRect
+    private let onPlayerFrameChanged: ((CGRect) -> Void)?
     @Environment(\.dismiss)
     private var dismiss
     @Environment(RoomInfoViewModel.self) private var viewModel
@@ -32,7 +36,6 @@ public struct KSVideoPlayerView: View {
     @Environment(\.verticalLiveControlPopupPresented) private var verticalLiveControlPopupPresented
     @Environment(\.portraitRoomPageActions) private var portraitRoomPageActions
     @Environment(\.fullUIPlayerIsFullscreen) private var isFullscreen
-    @Environment(\.fullUILandscapePlayerLayout) private var landscapeLayout
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var hasAutoRotatedForCurrentRoom = false // 当前直播间是否已自动旋转
@@ -42,17 +45,27 @@ public struct KSVideoPlayerView: View {
         model: KSVideoPlayerModel,
         subtitleDataSource: SubtitleDataSource? = nil,
         liftCycleBlock: ((KSVideoPlayer.Coordinator, Bool) -> Void)? = nil,
-        showsControlLayer: Bool = true
+        showsControlLayer: Bool = true,
+        danmakuAvoidance: DanmakuSmartAvoidanceController? = nil,
+        danmakuAvoidanceInput: DanmakuAvoidanceInput? = nil,
+        playerFrame: CGRect = .zero,
+        onPlayerFrameChanged: ((CGRect) -> Void)? = nil
     ) {
         _model = StateObject(wrappedValue: model)
         self.providedURL = model.url
         self.subtitleDataSource = subtitleDataSource
         self.liftCycleBlock = liftCycleBlock
         self.showsControlLayer = showsControlLayer
+        self.danmakuAvoidance = danmakuAvoidance
+        self.danmakuAvoidanceInput = danmakuAvoidanceInput
+        self.playerFrame = playerFrame
+        self.onPlayerFrameChanged = onPlayerFrameChanged
     }
 
     public var body: some View {
         if let url = model.url {
+            let measuresDanmakuSurface = onPlayerFrameChanged != nil && !isVerticalLiveMode
+                && viewModel.supportsDanmu && viewModel.danmuSettings.showDanmu && viewModel.danmuSettings.avoidanceMode != .off
             ZStack(alignment: .topLeading) {
                 KSCorePlayerView(
                     config: model.config,
@@ -68,6 +81,11 @@ public struct KSVideoPlayerView: View {
                     }
                 )
                     .clipped()
+                    .onGeometryChange(for: CGRect.self) { geometry in
+                        measuresDanmakuSurface ? geometry.frame(in: .named(DanmakuPlayerCoordinateSpace.surface)) : .zero
+                    } action: { frame in
+                        onPlayerFrameChanged?(frame)
+                    }
                     .ignoresSafeArea(isFullscreen || isVerticalLiveMode ? .container : [], edges: .all)
                     .onAppear {
                         liftCycleBlock?(model.config, false)
@@ -114,33 +132,12 @@ public struct KSVideoPlayerView: View {
 
                 // 弹幕层（在控制层下方）
                 if viewModel.supportsDanmu && viewModel.danmuSettings.showDanmu && !isVerticalLiveMode {
-                    GeometryReader { geometry in
-                        let bottomClearance = landscapeLayout.flatMap { layout in
-                            model.config.isMaskShow && !model.isLocked && !viewModel.isOnDemand
-                                ? max(0, layout.bottomControlBand - layout.safeAreaBottom) : nil
-                        } ?? 0
-                        let config = danmuAreaConfiguration(
-                            areaIndex: viewModel.danmuSettings.danmuAreaIndex,
-                            containerHeight: geometry.size.height
-                        )
-                        let limit = max(0, geometry.size.height - bottomClearance)
-                        let bottomAligned = (3...4).contains(viewModel.danmuSettings.danmuAreaIndex)
-                        let yOffset = bottomAligned ? min(config.yOffset, max(0, limit - config.height)) : config.yOffset
-                        let height = bottomClearance > 0 ? min(config.height, max(0, limit - yOffset)) : config.height
-
-                        DanmuView(
-                            coordinator: viewModel.danmuCoordinator,
-                            fontSize: CGFloat(viewModel.danmuSettings.danmuFontSize),
-                            alpha: viewModel.danmuSettings.danmuAlpha,
-                            showColorDanmu: viewModel.danmuSettings.showColorDanmu,
-                            speed: viewModel.danmuSettings.danmuSpeed,
-                            areaIndex: viewModel.danmuSettings.danmuAreaIndex
-                        )
-                        .frame(width: geometry.size.width, height: height)
-                        .position(x: geometry.size.width / 2, y: yOffset + height / 2)
-                        .allowsHitTesting(false)
-                        .clipped()
-                    }
+                    DanmakuPlaybackOverlay(
+                        avoidance: danmakuAvoidance,
+                        avoidanceInput: danmakuAvoidanceInput,
+                        playerFrame: playerFrame,
+                        controlsShown: model.config.isMaskShow && !model.isLocked
+                    )
                 }
 
                 // 手势层（亮度、音量；竖屏直播双击播放/暂停，其余场景双击全屏）
@@ -301,36 +298,6 @@ public struct KSVideoPlayerView: View {
         }
     }
 
-    // 计算弹幕显示区域配置
-    private func danmuAreaConfiguration(areaIndex: Int, containerHeight: CGFloat) -> (height: CGFloat, yOffset: CGFloat) {
-        let padding: CGFloat = 5
-
-        switch areaIndex {
-        case 0: // 顶部1/4
-            let height = containerHeight * 0.25
-            return (height, padding)
-
-        case 1: // 顶部1/2
-            let height = containerHeight * 0.5
-            return (height, padding)
-
-        case 2: // 全屏
-            return (max(0, containerHeight - padding), padding)
-
-        case 3: // 底部1/2
-            let height = containerHeight * 0.5
-            let yOffset = containerHeight - height
-            return (height, yOffset)
-
-        case 4: // 底部1/4
-            let height = containerHeight * 0.25
-            let yOffset = containerHeight - height
-            return (height, yOffset)
-
-        default: // 默认全屏
-            return (max(0, containerHeight - padding), padding)
-        }
-    }
 }
 
 public extension KSVideoPlayerView {

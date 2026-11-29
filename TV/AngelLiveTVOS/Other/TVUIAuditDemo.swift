@@ -15,6 +15,7 @@ final class TVUIAuditSettings {
     var danmuSpeed = 0.7
     var danmuSpeedIndex = 1
     var danmuAreaIndex = 2
+    var avoidanceMode: DanmakuAvoidanceMode = .off
     var defaultPlaybackQuality: DefaultPlaybackQuality = .highest
     var blockedKeywords = ["重复消息", "剧透"]
 }

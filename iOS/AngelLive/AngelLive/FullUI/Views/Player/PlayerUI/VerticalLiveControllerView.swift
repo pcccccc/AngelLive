@@ -35,6 +35,7 @@ struct VerticalLiveControllerView: View {
     @State private var moreActionSheetPresented = false
     @State private var railWidth = FullUIPlayerChrome.controlSize
     private let onOpenRoomSwitcher: (() -> Void)?
+    private let onTogglePictureInPicture: (() -> Void)?
 
     /// 判断是否已收藏
     private var isFavorited: Bool {
@@ -46,9 +47,14 @@ struct VerticalLiveControllerView: View {
         })
     }
 
-    init(model: KSVideoPlayerModel, onOpenRoomSwitcher: (() -> Void)? = nil) {
+    init(
+        model: KSVideoPlayerModel,
+        onOpenRoomSwitcher: (() -> Void)? = nil,
+        onTogglePictureInPicture: (() -> Void)? = nil
+    ) {
         self.model = model
         self.onOpenRoomSwitcher = onOpenRoomSwitcher
+        self.onTogglePictureInPicture = onTogglePictureInPicture
     }
 
     var body: some View {
@@ -171,17 +177,20 @@ struct VerticalLiveControllerView: View {
     // MARK: - 左下角区域：弹幕气泡
 
     private func bottomLeftArea(maximumWidth: CGFloat) -> some View {
-        VStack {
+        let usesAvoidance = viewModel.danmuSettings.avoidanceMode != .off
+        let bubbleWidth = usesAvoidance ? maximumWidth * 0.85 : maximumWidth
+
+        return VStack {
             Spacer()
 
             VStack(alignment: .leading, spacing: 8) {
                 if scenePhase == .active {
-                    ForEach(viewModel.danmuMessages.suffix(6)) { message in
-                        ChatBubbleView(message: message)
+                    ForEach(viewModel.danmuMessages.suffix(usesAvoidance ? 3 : 6)) { message in
+                        ChatBubbleView(message: message, wrapsAllText: usesAvoidance)
                     }
                 }
             }
-            .frame(maxWidth: maximumWidth, alignment: .leading)
+            .frame(maxWidth: bubbleWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, FullUIPlayerChrome.inset)
         }
@@ -323,8 +332,9 @@ struct VerticalLiveControllerView: View {
             showQualityOption: false,
             onRefreshPlayback: refreshPlayback,
             supportsPictureInPicture: supportsPictureInPicture,
-            onTogglePictureInPicture: togglePictureInPicture,
+            onTogglePictureInPicture: onTogglePictureInPicture ?? togglePictureInPicture,
             showsDanmakuConnectionIssue: true,
+            showsDanmakuSettings: true,
             popupPresented: $moreActionSheetPresented
         )
     }
@@ -340,10 +350,7 @@ struct VerticalLiveControllerView: View {
 
     private func togglePictureInPicture() {
         guard activatePlaybackSurface(),
-              let playerLayer = model.config.playerLayer as? KSComplexPlayerLayer else {
-            return
-        }
-
+              let playerLayer = model.config.playerLayer as? KSComplexPlayerLayer else { return }
         if playerLayer.isPictureInPictureActive {
             playerLayer.pipStop(restoreUserInterface: true)
         } else {

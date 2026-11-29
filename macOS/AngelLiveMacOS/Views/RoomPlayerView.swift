@@ -583,20 +583,39 @@ private extension RoomPlayerView {
         if viewModel.supportsDanmu, settings.showDanmu, viewModel.currentPlayURL != nil {
             let topInset = usesFullUI ? MacPlayerChrome.inset + MacPlayerChrome.controlSize : 0
             let config = danmuConfig(for: max(0, containerSize.height - topInset), index: settings.danmuAreaIndex)
+            let danmuSize = CGSize(width: containerSize.width, height: config.height)
+            let overlay = DanmuView(
+                coordinator: viewModel.danmuCoordinator,
+                usesBitmapRendering: usesFullUI,
+                size: danmuSize,
+                fontSize: CGFloat(settings.danmuFontSize),
+                speed: CGFloat(settings.danmuSpeed),
+                paddingTop: CGFloat(settings.danmuTopMargin),
+                paddingBottom: CGFloat(settings.danmuBottomMargin)
+            )
             VStack(spacing: 0) {
                 if config.position == .bottom {
                     Spacer()
                 }
 
-                DanmuView(
-                    coordinator: viewModel.danmuCoordinator,
-                    usesBitmapRendering: usesFullUI,
-                    size: CGSize(width: containerSize.width, height: config.height),
-                    fontSize: CGFloat(settings.danmuFontSize),
-                    speed: CGFloat(settings.danmuSpeed),
-                    paddingTop: CGFloat(settings.danmuTopMargin),
-                    paddingBottom: CGFloat(settings.danmuBottomMargin)
-                )
+                Group {
+                    if usesFullUI {
+                        let overlayY = config.position == .bottom ? containerSize.height - config.height : topInset
+                        MacDanmakuAvoidanceOverlay(
+                            overlay: overlay,
+                            coordinator: coordinator,
+                            settings: settings,
+                            roomID: viewModel.currentRoom.id,
+                            playbackURL: viewModel.currentPlayURL,
+                            showsVideo: viewModel.displayState == .playing,
+                            window: playerWindow,
+                            containerSize: containerSize,
+                            overlayRect: CGRect(origin: CGPoint(x: 0, y: overlayY), size: danmuSize)
+                        )
+                    } else {
+                        overlay
+                    }
+                }
                 .frame(width: containerSize.width, height: config.height)
                 .opacity(settings.showDanmu ? 1 : 0)
 
@@ -634,6 +653,201 @@ private extension RoomPlayerView {
         case top
         case bottom
         case full
+    }
+}
+
+private struct MacDanmakuAvoidanceOverlay: View {
+    var overlay: DanmuView
+    @ObservedObject var coordinator: KSVideoPlayer.Coordinator
+    let settings: DanmuSettingModel
+    let roomID: String
+    let playbackURL: URL?
+    let showsVideo: Bool
+    let window: NSWindow?
+    let containerSize: CGSize
+    let overlayRect: CGRect
+    @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
+    private var avoidanceMode: DanmakuAvoidanceMode { settings.avoidanceMode }
+    @State private var avoidance = DanmakuSmartAvoidanceController()
+    @State private var windowIsOnScreen = false
+    @State private var windowIsKey = false
+    @State private var applicationIsActive = false
+    @State private var windowHasSheet = false
+
+    private var playerLayer: KSPlayerLayer? {
+        guard let playbackURL, let layer = coordinator.playerLayer else { return nil }
+        #if canImport(KSPlayer)
+        guard layer.url == playbackURL else { return nil }
+        #endif
+        return layer
+    }
+
+    private var input: DanmakuAvoidanceInput? {
+        guard avoidanceMode != .off, windowIsOnScreen, showsVideo,
+              let player = playerLayer?.player, player.isPlaying else { return nil }
+        let canSampleVision = applicationIsActive && windowIsKey && NSApp.keyWindow === window
+            && window?.screen === NSScreen.screens.first
+            && !windowHasSheet && window?.attachedSheet == nil && acceptsCommands
+        let mode: DanmakuAvoidanceMode = avoidanceMode == .personPriority && !canSampleVision
+            ? .centerClearance : avoidanceMode
+        let displayMode: DanmakuVideoDisplayMode
+        #if canImport(KSPlayer)
+        switch player.contentMode {
+        case .scaleAspectFill: displayMode = .fill
+        case .scaleToFill: displayMode = .stretch
+        default: displayMode = .fit
+        }
+        #else
+        displayMode = .fit
+        #endif
+        return DanmakuAvoidanceInput(
+            mode: mode,
+            showDanmu: true,
+            isActivelyLocallyVisible: true,
+            mediaID: playbackURL.map { "\(roomID)/\($0.absoluteString)" },
+            videoSize: player.naturalSize,
+            containerSize: containerSize,
+            displayMode: displayMode
+        )
+    }
+
+    var body: some View {
+        let configuration = input
+        var overlay = overlay
+        if let configuration {
+            overlay.protectedZones = DanmakuVideoGeometry.convertVideoZones(
+                avoidance.zones(for: configuration),
+                danmakuRectInPlayer: overlayRect
+            )
+        }
+        return overlay
+            .onChange(of: avoidanceMode, initial: true) { updateWindowActivity() }
+            .onChange(of: window) { updateWindowActivity() }
+            .onReceive(windowActivityNotifications) { notification in
+                if let eventWindow = notification.object as? NSWindow, eventWindow !== window { return }
+                updateWindowActivity(for: notification.name)
+            }
+            .onChange(of: configuration, initial: true) { syncAvoidance() }
+            .onChange(of: configuration == nil ? nil : playerLayer.map(ObjectIdentifier.init)) {
+                syncAvoidance()
+            }
+            #if canImport(KSPlayer)
+            .onReceive(playbackProgress) { _ in
+                // KSPlayer may change the decoded dimensions without changing its playback state.
+                syncAvoidance()
+            }
+            #endif
+            .onDisappear { stopAvoidance() }
+    }
+
+    #if canImport(KSPlayer)
+    private var playbackProgress: AnyPublisher<Int, Never> {
+        guard avoidanceMode != .off, windowIsOnScreen else { return Empty().eraseToAnyPublisher() }
+        return coordinator.timemodel.$currentTime.dropFirst().eraseToAnyPublisher()
+    }
+    #endif
+
+    private var windowActivityNotifications: Publishers.MergeMany<NotificationCenter.Publisher> {
+        guard avoidanceMode != .off, let window else { return Publishers.MergeMany([]) }
+        let center = NotificationCenter.default
+        let windowNames: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didChangeScreenNotification,
+            NSWindow.willMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.willCloseNotification,
+            NSWindow.willBeginSheetNotification,
+            NSWindow.didEndSheetNotification,
+        ]
+        return Publishers.MergeMany(
+            windowNames.map { center.publisher(for: $0, object: window) } + [
+                center.publisher(for: NSApplication.didBecomeActiveNotification, object: NSApp),
+                center.publisher(for: NSApplication.willResignActiveNotification, object: NSApp),
+                center.publisher(for: NSApplication.didChangeScreenParametersNotification, object: NSApp),
+            ]
+        )
+    }
+
+    private func updateWindowActivity(for notification: Notification.Name? = nil) {
+        guard avoidanceMode != .off else {
+            stopAvoidance()
+            return
+        }
+        switch notification {
+        case NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification:
+            stopAvoidance()
+            return
+        case NSWindow.willBeginSheetNotification:
+            windowHasSheet = true
+        case NSWindow.didEndSheetNotification:
+            windowHasSheet = false
+        case NSApplication.willResignActiveNotification:
+            applicationIsActive = false
+        case NSApplication.didBecomeActiveNotification:
+            applicationIsActive = true
+        case nil:
+            applicationIsActive = NSApp.isActive
+            windowHasSheet = window?.attachedSheet != nil
+        default:
+            break
+        }
+        windowIsOnScreen = window?.isVisible == true && window?.isMiniaturized == false
+            && window?.occlusionState.contains(.visible) == true
+        windowIsKey = notification != NSWindow.didResignKeyNotification && window?.isKeyWindow == true
+        syncAvoidance()
+    }
+
+    private func syncAvoidance() {
+        guard let input else {
+            MacDanmakuVisionBudget.release(avoidance)
+            avoidance.stop()
+            return
+        }
+        if input.mode == .personPriority {
+            MacDanmakuVisionBudget.acquire(avoidance, with: input, layer: playerLayer)
+        } else {
+            MacDanmakuVisionBudget.release(avoidance)
+        }
+        avoidance.update(input, playerLayer: playerLayer)
+    }
+
+    private func stopAvoidance() {
+        windowIsOnScreen = false
+        MacDanmakuVisionBudget.release(avoidance)
+        avoidance.stop()
+    }
+}
+
+@MainActor
+private enum MacDanmakuVisionBudget {
+    private static weak var owner: DanmakuSmartAvoidanceController?
+    private static weak var ownerLayer: KSPlayerLayer?
+    private static var centerFallback: DanmakuAvoidanceInput?
+
+    static func acquire(_ controller: DanmakuSmartAvoidanceController, with input: DanmakuAvoidanceInput,
+                        layer: KSPlayerLayer?) {
+        // AppKit identifies the key window. Handoff also stops the previous sampler
+        // synchronously if SwiftUI delivers the two surfaces' updates out of order.
+        if let previous = owner, previous !== controller, let centerFallback {
+            previous.update(centerFallback, playerLayer: ownerLayer)
+        }
+        owner = controller
+        ownerLayer = layer
+        centerFallback = DanmakuAvoidanceInput(
+            mode: .centerClearance, showDanmu: input.showDanmu,
+            isActivelyLocallyVisible: input.isActivelyLocallyVisible,
+            mediaID: input.mediaID, videoSize: input.videoSize,
+            containerSize: input.containerSize, displayMode: input.displayMode
+        )
+    }
+
+    static func release(_ controller: DanmakuSmartAvoidanceController) {
+        guard owner === controller else { return }
+        owner = nil
+        ownerLayer = nil
+        centerFallback = nil
     }
 }
 

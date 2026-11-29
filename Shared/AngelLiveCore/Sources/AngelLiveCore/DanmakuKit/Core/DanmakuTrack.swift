@@ -18,9 +18,10 @@ let MAX_FLOAT_X: CGFloat = 100000.0  // 使用足够大的有限值代替 infini
 //MARK: DanmakuTrack
 
 @MainActor
-protocol DanmakuTrack {
+protocol DanmakuTrack: AnyObject {
 
     var positionY: CGFloat { get set }
+    var pendingCenterY: CGFloat? { get set }
 
     var index: UInt { get set }
 
@@ -36,7 +37,7 @@ protocol DanmakuTrack {
 
     func shoot(danmaku: DanmakuCell)
 
-    func canShoot(danmaku: DanmakuCellModel) -> Bool
+    func canShoot(danmaku: DanmakuCellModel, requiresCollisionCheck: Bool) -> Bool
 
     func play()
 
@@ -58,6 +59,25 @@ protocol DanmakuTrack {
 
 }
 
+extension DanmakuTrack {
+    func setLayoutCenter(_ y: CGFloat) {
+        if danmakuCount == 0 {
+            positionY = y
+            pendingCenterY = nil
+        } else {
+            pendingCenterY = y
+        }
+    }
+
+    func applyPendingCenterIfEmpty() {
+        if danmakuCount == 0, let pendingCenterY { setLayoutCenter(pendingCenterY) }
+    }
+
+    func canShoot(danmaku: DanmakuCellModel) -> Bool {
+        canShoot(danmaku: danmaku, requiresCollisionCheck: false)
+    }
+}
+
 let FLOATING_ANIMATION_KEY = "FLOATING_ANIMATION_KEY"
 let TOP_ANIMATION_KEY = "TOP_ANIMATION_KEY"
 let DANMAKU_CELL_KEY = "DANMAKU_CELL_KEY"
@@ -67,16 +87,8 @@ let DANMAKU_CELL_KEY = "DANMAKU_CELL_KEY"
 @MainActor
 class DanmakuFloatingTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationDelegate {
     
-    var positionY: CGFloat = 0 {
-        didSet {
-            cells.forEach {
-                var center = $0.danmakuCenter
-                center.y = positionY
-                $0.danmakuCenter = center
-                $0.danmakuLayer?.position.y = positionY
-            }
-        }
-    }
+    var positionY: CGFloat = 0
+    var pendingCenterY: CGFloat?
     
     var index: UInt = 0
     
@@ -99,8 +111,8 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
     }
     
     func shoot(danmaku: DanmakuCell) {
-        cells.append(danmaku)
         let center = CGPoint(x: view!.bounds.width + danmaku.bounds.width / 2.0, y: positionY)
+        cells.append(danmaku)
         danmaku.danmakuCenter = center
         danmaku.danmakuLayer?.position = center
         danmaku.model?.track = index
@@ -109,10 +121,18 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
         danmaku.enterTrack()
     }
     
-    func canShoot(danmaku: DanmakuCellModel) -> Bool {
-        guard !isOverlap else { return true }
-        //初中数学的追击问题
+    func canShoot(danmaku: DanmakuCellModel, requiresCollisionCheck: Bool) -> Bool {
+        guard !isOverlap || requiresCollisionCheck else { return true }
         guard let cell = cells.last else { return true }
+        // Forced launches can overtake one another. The last launch alone then
+        // cannot establish that a protected lane is collision-free.
+        if requiresCollisionCheck && cells.count > 1 {
+            return cells.allSatisfy { canFollow($0, with: danmaku) }
+        }
+        return canFollow(cell, with: danmaku)
+    }
+
+    private func canFollow(_ cell: DanmakuCell, with danmaku: DanmakuCellModel) -> Bool {
         guard let cellModel = cell.model else { return true }
         
         //1. 获取前一个cell剩余的运动时间
@@ -180,6 +200,7 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
             $0.danmakuLayer?.removeAllAnimations()
         }
         cells.removeAll()
+        applyPendingCenterIfEmpty()
     }
     
     func sync(_ danmaku: DanmakuCell, at progress: Float) {
@@ -225,6 +246,7 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
                 return flag
             }
             if let cell = findCell {
+                applyPendingCenterIfEmpty()
                 cell.danmakuLayer?.removeAllAnimations()
                 cell.frame.origin.x = MAX_FLOAT_X
                 cell.leaveTrack()
@@ -258,17 +280,8 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
 @MainActor
 class DanmakuVerticalTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationDelegate {
     
-    var positionY: CGFloat = 0 {
-        didSet {
-            cells.forEach {
-                var center = $0.danmakuCenter
-                center.y = positionY
-                center.x = view!.bounds.width / 2.0
-                $0.danmakuCenter = center
-                $0.danmakuLayer?.position = center
-            }
-        }
-    }
+    var positionY: CGFloat = 0
+    var pendingCenterY: CGFloat?
     
     var index: UInt = 0
     
@@ -291,8 +304,8 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
     }
     
     func shoot(danmaku: DanmakuCell) {
-        cells.append(danmaku)
         let center = CGPoint(x: view!.bounds.width / 2.0, y: positionY)
+        cells.append(danmaku)
         danmaku.danmakuCenter = center
         danmaku.danmakuLayer?.position = center
         danmaku.model?.track = index
@@ -300,8 +313,8 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
         addAnimation(to: danmaku)
     }
     
-    func canShoot(danmaku: DanmakuCellModel) -> Bool {
-        return isOverlap ? true : cells.count == 0
+    func canShoot(danmaku: DanmakuCellModel, requiresCollisionCheck: Bool) -> Bool {
+        (isOverlap && !requiresCollisionCheck) || cells.isEmpty
     }
     
     func play() {
@@ -338,14 +351,15 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
             $0.danmakuLayer?.removeAllAnimations()
         }
         cells.removeAll()
+        applyPendingCenterIfEmpty()
     }
     
     func sync(_ danmaku: DanmakuCell, at progress: Float) {
         guard let model = danmaku.model else { return }
+        let center = CGPoint(x: view!.bounds.width / 2.0, y: positionY)
         cells.append(danmaku)
         danmaku.animationTime = model.displayTime * Double(progress)
         danmaku.model?.track = index
-        let center = CGPoint(x: view!.bounds.width / 2.0, y: positionY)
         danmaku.danmakuCenter = center
         danmaku.danmakuLayer?.position = center
         danmaku.danmakuLayer?.opacity = 1
@@ -377,6 +391,7 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, @preconcurrency CAAnimationD
                 return flag
             }
             if let cell = findCell {
+                applyPendingCenterIfEmpty()
                 danmaku.danmakuLayer?.removeAllAnimations()
                 danmaku.frame.origin.x = MAX_FLOAT_X
                 stopClosure?(cell)

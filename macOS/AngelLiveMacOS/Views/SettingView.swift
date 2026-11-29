@@ -1167,6 +1167,27 @@ private struct MacDanmuSettingView: View {
                     .pickerStyle(.segmented)
                     .padding(.leading, 46)
                 }
+
+                if usesSettingsLayout {
+                    VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
+                        DanmakuSettingDescriptor(
+                            title: "弹幕避让",
+                            subtitle: "避开画面中心区域或出镜人物",
+                            systemImage: "person.crop.rectangle",
+                            tint: .teal
+                        )
+
+                        Picker("弹幕避让", selection: $danmuModel.avoidanceMode) {
+                            ForEach(DanmakuAvoidanceMode.allCases) { mode in
+                                Text(mode.title)
+                                    .tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .padding(.leading, 46)
+                    }
+                }
             }
 
             Section {

@@ -12,6 +12,7 @@ import AVKit
 
 private enum MoreActionsSheet: String, Identifiable {
     case streamerInfo
+    case danmaku
     case subtitleTranslation
 
     var id: String { rawValue }
@@ -28,6 +29,7 @@ struct MoreActionsButton: View {
     var onTogglePictureInPicture: (() -> Void)? = nil
     var usesDetailPill = false
     var showsDanmakuConnectionIssue = false
+    var showsDanmakuSettings = false
     var onJumpToLatestChat: (() -> Void)?
     var usesSharedPlayerGlass = false
     var popupPresented: Binding<Bool>?
@@ -80,6 +82,10 @@ struct MoreActionsButton: View {
                     Button("弹幕连接详情") {
                         presentedDanmakuIssue = danmakuIssue
                     }
+                }
+
+                if showsDanmakuSettings, viewModel.supportsDanmu {
+                    Button("弹幕设置", systemImage: "captions.bubble") { presentedSheet = .danmaku }
                 }
 
                 Menu("实时字幕") {
@@ -149,6 +155,11 @@ struct MoreActionsButton: View {
             switch sheet {
             case .streamerInfo:
                 StreamerInfoSheet(room: room)
+            case .danmaku:
+                DanmakuSettingsSheet(isPresented: Binding(
+                    get: { presentedSheet == .danmaku },
+                    set: { if !$0 { presentedSheet = nil } }
+                ))
             case .subtitleTranslation:
                 NavigationStack {
                     TranslationSettingView()

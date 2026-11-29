@@ -11,6 +11,9 @@ import AngelLiveCore
 
 final class TVDanmakuContainerView: UIView {
     let danmakuView = DanmakuView(frame: .zero)
+    private var protectedZonesInPlayer: [DanmakuProtectedZone] = []
+    private var danmakuOriginInPlayer = CGPoint.zero
+
     var bottomControlBand: CGFloat = 0 {
         didSet {
             guard bottomControlBand != oldValue else { return }
@@ -58,7 +61,28 @@ final class TVDanmakuContainerView: UIView {
         if danmakuView.frame != innerFrame {
             danmakuView.frame = innerFrame
             danmakuView.recalculateTracks()
+            if !protectedZonesInPlayer.isEmpty { updateLocalProtectedZones() }
         }
+    }
+
+    func updateProtectedZones(_ zones: [DanmakuProtectedZone], danmakuOriginInPlayer origin: CGPoint) {
+        guard zones != protectedZonesInPlayer || origin != danmakuOriginInPlayer else { return }
+        protectedZonesInPlayer = zones
+        // 外层移动时，窗口安全区在容器内的范围也可能改变。
+        if origin != danmakuOriginInPlayer { setNeedsLayout() }
+        danmakuOriginInPlayer = origin
+        updateLocalProtectedZones()
+    }
+
+    private func updateLocalProtectedZones() {
+        let innerFrameInPlayer = danmakuView.frame.offsetBy(
+            dx: danmakuOriginInPlayer.x,
+            dy: danmakuOriginInPlayer.y
+        )
+        danmakuView.protectedZones = DanmakuVideoGeometry.convertVideoZones(
+            protectedZonesInPlayer,
+            danmakuRectInPlayer: innerFrameInPlayer
+        )
     }
 
     override func didMoveToWindow() {
@@ -81,7 +105,10 @@ struct DanmuView: UIViewRepresentable {
     var coordinator: Coordinator
     var height: CGFloat
     var bottomControlBand: CGFloat = 0
+    var protectedZonesInPlayer: [DanmakuProtectedZone] = []
+    var danmakuOriginInPlayer: CGPoint = .zero
     @Environment(AppState.self) var appViewModel
+    @Environment(\.usesFullUI) private var usesFullUI
 
     func makeUIView(context: Context) -> TVDanmakuContainerView {
         let container = TVDanmakuContainerView(
@@ -98,6 +125,9 @@ struct DanmuView: UIViewRepresentable {
 
     func updateUIView(_ uiView: TVDanmakuContainerView, context: Context) {
         uiView.bottomControlBand = bottomControlBand
+        if usesFullUI {
+            uiView.updateProtectedZones(protectedZonesInPlayer, danmakuOriginInPlayer: danmakuOriginInPlayer)
+        }
         let danmakuView = uiView.danmakuView
         danmakuView.paddingTop = 5
         danmakuView.trackHeight = CGFloat(Double(appViewModel.danmuSettingsViewModel.danmuFontSize) * 1.35)

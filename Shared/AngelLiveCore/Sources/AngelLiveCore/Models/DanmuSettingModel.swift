@@ -23,8 +23,21 @@ public final class DanmuSettingModel {
     public static let globalDanmuFontSizeIndex = "SimpleLive.Setting.danmuFontSizeIndex"
     public static let globalDanmuSpeedIndex = "SimpleLive.Setting.danmuSpeedIndex"
     public static let globalDanmuBlockedKeywords = "SimpleLive.Setting.danmuBlockedKeywords"
+    public static let globalDanmuAvoidanceMode = "SimpleLive.Setting.danmuAvoidanceMode"
 
-    public init() {}
+    // Each window owns a settings model, but they all edit the same preference.
+    private static let sharedAvoidanceChanges = ObservationRegistrar()
+    private let avoidanceChanges: ObservationRegistrar
+    private let avoidanceDefaults: UserDefaults
+
+    public convenience init() {
+        self.init(avoidanceDefaults: .shared, avoidanceChanges: Self.sharedAvoidanceChanges)
+    }
+
+    init(avoidanceDefaults: UserDefaults, avoidanceChanges: ObservationRegistrar = .init()) {
+        self.avoidanceDefaults = avoidanceDefaults
+        self.avoidanceChanges = avoidanceChanges
+    }
 
     nonisolated public static let danmuAreaArray: [String] = ["顶部1/4", "顶部1/2", "全屏", "底部1/2", "底部1/4"]
     nonisolated public static let danmuSpeedArray: [String] = ["慢速", "正常", "快速"]
@@ -131,6 +144,21 @@ public final class DanmuSettingModel {
         }
     }
 
+    public var avoidanceMode: DanmakuAvoidanceMode {
+        get {
+            avoidanceChanges.access(self, keyPath: \.avoidanceMode)
+            guard let value = avoidanceDefaults.object(forKey: Self.globalDanmuAvoidanceMode) as? Int else {
+                return .off
+            }
+            return DanmakuAvoidanceMode(rawValue: value) ?? .off
+        }
+        set {
+            avoidanceChanges.withMutation(of: self, keyPath: \.avoidanceMode) {
+                avoidanceDefaults.set(newValue.rawValue, forKey: Self.globalDanmuAvoidanceMode, synchronize: true)
+            }
+        }
+    }
+
     public var danmuFontSizeIndex: Int {
         get {
             access(keyPath: \.danmuFontSizeIndex)
@@ -210,19 +238,23 @@ public final class DanmuSettingModel {
     public var danmuAlphaString = ""
 
     public func getDanmuArea() -> (CGFloat, CGFloat) {
+        getDanmuArea(in: 1080)
+    }
+
+    public func getDanmuArea(in height: CGFloat) -> (CGFloat, CGFloat) {
         switch danmuAreaIndex {
         case 0:
-            return (1080 * 0.25, (1080 * 0.25))
+            return (height * 0.25, height * 0.25)
         case 1:
-            return (1080 * 0.5, 0)
+            return (height * 0.5, 0)
         case 2:
-            return (1080, 0)
+            return (height, 0)
         case 3:
-            return (1080 * 0.5, 1080 / 2)
+            return (height * 0.5, height / 2)
         case 4:
-            return (1080 * 0.25, 1080 / 4)
+            return (height * 0.25, height / 4)
         default:
-            return (1080, 0)
+            return (height, 0)
         }
     }
 

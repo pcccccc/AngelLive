@@ -46,6 +46,8 @@ struct PortraitRoomPager: ViewModifier {
         )
         let movingPage = ZStack {
             content
+                .environment(\.portraitRoomAllowsDanmakuSampling,
+                              cover == nil && motion.dragOrigin == nil && motion.settlement == nil)
                 .allowsHitTesting(cover == nil)
                 .accessibilityHidden(cover != nil)
             // Keep the target's view identity as it moves from adjacent preview to cover.
@@ -413,7 +415,7 @@ struct PortraitRoomPager: ViewModifier {
 private final class PortraitPageMotion {
     var offset: CGFloat = 0
     var settlement: Settlement?
-    @ObservationIgnored var dragOrigin: CGFloat?
+    var dragOrigin: CGFloat?
 
     struct Settlement {
         let spring: PortraitPlayerSpring
@@ -461,4 +463,5 @@ struct PortraitRoomPageActions {
 extension EnvironmentValues {
     @Entry var portraitRoomPageActions: PortraitRoomPageActions?
     @Entry var portraitRoomLoadingCovered = false
+    @Entry var portraitRoomAllowsDanmakuSampling = true
 }

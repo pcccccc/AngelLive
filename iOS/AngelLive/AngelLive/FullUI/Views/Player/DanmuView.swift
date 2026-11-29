@@ -8,6 +8,84 @@
 import SwiftUI
 import UIKit
 import AngelLiveCore
+import AngelLiveDependencies
+
+nonisolated enum DanmakuPlayerCoordinateSpace: Hashable, Sendable {
+    case surface
+}
+
+struct DanmakuPlaybackOverlay: View {
+    @Environment(RoomInfoViewModel.self) private var viewModel
+    @Environment(\.fullUILandscapePlayerLayout) private var landscapeLayout
+
+    let avoidance: DanmakuSmartAvoidanceController?
+    let avoidanceInput: DanmakuAvoidanceInput?
+    let playerFrame: CGRect
+    let controlsShown: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            let settings = viewModel.danmuSettings
+            let bottomClearance = landscapeLayout.flatMap { layout in
+                controlsShown && !viewModel.isOnDemand
+                    ? max(0, layout.bottomControlBand - layout.safeAreaBottom) : nil
+            } ?? 0
+            let config = areaConfiguration(
+                areaIndex: settings.danmuAreaIndex,
+                containerHeight: geometry.size.height
+            )
+            let limit = max(0, geometry.size.height - bottomClearance)
+            let bottomAligned = (3...4).contains(settings.danmuAreaIndex)
+            let yOffset = bottomAligned ? min(config.yOffset, max(0, limit - config.height)) : config.yOffset
+            let height = bottomClearance > 0 ? min(config.height, max(0, limit - yOffset)) : config.height
+
+            DanmuView(
+                coordinator: viewModel.danmuCoordinator,
+                fontSize: CGFloat(settings.danmuFontSize),
+                alpha: settings.danmuAlpha,
+                showColorDanmu: settings.showColorDanmu,
+                speed: settings.danmuSpeed,
+                areaIndex: settings.danmuAreaIndex,
+                protectedZones: protectedZones(in: geometry, yOffset: yOffset, height: height)
+            )
+            .frame(width: geometry.size.width, height: height)
+            .position(x: geometry.size.width / 2, y: yOffset + height / 2)
+            .allowsHitTesting(false)
+            .clipped()
+        }
+    }
+
+    private func protectedZones(in geometry: GeometryProxy, yOffset: CGFloat, height: CGFloat) -> [DanmakuProtectedZone] {
+        guard let avoidance, let avoidanceInput else { return [] }
+        let zones = avoidance.zones(for: avoidanceInput)
+        guard !zones.isEmpty else { return [] }
+
+        let overlayFrame = geometry.frame(in: .named(DanmakuPlayerCoordinateSpace.surface))
+        let danmakuRect = CGRect(
+            x: overlayFrame.minX - playerFrame.minX,
+            y: overlayFrame.minY - playerFrame.minY + yOffset,
+            width: geometry.size.width,
+            height: height
+        )
+        return DanmakuVideoGeometry.convertVideoZones(zones, danmakuRectInPlayer: danmakuRect)
+    }
+
+    private func areaConfiguration(areaIndex: Int, containerHeight: CGFloat) -> (height: CGFloat, yOffset: CGFloat) {
+        let padding: CGFloat = 5
+        switch areaIndex {
+        case 0:
+            return (containerHeight * 0.25, padding)
+        case 1:
+            return (containerHeight * 0.5, padding)
+        case 3:
+            return (containerHeight * 0.5, containerHeight * 0.5)
+        case 4:
+            return (containerHeight * 0.25, containerHeight * 0.75)
+        default:
+            return (max(0, containerHeight - padding), padding)
+        }
+    }
+}
 
 /// 弹幕视图（飞过屏幕的弹幕效果）
 struct DanmuView: UIViewRepresentable {
@@ -19,11 +97,13 @@ struct DanmuView: UIViewRepresentable {
     var showColorDanmu: Bool = true
     var speed: CGFloat = 0.5
     var areaIndex: Int = 2 // 显示区域索引：0=顶部1/4, 1=顶部1/2, 2=全屏, 3=底部1/2, 4=底部1/4
+    var protectedZones: [DanmakuProtectedZone] = []
 
     func makeUIView(context: Context) -> DanmakuContainerView {
         let container = DanmakuContainerView(frame: .zero)
         let view = container.danmakuView
         view.playingSpeed = Float(speed)
+        view.protectedZones = protectedZones
         view.play()
         coordinator.uiView = view
 
@@ -39,10 +119,17 @@ struct DanmuView: UIViewRepresentable {
         // 更新配置(trackHeight didSet 仅在字号真变化时重算,且只影响新发弹幕)
         uiView.trackHeight = fontSize * 1.35
         uiView.playingSpeed = Float(speed)
+        uiView.protectedZones = protectedZones
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        coordinator
+    }
+
+    static func dismantleUIView(_ container: DanmakuContainerView, coordinator: Coordinator) {
+        if coordinator.uiView === container.danmakuView {
+            coordinator.uiView = nil
+        }
     }
 
     class Coordinator {

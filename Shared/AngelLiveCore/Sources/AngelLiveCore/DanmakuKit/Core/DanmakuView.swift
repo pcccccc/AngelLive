@@ -99,6 +99,15 @@ public class DanmakuView: DanmakuBaseView {
 
     /// 默认使用顶部首个安全轨道,避免上一条弹幕快离场时新弹幕仍跳到底部空轨。
     public var floatingTrackPolicy: FloatingTrackPolicy = .topPriority
+
+    /// Zones in local view coordinates. Updates apply only to subsequent launches.
+    public var protectedZones: [DanmakuProtectedZone] = [] {
+        didSet {
+            if oldValue.isEmpty != protectedZones.isEmpty && (paddingTop != 0 || paddingBottom != 0) {
+                recalculateTracks()
+            }
+        }
+    }
     
     /// Each danmaku is in one track and the number of tracks in the view depends on the height of the track.
     public var trackHeight: CGFloat = 20 {
@@ -191,19 +200,11 @@ public class DanmakuView: DanmakuBaseView {
             assert(newValue > 0, "Danmaku playing speed must be over 0.")
         }
         didSet {
+            guard oldValue != playingSpeed else { return }
             update {
-                for i in 0..<floatingTracks.count {
-                    var track = floatingTracks[i]
-                    track.playingSpeed = playingSpeed
-                }
-                for i in 0..<topTracks.count {
-                    var track = topTracks[i]
-                    track.playingSpeed = playingSpeed
-                }
-                for i in 0..<bottomTracks.count {
-                    var track = bottomTracks[i]
-                    track.playingSpeed = playingSpeed
-                }
+                for track in floatingTracks { track.playingSpeed = playingSpeed }
+                for track in topTracks { track.playingSpeed = playingSpeed }
+                for track in bottomTracks { track.playingSpeed = playingSpeed }
             }
         }
     }
@@ -222,6 +223,17 @@ public class DanmakuView: DanmakuBaseView {
     
     private var viewHeight: CGFloat {
         return bounds.height * displayArea
+    }
+
+    private var layoutTrackCount: Int {
+        guard trackHeight > 0 else { return 0 }
+        let count = ((viewHeight - paddingTop - paddingBottom) / trackHeight).rounded(.down)
+        return max(0, Int(exactly: count) ?? 0)
+    }
+
+    private func verticalSlack(for count: Int) -> CGFloat {
+        let insets = protectedZones.isEmpty ? 0 : paddingTop + paddingBottom
+        return max(0, (viewHeight - insets - CGFloat(count) * trackHeight) / 2)
     }
 
     public override init(frame: CGRect) {
@@ -276,7 +288,13 @@ public extension DanmakuView {
         guard let cell = obtainCell(with: danmaku) else { return }
         
         let shootTrack: DanmakuTrack
-        if isOverlap {
+        if !protectedZones.isEmpty {
+            guard let track = findTrackAvoidingProtectedZones(for: danmaku) else {
+                delegate?.danmakuView(self, noSpaceShoot: danmaku)
+                return
+            }
+            shootTrack = track
+        } else if isOverlap {
             shootTrack = findLeastNumberDanmakuTrack(for: danmaku)
         } else {
             guard let t = findSuitableTrack(for: danmaku) else {
@@ -300,16 +318,19 @@ public extension DanmakuView {
         switch danmaku.type {
         case .floating:
             guard enableFloatingDanmaku else { return false }
+            if !protectedZones.isEmpty { return findTrackAvoidingProtectedZones(for: danmaku) != nil }
             return (floatingTracks.first { (t) -> Bool in
                 return t.canShoot(danmaku: danmaku)
             }) != nil
         case .top:
             guard enableTopDanmaku else { return false }
+            if !protectedZones.isEmpty { return findTrackAvoidingProtectedZones(for: danmaku) != nil }
             return (topTracks.first { (t) -> Bool in
                 return t.canShoot(danmaku: danmaku)
             }) != nil
         case .bottom:
             guard enableBottomDanmaku else { return false }
+            if !protectedZones.isEmpty { return findTrackAvoidingProtectedZones(for: danmaku) != nil }
             return (bottomTracks.first { (t) -> Bool in
                 return t.canShoot(danmaku: danmaku)
             }) != nil
@@ -423,7 +444,13 @@ public extension DanmakuView {
         guard let cell = obtainCell(with: danmaku) else { return }
         
         let syncTrack: DanmakuTrack
-        if isOverlap {
+        if !protectedZones.isEmpty {
+            guard let track = findTrackAvoidingProtectedZones(for: danmaku, syncProgress: progress) else {
+                delegate?.danmakuView(self, noSpaceSync: danmaku)
+                return
+            }
+            syncTrack = track
+        } else if isOverlap {
             syncTrack = findLeastNumberDanmakuTrack(for: danmaku)
         } else {
             guard let t = findSuitableSyncTrack(for: danmaku, at: progress) else {
@@ -469,18 +496,16 @@ public extension DanmakuView {
 private extension DanmakuView {
     
     private func recalculateFloatingTracks() {
-        var trackCount = 0
-        if trackHeight > 0 {
-            let availableHeight = viewHeight - paddingTop - paddingBottom
-            trackCount = Int(floorf(Float(availableHeight / trackHeight)))
-        }
-        trackCount = Int(floorf(Float((viewHeight - paddingTop - paddingBottom) / trackHeight)))
-        visibleFloatingTrackCount = max(0, trackCount)
-        let offsetY = max(0, (viewHeight - CGFloat(trackCount) * trackHeight) / 2.0)
+        let trackCount = layoutTrackCount
+        visibleFloatingTrackCount = trackCount
+        let offsetY = verticalSlack(for: trackCount)
         let diffFloatingTrackCount = trackCount - floatingTracks.count
         if diffFloatingTrackCount > 0 {
             for _ in 0..<diffFloatingTrackCount {
-                floatingTracks.append(DanmakuFloatingTrack(view: self))
+                let track = DanmakuFloatingTrack(view: self)
+                track.isOverlap = isOverlap
+                track.playingSpeed = playingSpeed
+                floatingTracks.append(track)
             }
         } else if diffFloatingTrackCount < 0 {
             // §6.1 切字号:只从尾部移除空轨道,非空轨道(有在飞弹幕)保留待自然飞完后于后续重算淘汰;不再 stop 在飞弹幕
@@ -491,26 +516,29 @@ private extension DanmakuView {
             }
         }
         for i in 0..<floatingTracks.count {
-            var track = floatingTracks[i]
+            let track = floatingTracks[i]
             track.stopClosure = { [weak self] (cell) in
                 guard let strongSelf = self else { return }
                 strongSelf.cellPlayingStop(cell)
             }
             track.index = UInt(i)
-            // §6.1 切字号:只重排空轨道且不挪出新可视范围;在飞弹幕保持原 Y 飞完,只有新弹幕用新字号几何
-            if track.danmakuCount == 0 && i < trackCount {
-                track.positionY = CGFloat(i) * trackHeight + trackHeight / 2.0 + paddingTop + offsetY
+            // An occupied track retains its launch Y until its last cell drains.
+            if i < trackCount && (track.danmakuCount == 0 || !protectedZones.isEmpty) {
+                track.setLayoutCenter(CGFloat(i) * trackHeight + trackHeight / 2.0 + paddingTop + offsetY)
             }
         }
     }
 
     func recalculateTopTracks() {
-        let trackCount = Int(floorf(Float((viewHeight - paddingTop - paddingBottom) / trackHeight)))
-        let offsetY = max(0, (viewHeight - CGFloat(trackCount) * trackHeight) / 2.0)
+        let trackCount = layoutTrackCount
+        let offsetY = verticalSlack(for: trackCount)
         let diffFloatingTrackCount = trackCount - topTracks.count
         if diffFloatingTrackCount > 0 {
             for _ in 0..<diffFloatingTrackCount {
-                topTracks.append(DanmakuVerticalTrack(view: self))
+                let track = DanmakuVerticalTrack(view: self)
+                track.isOverlap = isOverlap
+                track.playingSpeed = playingSpeed
+                topTracks.append(track)
             }
         } else if diffFloatingTrackCount < 0 {
             // §6.1 切字号:只从尾部移除空轨道,非空轨道保留待自然飞完;不再 stop 在飞弹幕
@@ -521,25 +549,29 @@ private extension DanmakuView {
             }
         }
         for i in 0..<topTracks.count {
-            var track = topTracks[i]
+            let track = topTracks[i]
             track.stopClosure = { [weak self] (cell) in
                 guard let strongSelf = self else { return }
                 strongSelf.cellPlayingStop(cell)
             }
             track.index = UInt(i)
-            if track.danmakuCount == 0 && i < trackCount {
-                track.positionY = CGFloat(i) * trackHeight + trackHeight / 2.0 + paddingTop + offsetY
+            if i < trackCount && (track.danmakuCount == 0 || !protectedZones.isEmpty) {
+                track.setLayoutCenter(CGFloat(i) * trackHeight + trackHeight / 2.0 + paddingTop + offsetY)
             }
         }
     }
     
     func recalculateBottomTracks() {
-        let trackCount = Int(floorf(Float((viewHeight - paddingTop - paddingBottom) / trackHeight)))
-        let offsetY = max(0, (viewHeight - CGFloat(trackCount) * trackHeight) / 2.0)
+        let trackCount = layoutTrackCount
+        let offsetY = verticalSlack(for: trackCount)
+        let bottomInset = protectedZones.isEmpty ? paddingTop : paddingBottom
         let diffFloatingTrackCount = trackCount - bottomTracks.count
         if diffFloatingTrackCount > 0 {
             for _ in 0..<diffFloatingTrackCount {
-                bottomTracks.insert(DanmakuVerticalTrack(view: self), at: 0)
+                let track = DanmakuVerticalTrack(view: self)
+                track.isOverlap = isOverlap
+                track.playingSpeed = playingSpeed
+                bottomTracks.insert(track, at: 0)
             }
         } else if diffFloatingTrackCount < 0 {
             // §6.1 切字号:只从头部移除空轨道,非空轨道保留待自然飞完;不再 stop 在飞弹幕
@@ -550,15 +582,15 @@ private extension DanmakuView {
             }
         }
         for i in (0..<bottomTracks.count).reversed() {
-            var track = bottomTracks[i]
+            let track = bottomTracks[i]
             track.stopClosure = { [weak self] (cell) in
                 guard let strongSelf = self else { return }
                 strongSelf.cellPlayingStop(cell)
             }
             let index = bottomTracks.count - i - 1
             track.index = UInt(index)
-            if track.danmakuCount == 0 && index < trackCount {
-                track.positionY = bounds.height - CGFloat(index) * trackHeight - trackHeight / 2.0 - paddingTop - offsetY
+            if index < trackCount && (track.danmakuCount == 0 || !protectedZones.isEmpty) {
+                track.setLayoutCenter(bounds.height - CGFloat(index) * trackHeight - trackHeight / 2.0 - bottomInset - offsetY)
             }
         }
     }
@@ -620,6 +652,51 @@ private extension DanmakuView {
             }
             return track
         }
+    }
+
+    func findTrackAvoidingProtectedZones(for danmaku: DanmakuCellModel, syncProgress: Float? = nil) -> DanmakuTrack? {
+        let tracks: [DanmakuTrack]
+        switch danmaku.type {
+        case .floating: tracks = floatingTracks
+        case .top: tracks = topTracks
+        case .bottom: tracks = bottomTracks
+        }
+
+        let isFloating = danmaku.type == .floating
+        let width = isFloating ? bounds.width : min(bounds.width, danmaku.size.width)
+        let areaTop = danmaku.type == .bottom ? bounds.height - viewHeight : 0
+        let useScatteredPolicy = isFloating && floatingTrackPolicy == .scattered
+        var best: DanmakuTrack?
+        var bestRank = (collision: 2, overlap: CGFloat.infinity, count: Int.max)
+        var tieCount = 0
+        for offset in 0..<min(visibleFloatingTrackCount, tracks.count) {
+            let track = tracks[danmaku.type == .bottom ? tracks.count - 1 - offset : offset]
+            // A retained cell may be finishing outside the newly resized display area.
+            guard track.positionY >= areaTop + paddingTop,
+                  track.positionY <= areaTop + viewHeight - paddingBottom else { continue }
+            let safe = syncProgress.map { track.canSync(danmaku, at: $0) }
+                ?? track.canShoot(danmaku: danmaku, requiresCollisionCheck: true)
+            guard safe || (isOverlap && bestRank.collision > 0) else { continue }
+            let band = CGRect(x: (bounds.width - width) / 2,
+                              y: track.positionY - danmaku.size.height / 2,
+                              width: width,
+                              height: danmaku.size.height)
+            let overlap = protectedZones.reduce(CGFloat.zero) { area, zone in
+                let intersection = band.intersection(zone.rect)
+                return area + (intersection.isEmpty ? 0 : intersection.width * intersection.height * zone.weight)
+            }
+            if safe, overlap == 0, !useScatteredPolicy { return track }
+            let rank = (safe ? 0 : 1, overlap, useScatteredPolicy || !safe ? track.danmakuCount : 0)
+            if rank < bestRank {
+                bestRank = rank
+                best = track
+                tieCount = 1
+            } else if useScatteredPolicy, rank == bestRank {
+                tieCount += 1
+                if Int.random(in: 0..<tieCount) == 0 { best = track }
+            }
+        }
+        return best
     }
     
     func findSuitableSyncTrack(for danmaku: DanmakuCellModel, at progress: Float) -> DanmakuTrack? {

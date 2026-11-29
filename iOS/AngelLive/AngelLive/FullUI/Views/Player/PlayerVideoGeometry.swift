@@ -1,4 +1,6 @@
 import CoreGraphics
+import UIKit
+import AngelLiveCore
 
 enum PlayerVideoSizeResolver {
     static func resolve(trackSize: CGSize, rotation: UInt16, presentationSize: CGSize?) -> CGSize? {
@@ -26,6 +28,14 @@ internal import AVFoundation
 
 @MainActor
 enum PlayerVideoGeometry {
+    static func danmakuDisplayMode(for contentMode: UIView.ContentMode) -> DanmakuVideoDisplayMode {
+        switch contentMode {
+        case .scaleAspectFill: .fill
+        case .scaleToFill: .stretch
+        default: .fit
+        }
+    }
+
     static func readyNaturalSize(of layer: KSPlayerLayer) -> CGSize? {
         let player = layer.player
         guard player.isReadyToPlay,

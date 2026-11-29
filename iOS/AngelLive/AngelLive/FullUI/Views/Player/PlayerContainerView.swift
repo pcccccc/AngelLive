@@ -26,6 +26,8 @@ struct SafeAreaInsetsKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    @Entry var fullUIPlayerSurfaceIsActive = false
+
     var safeAreaInsetsCustom: EdgeInsets {
         get { self[SafeAreaInsetsKey.self] }
         set { self[SafeAreaInsetsKey.self] = newValue }
@@ -78,6 +80,12 @@ struct PlayerContentView: View {
     @State private var isVideoPortrait: Bool = false
     @State private var hasDetectedSize: Bool = false // 是否已检测到真实尺寸
     @State private var detectedVideoSize: CGSize?
+    @State private var danmakuAvoidance = DanmakuSmartAvoidanceController()
+    @State private var danmakuPlayerFrame: CGRect = .zero
+    @State private var danmakuKSDisplayMode: DanmakuVideoDisplayMode = .fit
+    @State private var isKSPlaybackLocallyVisible = false
+    @State private var pictureInPicturePreparation: UUID?
+    @State private var allowsDanmakuAfterSceneActivation = true
     @State private var vlcState: VLCPlaybackBridgeState = .buffering
     @State private var showVideoSetting = false
     @State private var showDanmakuSettings = false
@@ -108,6 +116,9 @@ struct PlayerContentView: View {
     @Environment(\.verticalLiveControlsVisible) private var verticalLiveControlsVisible
     @Environment(\.verticalLiveControlPopupPresented) private var verticalLiveControlPopupPresented
     @Environment(\.portraitRoomLoadingCovered) private var portraitRoomLoadingCovered
+    @Environment(\.portraitRoomAllowsDanmakuSampling) private var portraitRoomAllowsDanmakuSampling
+    @Environment(\.fullUIPlayerSurfaceIsActive) private var isPlaybackSurfaceActive
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     // 检测设备是否为横屏
@@ -169,8 +180,24 @@ struct PlayerContentView: View {
             isVerticalLiveMode = usesVerticalPresentation
             applyVideoFillMode(isVerticalLive: usesVerticalPresentation)
         }
+        .onChange(of: danmakuAvoidanceInput) { _, input in syncDanmakuAvoidance(input) }
+        .onChange(of: pictureInPicturePreparation == nil ? nil : danmakuMediaID) { previous, current in
+            if previous != nil, previous != current { pictureInPicturePreparation = nil }
+        }
+        .onChange(of: viewModel.danmuSettings.showDanmu ? viewModel.danmuSettings.avoidanceMode : .off) { _, mode in
+            if mode != .personPriority { pictureInPicturePreparation = nil }
+            #if canImport(KSPlayer)
+            if useKSPlayer, let layer = playerCoordinator.playerLayer {
+                updateDanmakuKSPresentation(from: layer)
+            }
+            #endif
+        }
+        .task(id: pictureInPicturePreparation) { await waitForPictureInPictureStart() }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { notification in
             guard let scene = notification.object as? UIScene, scene === windowContext?.windowScene else { return }
+            allowsDanmakuAfterSceneActivation = false
+            pictureInPicturePreparation = nil
+            danmakuAvoidance.stop()
             // 记录进后台时刻,供回前台 watchdog 算后台时长。
             lastResignActiveAt = Date()
             if useKSPlayer {
@@ -203,6 +230,7 @@ struct PlayerContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { notification in
             guard let scene = notification.object as? UIScene, scene === windowContext?.windowScene else { return }
+            allowsDanmakuAfterSceneActivation = true
             if useKSPlayer {
                 logForegroundLifecycleSnapshot(event: "didBecomeActive")
                 if recoverySuspendedForBackground {
@@ -232,11 +260,19 @@ struct PlayerContentView: View {
             showRecoveryNotice(notice)
         }
         .onAppear {
+            #if canImport(KSPlayer)
+            if useKSPlayer, let layer = playerCoordinator.playerLayer {
+                updateDanmakuKSPresentation(from: layer)
+            }
+            #endif
+            syncDanmakuAvoidance(danmakuAvoidanceInput)
             // KSPlayer 路径启动统一恢复协调器的 1Hz 采样;起播超时/stall/finish 全由它接管。
             guard useKSPlayer else { return }
             viewModel.recoveryCoordinator.start()
         }
         .onDisappear {
+            pictureInPicturePreparation = nil
+            danmakuAvoidance.stop()
             // 停掉协调器采样(stop 幂等,未启动也安全)。
             viewModel.recoveryCoordinator.stop()
             // 退出播放页时取消回前台 watchdog,避免悬挂任务持有 player。
@@ -246,6 +282,11 @@ struct PlayerContentView: View {
         .onChange(of: playerCoordinator.state) {
             let state = playerCoordinator.state
             guard useKSPlayer else { return }
+            #if canImport(KSPlayer)
+            if let layer = playerCoordinator.playerLayer {
+                updateDanmakuKSPresentation(from: layer)
+            }
+            #endif
             Logger.debug("[PlayerFlow] KS state changed -> \(state)", category: .player)
             switch state {
             case .readyToPlay:
@@ -267,6 +308,7 @@ struct PlayerContentView: View {
             guard useKSPlayer, let expectedURL = viewModel.currentPlayURL else { return }
             if let layer = playerCoordinator.playerLayer {
                 viewModel.observeReconnectProgress(on: layer)
+                updateDanmakuKSPresentation(from: layer)
             }
             _ = detectVideoSizeIfReady(expectedURL: expectedURL)
         }
@@ -345,6 +387,7 @@ struct PlayerContentView: View {
                 playerOverlays(playURL: playURL)
             }
         }
+        .coordinateSpace(name: DanmakuPlayerCoordinateSpace.surface)
     }
 
     private var loadingScreen: some View {
@@ -392,7 +435,8 @@ struct PlayerContentView: View {
             if isVerticalLiveMode && useKSPlayer {
                 VerticalLiveControllerView(
                     model: playerModel,
-                    onOpenRoomSwitcher: portraitRoomSwitcherAction
+                    onOpenRoomSwitcher: portraitRoomSwitcherAction,
+                    onTogglePictureInPicture: toggleKSPictureInPicture
                 )
             } else {
                 UnifiedPlayerControlOverlay(
@@ -540,7 +584,11 @@ struct PlayerContentView: View {
                         viewModel.attachPlayerLayer(coordinator.playerLayer)
                     }
                 },
-                showsControlLayer: false
+                showsControlLayer: false,
+                danmakuAvoidance: danmakuAvoidance,
+                danmakuAvoidanceInput: danmakuAvoidanceInput,
+                playerFrame: danmakuPlayerFrame,
+                onPlayerFrameChanged: { danmakuPlayerFrame = $0 }
             )
             .frame(maxWidth: .infinity, maxHeight: isVerticalLiveMode ? .infinity : nil)
             #else
@@ -625,6 +673,81 @@ struct PlayerContentView: View {
         return PlaybackSessionRegistry.shared.activate(surfaceID)
     }
 
+    private var danmakuMediaID: String? {
+        guard let url = viewModel.currentPlayURL else { return nil }
+        let mediaID = "\(viewModel.currentRoom.id)|\(viewModel.playbackMediaRevision)"
+        #if canImport(KSPlayer)
+        if useKSPlayer, let layer = playerCoordinator.playerLayer, layer.url == url {
+            return "\(mediaID)|\(ObjectIdentifier(layer.player))"
+        }
+        #endif
+        return mediaID
+    }
+
+    private var canShowDanmakuAvoidance: Bool {
+        viewModel.supportsDanmu && viewModel.danmuSettings.showDanmu
+            && viewModel.danmuSettings.avoidanceMode != .off
+            && isPlaybackSurfaceActive && scenePhase == .active && allowsDanmakuAfterSceneActivation
+            && portraitRoomAllowsDanmakuSampling && !isCoveredByEntryLoading && !isInitialStreamLoading
+            && !isVerticalLiveMode && !usesVerticalPresentation
+            && !danmakuPlayerFrame.isEmpty
+    }
+
+    private var danmakuAvoidanceInput: DanmakuAvoidanceInput? {
+        #if canImport(KSPlayer)
+        guard useKSPlayer, canShowDanmakuAvoidance, let mediaID = danmakuMediaID,
+              let layer = playerCoordinator.playerLayer, layer.url == viewModel.currentPlayURL,
+              isKSPlaybackLocallyVisible, pictureInPicturePreparation == nil,
+              !layer.isPictureInPictureActive else { return nil }
+        return DanmakuAvoidanceInput(
+            mode: viewModel.danmuSettings.avoidanceMode,
+            showDanmu: true,
+            isActivelyLocallyVisible: true,
+            mediaID: mediaID,
+            videoSize: detectedVideoSize ?? .zero,
+            containerSize: danmakuPlayerFrame.size,
+            displayMode: danmakuKSDisplayMode
+        )
+        #else
+        return nil
+        #endif
+    }
+
+    private func syncDanmakuAvoidance(_ input: DanmakuAvoidanceInput?) {
+        if let input {
+            danmakuAvoidance.update(input, playerLayer: useKSPlayer ? playerCoordinator.playerLayer : nil)
+        } else {
+            danmakuAvoidance.stop()
+        }
+    }
+
+    private func toggleKSPictureInPicture() {
+        guard activatePlaybackSurface(),
+              let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer else { return }
+        if playerLayer.isPictureInPictureActive {
+            playerLayer.pipStop(restoreUserInterface: true)
+        } else {
+            if viewModel.danmuSettings.avoidanceMode == .personPriority,
+               viewModel.danmuSettings.showDanmu, !isVerticalLiveMode {
+                pictureInPicturePreparation = UUID()
+            }
+            danmakuAvoidance.stop()
+            playerLayer.pipStart()
+        }
+    }
+
+    private func waitForPictureInPictureStart() async {
+        guard let preparation = pictureInPicturePreparation else { return }
+        defer {
+            if pictureInPicturePreparation == preparation {
+                pictureInPicturePreparation = nil
+            }
+        }
+        // The first start can be delayed by KSPlayer. A failed attempt has no delegate
+        // callback here; expire its hold once, then re-evaluate the actual PiP state.
+        try? await Task.sleep(for: .seconds(2))
+    }
+
     private var controlBridge: PlayerControlBridge {
         if useKSPlayer {
             return PlayerControlBridge(
@@ -644,26 +767,20 @@ struct PlayerContentView: View {
                     guard activatePlaybackSurface() else { return }
                     viewModel.refreshPlayback()
                 },
-                togglePictureInPicture: {
-                    guard activatePlaybackSurface() else { return }
-                    if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer {
-                        if playerLayer.isPictureInPictureActive {
-                            playerLayer.pipStop(restoreUserInterface: true)
-                        } else {
-                            playerLayer.pipStart()
-                        }
-                    }
-                },
+                togglePictureInPicture: toggleKSPictureInPicture,
                 applyScaleMode: { mode in
-                    guard let player = playerCoordinator.playerLayer?.player else { return }
+                    guard let layer = playerCoordinator.playerLayer else { return }
                     switch mode {
                     case .fit:
-                        player.contentMode = .scaleAspectFit
+                        layer.player.contentMode = .scaleAspectFit
                     case .stretch:
-                        player.contentMode = .scaleToFill
+                        layer.player.contentMode = .scaleToFill
                     case .fill:
-                        player.contentMode = .scaleAspectFill
+                        layer.player.contentMode = .scaleAspectFill
                     }
+                    #if canImport(KSPlayer)
+                    updateDanmakuKSPresentation(from: layer)
+                    #endif
                 },
                 isMaskShow: Binding(
                     get: { playerModel.config.isMaskShow },
@@ -701,6 +818,17 @@ struct PlayerContentView: View {
     }
 
     #if canImport(KSPlayer)
+    private func updateDanmakuKSPresentation(from layer: KSPlayerLayer) {
+        guard viewModel.danmuSettings.showDanmu, viewModel.danmuSettings.avoidanceMode != .off else { return }
+        if pictureInPicturePreparation != nil, layer.isPictureInPictureActive { pictureInPicturePreparation = nil }
+        let mode = PlayerVideoGeometry.danmakuDisplayMode(for: layer.player.contentMode)
+        if danmakuKSDisplayMode != mode { danmakuKSDisplayMode = mode }
+        let window = layer.player.view.window
+        let visible = layer.state == .bufferFinished && layer.player.isPlaying && !layer.isPictureInPictureActive
+            && window != nil && (windowContext?.window == nil || window === windowContext?.window)
+        if isKSPlaybackLocallyVisible != visible { isKSPlaybackLocallyVisible = visible }
+    }
+
     @MainActor
     private func resetVideoGeometry() {
         videoAspectRatio = 16.0 / 9.0
@@ -775,6 +903,9 @@ struct PlayerContentView: View {
         if playerLayer.player.contentMode != targetContentMode {
             playerLayer.player.contentMode = targetContentMode
         }
+        #if canImport(KSPlayer)
+        updateDanmakuKSPresentation(from: playerLayer)
+        #endif
 
         let playerView = playerLayer.player.view
         playerView.clipsToBounds = isVerticalLive

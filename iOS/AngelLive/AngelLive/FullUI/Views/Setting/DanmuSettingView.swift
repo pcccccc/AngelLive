@@ -90,6 +90,13 @@ struct DanmakuSettingsList: View {
                             .tag(index)
                     }
                 }
+
+                Picker("弹幕避让", selection: $danmuModel.avoidanceMode) {
+                    ForEach(DanmakuAvoidanceMode.allCases) { mode in
+                        Text(mode.title)
+                            .tag(mode)
+                    }
+                }
             } header: {
                 Text("显示设置")
             }

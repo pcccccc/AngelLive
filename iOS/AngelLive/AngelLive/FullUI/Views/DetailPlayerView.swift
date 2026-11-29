@@ -586,6 +586,7 @@ struct LiveDetailPlayerView: View {
             portraitRoomSwitcherSheet
         }
         .environment(\.isIPadFullscreen, $isIPadFullscreen)
+        .environment(\.fullUIPlayerSurfaceIsActive, playbackSession.owns(.audioFocus))
         .environment(\.fullUIPlayerIsFullscreen, isFullscreen)
         .environment(\.fullUIPlayerUsesExpandedLayout, usesExpandedLayout)
         .environment(\.fullUIPlayerUsesInPlaceFullscreen, usesInPlaceFullscreen)
