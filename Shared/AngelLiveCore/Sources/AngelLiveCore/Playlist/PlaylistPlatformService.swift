@@ -416,6 +416,10 @@ public actor PlaylistPlatformService {
                     ]
                     if let userAgent = line.userAgent { detail["userAgent"] = userAgent }
                     if !line.headers.isEmpty { detail["headers"] = line.headers }
+                    if let resolution = quality.resolution {
+                        detail["width"] = resolution.width
+                        detail["height"] = resolution.height
+                    }
                     return detail
                 }
             ]
@@ -427,6 +431,7 @@ public actor PlaylistPlatformService {
         let url: String
         let qn: Int
         let codeType: LiveCodeType
+        var resolution: LiveVideoResolution?
     }
 
     /// 内容嗅探：master m3u8 展开为「自动」+ 各清晰度；FLV 文件头标记为 flv；其余原样透传。
@@ -450,14 +455,14 @@ public actor PlaylistPlatformService {
               let variants = HLSMasterPlaylistParser.variants(in: text, baseURL: result.finalURL) else {
             return fallback
         }
-        guard variants.count > 1 else {
+        if variants.count == 1, let variant = variants.first {
             // 只有一档时保留原地址，交给播放器按 master 处理。
-            return [PlaybackQuality(title: variants.first?.title ?? "默认", url: line.url, qn: 0, codeType: .hls)]
+            return [PlaybackQuality(title: variant.title, url: line.url, qn: 0, codeType: .hls, resolution: variant.resolution)]
         }
         let count = variants.count
         return [PlaybackQuality(title: "自动", url: line.url, qn: count + 1, codeType: .hls)]
             + variants.enumerated().map { offset, variant in
-                PlaybackQuality(title: variant.title, url: variant.url, qn: count - offset, codeType: .hls)
+                PlaybackQuality(title: variant.title, url: variant.url, qn: count - offset, codeType: .hls, resolution: variant.resolution)
             }
     }
 

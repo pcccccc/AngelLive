@@ -87,6 +87,14 @@ public struct LiveQualityModel: Codable, Sendable {
         self.requestContext = requestContext
         self.qualitys = qualitys
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        cdn = try container.decode(String.self, forKey: .cdn)
+        displayName = try container.decodeIfPresent(String.self, forKey: .displayName)
+        requestContext = try container.decodePlaybackContext(forKey: .requestContext)
+        qualitys = try container.decode([LiveQualityDetail].self, forKey: .qualitys)
+    }
 }
 
 public enum LivePlaybackStreamFormat: String, Codable, Sendable {
@@ -178,6 +186,9 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
     public var authLimit: LivePlaybackAuthLimit?
     /// Declarative segment byte restoration; invalid parameters reject playback JSON.
     public var mediaTransform: LiveMediaTransform?
+    public var width: Int?
+    public var height: Int?
+    public var resolution: String?
 
     public init(
         streamFormat: LivePlaybackStreamFormat? = nil,
@@ -188,7 +199,10 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         selectionBehavior: LivePlaybackSelectionBehavior? = nil,
         startPositionSeconds: Double? = nil,
         authLimit: LivePlaybackAuthLimit? = nil,
-        mediaTransform: LiveMediaTransform? = nil
+        mediaTransform: LiveMediaTransform? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        resolution: String? = nil
     ) {
         self.streamFormat = streamFormat
         self.latencyMode = latencyMode
@@ -199,6 +213,9 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         self.startPositionSeconds = startPositionSeconds
         self.authLimit = authLimit
         self.mediaTransform = mediaTransform
+        self.width = width
+        self.height = height
+        self.resolution = resolution
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -211,6 +228,7 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         case startPositionSeconds
         case authLimit
         case mediaTransform
+        case width, height, resolution
     }
 
     public init(from decoder: Decoder) throws {
@@ -225,6 +243,9 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         selectionBehavior = try? container.decode(LivePlaybackSelectionBehavior.self, forKey: .selectionBehavior)
         startPositionSeconds = try? container.decode(Double.self, forKey: .startPositionSeconds)
         authLimit = try? container.decode(LivePlaybackAuthLimit.self, forKey: .authLimit)
+        width = container.decodeVideoDimension(forKey: .width)
+        height = container.decodeVideoDimension(forKey: .height)
+        resolution = container.decodeResolutionString(forKey: .resolution)
         // Unlike advisory hints, restoration is required to produce playable bytes.
         // Never silently ignore an invalid configuration or include wire key material in errors.
         do {
@@ -260,6 +281,10 @@ public struct LiveQualityDetail: Codable, Equatable, Sendable {
     public var audioUserAgent: String? = nil
     /// Independent audio request headers; main-stream credentials are not inherited.
     public var audioHeaders: [String: String]? = nil
+    /// Advisory dimensions of this rendition. A complete pair or a resolution string can describe it.
+    public var width: Int?
+    public var height: Int?
+    public var resolution: String?
 }
 
 extension LiveQualityDetail {
@@ -267,6 +292,7 @@ extension LiveQualityDetail {
         case roomId, title, qn, url, liveCodeType, liveType
         case userAgent, headers, requestContext, playbackHints, decryption
         case audioUrl, audioUserAgent, audioHeaders
+        case width, height, resolution
     }
 
     public init(from decoder: Decoder) throws {
@@ -279,9 +305,12 @@ extension LiveQualityDetail {
         liveType = try container.decode(LiveType.self, forKey: .liveType)
         userAgent = try container.decodeIfPresent(String.self, forKey: .userAgent)
         headers = try container.decodeIfPresent([String: String].self, forKey: .headers)
-        requestContext = try container.decodeIfPresent([String: String].self, forKey: .requestContext)
+        requestContext = try container.decodePlaybackContext(forKey: .requestContext)
         playbackHints = try container.decodeIfPresent(LivePlaybackHints.self, forKey: .playbackHints)
         decryption = try container.decodeIfPresent(LivePlaybackDecryption.self, forKey: .decryption)
+        width = container.decodeVideoDimension(forKey: .width)
+        height = container.decodeVideoDimension(forKey: .height)
+        resolution = container.decodeResolutionString(forKey: .resolution)
         do {
             audioUrl = try container.decodeIfPresent(String.self, forKey: .audioUrl)
             audioUserAgent = try container.decodeIfPresent(String.self, forKey: .audioUserAgent)
@@ -292,6 +321,42 @@ extension LiveQualityDetail {
                 codingPath: decoder.codingPath,
                 debugDescription: "Invalid companion audio declaration."
             ))
+        }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decodePlaybackContext(forKey key: Key) throws -> [String: String]? {
+        try decodeIfPresent([String: PlaybackContextValue].self, forKey: key)?.compactMapValues(\.value)
+    }
+
+    func decodeVideoDimension(forKey key: Key) -> Int? {
+        LiveVideoResolution.validDimension(decodeLossyIntIfPresent(forKey: key))
+    }
+
+    func decodeResolutionString(forKey key: Key) -> String? {
+        guard let text = try? decode(String.self, forKey: key), LiveVideoResolution(text) != nil else { return nil }
+        return text
+    }
+}
+
+private struct PlaybackContextValue: Decodable {
+    let value: String?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        // All existing context strings round-trip verbatim, including opaque refresh parameters.
+        if let text = try? container.decode(String.self) {
+            value = text
+            return
+        }
+        switch decoder.codingPath.last?.stringValue {
+        case "width", "height":
+            value = LiveVideoResolution.validDimension(try? container.decode(Int.self)).map(String.init)
+        case "resolution":
+            value = nil
+        default:
+            value = try container.decode(String.self)
         }
     }
 }

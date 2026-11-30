@@ -11,6 +11,7 @@ public struct HLSVariant: Equatable, Sendable {
     public let url: String
     public let title: String
     public let bandwidth: Int?
+    public let resolution: LiveVideoResolution?
 }
 
 public enum HLSMasterPlaylistParser {
@@ -47,7 +48,8 @@ public enum HLSMasterPlaylistParser {
             result.append(HLSVariant(
                 url: resolved.absoluteString,
                 title: title(for: attributes, bandwidth: bandwidth, index: result.count),
-                bandwidth: bandwidth
+                bandwidth: bandwidth,
+                resolution: attributes["RESOLUTION"].flatMap(LiveVideoResolution.init)
             ))
         }
 
@@ -84,7 +86,10 @@ public enum HLSMasterPlaylistParser {
             guard counts[variant.title, default: 0] > 1, let bandwidth = variant.bandwidth, bandwidth > 0 else {
                 return variant
             }
-            return HLSVariant(url: variant.url, title: "\(variant.title) · \(bandwidth / 1000)kbps", bandwidth: bandwidth)
+            return HLSVariant(
+                url: variant.url, title: "\(variant.title) · \(bandwidth / 1000)kbps",
+                bandwidth: bandwidth, resolution: variant.resolution
+            )
         }
     }
 

@@ -151,7 +151,15 @@ struct PlaylistPlatformServiceTests {
         harness.fetcher.set(Self.sourceURL, Self.playlist)
         harness.fetcher.set(
             "https://stream.example.invalid/a",
-            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nhigh\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nlow\n",
+            """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=5000000
+            high
+            #EXT-X-STREAM-INF:BANDWIDTH=3000000,NAME="原画",RESOLUTION=1280x720
+            mid
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+            low
+            """,
             finalURL: "https://edge.example.invalid/live/a"
         )
         harness.fetcher.setBytes("https://backup.example.invalid/a.flv", Data("FLV".utf8) + Data(count: 10))
@@ -161,10 +169,32 @@ struct PlaylistPlatformServiceTests {
 
         let cdns = try decode([LiveQualityModel].self, try await harness.service.handle(.playback(roomId: roomId), instanceID: instance.id))
         #expect(cdns.map(\.cdn) == ["线路 1", "线路 2"])
-        #expect(cdns[0].qualitys.map(\.title) == ["自动", "5000kbps", "360p"])
+        #expect(cdns[0].qualitys.map(\.title) == ["自动", "5000kbps", "原画", "360p"])
+        #expect(cdns[0].qualitys.map(\.width) == [nil, nil, 1280, 640])
+        #expect(cdns[0].qualitys.map(\.height) == [nil, nil, 720, 360])
+        #expect(RoomPlaybackResolver.initialSelection(in: cdns, preferredCdnIndex: 0, preference: .highest).qualityIndex == 0)
         #expect(cdns[0].qualitys[1].url == "https://edge.example.invalid/live/high")
         #expect(cdns[0].qualitys.allSatisfy { $0.liveCodeType == .hls && $0.liveType == instance.liveType })
         #expect(cdns[1].qualitys.map(\.liveCodeType) == [.flv])
+    }
+
+    @Test("single variant master retains the master address and dimensions")
+    func singleVariantMaster() async throws {
+        let harness = Harness()
+        harness.fetcher.set(Self.sourceURL, Self.playlist)
+        harness.fetcher.set("https://stream.example.invalid/a", """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,NAME="原画",RESOLUTION=1280x720
+            variant
+            """)
+        let instance = try harness.addInstance()
+        let rooms = try decode([PluginRoomDTO].self, try await harness.service.handle(.search(keyword: "频道 A", page: 1), instanceID: instance.id))
+        let roomID = try #require(rooms.first?.roomId)
+        let lines = try decode([LiveQualityModel].self, try await harness.service.handle(.playback(roomId: roomID), instanceID: instance.id))
+        let rendition = try #require(lines.first?.qualitys.first)
+        #expect(lines[0].qualitys.count == 1)
+        #expect(rendition.url == "https://stream.example.invalid/a")
+        #expect(rendition.width == 1280 && rendition.height == 720)
     }
 
     @Test("per-line user agent is passed to playback")

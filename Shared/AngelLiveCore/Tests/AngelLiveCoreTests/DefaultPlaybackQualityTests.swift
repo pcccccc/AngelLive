@@ -90,6 +90,7 @@ struct DefaultPlaybackQualityTests {
         ])]
         #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .balanced).qualityIndex == 4)
         #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .dataSaver).qualityIndex == 4)
+        #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == 4)
     }
 
     @Test("preferred CDN wins when usable and other lines supply fallback candidates")
@@ -129,7 +130,7 @@ struct DefaultPlaybackQualityTests {
         #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .balanced).qualityIndex == count - 1)
     }
 
-    @Test("highest and missing candidates retain existing automatic behavior", arguments: DefaultPlaybackQuality.allCases)
+    @Test("missing candidates retain existing automatic behavior", arguments: DefaultPlaybackQuality.allCases)
     func legacyFallback(_ preference: DefaultPlaybackQuality) {
         let examples: [[LiveQualityModel]] = [[], [line([])], [line([quality("1080p", locked: true), quality("360p", locked: true)])]]
         for args in examples {
@@ -138,8 +139,109 @@ struct DefaultPlaybackQualityTests {
             #expect(selected.cdnIndex == expected.cdnIndex)
             #expect(selected.qualityIndex == expected.qualityIndex)
         }
-        let args = [line([quality("360p"), quality("1080p")])]
+    }
+
+    @Test("highest selects the first largest resolution in the comparable prefix")
+    func highestResolution() {
+        var original = quality("原画 FLV", qn: 5, url: "https://stream.example.invalid/original.flv")
+        original.liveCodeType = .flv
+        original.requestContext = ["width": "1280", "height": "720"]
+        var alternate = quality("原画 HLS", qn: 5)
+        alternate.requestContext = original.requestContext
+        var higher = quality("蓝光 FLV", qn: 4, url: "https://stream.example.invalid/higher.flv")
+        higher.liveCodeType = .flv
+        higher.requestContext = ["resolution": "1920×1080"]
+        var tied = quality("蓝光 HLS", qn: 4)
+        tied.requestContext = higher.requestContext
+        let args = [line([original, alternate, higher, tied, quality("纯音频")])]
+        #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == 2)
+        #expect(RoomPlaybackResolver.automaticSelection(in: args, preferredCdnIndex: 0, preferredQualityIndex: 0).qualityIndex == 0)
+    }
+
+    @Test("highest skips locked resolutions and respects the preferred CDN")
+    func highestAvailableOnPreferredCDN() {
+        let args = [
+            line([quality("4K")]),
+            line([quality("4K", locked: true), quality("720p"), quality("1080p")], id: "source-b")
+        ]
+        let selected = RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 1, preference: .highest)
+        #expect(selected.cdnIndex == 1 && selected.qualityIndex == 2)
+    }
+
+    @Test("highest only passes candidates with a known resolution", arguments: [
+        (["360p", "1080p"], 1),
+        (["原画", "蓝光", "超清"], 0),
+        (["原画", "1080p"], 0),
+        (["720p", "原画", "1080p"], 0),
+        (["720p", "1080p", "原画", "4K"], 1),
+        (["720×1280", "1920x1080", "1080×1920"], 1),
+        (["0×0", "1080p"], 0),
+        (["1×1", "1080p"], 0),
+        (["tier1280x720", "1080p"], 0)
+    ])
+    func highestComparableTitles(_ titles: [String], expected: Int) {
+        let args = [line(titles.map { quality($0) })]
+        #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == expected)
+    }
+
+    @Test("malformed dimensions and address text do not establish a resolution", arguments: [
+        "1920x1080.5", "-1920x1080", "1920.5x1080", "15x15", "20000x20000"
+    ])
+    func malformedTitleIsUnknown(_ title: String) {
+        let args = [line([quality(title, url: "https://stream.example.invalid/1920x1080/4k"), quality("1080p")])]
         #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == 0)
+    }
+
+    @Test("resolution sources remain independent and fall back within their own layer")
+    func resolutionLayerPrecedence() throws {
+        let payload = """
+        [{"cdn":"source-a","qualitys":[
+          {"roomId":"room","title":"source-a","qn":0,"url":"https://stream.example.invalid/a","liveCodeType":"m3u8","liveType":"fixture.plugin",
+           "width":1920,"resolution":"640x360","playbackHints":{"height":1080,"resolution":"3840x2160"},"requestContext":{"width":"3840","height":"2160","token":"a&b=+","empty":""}},
+          {"roomId":"room","title":"720p","qn":0,"url":"https://stream.example.invalid/b","liveCodeType":"m3u8","liveType":"fixture.plugin"}
+        ]}]
+        """
+        var args = try JSONDecoder().decode([LiveQualityModel].self, from: Data(payload.utf8))
+        #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == 1)
+        args[0].qualitys[0].resolution = nil
+        args[0].qualitys[0].playbackHints?.resolution = "640x360"
+        #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == 1)
+        args[0].qualitys[0].playbackHints?.resolution = nil
+        #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == 0)
+        let roundTrip = try JSONDecoder().decode([LiveQualityModel].self, from: JSONEncoder().encode(args))
+        #expect(roundTrip[0].qualitys[0].requestContext?["token"] == "a&b=+")
+        #expect(roundTrip[0].qualitys[0].requestContext?["empty"] == "")
+    }
+
+    @Test("structured dimensions survive playback decoding and refresh encoding")
+    func playbackDimensionsRoundTrip() throws {
+        let payload = """
+        [{"cdn":"source-a","requestContext":{"width":false},"qualitys":[
+          {"roomId":"room","title":"原画","qn":5,"url":"https://stream.example.invalid/live",
+           "liveCodeType":"flv","liveType":"fixture.plugin","width":"1280","height":720,
+           "resolution":"1280×720","playbackHints":{"width":{},"height":"Infinity","resolution":-1}},
+          {"roomId":"room","title":"蓝光","qn":4,"url":"","liveCodeType":"m3u8","liveType":"fixture.plugin",
+           "width":0,"height":1e100,"resolution":"invalid",
+           "playbackHints":{"selectionBehavior":"refreshOnSelect","width":1080,"height":"1920","resolution":"1080x1920"},
+           "requestContext":{"width":1920,"height":"1080","resolution":[],"variant":"source-b"}}
+        ]}]
+        """
+        let args = try JSONDecoder().decode([LiveQualityModel].self, from: Data(payload.utf8))
+        let qualities = try #require(args.first?.qualitys)
+        #expect(qualities.count == 2)
+        let original = try #require(qualities.first)
+        #expect(original.width == 1280 && original.height == 720 && original.resolution == "1280×720")
+        #expect(original.playbackHints?.width == nil && original.playbackHints?.height == nil)
+        #expect(original.playbackHints?.resolution == nil)
+        let higher = try #require(qualities.last)
+        #expect(higher.width == nil && higher.height == nil && higher.resolution == nil)
+        #expect(higher.playbackHints?.width == 1080 && higher.playbackHints?.height == 1920)
+        #expect(higher.playbackHints?.resolution == "1080x1920")
+        #expect(higher.requestContext == ["width": "1920", "height": "1080", "variant": "source-b"])
+        #expect(RoomPlaybackResolver.initialSelection(in: args, preferredCdnIndex: 0, preference: .highest).qualityIndex == 1)
+        let encoded = try JSONEncoder().encode(args)
+        let decoded = try JSONDecoder().decode([LiveQualityModel].self, from: encoded)
+        #expect(decoded.first?.qualitys == qualities)
     }
 
     @Test("stored preference defaults safely and round trips all values")
