@@ -209,12 +209,37 @@ private struct TVUIAuditAccountRecovery: View {
     }
 }
 
+/// The VOD demo supplies isolated defaults for the real live player's controls and danmaku settings.
+@MainActor
+struct TVUIAuditVideo: Identifiable {
+    let id: String
+    let room: RoomInfoViewModel
+
+    static func requested(app: AppState) -> Self? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--tv-ui-audit-video") else { return nil }
+        guard let aspect = arguments.dropFirst(index + 1).first, ["landscape", "portrait"].contains(aspect),
+              let url = Bundle.main.url(forResource: "audit-\(aspect)", withExtension: "mp4") else {
+            fatalError("Expected a bundled landscape or portrait audit video")
+        }
+        let room = RoomInfoViewModel(tvUIAuditRoom: TVUIAuditFixtures.sampleRoom, appViewModel: app,
+                                     playArgs: [], localVideo: url)
+        return Self(id: aspect, room: room)
+    }
+}
+
 @MainActor
 struct TVUIAuditFixtures {
     let app: AppState
     let room: LiveModel
     let playArgs: [LiveQualityModel]
     let speechSettings: LiveSubtitleSettings
+
+    static let sampleRoom = LiveModel(
+        userName: "示例主播（审查样本）", roomTitle: "海岸自然观察与潮汐记录",
+        roomCover: "", userHeadImg: "", liveType: "fixture.live", liveState: LiveState.live.rawValue,
+        userId: "fixture-user", roomId: "fixture-room", liveWatchedCount: nil
+    )
 
     static let current: Self = {
         do {
@@ -230,11 +255,7 @@ struct TVUIAuditFixtures {
             }
             return Self(
                 app: AppState(historyTestContext: context),
-                room: LiveModel(
-                    userName: "示例主播（审查样本）", roomTitle: "海岸自然观察与潮汐记录",
-                    roomCover: "", userHeadImg: "", liveType: "fixture.live", liveState: LiveState.live.rawValue,
-                    userId: "fixture-user", roomId: "fixture-room", liveWatchedCount: nil
-                ),
+                room: sampleRoom,
                 playArgs: args,
                 speechSettings: LiveSubtitleSettings(defaults: speechDefaults)
             )

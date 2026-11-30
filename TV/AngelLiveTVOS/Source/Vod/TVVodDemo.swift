@@ -8,6 +8,7 @@ struct TVVodDemoRootView: View {
     let sandbox: VodDemoSandbox
 
     @State private var work: VodDemoWork?
+    @State private var auditVideo: TVUIAuditVideo?
     @State private var lastWork: VodDemoWork?
     @State private var didLaunch = false
     @FocusState private var focusedWork: VodDemoWork?
@@ -21,6 +22,12 @@ struct TVVodDemoRootView: View {
                     work = nil
                 }
             }
+            .fullScreenCover(item: $auditVideo) { video in
+                DetailPlayerView { _, _ in auditVideo = nil }
+                    .environment(video.room)
+                    .environment(appViewModel)
+                    .supportDiagnosticsEnabled(false)
+            }
             .onChange(of: work) { _, item in
                 if let item { lastWork = item }
             }
@@ -29,7 +36,11 @@ struct TVVodDemoRootView: View {
                 await Task.yield()
                 guard !Task.isCancelled, !didLaunch else { return }
                 didLaunch = true
-                work = VodDemoWork.launchWork
+                if let video = TVUIAuditVideo.requested(app: appViewModel) {
+                    auditVideo = video
+                } else {
+                    work = VodDemoWork.launchWork
+                }
             }
     }
 

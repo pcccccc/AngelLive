@@ -198,13 +198,11 @@ final class RoomInfoViewModel {
         isTVUIAuditFixture || PlatformCapability.supports(.danmaku, for: currentRoom.liveType)
     }
 
-    var isTVUIAuditFixture: Bool {
 #if DEBUG
-        tvUIAuditSettings != nil
+    @ObservationIgnored private(set) var isTVUIAuditFixture = false
 #else
-        false
+    var isTVUIAuditFixture: Bool { false }
 #endif
-    }
 
     private var usesFullUI: Bool { isTVUIAuditFixture || appViewModel.pluginAvailability.hasAvailablePlugins }
 
@@ -212,14 +210,27 @@ final class RoomInfoViewModel {
     @ObservationIgnored private(set) var tvUIAuditSettings: TVUIAuditSettings?
 
     @MainActor
-    init(tvUIAuditRoom room: LiveModel, appViewModel: AppState, playArgs: [LiveQualityModel]) {
+    init(tvUIAuditRoom room: LiveModel, appViewModel: AppState, playArgs: [LiveQualityModel], localVideo: URL? = nil) {
         self.currentRoom = room
         self.appViewModel = appViewModel
         self.roomType = .live
         self.playerOption = PlayerOptions()
         self.danmakuTranslationPipeline = nil
-        self.tvUIAuditSettings = TVUIAuditSettings()
+        self.isTVUIAuditFixture = true
         self.currentRoomPlayArgs = playArgs
+        if let localVideo {
+            // The live UI observes real playhead samples. Fixture startup times are never persisted.
+            _playbackDiagnostics = PlaybackDiagnosticsSession(isLoggingEnabled: { false }, finishStartup: { _ in })
+            playbackDiagnostics.sourceAssigned(pluginID: room.liveType.rawValue, lineID: "source-a", line: 0, quality: 0)
+            recoveryCoordinator.playbackConfigured(isLive: false)
+            playerOption.registerRemoteControll = false
+            #if canImport(KSPlayer)
+            playerOption.isLoopPlay = true
+            #endif
+            currentPlayURL = localVideo
+            return
+        }
+        self.tvUIAuditSettings = TVUIAuditSettings()
         self.userPaused = true
         self.isPlaying = true
         self.displayState = .playing

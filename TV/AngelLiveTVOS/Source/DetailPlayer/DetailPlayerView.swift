@@ -36,8 +36,6 @@ struct DetailPlayerView: View {
     @State private var sleepTimer: TVPlaybackSleepTimer?
     @State private var routedOnDemandRoom: LiveModel?
     @State private var danmakuAvoidance: DanmakuSmartAvoidanceController?
-    @State private var playerFrame = CGRect.zero
-    @State private var danmakuFrame = CGRect.zero
     @Environment(RoomInfoViewModel.self) var roomInfoViewModel
     @Environment(AppState.self) var appViewModel
     @Environment(\.usesFullUI) private var usesFullUI
@@ -248,20 +246,33 @@ struct DetailPlayerView: View {
         }
     }
 
+    @ViewBuilder
     private func playbackSurface(url: URL?) -> some View {
+        if usesFullUI {
+            GeometryReader { viewport in
+                playbackLayers(url: url, size: viewport.size)
+            }
+            .ignoresSafeArea(.container)
+        } else {
+            playbackLayers(url: url, size: CGSize(width: 1920, height: 1080))
+        }
+    }
+
+    private func playbackLayers(url: URL?, size: CGSize) -> some View {
         let exitWhileLoading: (() -> Void)? = url == nil ? { endPlay() } : nil
         let showsControls = url != nil || (usesFullUILiveLoading && mountedControlsRoomID == roomInfoViewModel.currentRoom.id)
         let settings = appViewModel.danmuSettingsViewModel
         let mode = usesFullUI ? settings.avoidanceMode : .off
         let usesAvoidance = mode != .off && settings.showDanmu && roomInfoViewModel.supportsDanmu
         let playerLayer = usesAvoidance ? playerCoordinator.playerLayer.flatMap { $0.url == url ? $0 : nil } : nil
-        let avoidance = usesAvoidance ? url.map { avoidancePlayback(url: $0, mode: mode, layer: playerLayer) } : nil
+        let avoidance = usesAvoidance ? url.map { avoidancePlayback(url: $0, mode: mode, layer: playerLayer, size: size) } : nil
         return ZStack {
             if let url {
-                playerEngine(url: url, avoidance: avoidance, layer: playerLayer)
+                playerEngine(url: url, avoidance: avoidance, layer: playerLayer, size: size)
+                    .zIndex(1)
             }
             if showsControls {
-                playerControlLayers(avoidanceInput: avoidance?.input)
+                playerControlLayers(avoidanceInput: avoidance?.input, size: size)
             }
             if usesFullUILiveLoading, !roomInfoViewModel.hasObservedPlaybackProgress {
                 TVPlayerLoadingScreen(
@@ -289,11 +300,12 @@ struct DetailPlayerView: View {
         .onPlayPauseCommand {
             if !usesFullUI { roomInfoViewModel.togglePlayPause() }
         }
-        .frame(width: usesFullUI ? nil : 1920, height: usesFullUI ? nil : 1080)
+        .frame(width: size.width, height: size.height)
     }
 
-    private func playerEngine(url: URL, avoidance: TVDanmakuAvoidancePlayback?, layer: KSPlayerLayer?) -> some View {
-        videoSurface(url: url, avoidance: avoidance, layer: layer)
+    @ViewBuilder
+    private func playerEngine(url: URL, avoidance: TVDanmakuAvoidancePlayback?, layer: KSPlayerLayer?, size: CGSize) -> some View {
+        let surface = KSVideoPlayer(coordinator: playerCoordinator, url: url, options: roomInfoViewModel.playerOption)
             .background(Color.black)
             .onAppear {
                 if usesFullUILiveLoading { mountedControlsRoomID = roomInfoViewModel.currentRoom.id }
@@ -309,23 +321,12 @@ struct DetailPlayerView: View {
                     roomInfoViewModel.setPlayerDelegate(playerCoordinator: playerCoordinator)
                 }
             }
-            .safeAreaPadding(.all)
-            .zIndex(1)
-    }
-
-    @ViewBuilder
-    private func videoSurface(url: URL, avoidance: TVDanmakuAvoidancePlayback?, layer: KSPlayerLayer?) -> some View {
-        let surface = KSVideoPlayer(coordinator: playerCoordinator, url: url, options: roomInfoViewModel.playerOption)
         if usesFullUI {
-            let measuresAvoidance = avoidance != nil
             surface
-                .onGeometryChange(for: CGRect.self) { geometry in
-                    measuresAvoidance ? geometry.frame(in: .global) : .zero
-                } action: { playerFrame = $0 }
+                .frame(width: size.width, height: size.height)
                 .onChange(of: avoidance, initial: true) { _, playback in
                     guard let playback, playback.input.isActivelyLocallyVisible else {
                         danmakuAvoidance?.stop()
-                        if playback == nil { playerFrame = .zero }
                         return
                     }
                     if danmakuAvoidance == nil { danmakuAvoidance = DanmakuSmartAvoidanceController() }
@@ -336,14 +337,14 @@ struct DetailPlayerView: View {
                 }
                 .onDisappear {
                     danmakuAvoidance?.stop()
-                    playerFrame = .zero
                 }
         } else {
             surface
+                .safeAreaPadding(.all)
         }
     }
 
-    private func avoidancePlayback(url: URL, mode: DanmakuAvoidanceMode, layer: KSPlayerLayer?) -> TVDanmakuAvoidancePlayback {
+    private func avoidancePlayback(url: URL, mode: DanmakuAvoidanceMode, layer: KSPlayerLayer?, size: CGSize) -> TVDanmakuAvoidancePlayback {
         let player = layer?.player
         let displayMode: DanmakuVideoDisplayMode
         switch player?.contentMode {
@@ -362,7 +363,7 @@ struct DetailPlayerView: View {
             isActivelyLocallyVisible: isLocallyVisible,
             mediaID: "\(roomInfoViewModel.currentRoom.id)|\(url.absoluteString)",
             videoSize: player?.naturalSize ?? .zero,
-            containerSize: playerFrame.size,
+            containerSize: size,
             displayMode: displayMode
         )
         return TVDanmakuAvoidancePlayback(
@@ -374,7 +375,7 @@ struct DetailPlayerView: View {
     }
 
     @ViewBuilder
-    private func playerControlLayers(avoidanceInput: DanmakuAvoidanceInput?) -> some View {
+    private func playerControlLayers(avoidanceInput: DanmakuAvoidanceInput?, size: CGSize) -> some View {
         PlayerControlView(playerCoordinator: playerCoordinator,
                           showsRoomBanner: roomBannerID == roomInfoViewModel.currentRoom.id,
                           sleepTimer: sleepTimer,
@@ -389,19 +390,8 @@ struct DetailPlayerView: View {
             .environment(roomInfoViewModel)
             .environment(appViewModel)
         if usesFullUI && roomInfoViewModel.supportsDanmu {
-            GeometryReader { geometry in
-                VStack {
-                    if appViewModel.danmuSettingsViewModel.danmuAreaIndex >= 3 {
-                        Spacer()
-                    }
-                    danmakuOverlay(avoidanceInput: avoidanceInput, availableSize: geometry.size)
-                    if appViewModel.danmuSettingsViewModel.danmuAreaIndex < 3 {
-                        Spacer()
-                    }
-                }
-                .frame(width: geometry.size.width, height: geometry.size.height)
-            }
-            .zIndex(2)
+            danmakuOverlay(avoidanceInput: avoidanceInput, availableSize: size)
+                .zIndex(2)
         } else if roomInfoViewModel.supportsDanmu {
             VStack {
                 if appViewModel.danmuSettingsViewModel.danmuAreaIndex >= 3 {
@@ -440,26 +430,22 @@ struct DetailPlayerView: View {
     @ViewBuilder
     private func danmakuOverlay(avoidanceInput: DanmakuAvoidanceInput?, availableSize: CGSize) -> some View {
         let settings = appViewModel.danmuSettingsViewModel
-        let measuresAvoidance = avoidanceInput != nil
-        let height = measuresAvoidance ? settings.getDanmuArea(in: availableSize.height).0 : settings.getDanmuArea().0
-        let zones = danmakuFrame.isEmpty ? [] : avoidanceInput.flatMap { danmakuAvoidance?.zones(for: $0) } ?? []
+        let height = settings.getDanmuArea(in: availableSize.height).0
+        let bottomAligned = settings.danmuAreaIndex >= 3
+        // Video and overlay share the viewport. UIKit applies window overscan inside this area.
+        let origin = CGPoint(x: 0, y: bottomAligned ? availableSize.height - height : 0)
         DanmuView(
             coordinator: roomInfoViewModel.danmuCoordinator,
             height: height,
             bottomControlBand: usesFullUI && showsBottomControls && !roomInfoViewModel.isOnDemand
                 ? TVFullUIPlayerControlMetrics.bottomControlBand : 0,
-            protectedZonesInPlayer: zones,
-            danmakuOriginInPlayer: zones.isEmpty ? .zero : CGPoint(
-                x: danmakuFrame.minX - playerFrame.minX,
-                y: danmakuFrame.minY - playerFrame.minY
-            )
+            protectedZonesInPlayer: avoidanceInput.flatMap { danmakuAvoidance?.zones(for: $0) } ?? [],
+            danmakuOriginInPlayer: origin
         )
-        .frame(width: measuresAvoidance ? availableSize.width : 1920, height: height)
+        .frame(width: availableSize.width, height: height)
+        .frame(width: availableSize.width, height: availableSize.height, alignment: bottomAligned ? .bottom : .top)
         .opacity(settings.showDanmu ? 1 : 0)
         .environment(appViewModel)
-        .onGeometryChange(for: CGRect.self) { geometry in
-            measuresAvoidance ? geometry.frame(in: .global) : .zero
-        } action: { danmakuFrame = $0 }
     }
 
     private func setSleepTimer(minutes: Int) {
