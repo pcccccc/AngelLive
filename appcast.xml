@@ -6,6 +6,28 @@
         <description>Angel Live macOS 应用更新</description>
         <language>zh-cn</language>
         <item>
+            <title>Angel Live 2.4.0 Beta 2 (Build 34)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta2</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>34</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>支持长视频点播、剧集切换、字幕与音轨选择、跳过片头和自动连播。</li>
+                    <li>新增直播弹幕避让，可选择中心留白或避开人物。</li>
+                    <li>支持自定义平台卡片外观与网格布局，并通过 iCloud 同步。</li>
+                    <li>优化直播播放流畅度、弹幕清晰度和最高画质的起播选档。</li>
+                    <li>统一 macOS 播放器抽屉、弹窗和换台面板的交互。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Mon, 30 Nov 2026 03:53:31 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0-beta2/Angel.Live.2.4.0.Beta2.Universal.Build34.dmg"
+                       sparkle:edSignature="C6ekvA7fQVOmnL0yA+cIw1eZZLDGwwNV9FP7NDppbroy+5Rhn5UZA94nkt2/krgUdUzqee7Xbi7dsK+ep1xQAg=="
+                       length="87616854"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Angel Live 2.4.0 Beta 1 (Build 33)</title>
             <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta1</link>
             <sparkle:channel>beta</sparkle:channel>
