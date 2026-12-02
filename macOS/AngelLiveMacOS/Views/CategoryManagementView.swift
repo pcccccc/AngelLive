@@ -149,7 +149,16 @@ private struct MainCategoryRow: View {
 
 // MARK: - 二级分类卡片
 
+extension KFImage {
+    static func categoryIcon(_ url: URL, usesFullUI: Bool, displayScale: CGFloat) -> KFImage {
+        guard usesFullUI else { return KFImage(url) }
+        return .fullUIDownsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
+    }
+}
+
 struct CategoryCard: View {
+    @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.displayScale) private var displayScale
     let category: LiveCategoryModel
     let isSelected: Bool
     let platformIcon: NSImage?
@@ -188,7 +197,7 @@ struct CategoryCard: View {
     @ViewBuilder
     private var icon: some View {
         if let iconURL = categoryIconURL {
-            KFImage(iconURL)
+            KFImage.categoryIcon(iconURL, usesFullUI: usesFullUI, displayScale: displayScale)
                 .placeholder { placeholderIcon }
                 .resizable()
                 .aspectRatio(contentMode: .fit)

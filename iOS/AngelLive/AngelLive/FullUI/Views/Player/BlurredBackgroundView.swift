@@ -16,7 +16,9 @@ struct BlurredBackgroundView: View {
     var body: some View {
         GeometryReader { geometry in
             // 主播头像模糊背景
-            KFImage(URL(string: imageURL))
+            KFImage.fullUIDownsampled(URL(string: imageURL), size: CGSize(width: 96, height: 96), displayScale: 1)
+                .appendProcessor(BlurImageProcessor(blurRadius: 18))
+                .serialize(by: FormatIndicatedCacheSerializer.png)
                 .placeholder {
                     // 加载失败兜底：placeholder 图叠加渐变色，避免黑屏
                     ZStack {
@@ -38,7 +40,6 @@ struct BlurredBackgroundView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .frame(width: geometry.size.width, height: geometry.size.height)
-                .blur(radius: 60) // 强烈模糊，创造渐变效果
                 .scaleEffect(1.2) // 放大避免边缘问题
                 .overlay {
                     Color.black.opacity(0.7)

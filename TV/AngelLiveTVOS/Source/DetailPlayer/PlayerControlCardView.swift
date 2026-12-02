@@ -13,6 +13,7 @@ struct PlayerControlCardView: View {
     
     @Environment(PlayerControlCardViewModel.self) var playControlCardViewModel
     @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.displayScale) private var displayScale
     @FocusState var topState: PlayControlTopField?
     let changeRoom: (LiveModel) -> Void
 
@@ -29,25 +30,29 @@ struct PlayerControlCardView: View {
                 changeRoom(playControlCardViewModel.liveModel)
             } label: {
                 ZStack(alignment: .bottom) {
-                    KFImage(URL(string: playControlCardViewModel.liveModel.roomCover))
-                        .placeholder {
-                            Image("placeholder")
-                                .resizable()
-                                .frame(width: 320, height: 210)
-                        }
-                        .resizable()
-                        .frame(width: 320, height: 210)
-                        .blur(radius: 10)
-                    KFImage(URL(string: playControlCardViewModel.liveModel.roomCover))
-                        .placeholder {
-                            Image("placeholder")
-                                .resizable()
-                                .frame(width: 320, height: 210)
-                        }
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(height: 210)
-                        .background(.thinMaterial)
+                    if usesFullUI {
+                        fullUICover
+                    } else {
+                        KFImage(URL(string: playControlCardViewModel.liveModel.roomCover))
+                            .placeholder {
+                                Image("placeholder")
+                                    .resizable()
+                                    .frame(width: 320, height: 210)
+                            }
+                            .resizable()
+                            .frame(width: 320, height: 210)
+                            .blur(radius: 10)
+                        KFImage(URL(string: playControlCardViewModel.liveModel.roomCover))
+                            .placeholder {
+                                Image("placeholder")
+                                    .resizable()
+                                    .frame(width: 320, height: 210)
+                            }
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(height: 210)
+                            .background(.thinMaterial)
+                    }
                     Rectangle()
                     .fill(cardGradient)
                     .shadow(radius: 10)
@@ -149,5 +154,22 @@ struct PlayerControlCardView: View {
             playControlCardViewModel.liveStateLoading = false
         }
         
+    }
+
+    @ViewBuilder private var fullUICover: some View {
+        let url = URL(string: playControlCardViewModel.liveModel.roomCover)
+        let size = CGSize(width: 320, height: 210)
+        let focusSize = CGSize(width: size.width * 1.25, height: size.height * 1.25)
+        let placeholder = Image("placeholder").resizable().frame(width: size.width, height: size.height)
+        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale, blurRadius: 10)
+            .placeholder { placeholder }
+            .resizable()
+            .frame(width: size.width, height: size.height)
+        KFImage.tvListThumbnail(url: url, size: focusSize, displayScale: displayScale)
+            .placeholder { placeholder }
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(height: size.height)
+            .background(.thinMaterial)
     }
 }

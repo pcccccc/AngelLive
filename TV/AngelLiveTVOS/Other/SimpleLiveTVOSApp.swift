@@ -24,6 +24,68 @@ extension EnvironmentValues {
     @Entry var usesFullUI = false
 }
 
+private nonisolated enum TVImageCacheSerializer: CacheSerializer {
+    case original
+    case thumbnail
+
+    var originalDataUsed: Bool { self == .original }
+
+    func data(with image: UIImage, original: Data?) -> Data? {
+        if self == .original {
+            return original ?? image.kf.frameSource?.data ?? image.kf.gifRepresentation() ?? image.pngData()
+        }
+        switch image.cgImage?.alphaInfo {
+        case .some(.none), .noneSkipFirst, .noneSkipLast:
+            return image.jpegData(compressionQuality: 0.9)
+        default:
+            return image.pngData()
+        }
+    }
+
+    func image(with data: Data, options: KingfisherParsedOptionsInfo) -> UIImage? {
+        WebPProcessor.default.process(item: .data(data), options: options)
+    }
+}
+
+// Kingfisher's downsampler identifier includes the point size. Its pixels also depend on scaleFactor.
+private nonisolated struct TVListDownsampler: ImageProcessor {
+    let downsampler: DownsamplingImageProcessor
+    let displayScale: CGFloat
+
+    var identifier: String { "\(downsampler.identifier)@\(displayScale)x" }
+
+    func process(item: ImageProcessItem, options: KingfisherParsedOptionsInfo) -> UIImage? {
+        downsampler.process(item: item, options: options)
+    }
+}
+
+extension KFImage {
+    static func tvListThumbnail(
+        url: URL?, size: CGSize, displayScale: CGFloat, blurRadius: CGFloat? = nil
+    ) -> KFImage {
+        // Kingfisher also uses the source key for cached originals. Keep first-frame
+        // list requests separate from full-size and animated consumers of the same URL.
+        let image = KFImage.url(url, cacheKey: url.map { "tv.list.thumbnail." + $0.cacheKey })
+        image.options.onlyLoadFirstFrame = true
+        let downsampler = TVListDownsampler(
+            downsampler: DownsamplingImageProcessor(size: size),
+            displayScale: displayScale
+        )
+        let processor: any ImageProcessor = if let blurRadius {
+            downsampler |> BlurImageProcessor(blurRadius: blurRadius)
+        } else {
+            downsampler
+        }
+        return image
+            .setProcessor(processor)
+            .scaleFactor(displayScale)
+            .serialize(by: TVImageCacheSerializer.thumbnail)
+            .cacheOriginalImage()
+            .backgroundDecode()
+            .loadDiskFileSynchronously(false)
+    }
+}
+
 #if DEBUG
 @main
 @MainActor
@@ -104,13 +166,14 @@ struct SimpleLiveTVOSApp: App {
 
         KingfisherManager.shared.defaultOptions += [
             .processor(WebPProcessor.default),
-            .cacheSerializer(WebPSerializer.default)
+            .cacheSerializer(TVImageCacheSerializer.original)
         ]
         // tvOS 设备存储更紧张,缓存上限更严格
         let imageCache = ImageCache.default
         imageCache.diskStorage.config.sizeLimit = 150 * 1024 * 1024  // 150 MB
         imageCache.diskStorage.config.expiration = .days(3)
-        imageCache.memoryStorage.config.totalCostLimit = 80 * 1024 * 1024  // 80 MB
+        imageCache.memoryStorage.config.totalCostLimit = 128 * 1024 * 1024
+        imageCache.memoryStorage.config.countLimit = 384
         imageCache.memoryStorage.config.expiration = .seconds(300)
         imageCache.cleanExpiredDiskCache()
 
@@ -138,6 +201,8 @@ struct SimpleLiveTVOSApp: App {
                 .environment(\.tvFullUIBackNavigation, true)
         } else if let historyTestContext {
             TVFullUIHistoryListView(appViewModel: appViewModel, progressStore: historyTestContext.progress)
+                .environment(\.usesFullUI, true)
+                .environment(\.tvFullUIBackNavigation, true)
         } else {
             productionRoot
         }

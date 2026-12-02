@@ -1,7 +1,9 @@
 import SwiftUI
+import Combine
 import GameController
 import AngelLiveDependencies
 import AngelLiveCore
+import SharedAssets
 #if DEBUG
 import os
 #endif
@@ -9,6 +11,8 @@ import os
 enum FocusableField: Hashable {
     case leftMenu(Int, Int)
     case mainContent(Int)
+    case historyClear
+    case historyKind(TVHistoryKind)
     case historyContent(String)
     case leftFavorite(Int, Int)
     case platformInfo
@@ -16,6 +20,16 @@ enum FocusableField: Hashable {
     case emptyContent
     case leftTrigger
 }
+
+private enum PlatformRoomLayout {
+    static let columnCount = 4
+    static let spacing: CGFloat = 50
+    static let height: CGFloat = 280
+    static let cardWidth: CGFloat = 370
+    static let columns = Array(repeating: GridItem(.fixed(380), spacing: spacing), count: columnCount)
+}
+
+private typealias PlatformRoomMoves = PassthroughSubject<(direction: MoveCommandDirection, index: Int), Never>
 
 struct ListMainView: View {
 
@@ -29,6 +43,7 @@ struct ListMainView: View {
     @State private var showPlatformSearch = false
     @State private var authenticationRecovery: AuthenticationRecoveryRequest?
     @State private var hasStartedInitialLoad = false
+    @State private var platformRoomMoves = PlatformRoomMoves()
     private static let topId = "topIdHere"
     #if DEBUG
     private static let navigationLog = OSLog(
@@ -36,10 +51,6 @@ struct ListMainView: View {
         category: "RoomListNavigation"
     )
     #endif
-    private let gridColumnCount = 4
-    private let gridSpacing: CGFloat = 50
-    private let cardWidth: CGFloat = 380
-    private let cardHeight: CGFloat = 280
     private let headerToGridSpacing: CGFloat = 24
     private let headerTrailingInset: CGFloat = 80
     // tvOS 的 plain 按钮焦点背景超出 label，动作间距须包含两侧扩展区域。
@@ -64,36 +75,6 @@ struct ListMainView: View {
         _liveViewModel = State(initialValue: model)
     }
 
-    private enum RoomGridItem: Hashable {
-        case room(Int)
-    }
-
-    private var gridColumns: [GridItem] {
-        [
-            GridItem(.fixed(cardWidth), spacing: gridSpacing),
-            GridItem(.fixed(cardWidth), spacing: gridSpacing),
-            GridItem(.fixed(cardWidth), spacing: gridSpacing),
-            GridItem(.fixed(cardWidth), spacing: gridSpacing)
-        ]
-    }
-
-    private var roomGridItems: [RoomGridItem] {
-        let roomCount = liveViewModel.roomList.count
-        let rowCount = (roomCount + gridColumnCount - 1) / gridColumnCount
-        var items: [RoomGridItem] = []
-        items.reserveCapacity(max(1, rowCount) * gridColumnCount)
-
-        for row in 0..<rowCount {
-            let start = row * gridColumnCount
-            let end = min(start + gridColumnCount, roomCount)
-            for index in start..<end {
-                items.append(.room(index))
-            }
-        }
-
-        return items
-    }
-
     private func handleMoveCommand(_ direction: MoveCommandDirection, from cardIndex: Int? = nil) {
         logNavigation("move direction=\(direction) cardIndex=\(String(describing: cardIndex)) selectedIndex=\(liveViewModel.selectedRoomListIndex)")
         cancelPendingFocus()
@@ -106,9 +87,9 @@ struct ListMainView: View {
             }
         case .mainContent(let focusedIndex):
             let index = cardIndex ?? focusedIndex
-            if direction == .left && index >= 0 && index % gridColumnCount == 0 {
+            if direction == .left && index >= 0 && index % PlatformRoomLayout.columnCount == 0 {
                 openSidebar()
-            } else if direction == .up && index < gridColumnCount && canSearchPlatform {
+            } else if direction == .up && index < PlatformRoomLayout.columnCount && canSearchPlatform {
                 focusState = .platformSearch
             }
         case .emptyContent, .platformInfo:
@@ -122,23 +103,20 @@ struct ListMainView: View {
         }
     }
 
-    @ViewBuilder
-    private func roomGridItemView(_ item: RoomGridItem, reader: ScrollViewProxy) -> some View {
-        switch item {
-        case .room(let index):
-            LiveCardView(
-                index: index,
-                externalFocusState: $focusState,
-                onMoveCommand: { direction in
-                    handleMoveCommand(direction, from: index)
-                }
-            )
-                .environment(liveViewModel)
-                .onPlayPauseCommand(perform: {
-                    Task { await liveViewModel.refreshDisplayedRooms() }
-                    reader.scrollTo(Self.topId)
-                })
-                .frame(width: 370, height: cardHeight)
+    private func refreshRooms(reader: ScrollViewProxy) {
+        Task { await liveViewModel.refreshDisplayedRooms() }
+        reader.scrollTo(Self.topId)
+    }
+
+    private func updateFocusedPlatformRoom(_ focus: FocusableField?) {
+        guard appViewModel.pluginAvailability.hasAvailablePlugins,
+              case .mainContent(let index) = focus else { return }
+        let rooms = liveViewModel.roomList
+        guard rooms.indices.contains(index) else { return }
+        liveViewModel.currentRoom = rooms[index]
+        liveViewModel.selectedRoomListIndex = index
+        if index >= rooms.count - PlatformRoomLayout.columnCount {
+            liveViewModel.loadMoreDisplayedRooms()
         }
     }
 
@@ -255,7 +233,7 @@ struct ListMainView: View {
     private func isSidebarTriggerSource(_ focus: FocusableField?) -> Bool {
         switch focus {
         case .mainContent(let index):
-            return liveViewModel.roomList.indices.contains(index) && index % gridColumnCount == 0
+            return liveViewModel.roomList.indices.contains(index) && index % PlatformRoomLayout.columnCount == 0
         case .emptyContent:
             return roomPhase == .empty
         case .platformInfo, .platformSearch:
@@ -274,7 +252,7 @@ struct ListMainView: View {
               !showCapabilitySheet,
               !showPlatformSearch,
               authenticationRecovery == nil,
-              !liveViewModel.showAlert,
+              appViewModel.pluginAvailability.hasAvailablePlugins || !liveViewModel.showAlert,
               !pendingCategoryFocus,
               pendingSidebarFocus == nil else { return false }
         // 焦点移入透明按钮后，保持可聚焦直到侧栏接管，避免回调前先失焦。
@@ -419,16 +397,35 @@ struct ListMainView: View {
                         .id(Self.topId)
                         .frame(maxWidth: .infinity, alignment: .center)
                     if roomPhase == .skeleton {
-                        TVRoomSkeletonGrid(columns: gridColumns, spacing: gridSpacing)
+                        TVRoomSkeletonGrid(columns: PlatformRoomLayout.columns, spacing: PlatformRoomLayout.spacing)
                             .frame(maxWidth: .infinity, alignment: .center)
+                    } else if appViewModel.pluginAvailability.hasAvailablePlugins,
+                              let category = liveViewModel.displayedCategoryModel {
+                        PlatformRoomGrid(
+                            category: category,
+                            rooms: category.rooms,
+                            contentRevision: liveViewModel.platformRoomContentRevision,
+                            focus: $focusState,
+                            moves: platformRoomMoves
+                        )
+                        .equatable()
+                        .id(ObjectIdentifier(category))
+                        .environment(liveViewModel)
+                        .onPlayPauseCommand { refreshRooms(reader: reader) }
+                        .frame(maxWidth: .infinity, alignment: .center)
                     } else {
                         LazyVGrid(
-                            columns: gridColumns,
+                            columns: PlatformRoomLayout.columns,
                             alignment: .center,
-                            spacing: gridSpacing
+                            spacing: PlatformRoomLayout.spacing
                         ) {
-                            ForEach(roomGridItems, id: \.self) { item in
-                                roomGridItemView(item, reader: reader)
+                            ForEach(liveViewModel.roomList.indices, id: \.self) { index in
+                                LiveCardView(index: index, externalFocusState: $focusState, onMoveCommand: { direction in
+                                    handleMoveCommand(direction, from: index)
+                                })
+                                .environment(liveViewModel)
+                                .onPlayPauseCommand { refreshRooms(reader: reader) }
+                                .frame(width: PlatformRoomLayout.cardWidth, height: PlatformRoomLayout.height)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -582,7 +579,9 @@ struct ListMainView: View {
                 .ignoresSafeArea()
             }
         }
-        .background(.thinMaterial)
+        .background(appViewModel.pluginAvailability.hasAvailablePlugins &&
+                    appViewModel.generalSettingsViewModel.generalDisableMaterialBackground
+                    ? AnyShapeStyle(Color.shared("sl-background")) : AnyShapeStyle(.thinMaterial))
         .interactiveDismissDisabled()
         .task {
             guard !hasStartedInitialLoad else { return }
@@ -596,11 +595,15 @@ struct ListMainView: View {
         }
         .onChange(of: focusState) { oldValue, newValue in
             logNavigation("focusChanged from=\(String(describing: oldValue)) to=\(String(describing: newValue))")
+            updateFocusedPlatformRoom(newValue)
             if newValue == .leftTrigger,
                canFocusSidebarTrigger,
                isSidebarTriggerSource(oldValue) {
                 openSidebar()
             }
+        }
+        .onReceive(platformRoomMoves) { move in
+            handleMoveCommand(move.direction, from: move.index)
         }
         .onAppear {
             logNavigation("listAppeared")
@@ -677,5 +680,83 @@ struct ListMainView: View {
         }) {
             TVPlatformSearchView(platform: platform, appViewModel: appViewModel)
         }
+    }
+}
+
+private struct PlatformRoomGrid: View, Equatable {
+    let category: CategoryRoomListModel
+    let rooms: [LiveModel]
+    let contentRevision: Int
+    let focus: FocusState<FocusableField?>.Binding
+    let moves: PlatformRoomMoves
+
+    private struct Item: Identifiable {
+        struct ID: Hashable {
+            let liveType: LiveType
+            let roomID: String
+            let occurrence: Int
+        }
+
+        let id: ID
+        let index: Int
+        let room: LiveModel
+    }
+
+    // 同一分类网格挂载期间，焦点绑定和命令发布者始终由同一个页面持有。
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.category === rhs.category && lhs.contentRevision == rhs.contentRevision
+    }
+
+    private var items: [Item] {
+        var occurrences: [LiveModel: Int] = [:]
+        return rooms.enumerated().map { index, room in
+            let occurrence = occurrences[room, default: 0]
+            occurrences[room] = occurrence + 1
+            return Item(
+                id: Item.ID(liveType: room.liveType, roomID: room.roomId, occurrence: occurrence),
+                index: index,
+                room: room
+            )
+        }
+    }
+
+    var body: some View {
+        LazyVGrid(columns: PlatformRoomLayout.columns, alignment: .center, spacing: PlatformRoomLayout.spacing) {
+            ForEach(items) { item in
+                PlatformRoomCard(
+                    index: item.index, room: item.room, contentRevision: contentRevision, focus: focus, moves: moves
+                )
+                .equatable()
+            }
+        }
+    }
+}
+
+private struct PlatformRoomCard: View, Equatable {
+    let index: Int
+    let room: LiveModel
+    let contentRevision: Int
+    let focus: FocusState<FocusableField?>.Binding
+    let moves: PlatformRoomMoves
+
+    // LiveModel 的 == 只比较身份。分页保留已有卡片，同身份刷新时也核对显示和动作使用的字段。
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.index == rhs.index && lhs.room == rhs.room &&
+        lhs.room.userName == rhs.room.userName && lhs.room.roomTitle == rhs.room.roomTitle &&
+        lhs.room.roomCover == rhs.room.roomCover && lhs.room.userHeadImg == rhs.room.userHeadImg &&
+        lhs.room.liveWatchedCount == rhs.room.liveWatchedCount && lhs.room.liveState == rhs.room.liveState &&
+        lhs.room.userId == rhs.room.userId && lhs.room.identityUpdatedAt == rhs.room.identityUpdatedAt
+    }
+
+    var body: some View {
+        LiveCardView(
+            index: index,
+            externalFocusState: focus,
+            onMoveCommand: { direction in moves.send((direction, index)) },
+            currentLiveModel: room,
+            parentHandlesRoomFocus: true,
+            contentRevision: contentRevision
+        )
+        .frame(width: PlatformRoomLayout.cardWidth, height: PlatformRoomLayout.height)
     }
 }

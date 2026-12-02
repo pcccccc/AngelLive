@@ -1,4 +1,5 @@
 import AngelLiveCore
+import ImageIO
 import Kingfisher
 import SharedAssets
 import SwiftUI
@@ -20,12 +21,64 @@ enum FullUIPlayerChrome {
 
 enum FullUIPlayerDetailChrome {
     static let inset: CGFloat = 16
+    static let drawerMargin: CGFloat = 12
     static let pillHeight: CGFloat = 32
     static let pillFill = Color.primary.opacity(0.075)
     static var accent: Color { SharedAssets.Colors.appAccent }
 }
 
+struct FullUIPlayerDrawerHeader<Accessory: View>: View {
+    let title: LocalizedStringKey
+    let closeLabel: LocalizedStringKey
+    let onClose: () -> Void
+    @ViewBuilder let accessory: () -> Accessory
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(.white)
+                .accessibilityAddTraits(.isHeader)
+            accessory()
+            Spacer(minLength: 0)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .playerDrawerGlass(in: Circle())
+                    .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel(closeLabel)
+        }
+        .padding(.horizontal, FullUIPlayerDetailChrome.inset)
+    }
+}
+
+private extension View {
+    @ViewBuilder func playerDrawerGlass(in shape: some Shape) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.interactive().tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)), in: shape)
+        } else {
+            background(.ultraThinMaterial, in: shape)
+        }
+    }
+}
+
 extension View {
+    func fullUIPlayerDrawerSurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        return padding(.vertical, 10)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .clipShape(shape)
+            .playerDrawerGlass(in: shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.2), radius: 20, y: 10)
+    }
+
     @ViewBuilder
     func fullUIPlayerGlassContainer(spacing: CGFloat) -> some View {
         if #available(iOS 26.0, *) {
@@ -114,12 +167,79 @@ func fullUIPlayerTime(_ time: Double) -> String {
     return String(format: "%02d:%02d", seconds / 60, seconds % 60)
 }
 
+private nonisolated struct FullUIPlayerThumbnailProcessor: ImageProcessor {
+    let pixels: CGSize
+    let fillsSlot: Bool
+
+    var identifier: String { "FullUIPlayerThumbnail(\(pixels),fill:\(fillsSlot))" }
+
+    func process(item: ImageProcessItem, options: KingfisherParsedOptionsInfo) -> UIImage? {
+        switch item {
+        case .data(let data):
+            let target = sourceSize(for: data).map(targetSize) ?? pixels
+            return DownsamplingImageProcessor(size: target).process(item: item, options: options)
+        case .image(let cached):
+            // On an original-cache hit the downsampler would first encode the entire UIImage as PNG.
+            let frame = cached.images?.first ?? cached
+            let source = CGSize(width: frame.size.width * frame.scale, height: frame.size.height * frame.scale)
+            let target = targetSize(for: source)
+            guard target != source else {
+                // Bake EXIF orientation into the pixels before the thumbnail is stored as PNG.
+                return frame.imageOrientation == .up ? frame : frame.kf.normalized
+            }
+            let points = CGSize(width: target.width / frame.scale, height: target.height / frame.scale)
+            return frame.kf.resize(to: points)
+        }
+    }
+
+    private func sourceSize(for data: Data) -> CGSize? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = properties[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation)
+            ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
+
+    private func targetSize(for source: CGSize) -> CGSize {
+        guard source.width > 0, source.height > 0 else { return pixels }
+        let longest = max(source.width, source.height)
+        let widthLimit = pixels.width * (longest / source.width)
+        let heightLimit = pixels.height * (longest / source.height)
+        let limit = min(longest, ceil(fillsSlot ? max(widthLimit, heightLimit) : min(widthLimit, heightLimit)))
+        // ImageIO takes one integral longest edge. Keep the cached frame's short edge proportional.
+        return CGSize(width: max(1, (source.width / longest * limit).rounded()),
+                      height: max(1, (source.height / longest * limit).rounded()))
+    }
+}
+
+extension KFImage {
+    static func fullUIPlayerThumbnail(url: URL?, size: CGSize, displayScale: CGFloat, fillsSlot: Bool) -> KFImage {
+        let pixels = CGSize(width: ceil(size.width * displayScale * 1.25),
+                            height: ceil(size.height * displayScale * 1.25))
+        // A first-frame read of a cached original must stay separate from animated avatar consumers.
+        let image = KFImage.url(url, cacheKey: url.map { "fullui.player.thumbnail." + $0.cacheKey })
+        image.options.onlyLoadFirstFrame = true
+        return image
+            .setProcessor(FullUIPlayerThumbnailProcessor(pixels: pixels, fillsSlot: fillsSlot))
+            .scaleFactor(1)
+            .serialize(by: FormatIndicatedCacheSerializer.png)
+            .cacheOriginalImage()
+            .backgroundDecode()
+            .loadDiskFileSynchronously(false)
+    }
+}
+
 struct FullUIPlayerRoomIdentity: View {
+    @Environment(\.displayScale) private var displayScale
     let room: LiveModel
 
     var body: some View {
         HStack(spacing: 8) {
-            KFImage(URL(string: room.userHeadImg))
+            KFImage.fullUIPlayerThumbnail(url: URL(string: room.userHeadImg), size: CGSize(width: 28, height: 28),
+                                          displayScale: displayScale, fillsSlot: true)
                 .placeholder {
                     Image(systemName: "person.crop.circle.fill")
                         .resizable()

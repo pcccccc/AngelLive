@@ -118,16 +118,11 @@ private struct LegacyHistoryListView: View {
 }
 
 
-private enum TVHistoryKind: String, CaseIterable, Identifiable {
+enum TVHistoryKind: String, CaseIterable, Identifiable {
     case live = "直播"
     case shortDrama = "短剧"
 
     var id: Self { self }
-}
-
-private enum TVHistoryHeaderFocus: Hashable {
-    case kind(TVHistoryKind)
-    case clear
 }
 
 private struct TVHistoryRefreshIdentity: Equatable {
@@ -159,8 +154,7 @@ struct TVFullUIHistoryListView: View {
     @State private var playingDrama: LiveModel?
     @State private var playedDramaKey: ShortDramaProgressKey?
     @State private var pendingHistoryRemoval: TVHistoryPendingRemoval?
-    @FocusState private var headerFocus: TVHistoryHeaderFocus?
-    @FocusState private var cardFocus: FocusableField?
+    @FocusState private var focus: FocusableField?
 
     init(appViewModel: AppState, progressStore: ShortDramaProgressStore = .shared, onClose: (() -> Void)? = nil) {
         self.appViewModel = appViewModel
@@ -212,11 +206,13 @@ struct TVFullUIHistoryListView: View {
                 emptyState
             } else {
                 historyGrid
+                    // Each history source starts with its first row in the lazy grid.
+                    .id(selectedKind)
             }
         }
         .environment(liveViewModel)
         .environment(appViewModel)
-        .defaultFocus($headerFocus, .kind(selectedKind))
+        .defaultFocus($focus, .historyKind(selectedKind))
         .onAppear {
             refreshHistory()
         }
@@ -229,14 +225,9 @@ struct TVFullUIHistoryListView: View {
         .onChange(of: progressStore.historyWarning, initial: true) { _, warning in
             if let warning { feedbackMessage = warning }
         }
-        .onChange(of: cardFocus) { oldFocus, newFocus in
-            Logger.debug(
-                "History menu focus changed: hadCard=\(oldFocus != nil) hasCard=\(newFocus != nil) pending=\(pendingHistoryRemoval != nil)",
-                category: .ui
-            )
+        .onChange(of: focus) { _, newFocus in
             guard let pending = pendingHistoryRemoval,
-                  newFocus == .historyContent(pending.focusID),
-                  oldFocus != newFocus else { return }
+                  newFocus == .historyContent(pending.focusID) else { return }
             finishPendingHistoryRemoval()
         }
         .onDisappear {
@@ -282,7 +273,7 @@ struct TVFullUIHistoryListView: View {
                         .font(.caption)
                         .foregroundStyle(.primary)
                 }
-                .focused($headerFocus, equals: .clear)
+                .focused($focus, equals: .historyClear)
                 .accessibilityIdentifier("history.clear")
             }
         }
@@ -296,8 +287,7 @@ struct TVFullUIHistoryListView: View {
                 Button {
                     selectedKind = kind
                     liveViewModel.currentRoom = nil
-                    cardFocus = nil
-                    headerFocus = .kind(kind)
+                    focus = .historyKind(kind)
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: kind == .live ? "tv" : "film")
@@ -309,14 +299,13 @@ struct TVFullUIHistoryListView: View {
                     .font(.caption)
                     .foregroundStyle(.primary)
                 }
-                .focused($headerFocus, equals: .kind(kind))
+                .focused($focus, equals: .historyKind(kind))
                 .accessibilityIdentifier("history.kind.\(kind == .live ? "live" : "drama")")
                 .accessibilityLabel(kind.rawValue + "历史记录")
                 .accessibilityAddTraits(selectedKind == kind ? .isSelected : [])
                 .onMoveCommand { direction in
                     guard direction == .down, let firstID = historyFocusIDs.first else { return }
-                    headerFocus = nil
-                    cardFocus = .historyContent(firstID)
+                    focus = .historyContent(firstID)
                 }
             }
             Spacer(minLength: 0)
@@ -356,7 +345,7 @@ struct TVFullUIHistoryListView: View {
                         let room = liveViewModel.roomList.first { $0.id == savedRoom.id } ?? savedRoom
                         LiveCardView(
                             index: index,
-                            externalFocusState: $cardFocus,
+                            externalFocusState: $focus,
                             onMoveCommand: { moveFromCard($0, id: liveFocusID(savedRoom.id)) },
                             currentLiveModel: room,
                             historyDeletion: {
@@ -370,7 +359,7 @@ struct TVFullUIHistoryListView: View {
                     ForEach(Array(progressStore.historyEntries.enumerated()), id: \.element.id) { index, entry in
                         LiveCardView(
                             index: index,
-                            externalFocusState: $cardFocus,
+                            externalFocusState: $focus,
                             onMoveCommand: { moveFromCard($0, id: dramaFocusID(entry.id)) },
                             currentLiveModel: dramaCardRoom(entry),
                             historySelection: { openDrama(entry) },
@@ -415,8 +404,7 @@ struct TVFullUIHistoryListView: View {
     private func restoreDramaFocus() {
         if let key = playedDramaKey,
            let entry = progressStore.historyEntries.first(where: { $0.key == key }) {
-            headerFocus = nil
-            cardFocus = .historyContent(dramaFocusID(entry.id))
+            focus = .historyContent(dramaFocusID(entry.id))
         } else {
             focusSelectedKind()
         }
@@ -429,8 +417,7 @@ struct TVFullUIHistoryListView: View {
     }
 
     private func focusSelectedKind() {
-        cardFocus = nil
-        headerFocus = .kind(selectedKind)
+        focus = .historyKind(selectedKind)
     }
 
     private func restoreFocusAfterRemoval(index: Int) {
@@ -438,8 +425,7 @@ struct TVFullUIHistoryListView: View {
         if remainingIDs.isEmpty {
             focusSelectedKind()
         } else {
-            headerFocus = nil
-            cardFocus = .historyContent(remainingIDs[min(index, remainingIDs.count - 1)])
+            focus = .historyContent(remainingIDs[min(index, remainingIDs.count - 1)])
         }
     }
 
@@ -449,14 +435,14 @@ struct TVFullUIHistoryListView: View {
         // Only a new focus change after this request can commit the deletion.
         pendingHistoryRemoval = TVHistoryPendingRemoval(focusID: id, record: record)
         Logger.debug(
-            "History menu deletion requested: sourceFocused=\(cardFocus == .historyContent(id))",
+            "History menu deletion requested: sourceFocused=\(focus == .historyContent(id))",
             category: .ui
         )
     }
 
     private func finishPendingHistoryRemoval() {
         guard let pending = pendingHistoryRemoval,
-              cardFocus == .historyContent(pending.focusID) else { return }
+              focus == .historyContent(pending.focusID) else { return }
         pendingHistoryRemoval = nil
         Logger.debug("History menu deletion committed after focus returned", category: .ui)
         switch pending.record {

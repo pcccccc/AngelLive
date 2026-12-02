@@ -30,7 +30,8 @@ struct PlayerLoadingScreen: View {
 
     static let detailCenter: CGFloat = 0.5
     static let portraitCenter: CGFloat = 0.45
-    static let fade = Animation.easeOut(duration: 0.2)
+    static let fade = Animation.easeOut(duration: 0.18)
+    static let transition = AnyTransition.asymmetric(insertion: .identity, removal: .opacity)
 
     var body: some View {
         GeometryReader { geometry in
@@ -40,13 +41,15 @@ struct PlayerLoadingScreen: View {
             ZStack {
                 Color.black
                 if !room.roomCover.isEmpty, let url = URL(string: room.roomCover) {
-                    KFImage(url)
+                    // A fixed thumbnail budget keeps the processed cover cached throughout the entry animation.
+                    KFImage.fullUIPlayerThumbnail(url: url, size: CGSize(width: 256, height: 256),
+                                                  displayScale: 1, fillsSlot: false)
+                        .appendProcessor(BlurImageProcessor(blurRadius: 3))
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                         .scaleEffect(1.04)
-                        .blur(radius: 8)
                     Color.black.opacity(0.48)
                 }
 

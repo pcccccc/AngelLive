@@ -79,9 +79,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let cache = ImageCache.default
         cache.diskStorage.config.sizeLimit = 200 * 1024 * 1024  // 200 MB
         cache.diskStorage.config.expiration = .days(3)
-        cache.memoryStorage.config.totalCostLimit = 80 * 1024 * 1024  // 80 MB
         cache.memoryStorage.config.expiration = .seconds(300)
         cache.cleanExpiredDiskCache()
+    }
+}
+
+extension KFImage {
+    static func fullUIDownsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
+        // Kingfisher keys the processor by point size only. Keep thumbnail sources separate at each scale.
+        let key = url.map { "fullui.downsampled.\(displayScale)." + $0.cacheKey }
+        return KFImage.url(url, cacheKey: key)
+            .setProcessor(DownsamplingImageProcessor(size: size))
+            .scaleFactor(displayScale)
+            .backgroundDecode()
+            .loadDiskFileSynchronously(false)
+            .cancelOnDisappear(true)
     }
 }
 
@@ -276,7 +288,11 @@ struct AngelLiveMacOSApp: App {
             .environment(production.history)
             .environment(production.toast)
             .task(id: production.pluginAvailability.hasAvailablePlugins) {
-                await PlatformAppearanceSyncService.shared.setFullUIAvailable(production.pluginAvailability.hasAvailablePlugins)
+                let usesFullUI = production.pluginAvailability.hasAvailablePlugins
+                let memory = ImageCache.default.memoryStorage
+                memory.config.totalCostLimit = (usesFullUI ? 128 : 80) * 1024 * 1024
+                memory.config.countLimit = usesFullUI ? 384 : .max
+                await PlatformAppearanceSyncService.shared.setFullUIAvailable(usesFullUI)
             }
             #if !APPSTORE
             .environmentObject(production.updater)

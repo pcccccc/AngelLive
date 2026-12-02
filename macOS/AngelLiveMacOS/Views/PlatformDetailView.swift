@@ -16,6 +16,7 @@ struct PlatformDetailView: View {
     @Environment(PlatformDetailViewModel.self) private var viewModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.displayScale) private var displayScale
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @State private var showCategorySheet = false
     @State private var isRefreshing = false
@@ -89,7 +90,7 @@ struct PlatformDetailView: View {
                     HStack(spacing: 6) {
                         Group {
                             if let iconURL = categoryIconURL {
-                                KFImage(iconURL)
+                                KFImage.categoryIcon(iconURL, usesFullUI: usesFullUI, displayScale: displayScale)
                                     .placeholder {
                                         if let platformIcon {
                                             Image(nsImage: platformIcon)

@@ -12,6 +12,19 @@ import AngelLiveDependencies
 import Kingfisher
 internal import AVFoundation
 
+extension KFImage {
+    static func fullUIDownsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
+        // Kingfisher keys the processor by point size only. Keep thumbnail sources separate at each scale.
+        let key = url.map { "fullui.downsampled.\(displayScale)." + $0.cacheKey }
+        return KFImage.url(url, cacheKey: key)
+            .setProcessor(DownsamplingImageProcessor(size: size))
+            .scaleFactor(displayScale)
+            .backgroundDecode()
+            .loadDiskFileSynchronously(false)
+            .cancelOnDisappear(true)
+    }
+}
+
 @inline(__always)
 func print(_ items: Any..., separator: String = " ", terminator: String = "\n") {
 #if DEBUG
@@ -164,7 +177,11 @@ private struct ProductionAppRoot: View {
             }
             .fullUIArcLoadingStyle(isEnabled: models.pluginAvailability.hasAvailablePlugins)
             .task(id: models.pluginAvailability.hasAvailablePlugins) {
-                await PlatformAppearanceSyncService.shared.setFullUIAvailable(models.pluginAvailability.hasAvailablePlugins)
+                let usesFullUI = models.pluginAvailability.hasAvailablePlugins
+                let memory = ImageCache.default.memoryStorage
+                memory.config.totalCostLimit = (usesFullUI ? 96 : 60) * 1024 * 1024
+                memory.config.countLimit = usesFullUI ? 256 : .max
+                await PlatformAppearanceSyncService.shared.setFullUIAvailable(usesFullUI)
             }
     }
 }
@@ -247,7 +264,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         let cache = ImageCache.default
         cache.diskStorage.config.sizeLimit = 200 * 1024 * 1024  // 200 MB
         cache.diskStorage.config.expiration = .days(3)
-        cache.memoryStorage.config.totalCostLimit = 60 * 1024 * 1024  // 60 MB
         cache.memoryStorage.config.expiration = .seconds(300)
         // 启动后异步清理过期文件,不阻塞主线程
         cache.cleanExpiredDiskCache()

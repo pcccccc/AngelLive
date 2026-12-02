@@ -15,6 +15,7 @@ struct SidebarView: View {
 
     @Environment(LiveViewModel.self) var liveViewModel
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.usesFullUI) private var usesFullUI
     @FocusState.Binding var focusState: FocusableField?
     let onSelectCategory: (Int, Int) -> Void
     let onExitSidebar: () -> Void
@@ -117,7 +118,11 @@ struct SidebarView: View {
         }
         .frame(width: liveViewModel.sidebarPeekWidth, height: 140)
         .background(
-            ColorfulView(color: currentPreset, speed: .constant(0.5))
+            ColorfulView(
+                color: currentPreset,
+                speed: .constant(usesFullUI ? 0 : 0.5),
+                transitionSpeed: .constant(usesFullUI ? 0 : 5)
+            )
                 .clipShape(
                     UnevenRoundedRectangle(
                         topLeadingRadius: 0,
@@ -148,16 +153,14 @@ struct SidebarView: View {
                     .scaledToFit()
             }
         } else {
-            KFImage(URL(string: icon))
-                .placeholder {
-                    if let uiImage = liveViewModel.menuTitleIcon {
-                        Image(uiImage: uiImage)
-                            .resizable()
-                            .scaledToFit()
-                    }
+            SidebarRemoteIcon(icon: icon, size: 32) {
+                if let uiImage = liveViewModel.menuTitleIcon {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
                 }
-                .resizable()
-                .scaledToFit()
+            }
+            .scaledToFit()
         }
     }
 
@@ -200,19 +203,15 @@ struct SidebarMenuItem: View {
                 HStack(spacing: 14) {
                     // 图标
                     if icon.hasPrefix("http") {
-                        KFImage(URL(string: icon))
-                            .placeholder {
-                                if let uiImage = liveViewModel.menuTitleIcon {
-                                    Image(uiImage: uiImage)
-                                        .resizable()
-                                } else {
-                                    Image("placeholder")
-                                        .resizable()
-                                }
+                        SidebarRemoteIcon(icon: icon, size: 40) {
+                            if let uiImage = liveViewModel.menuTitleIcon {
+                                Image(uiImage: uiImage).resizable()
+                            } else {
+                                Image("placeholder").resizable()
                             }
-                            .resizable()
-                            .frame(width: 40, height: 40)
-                            .cornerRadius(20)
+                        }
+                        .frame(width: 40, height: 40)
+                        .cornerRadius(20)
                     } else if let uiImage = liveViewModel.menuTitleIcon {
                         Image(uiImage: uiImage)
                             .resizable()
@@ -295,19 +294,15 @@ struct SidebarSubMenuItem: View {
 
                 // 图标
                 if icon.hasPrefix("http") {
-                    KFImage(URL(string: icon))
-                        .placeholder {
-                            if let uiImage = liveViewModel.menuTitleIcon {
-                                Image(uiImage: uiImage)
-                                    .resizable()
-                            } else {
-                                Image("placeholder")
-                                    .resizable()
-                            }
+                    SidebarRemoteIcon(icon: icon, size: 32) {
+                        if let uiImage = liveViewModel.menuTitleIcon {
+                            Image(uiImage: uiImage).resizable()
+                        } else {
+                            Image("placeholder").resizable()
                         }
-                        .resizable()
-                        .frame(width: 32, height: 32)
-                        .cornerRadius(16)
+                    }
+                    .frame(width: 32, height: 32)
+                    .cornerRadius(16)
                 } else if let uiImage = liveViewModel.menuTitleIcon {
                     Image(uiImage: uiImage)
                         .resizable()
@@ -329,6 +324,22 @@ struct SidebarSubMenuItem: View {
 
     private func selectSubCategory() {
         onSelectCategory(parentIndex, subIndex)
+    }
+}
+
+private struct SidebarRemoteIcon<Placeholder: View>: View {
+    let icon: String
+    let size: CGFloat
+    @ViewBuilder let placeholder: () -> Placeholder
+    @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let url = URL(string: icon)
+        let image = usesFullUI
+            ? KFImage.tvListThumbnail(url: url, size: CGSize(width: size, height: size), displayScale: displayScale)
+            : KFImage(url)
+        image.placeholder { placeholder() }.resizable()
     }
 }
 
