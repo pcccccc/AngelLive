@@ -164,10 +164,13 @@ class FavoriteListViewController: UIViewController {
         let totalSpacing = horizontalPadding * 2 + itemSpacing * (columns - 1)
         let itemWidth = (containerWidth - totalSpacing) / columns
         let itemHeight = itemWidth / AppConstants.AspectRatio.card(width: itemWidth)
+        // The previous fixed-count group rounded each column down to a physical pixel.
+        let scale = environment.traitCollection.displayScale
+        let columnWidth = scale > 0 ? (itemWidth * scale).rounded(.down) / scale : itemWidth
 
         // Item
         let itemSize = NSCollectionLayoutSize(
-            widthDimension: .absolute(itemWidth),
+            widthDimension: .absolute(columnWidth),
             heightDimension: .absolute(itemHeight)
         )
         let item = NSCollectionLayoutItem(layoutSize: itemSize)
@@ -177,7 +180,7 @@ class FavoriteListViewController: UIViewController {
             widthDimension: .fractionalWidth(1.0),
             heightDimension: .absolute(itemHeight)
         )
-        let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitem: item, count: Int(columns))
+        let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: Int(columns))
         group.interItemSpacing = .fixed(itemSpacing)
 
         // Section
@@ -670,7 +673,7 @@ struct FavoriteSkeletonView: View {
                 }
                 .padding(.top, 16)
             }
-            .shimmering()
+            .fullUIShimmering()
         }
     }
 

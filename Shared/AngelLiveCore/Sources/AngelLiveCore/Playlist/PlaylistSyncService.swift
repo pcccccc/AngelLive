@@ -8,6 +8,7 @@
 
 import CloudKit
 import Foundation
+import Security
 
 // MARK: - 合并
 
@@ -99,17 +100,20 @@ struct CloudKitPlaylistStore: PlaylistCloudStoring {
     static let payloadField = "payload"
     static let updatedAtField = "updated_at"
 
-    private var database: CKDatabase {
-        CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase
-    }
+    private let database: CKDatabase
+    private let recordID: CKRecord.ID
 
-    private var recordID: CKRecord.ID {
-        CKRecord.ID(recordName: Self.recordName)
+    init(database: CKDatabase, accountScope: String) {
+        self.database = database
+        // 使用既有默认 Zone，写入目标始终是本轮已核验的 owner。
+        let zoneID = CKRecordZone.ID(zoneName: CKRecordZone.ID.defaultZoneName, ownerName: accountScope)
+        self.recordID = CKRecord.ID(recordName: Self.recordName, zoneID: zoneID)
     }
 
     func fetch() async throws -> PlaylistCloudPayload {
         do {
             let record = try await database.record(for: recordID)
+            guard record.recordID == recordID else { throw CKError(.permissionFailure) }
             guard let data = record[Self.payloadField] as? Data else {
                 return PlaylistCloudPayload(snapshot: .empty, version: record)
             }
@@ -120,11 +124,16 @@ struct CloudKitPlaylistStore: PlaylistCloudStoring {
     }
 
     func save(_ snapshot: PlaylistInstanceSnapshot, over version: CKRecord?) async throws -> PlaylistCloudWriteResult {
+        try Task.checkCancellation()
+        if let version, version.recordID != recordID {
+            throw CKError(.permissionFailure)
+        }
         let record = version ?? CKRecord(recordType: Self.recordType, recordID: recordID)
         record[Self.payloadField] = try JSONEncoder().encode(snapshot) as NSData
         record[Self.updatedAtField] = Date() as NSDate
         do {
             // 默认保存策略只在 change tag 一致时写入，其他设备先写时返回冲突。
+            try Task.checkCancellation()
             _ = try await database.save(record)
             return .saved
         } catch let error as CKError where error.code == .serverRecordChanged {
@@ -133,14 +142,94 @@ struct CloudKitPlaylistStore: PlaylistCloudStoring {
     }
 }
 
+private struct PlaylistCloudSession: Sendable {
+    let scope: String
+    let store: any PlaylistCloudStoring
+}
+
+private actor PlaylistCloudAccount {
+    // 保留容器以接收 CKAccountChanged，等到实际同步时再初始化。
+    private var container: CKContainer?
+
+    func currentSession() async throws -> PlaylistCloudSession {
+        #if os(macOS)
+        guard LivePersistentSyncRetryExecutor.hasCloudKitContainerEntitlement else {
+            throw CKError(.missingEntitlement)
+        }
+        #endif
+        if container == nil {
+            container = CKContainer(identifier: CloudKitPlaylistStore.containerIdentifier)
+        }
+        guard let container else { throw CKError(.badContainer) }
+        let scope = try await container.userRecordID().recordName
+        return PlaylistCloudSession(
+            scope: scope,
+            store: CloudKitPlaylistStore(database: container.privateCloudDatabase, accountScope: scope)
+        )
+    }
+}
+
+private struct PlaylistSyncAccountKeychain: PlaylistInstancePersistence {
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.angellive.playlists",
+         kSecAttrAccount as String: "sync-account",
+         kSecAttrSynchronizable as String: false,
+         kSecUseDataProtectionKeychain as String: true]
+    }
+
+    func load() throws -> Data? {
+        var request = query
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else { throw PlaylistInstanceError.storage }
+        return data
+    }
+
+    func save(_ data: Data) throws {
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else { throw PlaylistInstanceError.storage }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw PlaylistInstanceError.storage }
+    }
+}
+
+private final class PlaylistSyncObservers {
+    let center: NotificationCenter
+    var localChanges: (any NSObjectProtocol)?
+    var accountChanges: (any NSObjectProtocol)?
+    var foreground: [any NSObjectProtocol] = []
+
+    init(center: NotificationCenter) {
+        self.center = center
+    }
+
+    deinit {
+        if let localChanges { center.removeObserver(localChanges) }
+        if let accountChanges { center.removeObserver(accountChanges) }
+        for observer in foreground { center.removeObserver(observer) }
+    }
+}
+
 // MARK: - 同步服务
 
 public actor PlaylistSyncService {
-    public static let shared = PlaylistSyncService(
-        store: .shared,
-        cloud: CloudKitPlaylistStore(),
-        isEnabled: { PlatformCredentialSyncService.iCloudSyncSettingEnabled }
-    )
+    public static let shared: PlaylistSyncService = {
+        let account = PlaylistCloudAccount()
+        return PlaylistSyncService(
+            store: .shared,
+            isEnabled: { PlatformCredentialSyncService.iCloudSyncSettingEnabled },
+            currentSession: { try await account.currentSession() },
+            accountBinding: PlaylistSyncAccountKeychain(),
+            notificationCenter: .default
+        )
+    }()
 
     public enum Outcome: Sendable, Equatable {
         case disabled
@@ -151,28 +240,61 @@ public actor PlaylistSyncService {
 
     private static let maxConflictRetries = 3
 
+    private enum AccountBinding: Codable, Equatable {
+        case owner(String)
+        case requiresVerification
+    }
+
+    private struct Run {
+        let id: UUID
+        let task: Task<Outcome, Never>
+    }
+
     private let store: PlaylistInstanceStore
-    private let cloud: any PlaylistCloudStoring
     private let isEnabled: @Sendable () -> Bool
-    private var running: Task<Outcome, Never>?
+    private let currentSession: @Sendable () async throws -> PlaylistCloudSession
+    private let accountBinding: any PlaylistInstancePersistence
+    private let observers: PlaylistSyncObservers
+    private var running: Run?
     private var pendingRerun = false
-    private var observer: (any NSObjectProtocol)?
-    private var activeObservers: [any NSObjectProtocol] = []
+    private var protectUnboundSnapshot = false
 
     init(
         store: PlaylistInstanceStore,
         cloud: any PlaylistCloudStoring,
-        isEnabled: @escaping @Sendable () -> Bool
+        isEnabled: @escaping @Sendable () -> Bool,
+        currentAccountScope: @escaping @Sendable () async throws -> String = { "fixture-account" },
+        accountBinding: any PlaylistInstancePersistence = PlaylistInstanceMemoryPersistence(),
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.init(
+            store: store,
+            isEnabled: isEnabled,
+            currentSession: { PlaylistCloudSession(scope: try await currentAccountScope(), store: cloud) },
+            accountBinding: accountBinding,
+            notificationCenter: notificationCenter
+        )
+    }
+
+    private init(
+        store: PlaylistInstanceStore,
+        isEnabled: @escaping @Sendable () -> Bool,
+        currentSession: @escaping @Sendable () async throws -> PlaylistCloudSession,
+        accountBinding: any PlaylistInstancePersistence,
+        notificationCenter: NotificationCenter
     ) {
         self.store = store
-        self.cloud = cloud
         self.isEnabled = isEnabled
+        self.currentSession = currentSession
+        self.accountBinding = accountBinding
+        self.observers = PlaylistSyncObservers(center: notificationCenter)
     }
 
     /// 宿主启动时调用：立即同步一次，并在本地增删改后自动同步。
     public func start() {
-        guard observer == nil else { return }
-        observer = NotificationCenter.default.addObserver(
+        guard observers.localChanges == nil else { return }
+        observeAccountChanges()
+        observers.localChanges = observers.center.addObserver(
             forName: .playlistInstancesDidChange,
             object: nil,
             queue: nil
@@ -184,7 +306,7 @@ public actor PlaylistSyncService {
         }
         // 回到前台时拉取其他设备的改动。用系统通知名字符串，Core 不依赖 UIKit/AppKit。
         for name in ["UIApplicationDidBecomeActiveNotification", "NSApplicationDidBecomeActiveNotification"] {
-            activeObservers.append(NotificationCenter.default.addObserver(
+            observers.foreground.append(observers.center.addObserver(
                 forName: Notification.Name(name),
                 object: nil,
                 queue: nil
@@ -199,28 +321,100 @@ public actor PlaylistSyncService {
     /// 合并同一时间的多次触发：进行中时只追加一次重跑。
     @discardableResult
     public func sync() async -> Outcome {
+        observeAccountChanges()
         if let running {
             pendingRerun = true
-            return await running.value
+            return await running.task.value
         }
-        let task = Task { await self.performSync() }
-        running = task
-        var outcome = await task.value
+        let id = UUID()
+        let task = Task { await self.performSync(runID: id) }
+        running = Run(id: id, task: task)
+        let outcome = await task.value
+        guard running?.id == id else { return .skipped }
         running = nil
         if pendingRerun {
             pendingRerun = false
-            outcome = await sync()
+            return await sync()
         }
         return outcome
     }
 
-    private func performSync() async -> Outcome {
+    private func observeAccountChanges() {
+        guard observers.accountChanges == nil else { return }
+        observers.accountChanges = observers.center.addObserver(forName: .CKAccountChanged, object: nil, queue: nil) { [weak self] _ in
+            Task { await self?.accountDidChange() }
+        }
+    }
+
+    func accountDidChange() {
+        running?.task.cancel()
+        running = nil
+        pendingRerun = false
+        guard store.snapshot() != .empty else { return }
+        // 即使钥匙串暂时不可用，本进程也不能将旧快照认领给后来出现的账号。
+        protectUnboundSnapshot = true
+        do {
+            _ = try loadAccountBinding()
+        } catch {
+            Logger.warning("Playlist iCloud account binding could not be read or saved", category: .general)
+        }
+    }
+
+    private func loadAccountBinding() throws -> AccountBinding? {
+        if let data = try accountBinding.load() {
+            return try JSONDecoder().decode(AccountBinding.self, from: data)
+        }
+        guard protectUnboundSnapshot else { return nil }
+        try saveAccountBinding(.requiresVerification)
+        return .requiresVerification
+    }
+
+    private func saveAccountBinding(_ value: AccountBinding) throws {
+        try accountBinding.save(JSONEncoder().encode(value))
+    }
+
+    private func canContinue(_ runID: UUID) -> Bool {
+        running?.id == runID && !Task.isCancelled && isEnabled()
+    }
+
+    private func verifyAccount(_ expected: String, runID: UUID) async throws -> Bool {
+        guard canContinue(runID) else { return false }
+        let current = try await currentSession().scope
+        guard canContinue(runID) else { return false }
+        guard current == expected else {
+            accountDidChange()
+            return false
+        }
+        return true
+    }
+
+    private func performSync(runID: UUID) async -> Outcome {
         guard isEnabled() else { return .disabled }
         var changedLocally = false
         do {
+            let session = try await currentSession()
+            guard canContinue(runID), let initialLocal = store.snapshot() else { return .skipped }
+            let owner = AccountBinding.owner(session.scope)
+            var binding = try loadAccountBinding()
+            if case .owner(let scope)? = binding, scope != session.scope {
+                pendingRerun = false
+                return .skipped
+            }
+            // 首次核验保留既有同步语义。发生过账号变化且无法证明旧快照归属时，先比对云端。
+            if binding == nil || (binding == .requiresVerification && initialLocal == .empty) {
+                try saveAccountBinding(owner)
+                binding = owner
+            }
+
             for _ in 0..<Self.maxConflictRetries {
                 guard let local = store.snapshot() else { return .skipped }
-                let remote = try await cloud.fetch()
+                let remote = try await session.store.fetch()
+                guard try await verifyAccount(session.scope, runID: runID) else { return .skipped }
+                if binding == .requiresVerification {
+                    guard remote.snapshot == local, remote.version != nil else { return .skipped }
+                    try saveAccountBinding(owner)
+                    binding = owner
+                }
                 let merged = PlaylistSyncMerge.merge(local, remote.snapshot)
 
                 if merged != local {
@@ -231,10 +425,15 @@ public actor PlaylistSyncService {
                     changedLocally = true
                     await afterLocalChange(old: local, new: merged)
                 }
+                guard canContinue(runID) else { return .skipped }
                 if merged == remote.snapshot, remote.version != nil {
                     return .synced(changedLocally: changedLocally)
                 }
-                switch try await cloud.save(merged, over: remote.version) {
+                guard try await verifyAccount(session.scope, runID: runID) else { return .skipped }
+                guard store.snapshot() == merged else { continue }
+                let result = try await session.store.save(merged, over: remote.version)
+                guard canContinue(runID) else { return .skipped }
+                switch result {
                 case .saved:
                     return .synced(changedLocally: changedLocally)
                 case .conflict:
@@ -243,6 +442,11 @@ public actor PlaylistSyncService {
             }
             return .failed("同步冲突，请稍后重试。")
         } catch {
+            guard canContinue(runID) else { return .skipped }
+            if let error = error as? CKError, error.code == .notAuthenticated {
+                accountDidChange()
+                return .skipped
+            }
             let message = SyncError.from(error).displayText
             Logger.warning("Playlist iCloud sync failed: \(type(of: error))", category: .general)
             return .failed(message)
@@ -253,9 +457,11 @@ public actor PlaylistSyncService {
     private func afterLocalChange(old: PlaylistInstanceSnapshot, new: PlaylistInstanceSnapshot) async {
         let remaining = Set(new.instances.map(\.id))
         for instance in old.instances where !remaining.contains(instance.id) {
+            guard !Task.isCancelled else { return }
             await PlaylistPlatformService.shared.removeCache(instanceID: instance.id)
         }
         for instance in new.instances {
+            guard !Task.isCancelled else { return }
             if let iconURL = instance.iconURL, PlaylistIconCache.cachedFileURL(for: instance) == nil {
                 await PlaylistIconCache.fetch(iconURL: iconURL)
             }

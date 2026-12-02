@@ -15,7 +15,12 @@ struct SyncView: View {
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @State private var pluginSourceSyncService = PluginSourceSyncService()
     @State private var isSearching = false
-    @State private var isSending = false
+    @State private var pairingDevice: PlatformCredentialSyncService.DiscoveredDevice?
+    @State private var pairingCode = ""
+    @State private var showingPairingPrompt = false
+    @State private var sendingDeviceID: String?
+    @State private var lanSendTask: Task<Void, Never>?
+    @State private var lanSendResult: (message: String, didReceiveReceipt: Bool)?
     @State private var sendResult: String?
     @State private var sendSuccess = false
     @State private var loggedInPlatformNames: [String] = []
@@ -52,6 +57,13 @@ struct SyncView: View {
                 syncProgressCard
                 loginInfoSyncCard
                 lanSyncCard
+                if let lanSendResult {
+                    syncResultCard(
+                        lanSendResult.message,
+                        systemImage: lanSendResult.didReceiveReceipt ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
+                        color: lanSendResult.didReceiveReceipt ? AppConstants.Colors.success : AppConstants.Colors.warning
+                    )
+                }
                 accountICloudSyncCard
                 favoriteBackupCard
                 sendResultCard
@@ -71,7 +83,21 @@ struct SyncView: View {
             await loadCloudPluginSourceCount()
         }
         .onDisappear {
+            lanSendTask?.cancel()
+            lanSendTask = nil
+            sendingDeviceID = nil
             syncService.stopBonjourBrowsing()
+            isSearching = false
+            clearPairingPrompt()
+        }
+        .alert("输入配对码", isPresented: $showingPairingPrompt, presenting: pairingDevice) { device in
+            TextField("6 位配对码", text: $pairingCode)
+                .keyboardType(.asciiCapableNumberPad)
+            Button("取消", role: .cancel) { clearPairingPrompt() }
+            Button("开始同步") { sendToDevice(device) }
+                .disabled(!isPairingCodeValid || sendingDeviceID != nil)
+        } message: { device in
+            Text("输入「\(device.name)」上显示的 6 位配对码，以发送本机的登录信息。")
         }
         .alert("同步到 iCloud", isPresented: $showUploadConfirm) {
             Button("取消", role: .cancel) {}
@@ -531,9 +557,9 @@ struct SyncView: View {
                 VStack(spacing: AppConstants.Spacing.sm) {
                     ForEach(syncService.discoveredDevices) { device in
                         Button {
-                            Task {
-                                await sendToDevice(device)
-                            }
+                            pairingDevice = device
+                            pairingCode = ""
+                            showingPairingPrompt = true
                         } label: {
                             HStack {
                                 Image(systemName: "appletv.fill")
@@ -544,9 +570,10 @@ struct SyncView: View {
 
                                 Spacer()
 
-                                if isSending {
+                                if sendingDeviceID == device.id {
                                     ProgressView()
                                         .scaleEffect(0.7)
+                                        .accessibilityLabel("正在同步")
                                 } else {
                                     Image(systemName: "arrow.right.circle.fill")
                                         .foregroundStyle(AppConstants.Colors.link)
@@ -556,7 +583,7 @@ struct SyncView: View {
                             .background(Color.purple.opacity(0.1))
                             .cornerRadius(AppConstants.CornerRadius.md)
                         }
-                        .disabled(isSending)
+                        .disabled(sendingDeviceID != nil)
                     }
                 }
             } else if !isSearching {
@@ -589,18 +616,25 @@ struct SyncView: View {
     @ViewBuilder
     private var sendResultCard: some View {
         if let result = sendResult {
-            HStack {
-                Image(systemName: sendSuccess ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .foregroundStyle(sendSuccess ? AppConstants.Colors.success : AppConstants.Colors.error)
-                Text(result)
-                    .font(.subheadline)
-                    .foregroundStyle(sendSuccess ? AppConstants.Colors.success : AppConstants.Colors.error)
-            }
-            .padding()
-            .frame(maxWidth: .infinity)
-            .background(sendSuccess ? Color.green.opacity(0.1) : Color.red.opacity(0.1))
-            .cornerRadius(AppConstants.CornerRadius.md)
+            syncResultCard(
+                result,
+                systemImage: sendSuccess ? "checkmark.circle.fill" : "xmark.circle.fill",
+                color: sendSuccess ? AppConstants.Colors.success : AppConstants.Colors.error
+            )
         }
+    }
+
+    private func syncResultCard(_ message: String, systemImage: String, color: Color) -> some View {
+        HStack {
+            Image(systemName: systemImage)
+            Text(message)
+                .font(.subheadline)
+        }
+        .foregroundStyle(color)
+        .padding()
+        .frame(maxWidth: .infinity)
+        .background(color.opacity(0.1))
+        .cornerRadius(AppConstants.CornerRadius.md)
     }
 
     private var usageGuideCard: some View {
@@ -618,11 +652,11 @@ struct SyncView: View {
                     .font(.caption)
                     .foregroundStyle(AppConstants.Colors.secondaryText)
 
-                Label("在 tvOS 设置中打开「账号管理 > 局域网同步」", systemImage: "2.circle.fill")
+                Label("在 tvOS 设置中打开「数据同步 > 局域网同步」", systemImage: "2.circle.fill")
                     .font(.caption)
                     .foregroundStyle(AppConstants.Colors.secondaryText)
 
-                Label("在此页面点击搜索并选择 tvOS 设备发送", systemImage: "3.circle.fill")
+                Label("搜索并选择 tvOS 设备，输入电视上显示的配对码", systemImage: "3.circle.fill")
                     .font(.caption)
                     .foregroundStyle(AppConstants.Colors.secondaryText)
             }
@@ -803,6 +837,12 @@ struct SyncView: View {
 
     // MARK: - Bonjour
 
+    private var isPairingCodeValid: Bool {
+        let digits = pairingCode.utf8
+        let asciiDigits = UInt8(ascii: "0")...UInt8(ascii: "9")
+        return digits.count == 6 && digits.allSatisfy { asciiDigits.contains($0) }
+    }
+
     private func toggleSearch() {
         if isSearching {
             syncService.stopBonjourBrowsing()
@@ -813,21 +853,31 @@ struct SyncView: View {
         }
     }
 
-    private func sendToDevice(_ device: PlatformCredentialSyncService.DiscoveredDevice) async {
-        isSending = true
-        sendResult = nil
+    private func clearPairingPrompt() {
+        showingPairingPrompt = false
+        pairingDevice = nil
+        pairingCode = ""
+    }
 
-        let success = await syncService.sendAllToDevice(device)
+    private func sendToDevice(_ device: PlatformCredentialSyncService.DiscoveredDevice) {
+        defer { clearPairingPrompt() }
+        guard isPairingCodeValid, sendingDeviceID == nil else { return }
 
-        if success {
-            sendResult = "已成功发送多平台登录信息到 \(device.name)"
-            sendSuccess = true
-        } else {
-            sendResult = "发送失败，请重试"
-            sendSuccess = false
+        let code = pairingCode
+        sendingDeviceID = device.id
+        lanSendResult = nil
+
+        lanSendTask = Task {
+            guard !Task.isCancelled else { return }
+            let didReceiveReceipt = await syncService.sendAllToDevice(device, pairingCode: code)
+            guard !Task.isCancelled else { return }
+            let message = didReceiveReceipt
+                ? "已发送登录信息至 \(device.name)。请在电视上查看同步结果。"
+                : "未能确认电视已收到登录信息。请查看电视上的同步状态，若仍在等待连接，请核对配对码后重试。"
+            lanSendResult = (message, didReceiveReceipt)
+            sendingDeviceID = nil
+            lanSendTask = nil
         }
-
-        isSending = false
     }
 
     private func clearCloudLoginInfo() async {

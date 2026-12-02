@@ -40,15 +40,37 @@ public final class AppFavoriteModel {
     public private(set) var lastFavoriteRefreshTime: Date?
     public private(set) var currentFavoriteGenerationID: UUID?
     /// 收藏是否启用 iCloud 同步。关闭 = 纯本地(服务「只有一台设备」的用户)。默认开启,保留既有行为。
-    public var favoriteICloudSyncEnabled: Bool {
-        didSet { defaults.set(favoriteICloudSyncEnabled, forKey: Keys.favoriteICloudSyncEnabled) }
+    private var syncPreferenceEnabled: Bool
+    @MainActor public var favoriteICloudSyncEnabled: Bool {
+        get { syncPreferenceEnabled }
+        set {
+            guard syncPreferenceEnabled != newValue else { return }
+            syncPreferenceEnabled = newValue
+            defaults.set(newValue, forKey: Keys.favoriteICloudSyncEnabled)
+            favoriteRetryCoordinator?.setFavoriteRetriesEnabled(newValue)
+            if !newValue {
+                syncEngine.stop()
+                cloudMembershipGeneration = nil
+                cloudMembershipTask?.cancel()
+                cloudMembershipTask = nil
+                cloudSyncBootstrap?.cancel()
+                cloudSyncBootstrap = nil
+                migrationTask?.cancel()
+                migrationTask = nil
+                cloudKitReady = false
+                cloudReturnError = false
+                lastSyncError = nil
+                syncStatus = .success
+                cloudKitStateString = "iCloud 同步已关闭(仅本地)"
+            }
+        }
     }
     /// 最近一次收藏「云端同步」的错误(本地操作不受其影响)。非阻塞,供页面展示。
     public var lastSyncError: SyncError?
 
     /// 三端统一的「数据同步」状态展示文案,设置页/同步页共用,避免各端各写一套。
     /// 关同步 = 已关闭(仅本地);开启时按 syncStatus 走:同步中 / 已同步 / 具体原因。
-    public var syncStatusDisplayText: String {
+    @MainActor public var syncStatusDisplayText: String {
         guard favoriteICloudSyncEnabled else { return "已关闭(仅本地)" }
         switch syncStatus {
         case .syncing:
@@ -113,9 +135,21 @@ public final class AppFavoriteModel {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let localStore: FavoriteLocalStore
+    @ObservationIgnored private let syncEngine: FavoriteSyncEngine
+    @ObservationIgnored private let injectedRetryCoordinator: PersistentSyncRetryCoordinator?
+
+    @MainActor private var favoriteRetryCoordinator: PersistentSyncRetryCoordinator? {
+        if let injectedRetryCoordinator { return injectedRetryCoordinator }
+        return syncEngine === FavoriteSyncEngine.shared ? .shared : nil
+    }
 
     private enum Keys {
         static let favoriteICloudSyncEnabled = "AppFavoriteModel.favoriteICloudSyncEnabled"
+    }
+
+    static func storedFavoriteSyncEnabled(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: Keys.favoriteICloudSyncEnabled) == nil
+            || defaults.bool(forKey: Keys.favoriteICloudSyncEnabled)
     }
 
     public convenience init(
@@ -130,24 +164,24 @@ public final class AppFavoriteModel {
         refreshSession: FavoriteRefreshSession = FavoriteRefreshSession(),
         refreshNow: @escaping @MainActor () -> Date = { Date() },
         defaults: UserDefaults,
-        localStore: FavoriteLocalStore
+        localStore: FavoriteLocalStore,
+        syncEngine: FavoriteSyncEngine? = nil,
+        retryCoordinator: PersistentSyncRetryCoordinator? = nil
     ) {
         self.defaults = defaults
         self.localStore = localStore
+        self.syncEngine = syncEngine ?? (localStore === FavoriteLocalStore.shared ? .shared : FavoriteSyncEngine(localStore: localStore))
+        self.injectedRetryCoordinator = retryCoordinator
         self.refreshSession = refreshSession
         self.refreshNow = refreshNow
-        if defaults.object(forKey: Keys.favoriteICloudSyncEnabled) == nil {
-            self.favoriteICloudSyncEnabled = true   // 默认开启,保留旧行为
-        } else {
-            self.favoriteICloudSyncEnabled = defaults.bool(forKey: Keys.favoriteICloudSyncEnabled)
-        }
+        self.syncPreferenceEnabled = Self.storedFavoriteSyncEnabled(in: defaults)
     }
 
     public func freshness(for room: LiveModel) -> FavoriteStatusFreshness? {
         favoriteStatusFreshness[favoriteKey(for: room)]
     }
 
-    private func favoriteKey(for room: LiveModel) -> String {
+    public func favoriteKey(for room: LiveModel) -> String {
         let identityKey = favoriteIdentityKeysByLiveType[room.liveType.rawValue]
             ?? PlatformHostBehavior.favoriteIdentityKey(for: room.liveType)
         return AppFavoriteModel.favoriteUniqueKey(for: room, identityKey: identityKey)
@@ -155,25 +189,34 @@ public final class AppFavoriteModel {
 
     // MARK: - Phase② 本地存储(本地优先)
 
-    /// 把当前 roomList 落本地(fire-and-forget)。
+    /// Serialize local edits, preserving any remote membership changes already committed by the store.
     @MainActor
-    private func persistLocal() {
-        let snapshot = roomList
-        enqueueLocalPersistence(snapshot)
-    }
-
-    @MainActor
-    private func enqueueLocalPersistence(_ snapshot: [LiveModel]) {
+    private func enqueueLocalEdit(_ edit: @escaping @Sendable (inout [LiveModel]) -> Void) {
         let previous = localPersistenceTask
-        localPersistenceTask = Task { @MainActor [localStore] in
+        localPersistenceTask = Task { [localStore] in
             await previous?.value
-            await localStore.save(snapshot)
+            await localStore.editRooms(edit)
         }
     }
 
     @MainActor
-    private func persistLocalAndWait(_ snapshot: [LiveModel]) async {
-        enqueueLocalPersistence(snapshot)
+    private func persistRefreshAndWait(_ rooms: [LiveModel], changes: [FavoriteIdentityChange] = []) async {
+        var replacements = Dictionary(rooms.map { (favoriteKey(for: $0), $0) }, uniquingKeysWith: { first, _ in first })
+        for change in changes { replacements[change.oldKey] = change.newRoom }
+        let keysByType = favoriteIdentityKeysByLiveType
+        enqueueLocalEdit { [replacements] stored in
+            for index in stored.indices {
+                let room = stored[index]
+                let identity = keysByType[room.liveType.rawValue] ?? PlatformHostBehavior.favoriteIdentityKey(for: room.liveType)
+                let key = Self.favoriteUniqueKey(for: room, identityKey: identity)
+                guard let refreshed = replacements[key] else { continue }
+                if (room.identityUpdatedAt ?? .distantPast) > (refreshed.identityUpdatedAt ?? .distantPast) {
+                    stored[index].liveState = refreshed.liveState
+                } else {
+                    stored[index] = refreshed
+                }
+            }
+        }
         await localPersistenceTask?.value
     }
 
@@ -200,42 +243,39 @@ public final class AppFavoriteModel {
 
     // MARK: - Phase③ CKSyncEngine 接入
 
-    /// 收藏同步引擎的一次性预热任务(建 CKContainer + start 引擎)。
-    /// 缓存 Task 而非 bool:所有调用方都 await 同一个,保证返回时 engine 必已就绪
-    /// (调用方随后立即 fetch/enqueue 依赖它),同时天然幂等。
-    private var cloudSyncBootstrap: Task<Void, Never>?
+    @ObservationIgnored private var cloudSyncBootstrap: Task<Void, Never>?
+    @ObservationIgnored private var migrationTask: Task<Void, Never>?
 
-    /// 启动收藏同步引擎(幂等):设回调 + 启动 + 首次默认 Zone 迁移。仅在 iCloud 开启时调用。
-    ///
-    /// 建 CKContainer + start 引擎不需要主线程,且冷启动时创建 CKContainer 会争 CloudKit
-    /// 内部的 os_unfair_lock —— 放主线程会把启动关键路径卡死并被系统判为无响应(App Hang)。
-    /// 故:首次触碰 `.shared`(触发 static let 的 dispatch_once → CKContainer 创建)放到
-    /// 后台线程,再 await 其完成。既不阻塞主线程,又保证返回时 engine 已就绪。
     @MainActor
     private func startCloudSyncIfNeeded() async {
+        guard favoriteICloudSyncEnabled else { return }
         if let bootstrap = cloudSyncBootstrap {
             await bootstrap.value
             return
         }
+        let engine = syncEngine
+        let generation = engine.generation
         let bootstrap = Task { @MainActor [weak self] in
-            // .shared 的首次访问必须在后台线程,否则主线程会同步卡在 CKContainer 内部锁上。
-            await Task.detached(priority: .userInitiated) {
-                FavoriteSyncEngine.shared.start()
-            }.value
-            guard let self else { return }
-            self.wireRemoteChange()
-            Task { await FavoriteSyncEngine.shared.migrateFromDefaultZoneIfNeeded() }
+            await engine.start(generation: generation)
+            guard let self, !Task.isCancelled else { return }
+            self.cloudSyncBootstrap = nil
+            guard self.favoriteICloudSyncEnabled, engine.generation == generation else { return }
+            engine.onRemoteChange = { @MainActor [weak self] in
+                await self?.reloadFromLocalAfterRemoteChange(expectedEngineGeneration: generation)
+            }
+            if self.migrationTask == nil {
+                self.migrationTask = Task { @MainActor [weak self] in
+                    guard !Task.isCancelled, engine.generation == generation else {
+                        if !Task.isCancelled { self?.migrationTask = nil }
+                        return
+                    }
+                    await engine.migrateFromDefaultZoneIfNeeded()
+                    if !Task.isCancelled { self?.migrationTask = nil }
+                }
+            }
         }
         cloudSyncBootstrap = bootstrap
         await bootstrap.value
-    }
-
-    /// 引擎拉到远端变更后回调上层刷新(独立 helper,避免在预热 Task 里嵌套捕获 self)。
-    @MainActor
-    private func wireRemoteChange() {
-        FavoriteSyncEngine.shared.onRemoteChange = { @MainActor [weak self] in
-            await self?.reloadFromLocalAfterRemoteChange()
-        }
     }
 
     /// 以同步结束时的最新账号状态收口 UI，避免启动时的瞬时失败覆盖后续恢复结果。
@@ -256,16 +296,18 @@ public final class AppFavoriteModel {
 
     /// 引擎拉到远端成员变更后:用本地真相刷新列表(直播状态下次刷新时更新)。
     @MainActor
-    private func reloadFromLocalAfterRemoteChange(expectedCloudGeneration: UUID? = nil) async {
+    private func reloadFromLocalAfterRemoteChange(expectedCloudGeneration: UUID? = nil, expectedEngineGeneration: UInt64? = nil) async {
         let localRevision = localMembershipRevision
         await localPersistenceTask?.value
-        let membershipRevision = PersistentSyncRetryCoordinator.shared.favoriteMembershipRevision()
+        let membershipRevision = favoriteRetryCoordinator?.favoriteMembershipRevision()
         let local = await localStore.load()
+        guard favoriteICloudSyncEnabled else { return }
+        if let expectedEngineGeneration, expectedEngineGeneration != syncEngine.generation { return }
         if let expectedCloudGeneration {
             guard cloudMembershipGeneration == expectedCloudGeneration else { return }
         }
         guard localMembershipRevision == localRevision else { return }
-        guard PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision) else { return }
+        guard favoriteRetryCoordinator?.favoriteMembershipRevision() == membershipRevision else { return }
         applyMembershipSnapshot(local)
     }
 
@@ -562,14 +604,15 @@ public final class AppFavoriteModel {
             // It must invalidate remote snapshots captured with the old stable key.
             localMembershipRevision &+= 1
         }
-        guard favoriteICloudSyncEnabled, !guardedIdentityChanges.isEmpty else {
+        guard !guardedIdentityChanges.isEmpty else {
             schedulePatchPersistence()
             return
         }
         // 身份回写必须先把新 key 落入本地真相；普通直播状态则走下方防抖持久化。
         patchPersistenceTask?.cancel()
         patchPersistenceTask = nil
-        await persistLocalAndWait(roomList)
+        await persistRefreshAndWait(roomList, changes: identityChanges)
+        guard favoriteICloudSyncEnabled else { return }
         await startCloudSyncIfNeeded()
         for pending in guardedIdentityChanges {
             guard pending.revisions.allSatisfy({ localMembershipRevisionByKey[$0.key] == $0.value }),
@@ -577,7 +620,7 @@ public final class AppFavoriteModel {
                   Self.hasSameFavoriteIdentity(current, pending.change.newRoom) else {
                 continue
             }
-            FavoriteSyncEngine.shared.enqueueIdentityMetadataRefresh(
+            syncEngine.enqueueIdentityMetadataRefresh(
                 oldKey: pending.change.oldKey,
                 room: pending.change.newRoom
             )
@@ -596,7 +639,7 @@ public final class AppFavoriteModel {
             guard let self else { return }
             let snapshot = self.roomList
             self.patchPersistenceTask = nil
-            await self.persistLocalAndWait(snapshot)
+            await self.persistRefreshAndWait(snapshot)
         }
     }
 
@@ -749,17 +792,22 @@ public final class AppFavoriteModel {
             self.cloudKitReady = state.0
             self.cloudKitStateString = state.1
 
-            await FavoriteSyncEngine.shared.fetchChanges()
+            let engineGeneration = self.syncEngine.generation
+            await self.syncEngine.fetchChanges()
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
-            await FavoriteSyncEngine.shared.fullReconcile()
+            await self.syncEngine.fullReconcile()
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
 
-            await self.reloadFromLocalAfterRemoteChange(expectedCloudGeneration: generation)
+            await self.reloadFromLocalAfterRemoteChange(expectedCloudGeneration: generation, expectedEngineGeneration: engineGeneration)
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
             self.syncProgressInfo = ("", "", "", 0, 0)
             let finalState = await self.actor.getState()
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
-            self.applyCloudState(isReady: finalState.0, message: finalState.1)
+            if self.syncEngine.hasConflictingAccount {
+                self.applyCloudState(isReady: false, message: "收藏属于其他 iCloud 账号，请切回原账号以继续同步")
+            } else {
+                self.applyCloudState(isReady: finalState.0, message: finalState.1)
+            }
             self.cloudMembershipTask = nil
         }
     }
@@ -777,8 +825,9 @@ public final class AppFavoriteModel {
 
         // FullUI 的持久删除屏障必须在本地成员变化前失效，避免旧删除的迟到结果
         // 抹掉这次明确的新添加。ShellUI 未启用 coordinator 时保持原路径。
-        if favoriteICloudSyncEnabled {
-            try PersistentSyncRetryCoordinator.shared.recordFavoriteAddition(room)
+        if let favoriteRetryCoordinator, favoriteICloudSyncEnabled ||
+            favoriteRetryCoordinator.isFavoriteRemovalPending(stableKey: Self.favoriteUniqueKey(for: room)) {
+            try favoriteRetryCoordinator.recordFavoriteAddition(room)
         }
         localMembershipRevision &+= 1
         let key = favoriteKey(for: room)
@@ -841,14 +890,19 @@ public final class AppFavoriteModel {
             }
         }
         listVersion &+= 1
-        persistLocal()
+        enqueueLocalEdit { rooms in
+            guard !rooms.contains(where: { Self.isSameStreamer($0, room) }) else { return }
+            let insertion = rooms.firstIndex { LiveState(rawValue: $0.liveState ?? "3") != .live } ?? rooms.endIndex
+            rooms.insert(room, at: insertion)
+        }
+        await localPersistenceTask?.value
 
         // 云端同步(非阻塞):交给 CKSyncEngine 入队,引擎自带退避/续传。
         if favoriteICloudSyncEnabled {
             await startCloudSyncIfNeeded()
             if localMembershipRevisionByKey[key] == membershipIntent,
                roomList.contains(where: { favoriteKey(for: $0) == key }) {
-                FavoriteSyncEngine.shared.enqueueSave(room)
+                syncEngine.enqueueSave(room)
             }
             lastSyncError = nil
         }
@@ -870,7 +924,7 @@ public final class AppFavoriteModel {
         // 先让删除意图持久且对所有云端合并入口可见，再改变本地成员关系。
         // 若落盘失败，保留本地收藏并把错误交给现有 throws 调用链展示。
         let removalRevision = favoriteICloudSyncEnabled
-            ? try PersistentSyncRetryCoordinator.shared.recordFavoriteRemoval(room)
+            ? try favoriteRetryCoordinator?.recordFavoriteRemoval(room)
             : nil
         localMembershipRevision &+= 1
 
@@ -886,7 +940,11 @@ public final class AppFavoriteModel {
         }
         groupedRoomList.removeAll(where: { $0.roomList.isEmpty })
         listVersion &+= 1
-        persistLocal()
+        let identity = favoriteIdentityKeysByLiveType[room.liveType.rawValue] ?? PlatformHostBehavior.favoriteIdentityKey(for: room.liveType)
+        enqueueLocalEdit { rooms in
+            rooms.removeAll { $0.liveType == room.liveType && Self.favoriteUniqueKey(for: $0, identityKey: identity) == targetKey }
+        }
+        await localPersistenceTask?.value
 
         // 云端删除(非阻塞):交给 CKSyncEngine 入队。
         if favoriteICloudSyncEnabled {
@@ -895,11 +953,11 @@ public final class AppFavoriteModel {
             if localMembershipRevisionByKey[targetKey] == membershipIntent,
                !roomList.contains(where: { favoriteKey(for: $0) == targetKey }),
                let removalRevision,
-               PersistentSyncRetryCoordinator.shared.favoriteRemovalIsCurrent(
+               favoriteRetryCoordinator?.favoriteRemovalIsCurrent(
                    stableKey: key,
                    revision: removalRevision
-               ) {
-                FavoriteSyncEngine.shared.enqueueDelete(room, revision: removalRevision)
+               ) == true {
+                syncEngine.enqueueDelete(room, revision: removalRevision)
             }
             lastSyncError = nil
         }
@@ -940,5 +998,13 @@ public final class AppFavoriteModel {
         let style = AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) ?? .liveState
         self.groupedRoomList = roomList.groupedBySections(style: style)
         listVersion &+= 1
+    }
+}
+
+private extension FavoriteLocalStore {
+    func editRooms(_ edit: @Sendable (inout [LiveModel]) -> Void) {
+        var rooms = load()
+        edit(&rooms)
+        save(rooms)
     }
 }

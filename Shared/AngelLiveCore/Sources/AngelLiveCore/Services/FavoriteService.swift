@@ -59,34 +59,41 @@ public final class FavoriteService: NSObject {
     }
     
     public static func searchRecord() async throws -> [LiveModel] {
+        try await searchRecord(in: CKRecordZone.default().zoneID)
+    }
+
+    static func searchRecord(in zone: CKRecordZone.ID) async throws -> [LiveModel] {
         let container = CKContainer(identifier: CloudFavoriteFields.containerIdentifier)
         let database = container.privateCloudDatabase
         let query = CKQuery(recordType: "favorite_streamers", predicate: NSPredicate(value: true))
-        // 使用新的 API
-        let recordArray = try await database.records(matching: query, resultsLimit: 99999)
+        var page = try await database.records(matching: query, inZoneWith: zone)
         var temp: Array<LiveModel> = []
-        var seenKeys: Set<String> = []  // 用于去重
-        for record in recordArray.matchResults.compactMap({ try? $0.1.get() }) {
-            let roomId = record.value(forKey: CloudFavoriteFields.roomId) as? String ?? ""
-            guard let liveType = LiveType(rawValue: record.value(forKey: CloudFavoriteFields.liveType) as? String ?? "") else {
-                continue
+        var seenKeys: Set<String> = []
+        while true {
+            for (_, result) in page.matchResults {
+                let record: CKRecord
+                do {
+                    record = try result.get()
+                } catch let error as CKError where error.code == .unknownItem {
+                    continue
+                }
+                guard let type = LiveType(rawValue: record[CloudFavoriteFields.liveType] as? String ?? "") else { continue }
+                let model = LiveModel(
+                    userName: record[CloudFavoriteFields.userName] as? String ?? "",
+                    roomTitle: record[CloudFavoriteFields.roomTitle] as? String ?? "",
+                    roomCover: record[CloudFavoriteFields.roomCover] as? String ?? "",
+                    userHeadImg: record[CloudFavoriteFields.userHeadImage] as? String ?? "",
+                    liveType: type, liveState: nil,
+                    userId: record[CloudFavoriteFields.userId] as? String ?? "",
+                    roomId: record[CloudFavoriteFields.roomId] as? String ?? "",
+                    liveWatchedCount: nil
+                )
+                if seenKeys.insert(AppFavoriteModel.favoriteUniqueKey(for: model)).inserted {
+                    temp.append(model)
+                }
             }
-            let userId = record.value(forKey: CloudFavoriteFields.userId) as? String ?? ""
-            let model = LiveModel(userName: record.value(forKey: CloudFavoriteFields.userName) as? String ?? "",
-                                  roomTitle: record.value(forKey: CloudFavoriteFields.roomTitle) as? String ?? "",
-                                  roomCover: record.value(forKey: CloudFavoriteFields.roomCover) as? String ?? "",
-                                  userHeadImg: record.value(forKey: CloudFavoriteFields.userHeadImage) as? String ?? "",
-                                  liveType: liveType,
-                                  liveState: nil,
-                                  userId: userId,
-                                  roomId: roomId,
-                                  liveWatchedCount: nil)
-            // 统一用 AppFavoriteModel.favoriteUniqueKey(roomId 主键、视 "0"/空为无效),
-            // 避免 userId="0" 的记录挤进 `4_u_0` 碰撞桶被丢。
-            let uniqueKey = AppFavoriteModel.favoriteUniqueKey(for: model)
-            guard !seenKeys.contains(uniqueKey) else { continue }
-            seenKeys.insert(uniqueKey)
-            temp.append(model)
+            guard let cursor = page.queryCursor else { break }
+            page = try await database.records(continuingMatchFrom: cursor)
         }
         return temp
     }
@@ -220,5 +227,107 @@ public final class FavoriteService: NSObject {
     /// 结构化错误,供需要 code / kind / advice 的调用点使用。
     public static func syncError(for error: Error) -> SyncError {
         SyncError.from(error)
+    }
+}
+
+/// A validated room array received from a device on the local network.
+public struct LANRoomImport: Sendable {
+    private struct Entry: Decodable, Sendable {
+        let siteId: String
+        let roomId: String?
+        let userId: String?
+        let userName: String?
+        let roomTitle: String?
+        let title: String?
+        let roomCover: String?
+        let cover: String?
+        let face: String?
+        let userHeadImg: String?
+
+        var normalizedSiteID: String {
+            siteId.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func room(liveType: LiveType) -> LiveModel {
+            LiveModel(
+                userName: Self.firstNonblank(userName),
+                roomTitle: Self.firstNonblank(roomTitle, title),
+                roomCover: Self.firstNonblank(roomCover, cover),
+                userHeadImg: Self.firstNonblank(face, userHeadImg),
+                liveType: liveType,
+                liveState: nil,
+                userId: Self.firstNonblank(userId),
+                roomId: Self.firstNonblank(roomId),
+                liveWatchedCount: nil
+            )
+        }
+
+        private static func firstNonblank(_ values: String?...) -> String {
+            values.compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+        }
+    }
+
+    private let entries: [Entry]
+
+    public struct Resolved: Sendable {
+        public let totalCount: Int
+        public let resolvedRooms: [LiveModel]
+        public var skippedCount: Int { totalCount - resolvedRooms.count }
+
+        public func canApply(overlay: Bool) -> Bool {
+            !overlay || totalCount == 0 || !resolvedRooms.isEmpty
+        }
+    }
+
+    @MainActor
+    public static var isFullUIAvailable: Bool {
+        PlatformAPICredentialHostPolicy.shared.isFullUI
+    }
+
+    public static func decode(_ data: Data, requiresRoomID: Bool = false) throws -> Self {
+        let entries = try JSONDecoder().decode([Entry].self, from: data)
+        for (index, entry) in entries.enumerated() {
+            let validRoomID = AppFavoriteModel.validIdentity(entry.roomId ?? "") != nil
+            let validUserID = AppFavoriteModel.validIdentity(entry.userId ?? "") != nil
+            guard !entry.normalizedSiteID.isEmpty, validRoomID || (!requiresRoomID && validUserID) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid room identity at index \(index)."))
+            }
+        }
+        return Self(entries: entries)
+    }
+
+    public func resolve(liveTypeForSiteId: (String) -> LiveType?) -> Resolved {
+        let rooms = entries.compactMap { entry in
+            liveTypeForSiteId(entry.normalizedSiteID).map { entry.room(liveType: $0) }
+        }
+        return Resolved(totalCount: entries.count, resolvedRooms: rooms)
+    }
+}
+
+/// Membership changes for a confirmed import. Matching local rooms retain their identity and metadata.
+public struct FavoriteSyncImportChanges: Sendable {
+    public let additions: [LiveModel]
+    public let removals: [LiveModel]
+
+    public init(current: [LiveModel], incoming: [LiveModel], availableLiveTypes: Set<LiveType>, overlay: Bool) {
+        let supportedIncoming = incoming.filter { availableLiveTypes.contains($0.liveType) }
+        var additions: [LiveModel] = []
+        for room in supportedIncoming {
+            guard !Self.contains(room, in: current), !Self.contains(room, in: additions) else { continue }
+            additions.append(room)
+        }
+        self.additions = additions
+        let canRemove = overlay && (incoming.isEmpty || !supportedIncoming.isEmpty)
+        removals = canRemove ? current.filter {
+            availableLiveTypes.contains($0.liveType) && !Self.contains($0, in: supportedIncoming)
+        } : []
+    }
+
+    public static func matches(_ lhs: LiveModel, _ rhs: LiveModel) -> Bool {
+        AppFavoriteModel.isSameStreamer(lhs, rhs)
+    }
+
+    private static func contains(_ room: LiveModel, in rooms: [LiveModel]) -> Bool {
+        rooms.contains { matches($0, room) }
     }
 }

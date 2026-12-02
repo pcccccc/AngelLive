@@ -32,20 +32,28 @@ let udpPort = 23235
 @MainActor
 protocol SyncManagerDelegate: AnyObject {
     func syncManagerDidConnectError(error: Error)
-    func syncManagerDidReceiveRequest(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel])
+    func syncManagerDidReceiveRequest(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel]) -> SyncRoomImportResponse
+    func syncManagerDidReceiveImport(type: SimpleSyncType, needOverlay: Bool, payload: LANRoomImport) -> SyncRoomImportResponse
+}
+
+nonisolated enum SyncRoomImportResponse: String, Sendable {
+    case accepted = "success"
+    case invalidPayload = "invalid payload"
+    case noRecognizedRooms = "no recognized rooms"
+    case busy = "sync busy"
+    case unavailable = "sync unavailable"
 }
 
 class SyncManager {
     
     var serverChannel: Channel?
-    var delegate: SyncManagerDelegate?
+    weak var delegate: SyncManagerDelegate?
     
     init() {
         
-        let syncSuccess: @Sendable (SimpleSyncType, Bool, [LiveModel]) -> Void = { [weak self] type, needOverlay, rooms in
-            Task { @MainActor in
-                self?.delegate?.syncManagerDidReceiveRequest(type: type, needOverlay: needOverlay, rooms: rooms)
-            }
+        let receiveImport: @Sendable (SimpleSyncType, Bool, Data?) async -> SyncRoomImportResponse? = { [weak self] type, needOverlay, data in
+            guard let self else { return .unavailable }
+            return await self.receiveImport(type: type, needOverlay: needOverlay, data: data)
         }
         
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -54,7 +62,7 @@ class SyncManager {
                 channel.eventLoop.makeCompletedFuture {
                     let pipeline = channel.pipeline.syncOperations
                     try pipeline.configureHTTPServerPipeline()
-                    try pipeline.addHandler(HTTPHandler(syncSuccess: syncSuccess))
+                    try pipeline.addHandler(HTTPHandler(receiveImport: receiveImport))
                 }
             }
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 1)
@@ -71,7 +79,33 @@ class SyncManager {
     }
     
     func closeServer() {
+        delegate = nil
         try? serverChannel?.close().wait()
+    }
+
+    private func receiveImport(type: SimpleSyncType, needOverlay: Bool, data: Data?) async -> SyncRoomImportResponse? {
+        if LANRoomImport.isFullUIAvailable {
+            guard let data, let payload = await Self.decodeImport(data, requiresRoomID: type == .history) else {
+                return .invalidPayload
+            }
+            guard LANRoomImport.isFullUIAvailable, let delegate else { return .unavailable }
+            return delegate.syncManagerDidReceiveImport(type: type, needOverlay: needOverlay, payload: payload)
+        }
+
+        guard let data, let rooms = await Self.decodeLegacyImport(data) else { return nil }
+        guard !LANRoomImport.isFullUIAvailable, let delegate else { return .unavailable }
+        return delegate.syncManagerDidReceiveRequest(type: type, needOverlay: needOverlay, rooms: rooms)
+    }
+
+    @concurrent
+    nonisolated private static func decodeImport(_ data: Data, requiresRoomID: Bool) async -> LANRoomImport? {
+        try? LANRoomImport.decode(data, requiresRoomID: requiresRoomID)
+    }
+
+    @concurrent
+    nonisolated private static func decodeLegacyImport(_ data: Data) async -> [LiveModel]? {
+        guard let bodyString = String(data: data, encoding: .utf8) else { return nil }
+        return HTTPHandler.formatDatas(bodyString: bodyString)
     }
 }
 
@@ -123,11 +157,12 @@ nonisolated private final class HTTPHandler: ChannelInboundHandler {
     var response: HTTPServerResponsePart?
     var responseBody: HTTPServerResponsePart?
     private var requestBody: ByteBuffer?
+    private var isFinishing = false
     var requestHeaderT: HTTPRequestHead?
-    private let syncSuccess: @Sendable (SimpleSyncType, Bool, [LiveModel]) -> Void
+    private let receiveImport: @Sendable (SimpleSyncType, Bool, Data?) async -> SyncRoomImportResponse?
 
-    init(syncSuccess: @escaping @Sendable (SimpleSyncType, Bool, [LiveModel]) -> Void) {
-        self.syncSuccess = syncSuccess
+    init(receiveImport: @escaping @Sendable (SimpleSyncType, Bool, Data?) async -> SyncRoomImportResponse?) {
+        self.receiveImport = receiveImport
     }
 
     private func jsonString(_ dict: [String: Any]) -> String? {
@@ -135,6 +170,7 @@ nonisolated private final class HTTPHandler: ChannelInboundHandler {
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !isFinishing else { return }
         let reqPart = self.unwrapInboundIn(data)
         var headers = NIOHTTP1.HTTPHeaders()
         headers.add(name: "Content-Type", value: "application/json")
@@ -167,114 +203,84 @@ nonisolated private final class HTTPHandler: ChannelInboundHandler {
                 requestBody?.writeBuffer(&byteBuffer)
             }
         case .end:
-            // 请求体已完全接收，处理请求
-            if let body = requestBody, let bodyString = body.getString(at: 0, length: body.readableBytes) {
-                Logger.debug("Request body: \(bodyString)", category: .sync)
-                if requestHeaderT?.uri.contains("sync/follow") == true {
-                    let resp = jsonString(["status": true, "message": "success"])
-                    
-                    let respList = formatDatas(bodyString: bodyString)
-                    let overlay = getOverlayFormat(url: requestHeaderT?.uri ?? "")
-                    syncSuccess(.favorite, overlay, respList)
-                    requestBody = nil
-                    
-                    responseBody = HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(string: resp ?? "")))
-                    response = .head(HTTPResponseHead(version: requestHeaderT!.version, status: .ok, headers: headers))
+            isFinishing = true
+            if let request = requestHeaderT {
+                if request.uri.contains("sync/follow") {
+                    sendImportResponse(type: .favorite, request: request, headers: headers, context: context)
+                    return
                 }
-                if requestHeaderT?.uri.contains("sync/history") == true {
-                    let resp = jsonString(["status": true, "message": "success"])
-                    let respList = formatDatas(bodyString: bodyString)
-                    let overlay = getOverlayFormat(url: requestHeaderT?.uri ?? "")
-                    syncSuccess(.history, overlay, respList)
-                    requestBody = nil
-                    responseBody = HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(string: resp ?? "")))
-                    response = .head(HTTPResponseHead(version: requestHeaderT!.version, status: .ok, headers: headers))
+                if request.uri.contains("sync/history") {
+                    sendImportResponse(type: .history, request: request, headers: headers, context: context)
+                    return
                 }
-                if requestHeaderT?.uri.contains("blocked_word") == true {
-                    let resp = jsonString(["status": false, "message": "Apple TV 端暂不支持此功能"])
-                    responseBody = HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(string: resp ?? "")))
-                    response = .head(HTTPResponseHead(version: requestHeaderT!.version, status: .ok, headers: headers))
-                    // 重置为下一个请求
-                    requestBody = nil
+                if let body = requestBody, body.getString(at: 0, length: body.readableBytes) != nil,
+                   request.uri.contains("blocked_word") || request.uri.contains("account/") {
+                    setJSONResponse(status: false, message: "Apple TV 端暂不支持此功能", version: request.version, headers: headers)
                 }
-                if requestHeaderT?.uri.contains("account/") == true {
-                    let resp = jsonString(["status": false, "message": "Apple TV 端暂不支持此功能"])
-                    responseBody = HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(string: resp ?? "")))
-                    response = .head(HTTPResponseHead(version: requestHeaderT!.version, status: .ok, headers: headers))
-                    // 重置为下一个请求
-                    requestBody = nil
-                }
-//                do {
-//
-//                    
-//                }catch {
-//                    let resp = JSON([
-//                        "status": false,
-//                        "message": "解析数据异常",
-//                    ]).rawString()
-//                    responseBody = HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(string: resp ?? "")))
-//                    response = .head(HTTPResponseHead(version: requestHeaderT!.version, status: .ok, headers: headers))
-//                    // 重置为下一个请求
-//                    requestBody = nil
-//                }
             }
-            // Create and write the response
-            if response == nil {
-                response = HTTPServerResponsePart.head(HTTPResponseHead(version: .init(major: 1, minor: 1), status: .ok, headers: headers))
-            }
-            context.write(self.wrapOutboundOut(response!), promise: nil)
-            if responseBody == nil {
-                responseBody = HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(string: "welcome")))
-            }
-            context.write(self.wrapOutboundOut(responseBody!), promise: nil)
-            // 重置为下一个请求
-            requestBody = nil
-            let end = HTTPServerResponsePart.end(nil)
-            context.writeAndFlush(self.wrapOutboundOut(end), promise: nil)
-            context.close(promise: nil)
+            finishResponse(headers: headers, context: context)
         }
-    
-    func formatDatas(bodyString: String) -> [LiveModel] {
+    }
+
+    private func sendImportResponse(type: SimpleSyncType, request: HTTPRequestHead, headers: NIOHTTP1.HTTPHeaders, context: ChannelHandlerContext) {
+        let overlay = getOverlayFormat(url: request.uri)
+        let data = requestBody.map { Data($0.readableBytesView) }
+        requestBody = nil
+        let version = request.version
+        let receiveImport = self.receiveImport
+        let loopBound = NIOLoopBound((self, context), eventLoop: context.eventLoop)
+        context.eventLoop.makeFutureWithTask {
+            await receiveImport(type, overlay, data)
+        }.whenSuccess { reply in
+            let (handler, context) = loopBound.value
+            if let reply {
+                handler.setJSONResponse(status: reply == .accepted, message: reply.rawValue, version: version, headers: headers)
+            }
+            handler.finishResponse(headers: headers, context: context)
+        }
+    }
+
+    private func setJSONResponse(status: Bool, message: String, version: HTTPVersion, headers: NIOHTTP1.HTTPHeaders) {
+        let body = jsonString(["status": status, "message": message]) ?? ""
+        responseBody = .body(.byteBuffer(ByteBuffer(string: body)))
+        response = .head(HTTPResponseHead(version: version, status: .ok, headers: headers))
+    }
+
+    private func finishResponse(headers: NIOHTTP1.HTTPHeaders, context: ChannelHandlerContext) {
+        let head = response ?? .head(HTTPResponseHead(version: .init(major: 1, minor: 1), status: .ok, headers: headers))
+        let body = responseBody ?? .body(.byteBuffer(ByteBuffer(string: "welcome")))
+        context.write(wrapOutboundOut(head), promise: nil)
+        context.write(wrapOutboundOut(body), promise: nil)
+        requestBody = nil
+        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+        context.close(promise: nil)
+    }
+
+    static func formatDatas(bodyString: String) -> [LiveModel] {
         var tempArray:[LiveModel] = []
         if let data = bodyString.data(using: .utf8),
            let respFollowList = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
             for item in respFollowList {
-                guard let liveType = liveType(forSiteId: item["siteId"] as? String) else { continue }
+                guard let liveType = LiveParseJSPlatformManager.liveType(forSiteId: item["siteId"] as? String) else { continue }
                 tempArray.append(LiveModel(userName: item["userName"] as? String ?? "", roomTitle: "", roomCover: "", userHeadImg: item["face"] as? String ?? "", liveType: liveType, liveState: nil, userId: "", roomId: item["roomId"] as? String ?? "", liveWatchedCount: nil))
             }
         }
         return tempArray
     }
 
-    func liveType(forSiteId siteId: String?) -> LiveType? {
-        let normalized = siteId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !normalized.isEmpty else { return nil }
-        if let platform = LiveParseJSPlatformManager.platform(forPluginId: normalized) {
-            return platform.liveType
-        }
-        if let liveType = LiveType(rawValue: normalized),
-           LiveParseJSPlatformManager.platform(for: liveType) != nil {
-            return liveType
-        }
-        return LiveParseJSPlatformManager.availablePlatforms.first { platform in
-            platform.sessionMigration?.legacyPluginIds?.contains(normalized) == true
-        }?.liveType
-    }
-        
-        func getOverlayFormat(url: String) -> Bool {
-            do {
-                let pattern = "\\?overlay=(\\d+)"
-                let regex = try NSRegularExpression(pattern: pattern)
-                let nsString = url as NSString
-                let results = regex.matches(in: url, options: [], range: NSMakeRange(0, nsString.length))
-                var overlay = "0"
-                for result in results {
-                    overlay = nsString.substring(with: result.range(at: 1))
-                }
-                return Int(overlay) == 1 ? true : false
-            }catch {
-                return false
+    private func getOverlayFormat(url: String) -> Bool {
+        do {
+            let pattern = "\\?overlay=(\\d+)"
+            let regex = try NSRegularExpression(pattern: pattern)
+            let nsString = url as NSString
+            let results = regex.matches(in: url, options: [], range: NSMakeRange(0, nsString.length))
+            var overlay = "0"
+            for result in results {
+                overlay = nsString.substring(with: result.range(at: 1))
             }
+            return Int(overlay) == 1
+        } catch {
+            return false
         }
     }
 }

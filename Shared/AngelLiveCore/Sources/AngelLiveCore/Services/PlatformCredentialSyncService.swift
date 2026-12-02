@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import CryptoKit
 import Network
 import CloudKit
 #if canImport(UIKit)
@@ -70,6 +71,152 @@ public struct MultiPlatformSyncPayload: Codable, Sendable {
     }
 }
 
+struct BonjourPayloadBuffer: Sendable {
+    static let maximumSize = 1_048_576
+
+    enum BufferError: Error {
+        case payloadTooLarge
+    }
+
+    private var bytes = Data()
+    private let limit: Int
+
+    init(limit: Int = Self.maximumSize) {
+        self.limit = limit
+    }
+
+    mutating func append(_ chunk: Data?, isComplete: Bool) throws -> Data? {
+        if let chunk {
+            guard chunk.count <= limit - bytes.count else {
+                throw BufferError.payloadTooLarge
+            }
+            bytes.append(chunk)
+        }
+        return isComplete ? bytes : nil
+    }
+}
+
+// MARK: - Bonjour pairing
+
+enum BonjourCredentialPairing {
+    enum Role: UInt8 {
+        case sender, receiver
+
+        var peer: Self { self == .sender ? .receiver : .sender }
+    }
+
+    enum PairingError: Error { case authentication, invalidFrame }
+
+    static func newCode(excluding previous: String? = nil) -> String {
+        var code: String
+        repeat {
+            // Int.random uses SystemRandomNumberGenerator and unbiased range sampling.
+            code = String(format: "%06d", Int.random(in: 0..<1_000_000))
+        } while code == previous
+        return code
+    }
+
+    // One authenticated message per connection. Separate keys for credentials and the receipt.
+    @MainActor
+    final class Channel {
+        private var payloadKey: SymmetricKey?
+        private let receiptKey: SymmetricKey
+
+        fileprivate init(payloadKey: SymmetricKey, receiptKey: SymmetricKey) {
+            self.payloadKey = payloadKey
+            self.receiptKey = receiptKey
+        }
+
+        private func takeKey() throws -> SymmetricKey {
+            guard let key = payloadKey else { throw PairingError.authentication }
+            payloadKey = nil
+            return key
+        }
+
+        func seal(_ plaintext: Data) throws -> Data {
+            guard let sealed = try AES.GCM.seal(plaintext, using: takeKey()).combined else {
+                throw PairingError.invalidFrame
+            }
+            return sealed
+        }
+
+        func open(_ ciphertext: Data) throws -> Data {
+            let key = try takeKey()
+            return try AES.GCM.open(AES.GCM.SealedBox(combined: ciphertext), using: key)
+        }
+
+        func receipt(for ciphertext: Data) -> Data {
+            Data(HMAC<SHA256>.authenticationCode(for: ciphertext, using: receiptKey))
+        }
+
+        func verifyReceipt(_ receipt: Data, for ciphertext: Data) -> Bool {
+            HMAC<SHA256>.isValidAuthenticationCode(receipt, authenticating: ciphertext, using: receiptKey)
+        }
+    }
+
+    // EC-SPEKE: the full passcode selects a P-256 point whose discrete logarithm is
+    // unknown. Hashing the code to a *private scalar* and multiplying the standard
+    // generator would reveal the relation between generators and is not equivalent.
+    struct Passkey {
+        fileprivate let generator: P256.KeyAgreement.PublicKey
+
+        init(code: String) throws {
+            guard code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                throw PairingError.authentication
+            }
+            // Construct the local code's point before opening the socket or displaying the
+            // code. The peer supplies no input to point selection. Always try the same
+            // number of compressed encodings; choose the first valid x with even y.
+            let seed = Data(("AngelLive/credential-pairing/SPEKE-P256/v1/" + code).utf8)
+            var selected: P256.KeyAgreement.PublicKey?
+            for counter in UInt8(0)..<64 {
+                let x = SHA256.hash(data: seed + [counter])
+                let candidate = try? P256.KeyAgreement.PublicKey(compressedRepresentation: Data([2]) + x)
+                if selected == nil { selected = candidate }
+            }
+            guard let selected else { throw PairingError.authentication }
+            generator = selected
+        }
+    }
+
+    @MainActor
+    static func authenticate(
+        role: Role, passkey: Passkey,
+        send: (Data) async throws -> Void,
+        receive: (Int) async throws -> Data
+    ) async throws -> Channel {
+        let ephemeral = P256.KeyAgreement.PrivateKey()
+        // CryptoKit ECDH returns the x-coordinate of scalar × point. Either sign
+        // of a received share gives the same final x-coordinate on this prime-order curve.
+        let share = try ephemeral.sharedSecretFromKeyAgreement(with: passkey.generator).withUnsafeBytes { Data($0) }
+        let version = Data("ALCP1".utf8)
+        try await send(version + share)
+        let hello = try await receive(version.count + 32)
+        guard hello.count == version.count + 32, hello.starts(with: version) else {
+            throw PairingError.invalidFrame
+        }
+        let peerShare = Data(hello.suffix(32))
+        guard peerShare != share else { throw PairingError.authentication }
+        let peer = try P256.KeyAgreement.PublicKey(compressedRepresentation: Data([2]) + peerShare)
+        let shared = try ephemeral.sharedSecretFromKeyAgreement(with: peer)
+        // Bind both shares in role order. Confirmation, payload and receipt keys are
+        // independent. A peer gets one all-or-nothing check of the entire passcode.
+        let transcript = version + (role == .sender ? share + peerShare : peerShare + share)
+        func key(for purpose: String) -> SymmetricKey {
+            shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: transcript,
+                sharedInfo: Data(purpose.utf8), outputByteCount: 32)
+        }
+        let confirmationKey = key(for: "confirmation")
+        let proof = HMAC<SHA256>.authenticationCode(for: Data([role.rawValue]), using: confirmationKey)
+        try await send(Data(proof))
+        let peerProof = try await receive(32)
+        guard HMAC<SHA256>.isValidAuthenticationCode(
+            peerProof, authenticating: Data([role.peer.rawValue]), using: confirmationKey
+        ) else { throw PairingError.authentication }
+        return Channel(payloadKey: key(for: "payload"), receiptKey: key(for: "receipt"))
+    }
+}
+
 // MARK: - 凭证同步服务
 
 @MainActor
@@ -96,6 +243,7 @@ public final class PlatformCredentialSyncService: ObservableObject {
 
     @Published public var discoveredDevices: [DiscoveredDevice] = []
     @Published public var isBonjourListening = false
+    @Published public private(set) var pairingCode: String?
     @Published public var lastBonjourSyncAt: Date?
     @Published public var lastBonjourSyncedPlatformIds: [String] = []
 
@@ -109,37 +257,42 @@ public final class PlatformCredentialSyncService: ObservableObject {
     private enum Keys {
         static let iCloudSyncEnabled = "PlatformCredentialSyncService.iCloudSyncEnabled"
         static let lastICloudSyncTime = "PlatformCredentialSyncService.lastICloudSyncTime"
-        static let migrationDone = "AngelLive.Migration.pluginIdSessionV2"
-
     }
 
     private var bonjourListener: NWListener?
     private var bonjourBrowser: NWBrowser?
+    private var pairingConnection: NWConnection?
+    private var listeningPasskey: BonjourCredentialPairing.Passkey?
+    private var isApplyingBonjourPayload = false
+    private var nextPairingAttempt = ContinuousClock.now
 
     // MARK: - Init
 
     private init() {
-        // 先尝试读 manifest 声明的旧 key 迁移
-        if UserDefaults.standard.object(forKey: Keys.iCloudSyncEnabled) == nil,
-           let legacyEnabledKey = Self.legacyMigrationKey(\.legacyICloudSyncEnabledKeys),
-           UserDefaults.standard.object(forKey: legacyEnabledKey) != nil {
-            let oldValue = UserDefaults.standard.bool(forKey: legacyEnabledKey)
-            UserDefaults.standard.set(oldValue, forKey: Keys.iCloudSyncEnabled)
+        let defaults = UserDefaults.standard
+        let storedSyncTime = defaults.object(forKey: Keys.lastICloudSyncTime) as? Double
+        let hasSyncSetting = defaults.object(forKey: Keys.iCloudSyncEnabled) != nil
+        if !hasSyncSetting || storedSyncTime == nil {
+            let migration = LegacySessionDefaultsMigration.live()
+            if !hasSyncSetting,
+               let enabled = migration.settingKeys(for: .iCloudSyncEnabled).lazy
+                   .compactMap({ defaults.object(forKey: $0) as? Bool }).first {
+                defaults.set(enabled, forKey: Keys.iCloudSyncEnabled)
+            }
+            if storedSyncTime == nil,
+               let time = migration.settingKeys(for: .iCloudSyncTime).lazy
+                   .compactMap({ defaults.object(forKey: $0) as? Double }).first {
+                defaults.set(time, forKey: Keys.lastICloudSyncTime)
+            }
         }
-        self.iCloudSyncEnabled = UserDefaults.standard.bool(forKey: Keys.iCloudSyncEnabled)
+        self.iCloudSyncEnabled = defaults.bool(forKey: Keys.iCloudSyncEnabled)
 
-        // 恢复 iCloud 同步时间（兼容旧 key）
-        if let timeInterval = UserDefaults.standard.object(forKey: Keys.lastICloudSyncTime) as? Double {
+        if let timeInterval = defaults.object(forKey: Keys.lastICloudSyncTime) as? Double {
             self.lastICloudSyncTime = Date(timeIntervalSince1970: timeInterval)
-        } else if let legacyTimeKey = Self.legacyMigrationKey(\.legacyICloudSyncTimeKeys),
-                  let oldTime = UserDefaults.standard.object(forKey: legacyTimeKey) as? Double {
-            self.lastICloudSyncTime = Date(timeIntervalSince1970: oldTime)
-            UserDefaults.standard.set(oldTime, forKey: Keys.lastICloudSyncTime)
         }
         PersistentSyncRetryCoordinator.shared.setCredentialBackgroundRetriesEnabled(iCloudSyncEnabled)
 
         Task {
-            await performLegacyMigrationIfNeeded()
             await refreshAllLoginStatus()
         }
     }
@@ -608,7 +761,7 @@ public final class PlatformCredentialSyncService: ObservableObject {
 
     // MARK: - 局域网同步 (Bonjour)
 
-    /// 发现的���备
+    /// 发现的设备
     public struct DiscoveredDevice: Identifiable, Hashable, Sendable {
         public let id: String
         public let name: String
@@ -625,34 +778,46 @@ public final class PlatformCredentialSyncService: ObservableObject {
 
     private let bonjourServiceType = "_angellive-cookie._tcp"
 
+    private static var pairingParameters: NWParameters {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        return NWParameters(tls: nil, tcp: tcp)
+    }
+
     /// 开始监听（tvOS 端）
     public func startBonjourListener() {
         guard bonjourListener == nil else { return }
 
         do {
-            let listener = try NWListener(using: .tcp)
+            let listener = try NWListener(using: Self.pairingParameters)
             listener.service = NWListener.Service(name: "AngelLive-tvOS-\(getDeviceName())", type: bonjourServiceType)
 
-            listener.stateUpdateHandler = { [weak self] state in
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
                 Task { @MainActor in
+                    guard let self, let listener, self.bonjourListener === listener else { return }
                     switch state {
                     case .ready:
-                        self?.isBonjourListening = true
+                        self.isBonjourListening = true
+                        if self.pairingCode == nil { self.refreshPairingCode() }
                         Logger.info("Bonjour 监听已启动", category: .general)
                     case .failed(let error):
                         Logger.warning("Bonjour 监听失败: \(error)", category: .general)
-                        self?.isBonjourListening = false
+                        self.stopBonjourListener()
                     case .cancelled:
-                        self?.isBonjourListening = false
+                        self.stopBonjourListener()
                     default:
                         break
                     }
                 }
             }
 
-            listener.newConnectionHandler = { [weak self] connection in
+            listener.newConnectionHandler = { [weak self, weak listener] connection in
                 Task { @MainActor in
-                    self?.handleIncomingConnection(connection)
+                    guard let self, let listener, self.bonjourListener === listener else {
+                        connection.cancel()
+                        return
+                    }
+                    await self.handleIncomingConnection(connection)
                 }
             }
 
@@ -665,9 +830,29 @@ public final class PlatformCredentialSyncService: ObservableObject {
 
     /// 停止监听
     public func stopBonjourListener() {
+        pairingConnection?.cancel()
+        pairingConnection = nil
+        listeningPasskey = nil
+        pairingCode = nil
         bonjourListener?.cancel()
         bonjourListener = nil
         isBonjourListening = false
+    }
+
+    public func refreshPairingCode() {
+        guard isBonjourListening else { return }
+        pairingConnection?.cancel()
+        pairingConnection = nil
+        rotatePairingCode()
+    }
+
+    private func rotatePairingCode() {
+        var code: String
+        repeat {
+            code = BonjourCredentialPairing.newCode(excluding: pairingCode)
+            listeningPasskey = try? BonjourCredentialPairing.Passkey(code: code)
+        } while listeningPasskey == nil
+        pairingCode = code
     }
 
     /// 开始搜索设备（iOS/macOS 端）
@@ -680,9 +865,10 @@ public final class PlatformCredentialSyncService: ObservableObject {
             Logger.info("Bonjour browser state: \(state)", category: .general)
         }
 
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             Task { @MainActor in
-                self?.discoveredDevices = results.compactMap { result in
+                guard let self, let browser, self.bonjourBrowser === browser else { return }
+                self.discoveredDevices = results.compactMap { result in
                     if case .service(let name, _, _, _) = result.endpoint {
                         return DiscoveredDevice(id: name, name: name, endpoint: result.endpoint)
                     }
@@ -703,96 +889,60 @@ public final class PlatformCredentialSyncService: ObservableObject {
     }
 
     /// 发送所有平台 Cookie 到指定设备（iOS/macOS → tvOS）
-    public func sendAllToDevice(_ device: DiscoveredDevice) async -> Bool {
-        let sessions = await collectAllPlatformSessions()
-        guard !sessions.isEmpty else { return false }
-
-        let payload = MultiPlatformSyncPayload(
-            sessions: sessions,
-            deviceName: getDeviceName()
-        )
-
-        guard let encoded = try? JSONEncoder().encode(payload) else { return false }
-
-        let sessionCount = sessions.count
-        return await withCheckedContinuation { continuation in
-            let connection = NWConnection(to: device.endpoint, using: .tcp)
-            let state = SendState()
-
-            connection.stateUpdateHandler = { [state] connectionState in
-                switch connectionState {
-                case .ready:
-                    connection.send(content: encoded, completion: .contentProcessed { [state] error in
-                        guard !state.hasResumed else { return }
-                        state.hasResumed = true
-                        if let error = error {
-                            Logger.warning("多平台发送失败: \(error)", category: .general)
-                            continuation.resume(returning: false)
-                        } else {
-                            Logger.info("多平台发送成功 (\(sessionCount) 个平台)", category: .general)
-                            continuation.resume(returning: true)
-                        }
-                        connection.cancel()
-                    })
-                case .failed(let error):
-                    guard !state.hasResumed else { return }
-                    state.hasResumed = true
-                    Logger.warning("连接失败: \(error)", category: .general)
-                    continuation.resume(returning: false)
-                case .cancelled:
-                    break
-                default:
-                    break
-                }
+    public func sendAllToDevice(_ device: DiscoveredDevice, pairingCode: String) async -> Bool {
+        guard !Task.isCancelled, let passkey = try? BonjourCredentialPairing.Passkey(code: pairingCode) else {
+            return false
+        }
+        let connection = NWConnection(to: device.endpoint, using: Self.pairingParameters)
+        let deadline = Self.startPairingConnection(connection)
+        defer {
+            deadline.cancel()
+            connection.cancel()
+        }
+        do {
+            return try await withTaskCancellationHandler {
+                let channel = try await Self.authenticate(connection, as: .sender, passkey: passkey)
+                let sessions = await collectAllPlatformSessions()
+                guard !Task.isCancelled, !sessions.isEmpty else { return false }
+                let payload = MultiPlatformSyncPayload(sessions: sessions, deviceName: getDeviceName())
+                let data = try JSONEncoder().encode(payload)
+                guard data.count <= BonjourPayloadBuffer.maximumSize else { return false }
+                let sealed = try channel.seal(data)
+                var length = UInt32(sealed.count).bigEndian
+                let header = withUnsafeBytes(of: &length) { Data($0) }
+                try await Self.write(header + sealed, to: connection)
+                let receipt = try await Self.read(32, from: connection)
+                return channel.verifyReceipt(receipt, for: sealed)
+            } onCancel: {
+                connection.cancel()
             }
-
-            connection.start(queue: .main)
+        } catch {
+            return false
         }
     }
 
-    /// 处理多平台 Bonjour 接收数据（tvOS 端调用）
-    public func handleMultiPlatformSyncData(_ data: Data) async {
-        // 先尝试解析为多平台格式
-        if let payload = try? JSONDecoder().decode(MultiPlatformSyncPayload.self, from: data) {
-            var appliedPlatformIds: [String] = []
-            for session in payload.sessions {
-                guard let pluginId = session.platformId, !pluginId.isEmpty else { continue }
-                let result = await PlatformSessionManager.shared.loginWithCookie(
-                    pluginId: pluginId,
-                    cookie: session.cookie,
-                    uid: session.uid,
-                    source: .bonjour,
-                    validateBeforeSave: true
-                )
-                if case .valid = result {
-                    appliedPlatformIds.append(pluginId)
-                }
-            }
-            if !appliedPlatformIds.isEmpty {
-                lastBonjourSyncedPlatformIds = appliedPlatformIds
-                lastBonjourSyncAt = Date()
-            }
-            await refreshAllLoginStatus()
-            Logger.info("多平台局域网同步完成 (\(payload.sessions.count) 个平台)", category: .general)
-            return
-        }
 
-        // 兼容旧格式：单个 SyncedCookieData
-        if let syncedData = try? JSONDecoder().decode(SyncedCookieData.self, from: data) {
-            guard let pluginId = syncedData.platformId ?? defaultLegacyPluginId() else { return }
-            let result = await PlatformSessionManager.shared.loginWithCookie(
+    private func applyBonjourPayload(_ payload: MultiPlatformSyncPayload, revisions: [String: String]) async {
+        var appliedPlatformIds: [String] = []
+        for session in payload.sessions {
+            guard let pluginId = session.platformId, let revision = revisions[pluginId] else { continue }
+            let result = await PlatformSessionManager.shared.loginWithCookieIfUnchanged(
                 pluginId: pluginId,
-                cookie: syncedData.cookie,
-                uid: syncedData.uid,
+                cookie: session.cookie,
+                uid: session.uid,
                 source: .bonjour,
-                validateBeforeSave: true
+                expectedMetadataRevision: revision
             )
-            if case .valid = result {
-                lastBonjourSyncedPlatformIds = [pluginId]
-                lastBonjourSyncAt = Date()
+            if case .completed(.valid) = result {
+                appliedPlatformIds.append(pluginId)
             }
-            await refreshAllLoginStatus()
         }
+        if !appliedPlatformIds.isEmpty {
+            lastBonjourSyncedPlatformIds = appliedPlatformIds
+            lastBonjourSyncAt = Date()
+        }
+        await refreshAllLoginStatus()
+        Logger.info("多平台局域网同步完成 (\(payload.sessions.count) 个平台)", category: .general)
     }
 
     /// 手动设置 Cookie（tvOS 手动输入场景）
@@ -867,38 +1017,93 @@ public final class PlatformCredentialSyncService: ObservableObject {
         UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Keys.lastICloudSyncTime)
     }
 
-    /// 辅助类用于跟踪 Bonjour 发送状态
-    private final class SendState: @unchecked Sendable {
-        var hasResumed = false
-    }
-
-    private func handleIncomingConnection(_ connection: NWConnection) {
-        connection.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready:
-                Task { @MainActor in
-                    self?.receiveData(from: connection)
-                }
-            case .failed(let error):
-                Logger.warning("Bonjour 连接失败: \(error)", category: .general)
-            default:
-                break
+    private func handleIncomingConnection(_ connection: NWConnection) async {
+        guard pairingConnection == nil, !isApplyingBonjourPayload, ContinuousClock.now >= nextPairingAttempt,
+              let passkey = listeningPasskey else {
+            connection.cancel()
+            return
+        }
+        pairingConnection = connection
+        let deadline = Self.startPairingConnection(connection)
+        defer {
+            deadline.cancel()
+            connection.cancel()
+            // A stale callback cannot rotate a newer code after a manual refresh or stop.
+            if pairingConnection === connection {
+                nextPairingAttempt = .now.advanced(by: .seconds(1))
+                refreshPairingCode()
             }
         }
+        do {
+            let channel = try await Self.authenticate(connection, as: .receiver, passkey: passkey)
+            let header = try await Self.read(4, from: connection)
+            let size = header.reduce(0) { ($0 << 8) | Int($1) }
+            guard (28...(BonjourPayloadBuffer.maximumSize + 28)).contains(size) else { return }
+            let sealed = try await Self.read(size, from: connection)
+            let data = try channel.open(sealed)
+            let payload = try JSONDecoder().decode(MultiPlatformSyncPayload.self, from: data)
+            let ids = Set(payload.sessions.compactMap(\.platformId))
+            guard !ids.isEmpty, !ids.contains(""), ids.count == payload.sessions.count else { return }
+            let revisions = await PlatformSessionManager.shared.bonjourRevisions(for: ids)
+            guard pairingConnection === connection else { return }
+            // Commit receipt of this payload before awaiting I/O. Import even if the sender
+            // disconnects before receiving the authenticated delivery receipt.
+            rotatePairingCode()
+            isApplyingBonjourPayload = true
+            defer { isApplyingBonjourPayload = false }
+            try? await Self.write(channel.receipt(for: sealed), to: connection)
+            deadline.cancel()
+            connection.cancel()
+            if pairingConnection === connection { pairingConnection = nil }
+            await applyBonjourPayload(payload, revisions: revisions)
+        } catch {
+            // Every accepted connection gets exactly one attempt, including partial reads.
+        }
+    }
+
+    private static func startPairingConnection(_ connection: NWConnection) -> Task<Void, Never> {
         connection.start(queue: .main)
+        return Task {
+            do { try await Task.sleep(for: .seconds(30)) }
+            catch { return }
+            connection.cancel()
+        }
     }
 
-    private func receiveData(from connection: NWConnection) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            if let data = data, !data.isEmpty {
-                Task { @MainActor in
-                    await self?.handleMultiPlatformSyncData(data)
+    private static func authenticate(_ connection: NWConnection, as role: BonjourCredentialPairing.Role,
+                                     passkey: BonjourCredentialPairing.Passkey) async throws -> BonjourCredentialPairing.Channel {
+        try await BonjourCredentialPairing.authenticate(role: role, passkey: passkey) { data in
+            try await write(data, to: connection)
+        } receive: { count in
+            try await read(count, from: connection)
+        }
+    }
+
+    private static func write(_ data: Data, to connection: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            })
+        }
+    }
+
+    private static func read(_ count: Int, from connection: NWConnection) async throws -> Data {
+        var buffer = BonjourPayloadBuffer(limit: count)
+        var remaining = count
+        while remaining > 0 {
+            let length = min(remaining, 65_536)
+            let chunk: Data = try await withCheckedThrowingContinuation { continuation in
+                connection.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, _, error in
+                    if let error { continuation.resume(throwing: error) }
+                    else if let data, !data.isEmpty { continuation.resume(returning: data) }
+                    else { continuation.resume(throwing: BonjourCredentialPairing.PairingError.invalidFrame) }
                 }
             }
-            if isComplete || error != nil {
-                connection.cancel()
-            }
+            remaining -= chunk.count
+            if let complete = try buffer.append(chunk, isComplete: remaining == 0) { return complete }
         }
+        throw BonjourCredentialPairing.PairingError.invalidFrame
     }
 
     /// 从 cookie 字符串提取 UID（根据 manifest loginFlow.uidCookieNames）
@@ -970,39 +1175,6 @@ public final class PlatformCredentialSyncService: ObservableObject {
 
     // MARK: - 旧数据迁移
 
-    /// 一次性迁移：manifest 声明的旧凭证数据 → 新服务
-    private func performLegacyMigrationIfNeeded() async {
-        guard !UserDefaults.standard.bool(forKey: Keys.migrationDone) else { return }
-
-        for platform in LiveParseJSPlatformManager.availablePlatforms {
-            guard let migration = platform.sessionMigration,
-                  let legacyCookie = firstLegacyString(forKeys: migration.userDefaultsCookieKeys),
-                  !legacyCookie.isEmpty else {
-                continue
-            }
-            let legacyUid = firstLegacyString(forKeys: migration.userDefaultsUIDKeys)
-            if let existing = await PlatformSessionManager.shared.getSession(pluginId: platform.pluginId),
-               existing.state == .authenticated,
-               let cookie = existing.cookie, !cookie.isEmpty {
-                continue
-            }
-            _ = await PlatformSessionManager.shared.loginWithCookie(
-                pluginId: platform.pluginId,
-                cookie: legacyCookie,
-                uid: legacyUid,
-                source: .legacy,
-                validateBeforeSave: false
-            )
-        }
-
-        for key in legacyCleanupKeys() {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-
-        UserDefaults.standard.set(true, forKey: Keys.migrationDone)
-        Logger.info("旧凭证数据迁移完成", category: .general)
-    }
-
     private func migrateLegacyCloudRecords(database: CKDatabase) async {
         for platform in LiveParseJSPlatformManager.availablePlatforms {
             guard let recordNames = platform.sessionMigration?.legacyCloudRecordNames else { continue }
@@ -1050,15 +1222,6 @@ public final class PlatformCredentialSyncService: ObservableObject {
         }
     }
 
-    private static func legacyMigrationKey(_ keyPath: KeyPath<ManifestSessionMigration, [String]?>) -> String? {
-        LiveParseJSPlatformManager.availablePlatforms
-            .lazy
-            .compactMap { $0.sessionMigration?[keyPath: keyPath] }
-            .flatMap { $0 }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
-    }
-
     private func legacyCloudRecordNames() -> [String] {
         LiveParseJSPlatformManager.availablePlatforms
             .compactMap { $0.sessionMigration?.legacyCloudRecordNames }
@@ -1067,28 +1230,11 @@ public final class PlatformCredentialSyncService: ObservableObject {
             .filter { !$0.isEmpty }
     }
 
-    private func legacyCleanupKeys() -> [String] {
-        LiveParseJSPlatformManager.availablePlatforms
-            .compactMap { $0.sessionMigration?.cleanupUserDefaultsKeys }
-            .flatMap { $0 }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
+}
 
-    private func firstLegacyString(forKeys keys: [String]?) -> String? {
-        keys?
-            .lazy
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .compactMap { UserDefaults.standard.string(forKey: $0) }
-            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-
-    private func defaultLegacyPluginId() -> String? {
-        LiveParseJSPlatformManager.availablePlatforms.first { platform in
-            platform.sessionMigration?.userDefaultsCookieKeys?.isEmpty == false ||
-            platform.sessionMigration?.legacyCloudRecordNames?.isEmpty == false
-        }?.pluginId
+private extension PlatformSessionManager {
+    func bonjourRevisions(for ids: Set<String>) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: ids.map { ($0, metadataRevision(pluginId: $0)) })
     }
 }
 

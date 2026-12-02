@@ -1050,6 +1050,35 @@ struct LANSyncPageView: View {
     @State private var syncedPlatformSummary = ""
 
     var body: some View {
+        Group {
+            if usesFullUI {
+                ViewThatFits(in: .vertical) {
+                    pageContent
+                    ScrollView { pageContent }
+                        .scrollClipDisabled()
+                }
+            } else {
+                pageContent
+            }
+        }
+        .onExitCommand(perform: usesFullUI ? nil : onBack)
+        .tvFullUIBackCommand(enabled: usesFullUI, perform: onBack)
+        .task {
+            guard usesFullUI, !isSuccess else { return }
+            syncService.startBonjourListener()
+        }
+        .onDisappear {
+            syncService.stopBonjourListener()
+        }
+        .onChange(of: syncService.lastBonjourSyncAt) { _, newValue in
+            guard usesFullUI, newValue != nil else { return }
+            syncService.stopBonjourListener()
+            syncedPlatformSummary = platformSummary(syncService.lastBonjourSyncedPlatformIds)
+            isSuccess = true
+        }
+    }
+
+    private var pageContent: some View {
         VStack(spacing: 15) {
             Spacer()
 
@@ -1077,8 +1106,18 @@ struct LANSyncPageView: View {
                         .foregroundColor(.blue)
                     Text("等待连接...")
                         .font(.title2.bold())
-                    ProgressView()
-                        .scaleEffect(1.2)
+                    if usesFullUI, let pairingCode = syncService.pairingCode {
+                        Text("配对码 \(pairingCode)")
+                            .font(.title2)
+                            .monospacedDigit()
+                            .accessibilityLabel("配对码 \(pairingCode.map(String.init).joined(separator: " "))")
+                        Button("刷新配对码") {
+                            syncService.refreshPairingCode()
+                        }
+                    } else {
+                        ProgressView()
+                            .scaleEffect(1.2)
+                    }
                 }
             }
             .frame(maxWidth: .infinity)
@@ -1090,9 +1129,15 @@ struct LANSyncPageView: View {
                     .font(.headline)
 
                 StepRow(number: 1, text: "确保 Apple TV 和 iOS 在同一 Wi-Fi 网络")
-                StepRow(number: 2, text: "在 iOS/macOS 端 Angel Live 中登录平台账号")
-                StepRow(number: 3, text: "点击「同步到 tvOS」按钮")
-                StepRow(number: 4, text: "选择此 Apple TV 设备")
+                if usesFullUI {
+                    StepRow(number: 2, text: "在 iPhone 或 iPad 上登录平台账号")
+                    StepRow(number: 3, text: "在「设置 > 数据同步」中搜索 tvOS 设备")
+                    StepRow(number: 4, text: "选择此 Apple TV 并输入电视显示的配对码")
+                } else {
+                    StepRow(number: 2, text: "在 iOS/macOS 端 Angel Live 中登录平台账号")
+                    StepRow(number: 3, text: "点击「同步到 tvOS」按钮")
+                    StepRow(number: 4, text: "选择此 Apple TV 设备")
+                }
             }
             .padding(.top, 20)
 
@@ -1108,19 +1153,6 @@ struct LANSyncPageView: View {
             .padding(.top, 10)
 
             Spacer(minLength: 200)
-        }
-        .onExitCommand(perform: usesFullUI ? nil : onBack)
-        .tvFullUIBackCommand(enabled: usesFullUI, perform: onBack)
-        .task {
-            syncService.startBonjourListener()
-        }
-        .onDisappear {
-            syncService.stopBonjourListener()
-        }
-        .onChange(of: syncService.lastBonjourSyncAt) { _, newValue in
-            guard newValue != nil else { return }
-            syncedPlatformSummary = platformSummary(syncService.lastBonjourSyncedPlatformIds)
-            isSuccess = true
         }
     }
 

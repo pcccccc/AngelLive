@@ -174,6 +174,8 @@ struct PlatformLoginWebSheet: View {
         switch currentSession?.state {
         case .some(.authenticated): return "已登录"
         case .some(.anonymous): return "匿名"
+        case .some(.expired): return "已过期"
+        case .some(.invalid): return "无效"
         case .none: return "未登录"
         @unknown default: return "未知"
         }
@@ -214,6 +216,7 @@ struct PlatformLoginWebSheet: View {
         if let loginFlow = entry.loginFlow {
         VStack(spacing: 0) {
             PlatformLoginWebView(
+                pluginId: entry.pluginId,
                 loginFlow: loginFlow,
                 usesEphemeralSession: startsWithLogin,
                 onWebViewCreated: { webView in
@@ -307,9 +310,7 @@ struct PlatformLoginWebSheet: View {
             Task { @MainActor in
                 guard loginLifecycle.acceptsCallback(for: attemptID), !isSavingCookie else { return }
                 let filteredCookies = cookies.filter { cookie in
-                    loginFlow.cookieDomains.contains { hint in
-                        cookie.domain.contains(hint)
-                    }
+                    ManifestLoginFlow.matchesWebDomain(cookie.domain, allowedDomains: loginFlow.cookieDomains)
                 }
 
                 let cookieString = makeCookieString(from: filteredCookies)
@@ -423,7 +424,9 @@ struct PlatformLoginWebSheet: View {
         errorMessage = nil
         lastSavedCookieSignature = nil
         currentWebView = nil
-        if let flow = entry.loginFlow { await clearWebLoginData(for: flow) }
+        if entry.loginFlow != nil {
+            await PlatformSessionManager.clearWebLoginData(pluginId: entry.pluginId)
+        }
         guard !Task.isCancelled, loginLifecycle.isCurrentGeneration(generation) else { return }
         loginLifecycle.beginLoginAttempt()
         showWebView = true
@@ -435,9 +438,6 @@ struct PlatformLoginWebSheet: View {
         let generation = loginLifecycle.generation
         Task {
             await syncService.clearSession(pluginId: pluginId)
-            if let flow = entry?.loginFlow {
-                await clearWebLoginData(for: flow)
-            }
             await MainActor.run {
                 guard loginLifecycle.isCurrentGeneration(generation) else { return }
                 isLoggedIn = false
@@ -451,77 +451,6 @@ struct PlatformLoginWebSheet: View {
                 lastSavedCookieSignature = nil
             }
         }
-    }
-
-    @MainActor
-    private func clearWebLoginData(for loginFlow: ManifestLoginFlow) async {
-        let dataStore = WKWebsiteDataStore.default()
-        let domainHints = webDataDomainHints(for: loginFlow)
-        guard !domainHints.isEmpty else { return }
-
-        await withCheckedContinuation { continuation in
-            dataStore.httpCookieStore.getAllCookies { cookies in
-                let matchingCookies = cookies.filter { cookie in
-                    domainHints.contains { hint in
-                        normalizedDomain(cookie.domain).contains(hint)
-                    }
-                }
-
-                guard !matchingCookies.isEmpty else {
-                    continuation.resume()
-                    return
-                }
-
-                let group = DispatchGroup()
-                for cookie in matchingCookies {
-                    group.enter()
-                    dataStore.httpCookieStore.delete(cookie) {
-                        group.leave()
-                    }
-                }
-                group.notify(queue: .main) {
-                    continuation.resume()
-                }
-            }
-        }
-
-        let dataTypes = WKWebsiteDataStore.allWebsiteDataTypes()
-        await withCheckedContinuation { continuation in
-            dataStore.fetchDataRecords(ofTypes: dataTypes) { records in
-                let matchingRecords = records.filter { record in
-                    domainHints.contains { hint in
-                        normalizedDomain(record.displayName).contains(hint)
-                    }
-                }
-
-                guard !matchingRecords.isEmpty else {
-                    continuation.resume()
-                    return
-                }
-
-                dataStore.removeData(ofTypes: dataTypes, for: matchingRecords) {
-                    continuation.resume()
-                }
-            }
-        }
-    }
-
-    private func webDataDomainHints(for loginFlow: ManifestLoginFlow) -> [String] {
-        var hints = loginFlow.cookieDomains
-        if let host = URL(string: loginFlow.loginURL)?.host {
-            hints.append(host)
-        }
-        if let host = loginFlow.websiteHost {
-            hints.append(host)
-        }
-
-        return Array(Set(hints.map(normalizedDomain).filter { !$0.isEmpty }))
-    }
-
-    private func normalizedDomain(_ domain: String) -> String {
-        domain
-            .lowercased()
-            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
     }
 
     private func reloadLoginStatus(generation: UUID) async {
@@ -550,6 +479,7 @@ struct PlatformLoginWebSheet: View {
 // MARK: - WebView
 
 private struct PlatformLoginWebView: UIViewRepresentable {
+    let pluginId: String
     let loginFlow: ManifestLoginFlow
     let usesEphemeralSession: Bool
     let onWebViewCreated: (WKWebView) -> Void
@@ -561,9 +491,10 @@ private struct PlatformLoginWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = usesEphemeralSession
-            ? WKWebsiteDataStore.nonPersistent()
-            : WKWebsiteDataStore.default()
+        configuration.websiteDataStore = PlatformSessionManager.webLoginDataStore(
+            pluginId: pluginId,
+            usesEphemeralSession: usesEphemeralSession
+        )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         FullUINavigationStyle.configure(webView.scrollView)

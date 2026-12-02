@@ -5,8 +5,12 @@
 //  Created by Codex on 2026/2/17.
 //
 
+import CryptoKit
 import Foundation
 import Security
+#if os(iOS) || os(macOS)
+import WebKit
+#endif
 
 public extension Notification.Name {
     /// The object is a plugin ID. Posted only after a committed session mutation.
@@ -144,8 +148,56 @@ public struct PlatformSessionData: Sendable {
     }
 }
 
+public extension ManifestLoginFlow {
+    static func matchesWebDomain(_ domain: String, allowedDomains: [String]) -> Bool {
+        func normalized(_ raw: String) -> Substring {
+            raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().drop(while: { $0 == "." })
+        }
+
+        let host = normalized(domain)
+        guard !host.isEmpty else { return false }
+        return allowedDomains.contains {
+            let allowed = normalized($0)
+            return !allowed.isEmpty && (host == allowed || host.hasSuffix(".\(allowed)"))
+        }
+    }
+}
+
 public actor PlatformSessionManager {
     public static let shared = PlatformSessionManager()
+
+    /// The manifest plugin ID is the profile identity. Keep the namespace and
+    /// derivation stable so the same plugin reopens its data store after updates.
+    public static func webLoginDataStoreIdentifier(pluginId: String) -> UUID {
+        let name = "AngelLive.web-login-data-store.v1:\(pluginId.precomposedStringWithCanonicalMapping)"
+        var bytes = Array(SHA256.hash(data: Data(name.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x80 // UUID version 8 (custom derivation)
+        bytes[8] = (bytes[8] & 0x3F) | 0x80 // RFC 9562 variant
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    #if os(iOS) || os(macOS)
+    @MainActor
+    public static func webLoginDataStore(pluginId: String, usesEphemeralSession: Bool) -> WKWebsiteDataStore {
+        if usesEphemeralSession {
+            return .nonPersistent()
+        }
+        return WKWebsiteDataStore(forIdentifier: webLoginDataStoreIdentifier(pluginId: pluginId))
+    }
+
+    @MainActor
+    public static func clearWebLoginData(pluginId: String) async {
+        // A profile can also contain data from redirects and identity providers.
+        // All of its data belongs to this plugin, regardless of website domain.
+        let dataStore = webLoginDataStore(pluginId: pluginId, usesEphemeralSession: false)
+        await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    }
+    #endif
 
     private enum CredentialAcquireResult: Sendable {
         case acquired
@@ -562,7 +614,7 @@ public actor PlatformSessionManager {
         NotificationCenter.default.post(name: .platformSessionMetadataDidChange, object: pluginId)
     }
 
-    public func clearSession(pluginId: String) {
+    public func clearSession(pluginId: String) async {
         invalidateLoginAttempts(pluginId: pluginId)
         store.clearSession(for: pluginId)
         metadataRevisions.recordMutation(pluginId: pluginId)
@@ -572,6 +624,9 @@ public actor PlatformSessionManager {
             expectedVaultRevision: LiveParsePlatformSessionVault.revision(for: pluginId)
         )
         NotificationCenter.default.post(name: .platformSessionMetadataDidChange, object: pluginId)
+        #if os(iOS) || os(macOS)
+        await Self.clearWebLoginData(pluginId: pluginId)
+        #endif
         let snapshot = pluginId
         Task { @MainActor in
             let id = PluginConsoleService.shared.log(tag: "Credential", method: "logout", status: .loading)
@@ -1025,6 +1080,189 @@ public actor PlatformSessionManager {
 
 // MARK: - SessionStore
 
+struct LegacySessionDefaultsMigration {
+    enum Field: CaseIterable, Hashable {
+        case cookie, uid, iCloudSyncEnabled, iCloudSyncTime
+
+        func keys(in migration: ManifestSessionMigration) -> [String] {
+            switch self {
+            case .cookie: migration.userDefaultsCookieKeys ?? []
+            case .uid: migration.userDefaultsUIDKeys ?? []
+            case .iCloudSyncEnabled: migration.legacyICloudSyncEnabledKeys ?? []
+            case .iCloudSyncTime: migration.legacyICloudSyncTimeKeys ?? []
+            }
+        }
+    }
+
+    private struct Claim: Hashable {
+        let pluginId: String
+        let field: Field
+    }
+
+    private let activeMigrations: [String: ManifestSessionMigration]
+    private let trustedMigrations: [String: [ManifestSessionMigration]]
+    private let claims: [String: Set<Claim>]
+    private let cleanupOwners: [String: Set<String>]
+    private static let protectedNamespaces = [
+        "angellive", "angellivemacos", "appfavoritemodel", "platformcredentialsyncservice",
+        "simplelive.history", "com.apple"
+    ]
+    private static let protectedSystemPrefixes = ["ns", "apple", "webkit"]
+    private static let legacyCookieSettingsNamespace = "simplelive.setting"
+
+    init(platforms: [LiveParseJSPlatform], trustedMigrations: [String: [ManifestSessionMigration]]) {
+        var active: [String: ManifestSessionMigration] = [:]
+        var claims: [String: Set<Claim>] = [:]
+        var cleanupOwners: [String: Set<String>] = [:]
+
+        func recordClaims(pluginId: String, migration: ManifestSessionMigration) {
+            for field in Field.allCases {
+                for key in Self.validKeys(field.keys(in: migration)) {
+                    claims[key, default: []].insert(Claim(pluginId: pluginId, field: field))
+                }
+            }
+            for key in Self.validKeys(migration.cleanupUserDefaultsKeys ?? []) {
+                cleanupOwners[key, default: []].insert(pluginId)
+            }
+        }
+
+        for (pluginId, migrations) in trustedMigrations {
+            for migration in migrations {
+                recordClaims(pluginId: pluginId, migration: migration)
+            }
+        }
+        for platform in platforms {
+            guard let migration = platform.sessionMigration else { continue }
+            active[platform.pluginId] = migration
+            recordClaims(pluginId: platform.pluginId, migration: migration)
+        }
+
+        activeMigrations = active
+        self.trustedMigrations = trustedMigrations
+        self.claims = claims
+        self.cleanupOwners = cleanupOwners
+    }
+
+    static func live(platforms: [LiveParseJSPlatform] = LiveParseJSPlatformManager.availablePlatforms) -> Self {
+        Self(platforms: platforms, trustedMigrations: bundledMigrations)
+    }
+
+    func eligibleKeys(for field: Field, pluginId: String) -> [String] {
+        guard let active = activeMigrations[pluginId], let trusted = trustedMigrations[pluginId] else { return [] }
+        let trustedKeys = Set(trusted.flatMap { Self.validKeys(field.keys(in: $0)) })
+        return Self.validKeys(field.keys(in: active)).filter { key in
+            trustedKeys.contains(key)
+                && (field == .cookie || !Self.isLegacyCookieSettingsKey(key.lowercased()))
+                && claims[key] == [Claim(pluginId: pluginId, field: field)]
+                && (cleanupOwners[key]?.isSubset(of: [pluginId]) ?? true)
+        }
+    }
+
+    func settingKeys(for field: Field) -> [String] {
+        let owners = activeMigrations.keys.map { eligibleKeys(for: field, pluginId: $0) }.filter { !$0.isEmpty }
+        return owners.count == 1 ? owners[0] : []
+    }
+
+    @discardableResult
+    func migrateCredential(
+        pluginId: String,
+        defaults: UserDefaults,
+        save: (String, String?) throws -> Void
+    ) rethrows -> Bool {
+        func firstValue(for field: Field) -> (key: String, value: String)? {
+            for key in eligibleKeys(for: field, pluginId: pluginId) {
+                if let value = defaults.object(forKey: key) as? String,
+                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return (key, value)
+                }
+            }
+            return nil
+        }
+
+        guard let cookie = firstValue(for: .cookie) else { return false }
+        let uid = firstValue(for: .uid)
+        try save(cookie.value, uid?.value)
+
+        let activeCleanup = Set(Self.validKeys(activeMigrations[pluginId]?.cleanupUserDefaultsKeys ?? []))
+        let trustedCleanup = Set((trustedMigrations[pluginId] ?? []).flatMap {
+            Self.validKeys($0.cleanupUserDefaultsKeys ?? [])
+        })
+        let cleanup = activeCleanup.intersection(trustedCleanup)
+        for item in [cookie, uid].compactMap({ $0 }) where cleanup.contains(item.key) {
+            if defaults.object(forKey: item.key) as? String == item.value {
+                defaults.removeObject(forKey: item.key)
+            }
+        }
+        return true
+    }
+
+    private static func validKeys(_ keys: [String]) -> [String] {
+        keys.filter { key in
+            // The historical keys use dot-separated ASCII letters. Validate the
+            // original spelling before comparing claims or passing a key to defaults.
+            let components = key.split(separator: ".", omittingEmptySubsequences: false)
+            guard !key.isEmpty,
+                  components.allSatisfy({ component in
+                      !component.isEmpty && component.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) }
+                  }) else { return false }
+            let lowercaseKey = key.lowercased()
+            if isLegacyCookieSettingsKey(lowercaseKey) {
+                // The old host kept its standalone Cookie under this settings namespace.
+                return components.count == 3 && lowercaseKey.hasSuffix("cookie")
+            }
+            return !protectedNamespaces.contains { lowercaseKey == $0 || lowercaseKey.hasPrefix($0 + ".") }
+                && !protectedSystemPrefixes.contains { lowercaseKey.hasPrefix($0) }
+        }
+    }
+
+    private static func isLegacyCookieSettingsKey(_ lowercaseKey: String) -> Bool {
+        lowercaseKey == legacyCookieSettingsNamespace || lowercaseKey.hasPrefix(legacyCookieSettingsNamespace + ".")
+    }
+
+    // Only host-bundled declarations authorize reads from the old shared defaults domain.
+    private static let bundledMigrations: [String: [ManifestSessionMigration]] = {
+        guard let resources = Bundle.main.resourceURL?.resolvingSymlinksInPath().standardizedFileURL else { return [:] }
+        let pluginsRoot = resources.appendingPathComponent("Plugins", isDirectory: true)
+        let fileManager = FileManager.default
+        let usesPluginFolder = fileManager.fileExists(atPath: pluginsRoot.path)
+        let root = usesPluginFolder ? pluginsRoot : resources
+        guard root.resolvingSymlinksInPath().path == root.path,
+              let files = fileManager.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+                                                 options: [.skipsHiddenFiles]) else { return [:] }
+
+        var migrations: [String: [ManifestSessionMigration]] = [:]
+        for case let url as URL in files {
+            let name = url.lastPathComponent
+            guard usesPluginFolder ? name == "manifest.json"
+                    : name.hasPrefix("lp_plugin_") && name.hasSuffix("_manifest.json"),
+                  url.resolvingSymlinksInPath().path == url.standardizedFileURL.path,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  let manifest = try? LiveParsePluginManifest.load(from: url),
+                  let migration = manifest.sessionMigration else { continue }
+            migrations[manifest.pluginId, default: []].append(migration)
+        }
+        return migrations
+    }()
+}
+
+extension PlatformSessionManager {
+    static func migrateLegacyPluginSessions(
+        from legacyIDs: [String],
+        to pluginId: String,
+        storage: LiveParsePluginStorage,
+        registeredPluginIDs: Set<String>,
+        migrate: (String, String) -> Void
+    ) {
+        for legacyID in legacyIDs {
+            guard !legacyID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  legacyID != pluginId,
+                  !registeredPluginIDs.contains(legacyID),
+                  storage.listInstalledVersions(pluginId: legacyID).isEmpty else { continue }
+            migrate(legacyID, pluginId)
+        }
+    }
+}
+
 private final class SessionStore {
     private enum Constants {
         static let keychainService = "com.angellive.session"
@@ -1105,23 +1343,56 @@ private final class SessionStore {
     }
 
     func clearSession(for pluginId: String) {
+        defaults.set(true, forKey: migrationKey(for: pluginId))
         defaults.removeObject(forKey: metadataKey(for: pluginId))
         keychain.delete(account: keychainAccount(for: pluginId))
     }
 
     private func migrateLegacyIfNeeded(for pluginId: String) {
         guard !defaults.bool(forKey: migrationKey(for: pluginId)) else { return }
-        defer { defaults.set(true, forKey: migrationKey(for: pluginId)) }
+        let platforms = LiveParseJSPlatformManager.availablePlatforms
+        guard let platform = platforms.last(where: { $0.pluginId == pluginId }),
+              let migration = platform.sessionMigration else { return }
 
-        guard let platform = LiveParseJSPlatformManager.platform(forPluginId: pluginId) else { return }
-        let migration = platform.sessionMigration
-
-        for legacyRaw in migration?.legacyPluginIds ?? [] where !legacyRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            migrateLegacyRawKeyed(from: legacyRaw, to: pluginId)
+        guard defaults.object(forKey: metadataKey(for: pluginId)) == nil else {
+            defaults.set(true, forKey: migrationKey(for: pluginId))
+            return
+        }
+        if let legacyIDs = migration.legacyPluginIds, !legacyIDs.isEmpty {
+            PlatformSessionManager.migrateLegacyPluginSessions(
+                from: legacyIDs,
+                to: pluginId,
+                storage: LiveParsePlugins.shared.storage,
+                registeredPluginIDs: Set(platforms.map(\.pluginId)),
+                migrate: migrateLegacyRawKeyed(from:to:)
+            )
         }
 
-        if let migration {
-            migrateLegacyUserDefaults(for: platform, migration: migration)
+        // An existing session, including one recovered from the old keyed store,
+        // takes precedence over the standalone legacy Cookie.
+        guard defaults.object(forKey: metadataKey(for: pluginId)) == nil,
+              migration.userDefaultsCookieKeys?.isEmpty == false else {
+            defaults.set(true, forKey: migrationKey(for: pluginId))
+            return
+        }
+        let defaultsMigration = LegacySessionDefaultsMigration.live(platforms: platforms)
+        guard !defaultsMigration.eligibleKeys(for: .cookie, pluginId: pluginId).isEmpty else { return }
+
+        do {
+            try defaultsMigration.migrateCredential(pluginId: pluginId, defaults: defaults) { cookie, uid in
+                try saveSession(PlatformSession(
+                    pluginId: pluginId,
+                    liveType: platform.liveType.rawValue,
+                    cookie: cookie,
+                    uid: uid,
+                    source: .legacy,
+                    state: cookie.matchesAnyMarker(migration.authCookieMarkers) ? .authenticated : .invalid,
+                    updatedAt: Date()
+                ))
+            }
+            defaults.set(true, forKey: migrationKey(for: pluginId))
+        } catch {
+            Logger.warning("无法安全保存旧登录凭据，将保留旧数据以供重试", category: .general)
         }
     }
 
@@ -1139,34 +1410,6 @@ private final class SessionStore {
                 keychain.delete(account: legacyKeychainAccount)
             }
         }
-    }
-
-    private func migrateLegacyUserDefaults(for platform: LiveParseJSPlatform, migration: ManifestSessionMigration) {
-        let legacyCookie = firstString(forKeys: migration.userDefaultsCookieKeys) ?? ""
-        let legacyUid = firstString(forKeys: migration.userDefaultsUIDKeys)
-        guard !legacyCookie.isEmpty else {
-            return
-        }
-
-        let migrated = PlatformSession(
-            pluginId: platform.pluginId,
-            liveType: platform.liveType.rawValue,
-            cookie: legacyCookie,
-            uid: legacyUid,
-            source: .legacy,
-            state: legacyCookie.matchesAnyMarker(migration.authCookieMarkers) ? .authenticated : .invalid,
-            updatedAt: Date()
-        )
-        try? saveSession(migrated)
-    }
-
-    private func firstString(forKeys keys: [String]?) -> String? {
-        keys?
-            .lazy
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .compactMap { self.defaults.string(forKey: $0) }
-            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private func loadSensitivePayload(for pluginId: String) -> SessionSensitivePayload? {

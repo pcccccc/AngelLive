@@ -213,6 +213,7 @@ struct MacPlatformLoginWebSheet: View {
         if let loginFlow = entry.loginFlow {
         VStack(spacing: 0) {
             MacPlatformLoginWebView(
+                pluginId: entry.pluginId,
                 loginFlow: loginFlow,
                 usesEphemeralSession: startsWithLogin,
                 onWebViewCreated: { webView in
@@ -294,9 +295,7 @@ struct MacPlatformLoginWebSheet: View {
             Task { @MainActor in
                 guard loginLifecycle.acceptsCallback(for: attemptID), !isSavingCookie else { return }
                 let filteredCookies = cookies.filter { cookie in
-                    loginFlow.cookieDomains.contains { hint in
-                        cookie.domain.contains(hint)
-                    }
+                    ManifestLoginFlow.matchesWebDomain(cookie.domain, allowedDomains: loginFlow.cookieDomains)
                 }
 
                 let cookieString = makeCookieString(from: filteredCookies)
@@ -453,6 +452,7 @@ struct MacPlatformLoginWebSheet: View {
 // MARK: - WebView (macOS)
 
 private struct MacPlatformLoginWebView: NSViewRepresentable {
+    let pluginId: String
     let loginFlow: ManifestLoginFlow
     let usesEphemeralSession: Bool
     let onWebViewCreated: (WKWebView) -> Void
@@ -464,9 +464,10 @@ private struct MacPlatformLoginWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = usesEphemeralSession
-            ? WKWebsiteDataStore.nonPersistent()
-            : WKWebsiteDataStore.default()
+        configuration.websiteDataStore = PlatformSessionManager.webLoginDataStore(
+            pluginId: pluginId,
+            usesEphemeralSession: usesEphemeralSession
+        )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator

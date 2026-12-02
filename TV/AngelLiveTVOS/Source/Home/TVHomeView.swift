@@ -4,6 +4,31 @@ import SharedAssets
 import SwiftUI
 import Combine
 
+extension Array where Element == LiveModel {
+    // Keep the original collection and look up each room on demand, including on tvOS 17.
+    var tvIndexedRooms: some RandomAccessCollection<(offset: Int, element: LiveModel)> {
+        indices.lazy.map { (offset: $0, element: self[$0]) }
+    }
+}
+
+/// Each view retains only the projection of its current immutable array.
+@MainActor
+final class TVFullUIArrayProjection<Input, Output> {
+    private let build: @MainActor ([Input]) -> [Output]
+    private var snapshot: (source: [Input], result: [Output])?
+
+    init(_ build: @escaping @MainActor ([Input]) -> [Output]) {
+        self.build = build
+    }
+
+    func values(for source: [Input]) -> [Output] {
+        if let snapshot, source.isTriviallyIdentical(to: snapshot.source) { return snapshot.result }
+        let result = build(source)
+        snapshot = (source, result)
+        return result
+    }
+}
+
 /// tvOS 的插件驱动首页。共享层负责内容、缓存和聚合，当前文件只拥有电视端布局、焦点和播放呈现。
 struct TVHomeView: View {
     private let appViewModel: AppState
@@ -15,6 +40,7 @@ struct TVHomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var model = PluginHomeFeedModel()
+    @State private var railProjection = TVFullUIArrayProjection(TVHomeView.makePluginRails)
     @State private var artworkFilter = TVHomeArtworkFilter()
     @State private var artworkProcessor: TVHomeArtworkProcessor?
     @State private var playback: TVHomePlaybackCoordinator
@@ -304,7 +330,11 @@ private extension TVHomeView {
     }
 
     var pluginRails: [TVHomeRailData] {
-        model.sectionEntries.map { entry in
+        railProjection.values(for: model.sectionEntries)
+    }
+
+    static func makePluginRails(from entries: [HomeSectionEntry]) -> [TVHomeRailData] {
+        entries.map { entry in
             let source = entry.section.personalized
                 ? "为你推荐 · 来自 \(entry.pluginDisplayName)"
                 : "来自 \(entry.pluginDisplayName)"
@@ -334,11 +364,8 @@ private extension TVHomeView {
         favoriteRail ?? pluginRails.first
     }
 
-    var remainingRails: [TVHomeRailData] {
-        if favoriteRail != nil {
-            return pluginRails
-        }
-        return Array(pluginRails.dropFirst())
+    var remainingRails: ArraySlice<TVHomeRailData> {
+        pluginRails.dropFirst(appViewModel.favoriteViewModel.roomList.isEmpty ? 1 : 0)
     }
 
     func heroStageSize(containerSize: CGSize) -> CGSize {
@@ -985,13 +1012,13 @@ private struct TVHomePageIndicator: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var visibleEntries: [HomeBannerEntry] {
+    private var visibleEntries: ArraySlice<HomeBannerEntry> {
         guard entries.count > 7,
               let selectedIndex = entries.firstIndex(where: { $0.id == selectedID }) else {
-            return entries
+            return entries[...]
         }
         let start = min(max(selectedIndex - 3, 0), entries.count - 7)
-        return Array(entries[start..<(start + 7)])
+        return entries[start..<(start + 7)]
     }
 
     var body: some View {
@@ -1115,7 +1142,7 @@ private struct TVHomeRoomRail: View {
 
             ScrollView(.horizontal) {
                 LazyHStack(spacing: TVHomeMetrics.cardSpacing) {
-                    ForEach(Array(rail.rooms.enumerated()), id: \.element.id) { index, room in
+                    ForEach(rail.rooms.tvIndexedRooms, id: \.element.id) { index, room in
                         LiveCardView(
                             index: index,
                             currentLiveModel: room,
@@ -1137,7 +1164,7 @@ private struct TVHomeRoomRail: View {
         }
         .frame(height: TVHomeMetrics.railHeight, alignment: .top)
         .focusSection()
-        .onChange(of: rail.rooms.map(\.id)) { _, _ in
+        .onChange(of: rail.rooms) { _, _ in
             liveViewModel.roomList = rail.rooms
         }
     }
@@ -1274,7 +1301,7 @@ private struct TVHomeCategoryView: View {
                     .frame(maxWidth: .infinity, minHeight: 440)
                 } else {
                     LazyVGrid(columns: columns, alignment: .center, spacing: 52) {
-                        ForEach(Array(model.rooms.enumerated()), id: \.element.id) { index, room in
+                        ForEach(model.rooms.tvIndexedRooms, id: \.element.id) { index, room in
                             LiveCardView(index: index, currentLiveModel: room, onToast: presentToast)
                                 .environment(liveViewModel)
                                 .environment(appViewModel)
@@ -1310,7 +1337,7 @@ private struct TVHomeCategoryView: View {
                 await model.load(refresh: true)
             }
         }
-        .onChange(of: model.rooms.map(\.id)) { _, _ in
+        .onChange(of: model.rooms) { _, _ in
             liveViewModel.roomList = model.rooms
         }
     }

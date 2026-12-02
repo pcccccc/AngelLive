@@ -18,8 +18,73 @@
 
 import Foundation
 import CloudKit
+import os
 
-public final class FavoriteSyncEngine: @unchecked Sendable {
+/// Each engine owns one session. Invalidation and a local-store CAS take the same
+/// lock, so a suspended delegate cannot commit after stop() returns. No lock spans an await.
+final class FavoriteSyncSession: Sendable {
+    private struct State {
+        var active = true
+        var pending: [String: UUID] = [:]
+        var sending: [String: UUID] = [:]
+        var sendTask: Task<Void, Never>?
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    @MainActor var repairCanonical: [String: String] = [:]
+    @MainActor var repairFinished = false
+
+    var isActive: Bool { state.withLock { $0.active } }
+
+    func invalidate() {
+        state.withLock {
+            $0.active = false
+            $0.sendTask?.cancel()
+            $0.sendTask = nil
+        }
+    }
+
+    func save(_ rooms: [LiveModel], revision: UInt64, to store: isolated FavoriteLocalStore) -> Bool {
+        // This closure runs synchronously on the store actor while stop waits on the lock.
+        state.withLockUnchecked { $0.active && store.save(rooms, ifRevisionMatches: revision) }
+    }
+
+    func queueDelete(key: String, revision: UUID) {
+        state.withLock { $0.pending[key] = revision }
+    }
+
+    func cancelDelete(key: String) {
+        state.withLock { $0.pending[key] = nil }
+    }
+
+    func beginSendingDeletes(keys: [String]) {
+        state.withLock { state in
+            for key in keys { state.sending[key] = state.pending[key] }
+        }
+    }
+
+    func acknowledgeDelete(key: String) -> UUID? {
+        state.withLock { state in
+            guard state.active, let sent = state.sending.removeValue(forKey: key),
+                  state.pending[key] == sent else { return nil }
+            return state.pending.removeValue(forKey: key)
+        }
+    }
+
+    func requestSend(_ engine: CKSyncEngine) {
+        state.withLock { state in
+            guard state.active, state.sendTask == nil else { return }
+            state.sendTask = Task {
+                defer { self.state.withLock { $0.sendTask = nil } }
+                guard !Task.isCancelled else { return }
+                do { try await engine.sendChanges() } catch {
+                    Logger.warning("收藏上传未完成", category: .general)
+                }
+            }
+        }
+    }
+}
+
+public final class FavoriteSyncEngine: Sendable {
     public static let shared = FavoriteSyncEngine()
 
     // MARK: - 配置
@@ -28,16 +93,34 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
     private let zoneName = "FavoritesZone"
     private static let recordType = "favorite_streamers"
     private let zoneID: CKRecordZone.ID
-    private let container: CKContainer
     private let localStore: FavoriteLocalStore
 
-    private var engine: CKSyncEngine?
+    private struct Run: Sendable {
+        let engine: CKSyncEngine
+        let session: FavoriteSyncSession
+        let account: String
+        let firstAccountBinding: Bool
+        let needsRepair: Bool
+    }
+    private struct Lifecycle {
+        var generation: UInt64 = 0
+        var session: FavoriteSyncSession
+        var run: Run?
+        var accountMismatch = false
+    }
+    // Engine publication, account ownership, token persistence and stop are serialized.
+    // A delegate must match its originating engine before using the run.
+    private let lifecycle: OSAllocatedUnfairLock<Lifecycle>
+    private var run: Run? { lifecycle.withLock { $0.run } }
+    var generation: UInt64 { lifecycle.withLock { $0.generation } }
+    var hasConflictingAccount: Bool { lifecycle.withLock { $0.accountMismatch } }
+    private static let ownerKey = "FavoriteSyncEngine.localOwner.v1"
 
     /// 引擎从云端拉到变更后,回调上层在主线程刷新 roomList。
     /// 回调标 `@MainActor`:唯一的订阅方 `AppFavoriteModel` 是 nonisolated 类 + 逐方法
     /// `@MainActor`(见该类注释:类级隔离会破坏 tvOS 的构造时机)。把闭包本身钉在主 actor 上,
     /// 捕获的 `self` 就始终不离开主 actor,无需把非 Sendable 的它跨隔离域传递。
-    public var onRemoteChange: (@MainActor @Sendable () async -> Void)?
+    @MainActor public var onRemoteChange: (@MainActor @Sendable () async -> Void)?
 
     private static let migrationDoneKey = "FavoriteSyncEngine.defaultZoneMigrationDone.v1"
 
@@ -46,13 +129,10 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
     /// 并删掉同一主播的多余记录。每个用户升级后自动跑一次,用户无感、无需重装。
     /// (稳定 key 见 AppFavoriteModel.favoriteUniqueKey,roomId 优先)
     private static let reKeyRepairKey = "FavoriteSyncEngine.reKeyRepair.v1"
-    private var repairInProgress = false
-    private var repairCanonical: [String: String] = [:]   // 稳定 key -> 已保留的 recordName
-    private var pendingDeleteRevisions: [String: UUID] = [:]
 
-    init(localStore: FavoriteLocalStore = .shared) {
+    init(localStore: FavoriteLocalStore = .shared, session: FavoriteSyncSession = FavoriteSyncSession()) {
         self.localStore = localStore
-        container = CKContainer(identifier: containerID)
+        lifecycle = OSAllocatedUnfairLock(initialState: Lifecycle(session: session))
         zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
     }
 
@@ -90,69 +170,115 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
 
     // MARK: - 启动
 
-    /// 启动引擎(幂等)。会触发一次增量拉取。
-    public func start() {
-        guard engine == nil else { return }
-        // 一次性 re-key 全量对账:删掉 token 落盘 → 本次以 nil token 全量拉取,
-        // 在 fetchedRecordZoneChanges 里把旧 key 迁到稳定 key、删重复。
-        if !UserDefaults.standard.bool(forKey: Self.reKeyRepairKey) {
-            try? FileManager.default.removeItem(at: stateURL)
-            repairInProgress = true
-            repairCanonical.removeAll()
-            Logger.info("FavoriteSyncEngine: 启动一次性 re-key 全量对账(token 重置)", category: .general)
+    /// Called off the main actor. A settings change during account lookup invalidates this start.
+    @concurrent func start(generation expected: UInt64) async {
+        guard generation == expected, run == nil else { return }
+        let account: String
+        do {
+            account = try await LivePersistentSyncRetryExecutor().currentAccountScope()
+        } catch {
+            // Keep offline edits queued for a previously verified owner. A batch still
+            // needs a fresh account check before it can reach CloudKit.
+            guard !hasConflictingAccount, SyncError.from(error).isRetryable,
+                  let owner = UserDefaults.standard.string(forKey: Self.ownerKey) else { return }
+            account = owner
         }
-        let config = CKSyncEngine.Configuration(
-            database: container.privateCloudDatabase,
-            stateSerialization: loadState(),
-            delegate: self
-        )
-        engine = CKSyncEngine(config)
-        // 不确定点①(已主动处理):显式确保自定义 Zone 存在(幂等),不依赖隐式创建。
-        // 若真机验证发现 CKSyncEngine 会自动建 Zone 导致重复,可移除此行。
-        engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
-        Task { @MainActor [weak self] in
-            let intents = PersistentSyncRetryCoordinator.shared.pendingFavoriteZoneDeleteIntents()
-            await self?.resumePendingDeletes(intents)
+        let database = CKContainer(identifier: containerID).privateCloudDatabase
+        let started = lifecycle.withLock { state -> Run? in
+            guard state.generation == expected, state.run == nil else { return nil }
+            let owner = UserDefaults.standard.string(forKey: Self.ownerKey)
+            if let owner, owner != account {
+                state.accountMismatch = true
+                return nil
+            }
+            state.accountMismatch = false
+            UserDefaults.standard.set(account, forKey: Self.ownerKey)
+            let repair = !UserDefaults.standard.bool(forKey: Self.reKeyRepairKey)
+            let config = CKSyncEngine.Configuration(
+                database: database, stateSerialization: repair ? nil : loadState(), delegate: self
+            )
+            let run = Run(engine: CKSyncEngine(config), session: state.session, account: account,
+                          firstAccountBinding: owner == nil, needsRepair: repair)
+            state.run = run
+            return run
         }
-        Logger.info("FavoriteSyncEngine 已启动", category: .general)
+        guard let started else { return }
+        started.engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+        await MainActor.run {
+            guard started.session.isActive else { return }
+            resumePendingDeletes(PersistentSyncRetryCoordinator.shared.pendingFavoriteZoneDeleteIntents())
+        }
+    }
+
+    public func stop() { stop(accountChangeFrom: nil, previousAccount: nil) }
+
+    private func hasVerifiedOwner(_ run: Run) async -> Bool {
+        guard run.session.isActive else { return false }
+        do {
+            let current = try await LivePersistentSyncRetryExecutor().currentAccountScope()
+            if current == run.account { return run.session.isActive }
+        } catch let error as CKError where error.code == .notAuthenticated {
+            // An explicit sign-out invalidates pending work just like a switch.
+        } catch {
+            return false
+        }
+        stop(accountChangeFrom: run.engine, previousAccount: run.account)
+        return false
+    }
+
+    private func stop(accountChangeFrom expected: CKSyncEngine?, previousAccount: String?) {
+        let stopped = lifecycle.withLock { state -> CKSyncEngine? in
+            if let expected, state.run?.engine !== expected { return nil }
+            let stopped = state.run
+            state.session.invalidate()
+            state.generation &+= 1
+            state.session = FavoriteSyncSession()
+            state.run = nil
+            if let previousAccount {
+                UserDefaults.standard.set(previousAccount, forKey: Self.ownerKey)
+                state.accountMismatch = true
+                // Only the original owner may reopen this checkpoint and its pending writes.
+            }
+            return stopped?.engine
+        }
+        if let stopped { Task { await stopped.cancelOperations() } }
     }
 
     // MARK: - 本地变更入队(由 AppFavoriteModel 在加/删收藏后调用)
 
-    public func enqueueSave(_ room: LiveModel) {
-        guard let engine else { return }
+    @MainActor public func enqueueSave(_ room: LiveModel) {
+        guard let run else { return }
+        let engine = run.engine
         let key = AppFavoriteModel.favoriteUniqueKey(for: room)
+        run.session.cancelDelete(key: key)
         engine.state.remove(pendingRecordZoneChanges: [.deleteRecord(recordID(forKey: key))])
         engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID(forKey: key))])
         Logger.info("⏱️ enqueueSave key=\(key) → 催 sendChanges", category: .general)
-        kickSend()
+        run.session.requestSend(engine)
     }
 
-    public func enqueueDelete(_ room: LiveModel, revision: UUID) {
+    @MainActor public func enqueueDelete(_ room: LiveModel, revision: UUID) {
         let key = AppFavoriteModel.favoriteUniqueKey(for: room)
         enqueueDelete(stableKey: key, revision: revision)
     }
 
-    func resumePendingDeletes(_ intents: [(stableKey: String, revision: UUID)]) async {
+    @MainActor func resumePendingDeletes(_ intents: [(stableKey: String, revision: UUID)]) {
         for intent in intents {
-            let isCurrent = await MainActor.run {
-                PersistentSyncRetryCoordinator.shared.favoriteRemovalIsCurrent(
-                    stableKey: intent.stableKey,
-                    revision: intent.revision
-                )
-            }
-            guard isCurrent else { continue }
+            guard PersistentSyncRetryCoordinator.shared.favoriteRemovalIsCurrent(
+                stableKey: intent.stableKey, revision: intent.revision
+            ) else { continue }
             enqueueDelete(stableKey: intent.stableKey, revision: intent.revision)
         }
     }
 
-    private func enqueueDelete(stableKey key: String, revision: UUID) {
-        guard let engine else { return }
-        pendingDeleteRevisions[key] = revision
+    @MainActor private func enqueueDelete(stableKey key: String, revision: UUID) {
+        guard let run else { return }
+        let engine = run.engine
+        run.session.queueDelete(key: key, revision: revision)
         engine.state.remove(pendingRecordZoneChanges: [.saveRecord(recordID(forKey: key))])
         engine.state.add(pendingRecordZoneChanges: [.deleteRecord(recordID(forKey: key))])
         Logger.info("⏱️ enqueueDelete key=\(key) → 催 sendChanges", category: .general)
-        kickSend()
+        run.session.requestSend(engine)
     }
 
     /// 刷新后发现身份元数据(roomId/userId/昵称/头像/标题)变化时的**窄回写入口**。
@@ -161,8 +287,9 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
     /// 调用前提:调用方已先把 `room`(含新 identityUpdatedAt)落入本地真相,
     /// 这样 `nextRecordZoneChangeBatch` 的 recordProvider 能按新 key 找到它(见 §步骤4)。
     /// 身份比较只用稳定 key,不用 `LiveModel.==`(== 仅看 liveType+roomId,会误判)。
-    public func enqueueIdentityMetadataRefresh(oldKey: String, room: LiveModel) {
-        guard let engine else { return }
+    @MainActor public func enqueueIdentityMetadataRefresh(oldKey: String, room: LiveModel) {
+        guard let run else { return }
+        let engine = run.engine
         let newKey = AppFavoriteModel.favoriteUniqueKey(for: room)
         var changes: [CKSyncEngine.PendingRecordZoneChange] = []
         if oldKey != newKey {
@@ -171,31 +298,21 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
         changes.append(.saveRecord(recordID(forKey: newKey)))
         engine.state.add(pendingRecordZoneChanges: changes)
         Logger.info("⏱️ enqueueIdentityMetadataRefresh oldKey=\(oldKey) newKey=\(newKey) → 催 sendChanges", category: .general)
-        kickSend()
+        run.session.requestSend(engine)
     }
 
     /// 批量入队保存(用于全量对账把本地独有记录补推上云)。交给引擎自动同步发送。
-    private func enqueueSaves(_ rooms: [LiveModel]) {
-        guard let engine, !rooms.isEmpty else { return }
+    private func enqueueSaves(_ rooms: [LiveModel], run: Run) {
+        guard run.session.isActive, !rooms.isEmpty else { return }
         let changes = rooms.map {
             CKSyncEngine.PendingRecordZoneChange.saveRecord(recordID(forKey: AppFavoriteModel.favoriteUniqueKey(for: $0)))
         }
-        engine.state.add(pendingRecordZoneChanges: changes)
-    }
-
-    /// 显式催一次上传(不等 CKSyncEngine 自动调度/退避)。入队后调用以降低发送侧延迟。
-    private func kickSend() {
-        guard let engine else { return }
-        Task {
-            do { try await engine.sendChanges() } catch {
-                Logger.warning("sendChanges 失败: \(error.localizedDescription)", category: .general)
-            }
-        }
+        run.engine.state.add(pendingRecordZoneChanges: changes)
     }
 
     /// 手动触发一次拉取(如回前台 / 网络恢复)。
     public func fetchChanges() async {
-        guard let engine else { return }
+        guard let engine = run?.engine else { return }
         do { try await engine.fetchChanges() } catch {
             Logger.warning("fetchChanges 失败: \(error.localizedDescription)", category: .general)
         }
@@ -207,52 +324,34 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
     /// 用途:CKSyncEngine 的增量 token 会漂(卡死后对端新增永远拉不到),
     /// 故下拉刷新/启动时做一次 authoritative 全量对账兜底。收藏量小(百级),成本极低。
     /// 只增不删:避免误删「本地刚加、尚未推上去」的记录;跨端删除仍走引擎正常路径。
-    public func fullReconcile() async {
-        let membershipRevision = await MainActor.run {
-            PersistentSyncRetryCoordinator.shared.favoriteMembershipRevision()
+    @MainActor public func fullReconcile() async {
+        guard let run else { return }
+        let coordinator = PersistentSyncRetryCoordinator.shared
+        let revision = coordinator.favoriteMembershipRevision()
+        let zone = CKRecordZone.ID(zoneName: zoneName, ownerName: run.account)
+        let fetched = await fetchAllZoneRecords(database: run.engine.database, zoneID: zone)
+        guard !fetched.isEmpty, await hasVerifiedOwner(run), coordinator.favoriteMembershipIsCurrent(revision) else { return }
+        let server = fetched.filter {
+            !coordinator.isFavoriteRemovalPending(stableKey: AppFavoriteModel.favoriteUniqueKey(for: $0))
         }
-        let fetchedModels = await fetchAllZoneRecords()
-        guard await MainActor.run(body: {
-            PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision)
-        }) else { return }
-        let serverModels = await filterPendingRemovals(fetchedModels)
-        guard !serverModels.isEmpty else { return }   // 查询失败/空 → 不动本地
-        let localSnapshot = await localStore.loadVersioned()
-        let local = localSnapshot.rooms
-        guard await MainActor.run(body: {
-            PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision)
-        }) else { return }
-        // 拉:本地在前,多维度去重后本地优先保留、补入 server-only、合并已有重复。
-        // 只增不删:本地里 server 没有的(刚加未推)会被保留(在 local 段、不会被丢)。
-        let merged = AppFavoriteModel.deduplicated(local + serverModels)
+        guard !server.isEmpty else { return }
+        let snapshot = await localStore.loadVersioned()
+        guard run.session.isActive, coordinator.favoriteMembershipIsCurrent(revision) else { return }
 
-        // 推:本地有、服务器任一维度都没有的记录 → 补推上云(只补缺口,已匹配的不重推,避免再造重复)。
-        let localOnly = merged.filter { l in !serverModels.contains { AppFavoriteModel.isSameStreamer($0, l) } }
-        if merged.count != local.count || !localOnly.isEmpty {
-            guard await localStore.save(
-                merged,
-                ifRevisionMatches: localSnapshot.revision
-            ) else { return }
-            guard await MainActor.run(body: {
-                guard PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision) else {
-                    return false
-                }
-                enqueueSaves(localOnly)
-                return true
-            }) else { return }
+        let merged = AppFavoriteModel.deduplicated(snapshot.rooms + server)
+        let localOnly = merged.filter { local in
+            !coordinator.isFavoriteRemovalPending(stableKey: AppFavoriteModel.favoriteUniqueKey(for: local))
+                && !server.contains { AppFavoriteModel.isSameStreamer($0, local) }
         }
-
-        if merged.count != local.count {
-            if let onRemoteChange { await onRemoteChange() }
-        }
-        if merged.count != local.count || !localOnly.isEmpty {
-            Logger.info("fullReconcile: 本地 \(local.count)→\(merged.count),推 \(localOnly.count) 条(服务器 \(serverModels.count))", category: .general)
-        }
+        guard merged.count != snapshot.rooms.count || !localOnly.isEmpty,
+              await run.session.save(merged, revision: snapshot.revision, to: localStore),
+              run.session.isActive, coordinator.favoriteMembershipIsCurrent(revision) else { return }
+        enqueueSaves(localOnly, run: run)
+        if merged.count != snapshot.rooms.count { await onRemoteChange?() }
     }
 
     /// 分页拉取 zone 内全部记录,按稳定 key 去重后返回。查询失败返回空。
-    private func fetchAllZoneRecords() async -> [LiveModel] {
-        let db = container.privateCloudDatabase
+    private func fetchAllZoneRecords(database db: CKDatabase, zoneID: CKRecordZone.ID) async -> [LiveModel] {
         var models: [LiveModel] = []
         var cursor: CKQueryOperation.Cursor?
         repeat {
@@ -267,9 +366,9 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
                                                 resultsLimit: CKQueryOperation.maximumResults)
                 }
                 for (_, result) in page.matchResults {
-                    if let record = try? result.get(), let model = liveModel(from: record) {
-                        models.append(model)
-                    }
+                    do {
+                        if let model = liveModel(from: try result.get()) { models.append(model) }
+                    } catch let error as CKError where error.code == .unknownItem { continue }
                 }
                 cursor = page.queryCursor
             } catch {
@@ -322,59 +421,44 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
 
     // MARK: - 应用云端变更到本地真相
 
-    private func applyFetched(modifications: [CKRecord], deletions: [CKRecord.ID]) async {
-        let membershipRevision = await MainActor.run {
-            PersistentSyncRetryCoordinator.shared.favoriteMembershipRevision()
-        }
-        let localSnapshot = await localStore.loadVersioned()
-        var rooms = localSnapshot.rooms
-        var byKey: [String: Int] = [:]
-        for (i, r) in rooms.enumerated() { byKey[AppFavoriteModel.favoriteUniqueKey(for: r)] = i }
-
-        for record in modifications {
-            guard let remote = liveModel(from: record) else { continue }
-            let key = AppFavoriteModel.favoriteUniqueKey(for: remote)
-            let removalPending = await MainActor.run {
-                PersistentSyncRetryCoordinator.shared.isFavoriteRemovalPending(stableKey: key)
+    /// Retry the entire batch against the new snapshot; a deletion is meaningful even
+    /// if an unrelated favorite was added between the read and the versioned write.
+    @MainActor static func applyFetched(
+        modifications: [LiveModel], deletionKeys: Set<String>, session: FavoriteSyncSession,
+        localStore: FavoriteLocalStore, coordinator: PersistentSyncRetryCoordinator,
+        pendingSaves: () -> Set<String>, save: ([LiveModel], UInt64) async -> Bool
+    ) async -> Bool {
+        for _ in 0..<(deletionKeys.isEmpty ? 1 : 3) {
+            guard session.isActive else { return false }
+            let membership = coordinator.favoriteMembershipRevision()
+            let snapshot = await localStore.loadVersioned()
+            guard session.isActive else { return false }
+            guard coordinator.favoriteMembershipIsCurrent(membership) else { continue }
+            var rooms = snapshot.rooms
+            var byKey = Dictionary(rooms.indices.map { (AppFavoriteModel.favoriteUniqueKey(for: rooms[$0]), $0) },
+                                   uniquingKeysWith: { _, last in last })
+            for remote in modifications {
+                let key = AppFavoriteModel.favoriteUniqueKey(for: remote)
+                guard !coordinator.isFavoriteRemovalPending(stableKey: key) else { continue }
+                if let index = byKey[key] {
+                    let local = rooms[index]
+                    if (remote.identityUpdatedAt ?? .distantPast) > (local.identityUpdatedAt ?? .distantPast) {
+                        rooms[index] = remote
+                        rooms[index].liveState = local.liveState
+                    }
+                } else {
+                    byKey[key] = rooms.count
+                    rooms.append(remote)
+                }
             }
-            guard !removalPending else { continue }
-            if let idx = byKey[key] {
-                let local = rooms[idx]
-                // 身份合并按 identity_updated_at「新者胜」:远端更新时间不晚于本地 → 保留本地身份
-                //(本地刚回写、远端是旧值的常见情况),否则取远端身份。无论哪边,
-                // liveState 是本地刷新状态,不参与云端身份合并。
-                let remoteWins = (remote.identityUpdatedAt ?? .distantPast) > (local.identityUpdatedAt ?? .distantPast)
-                var merged = remoteWins ? remote : local
-                merged.liveState = local.liveState
-                rooms[idx] = merged
-            } else {
-                // 新收藏先采用远端身份,liveState 由本地刷新流程补齐。
-                rooms.append(remote)
-                byKey[key] = rooms.count - 1
-            }
-        }
-        if !deletions.isEmpty {
-            let deleteKeys = Set(deletions.map { $0.recordName })
-            let pendingSaves = Set(engine?.state.pendingRecordZoneChanges.compactMap { change -> String? in
-                if case .saveRecord(let recordID) = change { return recordID.recordName }
-                return nil
-            } ?? [])
-            rooms.removeAll {
-                let key = AppFavoriteModel.favoriteUniqueKey(for: $0)
-                return deleteKeys.contains(key) && !pendingSaves.contains(key)
+            let removed = deletionKeys.subtracting(pendingSaves())
+            rooms.removeAll { removed.contains(AppFavoriteModel.favoriteUniqueKey(for: $0)) }
+            guard coordinator.favoriteMembershipIsCurrent(membership) else { continue }
+            if await save(AppFavoriteModel.deduplicated(rooms), snapshot.revision) {
+                return session.isActive
             }
         }
-
-        // 多维度去重:合并因 roomId 每场变而出现的同主播多条。
-        rooms = AppFavoriteModel.deduplicated(rooms)
-        guard await MainActor.run(body: {
-            PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision)
-        }) else { return }
-        guard await localStore.save(
-            rooms,
-            ifRevisionMatches: localSnapshot.revision
-        ) else { return }
-        if let onRemoteChange { await onRemoteChange() }
+        return false
     }
 
     // MARK: - 一次性 re-key 全量对账(把旧 recordName 迁到稳定 key + 删重复)
@@ -383,100 +467,56 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
     /// - 若 recordName ≠ 稳定 key:删旧记录 + 以稳定 key 存新记录(re-key);
     /// - 若同一稳定 key 已保留过一条:这条是同主播的重复,删掉(保留先到的)。
     /// 本地侧由 applyFetched 按稳定 key 自动去重,故本方法只负责让**服务器**收敛。
-    private func reKeyDuringRepair(records: [CKRecord]) async {
-        guard let engine else { return }
-        let membershipRevision = await MainActor.run {
-            PersistentSyncRetryCoordinator.shared.favoriteMembershipRevision()
-        }
-        var nextCanonical = repairCanonical
+    @MainActor private func reKeyDuringRepair(records: [CKRecord], run: Run) {
+        guard run.session.isActive, run.needsRepair, !run.session.repairFinished else { return }
         var changes: [CKSyncEngine.PendingRecordZoneChange] = []
         for record in records {
             guard let model = liveModel(from: record) else { continue }
-            let newKey = AppFavoriteModel.favoriteUniqueKey(for: model)
-            let removalPending = await MainActor.run {
-                PersistentSyncRetryCoordinator.shared.isFavoriteRemovalPending(stableKey: newKey)
-            }
-            guard !removalPending else { continue }
-            let oldName = record.recordID.recordName
-            if nextCanonical[newKey] != nil {
-                // 同一主播的多余记录:删掉(但别删稳定 key 本体那条)
-                if oldName != newKey {
-                    changes.append(.deleteRecord(record.recordID))
-                }
-            } else {
-                nextCanonical[newKey] = oldName
-                if oldName != newKey {
-                    changes.append(.deleteRecord(record.recordID))
-                    changes.append(.saveRecord(recordID(forKey: newKey)))
+            let key = AppFavoriteModel.favoriteUniqueKey(for: model)
+            guard !PersistentSyncRetryCoordinator.shared.isFavoriteRemovalPending(stableKey: key) else { continue }
+            let old = record.recordID.recordName
+            if old != key {
+                changes.append(.deleteRecord(record.recordID))
+                if run.session.repairCanonical[key] == nil {
+                    changes.append(.saveRecord(recordID(forKey: key)))
                 }
             }
+            run.session.repairCanonical[key] = old
         }
-        if !changes.isEmpty {
-            guard await MainActor.run(body: {
-                guard PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision) else {
-                    return false
-                }
-                repairCanonical = nextCanonical
-                engine.state.add(pendingRecordZoneChanges: changes)
-                return true
-            }) else { return }
+        if !changes.isEmpty, run.session.isActive {
+            run.engine.state.add(pendingRecordZoneChanges: changes)
         }
     }
 
     // MARK: - 默认 Zone → 自定义 Zone 一次性迁移
 
     /// 把旧默认 Zone 的 favorite_streamers 导入自定义 Zone(幂等,基于 uniqueKey 作为 recordName)。
-    public func migrateFromDefaultZoneIfNeeded() async {
-        guard !UserDefaults.standard.bool(forKey: Self.migrationDoneKey) else { return }
-        guard let engine else { return }
-        let membershipRevision = await MainActor.run {
-            PersistentSyncRetryCoordinator.shared.favoriteMembershipRevision()
-        }
+    @MainActor public func migrateFromDefaultZoneIfNeeded() async {
+        guard !UserDefaults.standard.bool(forKey: Self.migrationDoneKey), let run else { return }
+        let coordinator = PersistentSyncRetryCoordinator.shared
+        let revision = coordinator.favoriteMembershipRevision()
         do {
-            let legacy = try await FavoriteService.searchRecord()  // 读旧默认 Zone
-            guard await MainActor.run(body: {
-                PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision)
-            }) else { return }
-            guard !legacy.isEmpty else {
-                UserDefaults.standard.set(true, forKey: Self.migrationDoneKey)
-                return
+            let zone = CKRecordZone.ID(zoneName: CKRecordZone.ID.defaultZoneName, ownerName: run.account)
+            let legacy = try await FavoriteService.searchRecord(in: zone)
+            guard await hasVerifiedOwner(run), coordinator.favoriteMembershipIsCurrent(revision) else { return }
+            if !legacy.isEmpty {
+                let snapshot = await localStore.loadVersioned()
+                guard run.session.isActive, coordinator.favoriteMembershipIsCurrent(revision) else { return }
+                let additions = legacy.filter {
+                    !coordinator.isFavoriteRemovalPending(stableKey: AppFavoriteModel.favoriteUniqueKey(for: $0))
+                }
+                var keys = Set(snapshot.rooms.map { AppFavoriteModel.favoriteUniqueKey(for: $0) })
+                let rooms = snapshot.rooms + additions.filter { keys.insert(AppFavoriteModel.favoriteUniqueKey(for: $0)).inserted }
+                guard await run.session.save(rooms, revision: snapshot.revision, to: localStore),
+                      run.session.isActive, coordinator.favoriteMembershipIsCurrent(revision) else { return }
+                enqueueSaves(additions, run: run)
             }
-            // 合并进本地真相
-            let localSnapshot = await localStore.loadVersioned()
-            var rooms = localSnapshot.rooms
-            var keys = Set(rooms.map { AppFavoriteModel.favoriteUniqueKey(for: $0) })
-            var newSaves: [CKSyncEngine.PendingRecordZoneChange] = []
-            for room in legacy {
-                let key = AppFavoriteModel.favoriteUniqueKey(for: room)
-                let removalPending = await MainActor.run {
-                    PersistentSyncRetryCoordinator.shared.isFavoriteRemovalPending(stableKey: key)
-                }
-                guard !removalPending else { continue }
-                if !keys.contains(key) {
-                    rooms.append(room)
-                    keys.insert(key)
-                }
-                newSaves.append(.saveRecord(recordID(forKey: key)))
+            lifecycle.withLock { state in
+                if state.run?.engine === run.engine { UserDefaults.standard.set(true, forKey: Self.migrationDoneKey) }
             }
-            guard await MainActor.run(body: {
-                PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision)
-            }) else { return }
-            guard await localStore.save(
-                rooms,
-                ifRevisionMatches: localSnapshot.revision
-            ) else { return }
-            guard await MainActor.run(body: {
-                guard PersistentSyncRetryCoordinator.shared.favoriteMembershipIsCurrent(membershipRevision) else {
-                    return false
-                }
-                engine.state.add(pendingRecordZoneChanges: newSaves)  // 推到自定义 Zone
-                UserDefaults.standard.set(true, forKey: Self.migrationDoneKey)
-                return true
-            }) else { return }
-            Logger.info("已迁移 \(legacy.count) 条收藏到自定义 Zone", category: .general)
-            if let onRemoteChange { await onRemoteChange() }
+            if !legacy.isEmpty, run.session.isActive { await onRemoteChange?() }
         } catch {
-            Logger.warning("默认 Zone 迁移失败,稍后重试: \(error.localizedDescription)", category: .general)
+            Logger.warning("默认 Zone 收藏读取未完成，将重试迁移", category: .general)
         }
     }
 }
@@ -485,103 +525,116 @@ public final class FavoriteSyncEngine: @unchecked Sendable {
 
 extension FavoriteSyncEngine: CKSyncEngineDelegate {
 
-    public func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+    @MainActor public func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        guard let run, run.engine === syncEngine else { return }
         switch event {
         case .stateUpdate(let update):
-            saveState(update.stateSerialization)
+            lifecycle.withLock { state in
+                if state.run?.engine === syncEngine { saveState(update.stateSerialization) }
+            }
 
         case .accountChange(let change):
-            await handleAccountChange(change)
+            switch change.changeType {
+            case .signOut(let previous):
+                stop(accountChangeFrom: syncEngine, previousAccount: run.firstAccountBinding ? previous.recordName : run.account)
+            case .switchAccounts(let previous, let current):
+                if run.firstAccountBinding || current.recordName != run.account {
+                    stop(accountChangeFrom: syncEngine, previousAccount: run.firstAccountBinding ? previous.recordName : run.account)
+                }
+            case .signIn(let current) where current.recordName != run.account:
+                stop(accountChangeFrom: syncEngine, previousAccount: run.account)
+            default: break
+            }
 
         case .fetchedRecordZoneChanges(let changes):
-            let mods = changes.modifications.map { $0.record }
-            let dels = changes.deletions.map { $0.recordID }
-            Logger.info("⏱️ fetchedRecordZoneChanges: 改\(mods.count) 删\(dels.count)", category: .general)
-            if repairInProgress { await reKeyDuringRepair(records: mods) }
-            await applyFetched(modifications: mods, deletions: dels)
+            guard await hasVerifiedOwner(run) else {
+                if run.session.isActive { stop(accountChangeFrom: syncEngine, previousAccount: nil) }
+                return
+            }
+            let records = changes.modifications.map(\.record)
+            let applied = await Self.applyFetched(
+                modifications: records.compactMap(liveModel(from:)),
+                deletionKeys: Set(changes.deletions.map { $0.recordID.recordName }),
+                session: run.session, localStore: localStore, coordinator: .shared,
+                pendingSaves: {
+                    Set(syncEngine.state.pendingRecordZoneChanges.compactMap {
+                        if case .saveRecord(let id) = $0 { return id.recordName }
+                        return nil
+                    })
+                },
+                save: { rooms, revision in
+                    await run.session.save(rooms, revision: revision, to: self.localStore)
+                }
+            )
+            if applied, run.session.isActive {
+                reKeyDuringRepair(records: records, run: run)
+                await onRemoteChange?()
+            } else if !changes.deletions.isEmpty, run.session.isActive {
+                // Keep the last committed checkpoint. Later stateUpdate events from this
+                // engine must not advance past an unapplied delete or trigger a repair upload.
+                stop(accountChangeFrom: syncEngine, previousAccount: nil)
+            }
 
         case .sentRecordZoneChanges(let sent):
-            Logger.info("⏱️ sentRecordZoneChanges: 成功存\(sent.savedRecords.count) 删\(sent.deletedRecordIDs.count) 失败\(sent.failedRecordSaves.count)", category: .general)
-            for failed in sent.failedRecordSaves {
-                Logger.warning("收藏记录上传失败: \(failed.record.recordID.recordName) - \(failed.error.localizedDescription)", category: .general)
+            let coordinator = PersistentSyncRetryCoordinator.shared
+            for id in sent.deletedRecordIDs {
+                if let revision = run.session.acknowledgeDelete(key: id.recordName) {
+                    coordinator.markFavoriteZoneDeleteComplete(stableKey: id.recordName, revision: revision)
+                } else if let newer = coordinator.pendingFavoriteZoneDeleteIntents().first(where: { $0.stableKey == id.recordName }) {
+                    // CKSyncEngine tracks record IDs, so a successful old delete can also
+                    // remove the newer same-ID pending change from its list.
+                    run.session.queueDelete(key: newer.stableKey, revision: newer.revision)
+                    syncEngine.state.add(pendingRecordZoneChanges: [.deleteRecord(id)])
+                }
             }
-            for recordID in sent.deletedRecordIDs {
-                guard let revision = pendingDeleteRevisions.removeValue(forKey: recordID.recordName) else {
-                    continue
-                }
-                await MainActor.run {
-                    PersistentSyncRetryCoordinator.shared.markFavoriteZoneDeleteComplete(
-                        stableKey: recordID.recordName,
-                        revision: revision
-                    )
-                }
+            if !sent.failedRecordSaves.isEmpty || !sent.failedRecordDeletes.isEmpty {
+                Logger.warning("有收藏暂未同步到 iCloud", category: .general)
             }
 
-        case .willSendChanges:
-            Logger.info("⏱️ willSendChanges(引擎开始上传)", category: .general)
-        case .didSendChanges:
-            Logger.info("⏱️ didSendChanges(本轮上传结束)", category: .general)
-        case .willFetchChanges:
-            Logger.info("⏱️ willFetchChanges(引擎开始拉取)", category: .general)
         case .didFetchChanges:
-            Logger.info("⏱️ didFetchChanges(本轮拉取结束)", category: .general)
-            if repairInProgress {
-                repairInProgress = false
-                UserDefaults.standard.set(true, forKey: Self.reKeyRepairKey)
-                Logger.info("FavoriteSyncEngine: re-key 对账完成,稳定主键 \(repairCanonical.count) 个", category: .general)
-                // 不在此(delegate 回调)里手动 sendChanges,否则 CKSyncEngine 会 fatalError。
-                // re-key 的增删已入 pendingRecordZoneChanges,引擎自动同步会发出去。
+            if run.needsRepair, !run.session.repairFinished {
+                run.session.repairFinished = true
+                lifecycle.withLock { state in
+                    if state.run?.engine === syncEngine { UserDefaults.standard.set(true, forKey: Self.reKeyRepairKey) }
+                }
             }
 
-        case .fetchedDatabaseChanges, .sentDatabaseChanges,
-             .willFetchRecordZoneChanges, .didFetchRecordZoneChanges:
-            break
-
-        @unknown default:
-            break
+        default: break
         }
     }
 
-    public func nextRecordZoneChangeBatch(
+    @MainActor public func nextRecordZoneChangeBatch(
         _ context: CKSyncEngine.SendChangesContext,
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
-        let scope = context.options.scope
-        let pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
-        guard !pending.isEmpty else { return nil }
-
+        guard let run, run.engine === syncEngine, await hasVerifiedOwner(run) else { return nil }
         let rooms = await localStore.load()
+        guard run.session.isActive else { return nil }
         let byKey = Dictionary(rooms.map { (AppFavoriteModel.favoriteUniqueKey(for: $0), $0) },
                                uniquingKeysWith: { _, latest in latest })
-
-        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { [weak self] recordID in
-            guard let self, let room = byKey[recordID.recordName] else { return nil }
-            return self.makeRecord(room: room, recordID: recordID)
+        // A local-only re-add can outlive a delete in the serialized CloudKit checkpoint.
+        // A re-key cleanup has no remaining local member under its old record name.
+        let restored = syncEngine.state.pendingRecordZoneChanges.compactMap { change -> CKRecord.ID? in
+            guard case .deleteRecord(let id) = change, byKey[id.recordName] != nil,
+                  !PersistentSyncRetryCoordinator.shared.isFavoriteRemovalPending(stableKey: id.recordName)
+            else { return nil }
+            return id
         }
-    }
-
-    private func handleAccountChange(_ change: CKSyncEngine.Event.AccountChange) async {
-        switch change.changeType {
-        case .signOut, .switchAccounts:
-            // 账号登出/切换:清掉本地云镜像状态(本地收藏保留,待重新登录再合并)。
-            try? FileManager.default.removeItem(at: stateURL)
-        case .signIn:
-            break
-        @unknown default:
-            break
+        if !restored.isEmpty {
+            syncEngine.state.remove(pendingRecordZoneChanges: restored.map { .deleteRecord($0) })
+            syncEngine.state.add(pendingRecordZoneChanges: restored.map { .saveRecord($0) })
         }
-    }
-
-    private func filterPendingRemovals(_ rooms: [LiveModel]) async -> [LiveModel] {
-        var filtered: [LiveModel] = []
-        filtered.reserveCapacity(rooms.count)
-        for room in rooms {
-            let key = AppFavoriteModel.favoriteUniqueKey(for: room)
-            let pending = await MainActor.run {
-                PersistentSyncRetryCoordinator.shared.isFavoriteRemovalPending(stableKey: key)
-            }
-            if !pending { filtered.append(room) }
+        let pending = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
+        guard !pending.isEmpty else { return nil }
+        // Capture revisions when choosing the pending changes, before recordProvider can suspend.
+        run.session.beginSendingDeletes(keys: pending.compactMap {
+            if case .deleteRecord(let id) = $0 { return id.recordName }
+            return nil
+        })
+        let batch = await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { [self] id in
+            guard run.session.isActive, let room = byKey[id.recordName] else { return nil }
+            return makeRecord(room: room, recordID: id)
         }
-        return filtered
+        return run.session.isActive ? batch : nil
     }
 }

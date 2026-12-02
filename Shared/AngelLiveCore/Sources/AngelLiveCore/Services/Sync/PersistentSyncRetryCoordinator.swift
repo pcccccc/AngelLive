@@ -135,9 +135,9 @@ struct LivePersistentSyncRetryExecutor: PersistentSyncRetryExecuting {
 
     func execute(_ operation: PersistentSyncRetryMetadata.Operation) async throws -> PersistentSyncExecutionResult {
         switch operation {
-        case .favoriteLegacyDelete(let identity):
-            try await FavoriteService.deleteLegacyRecords(identity: identity) { true }
-            return .complete
+        case .favoriteLegacyDelete:
+            // Legacy deletion requires the revision and permission check supplied by deleteLegacyFavorite.
+            return .paused
         case .credentialUpload(let pluginID, let version):
             return try await PlatformCredentialSyncService.executePersistentUpload(
                 pluginID: pluginID,
@@ -167,6 +167,7 @@ public final class PersistentSyncRetryCoordinator {
     private let resumeFavoriteDeletes: @MainActor @Sendable ([(stableKey: String, revision: UUID)]) async -> Void
     private var state: PersistentSyncRetryState
     private var fullUIEnabled = false
+    private var favoriteRetriesEnabled: Bool
     private var credentialBackgroundRetriesEnabled = true
     private var verifiedAccountScope: String?
     private var accountEpoch = UUID()
@@ -193,9 +194,10 @@ public final class PersistentSyncRetryCoordinator {
             executor: LivePersistentSyncRetryExecutor(),
             stateURL: directory.appendingPathComponent("persistent-sync-retry-v1.plist"),
             now: Date.init,
+            favoriteRetriesEnabled: AppFavoriteModel.storedFavoriteSyncEnabled(in: .standard),
             resumeFavoriteDeletes: { intents in
                 let favoriteEngine = await Task.detached { FavoriteSyncEngine.shared }.value
-                await favoriteEngine.resumePendingDeletes(intents)
+                favoriteEngine.resumePendingDeletes(intents)
             }
         )
     }
@@ -204,6 +206,7 @@ public final class PersistentSyncRetryCoordinator {
         executor: any PersistentSyncRetryExecuting,
         stateURL: URL,
         now: @escaping @Sendable () -> Date,
+        favoriteRetriesEnabled: Bool = true,
         resumeFavoriteDeletes: @escaping @MainActor @Sendable (
             [(stableKey: String, revision: UUID)]
         ) async -> Void = { _ in }
@@ -211,6 +214,7 @@ public final class PersistentSyncRetryCoordinator {
         self.executor = executor
         self.stateURL = stateURL
         self.now = now
+        self.favoriteRetriesEnabled = favoriteRetriesEnabled
         self.resumeFavoriteDeletes = resumeFavoriteDeletes
         self.state = Self.loadState(from: stateURL)
         self.accountObserver = NotificationCenter.default.addObserver(
@@ -251,6 +255,25 @@ public final class PersistentSyncRetryCoordinator {
         }
     }
 
+    func setFavoriteRetriesEnabled(_ enabled: Bool) {
+        guard favoriteRetriesEnabled != enabled else { return }
+        favoriteRetriesEnabled = enabled
+        if enabled {
+            scheduleEligibleOperations(epoch: accountEpoch)
+        } else {
+            for operation in state.operations where operation.domain == .favoriteLegacyDelete {
+                // Keep ownership until the cancelled task unwinds. A rapid re-enable retries
+                // the same revision only after its previous attempt has finished.
+                runningTasks[operationKey(operation)]?.task.cancel()
+            }
+            scheduleNextWake()
+        }
+    }
+
+    private func canRun(_ domain: PersistentSyncRetryMetadata.Domain) -> Bool {
+        domain != .favoriteLegacyDelete || favoriteRetriesEnabled
+    }
+
     func setCredentialBackgroundRetriesEnabled(_ enabled: Bool) {
         credentialBackgroundRetriesEnabled = enabled
         for index in state.operations.indices
@@ -282,7 +305,7 @@ public final class PersistentSyncRetryCoordinator {
             for index in state.operations.indices where state.operations[index].accountScope == scope {
                 let domain = state.operations[index].domain
                 let isCredential = domain == .credentialUpload || domain == .credentialDownload
-                if !isCredential || credentialBackgroundRetriesEnabled {
+                if canRun(domain), !isCredential || credentialBackgroundRetriesEnabled {
                     state.operations[index].paused = false
                 }
             }
@@ -315,7 +338,7 @@ public final class PersistentSyncRetryCoordinator {
 
     @discardableResult
     func recordFavoriteRemoval(_ room: LiveModel) throws -> UUID? {
-        guard fullUIEnabled else { return nil }
+        guard fullUIEnabled, favoriteRetriesEnabled else { return nil }
         let identity = LegacyFavoriteIdentity(room: room)
         let revision = UUID()
         state.membershipRevision &+= 1
@@ -400,7 +423,7 @@ public final class PersistentSyncRetryCoordinator {
         if verifiedAccountScope == nil { await resumePendingOperations() }
         let epoch = accountEpoch
         for revision in revisions {
-            guard var snapshot = operation(revision: revision) else { continue }
+            guard var snapshot = operation(revision: revision), canRun(snapshot.domain) else { continue }
             guard snapshot.accountScope != nil else {
                 snapshot.lastError = Self.unboundAccountError()
                 snapshot.paused = true
@@ -460,7 +483,7 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     func pendingFavoriteZoneDeleteIntents() -> [(stableKey: String, revision: UUID)] {
-        guard let scope = verifiedAccountScope else { return [] }
+        guard favoriteRetriesEnabled, let scope = verifiedAccountScope else { return [] }
         return state.favoriteRemovals
             .filter { !$0.zoneDeleteComplete && $0.accountScope == scope }
             .map { ($0.identity.stableKey, $0.revision) }
@@ -487,14 +510,14 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     func favoriteRemovalIsCurrent(stableKey: String, revision: UUID) -> Bool {
-        guard let scope = verifiedAccountScope else { return false }
+        guard favoriteRetriesEnabled, let scope = verifiedAccountScope else { return false }
         return state.favoriteRemovals.contains {
             $0.identity.stableKey == stableKey && $0.revision == revision && $0.accountScope == scope
         }
     }
 
-    func shouldContinueLegacyDelete(identity: LegacyFavoriteIdentity, revision: UUID) async -> Bool {
-        guard fullUIEnabled, let scope = verifiedAccountScope else { return false }
+    private func shouldContinueLegacyDelete(identity: LegacyFavoriteIdentity, revision: UUID) -> Bool {
+        guard !Task.isCancelled, fullUIEnabled, favoriteRetriesEnabled, let scope = verifiedAccountScope else { return false }
         return state.favoriteRemovals.contains {
             $0.identity == identity && $0.revision == revision && $0.accountScope == scope
         }
@@ -514,7 +537,7 @@ public final class PersistentSyncRetryCoordinator {
     private func scheduleEligibleOperations(epoch: UUID) {
         guard fullUIEnabled, let scope = verifiedAccountScope else { return }
         let eligible = state.operations.filter {
-            $0.accountScope == scope && !$0.paused && $0.notBefore <= now()
+            $0.accountScope == scope && canRun($0.domain) && !$0.paused && $0.notBefore <= now()
                 && $0.lastError?.isRetryable != false
         }
         for operation in eligible {
@@ -530,6 +553,10 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     private func execute(_ snapshot: PersistentSyncRetryMetadata, key: String, epoch: UUID) async {
+        func canApplyResult() -> Bool {
+            guard fullUIEnabled, epoch == accountEpoch else { return false }
+            return snapshot.domain != .favoriteLegacyDelete || (favoriteRetriesEnabled && !Task.isCancelled)
+        }
         defer {
             if runningTasks[key]?.revision == snapshot.revision,
                runningTasks[key]?.epoch == epoch {
@@ -537,7 +564,7 @@ public final class PersistentSyncRetryCoordinator {
             }
             scheduleEligibleOperations(epoch: accountEpoch)
         }
-        guard fullUIEnabled, !Task.isCancelled, epoch == accountEpoch,
+        guard fullUIEnabled, canRun(snapshot.domain), !Task.isCancelled, epoch == accountEpoch,
               let scope = verifiedAccountScope,
               operation(revision: snapshot.revision)?.accountScope == scope else { return }
         do {
@@ -550,8 +577,7 @@ public final class PersistentSyncRetryCoordinator {
             } else {
                 result = try await executor.execute(snapshot.operation)
             }
-            guard fullUIEnabled, epoch == accountEpoch,
-                  let current = operation(revision: snapshot.revision),
+            guard canApplyResult(), let current = operation(revision: snapshot.revision),
                   current.accountScope == verifiedAccountScope else { return }
             switch result {
             case .complete:
@@ -571,8 +597,7 @@ public final class PersistentSyncRetryCoordinator {
         } catch is CancellationError {
             return
         } catch {
-            guard fullUIEnabled, epoch == accountEpoch,
-                  var current = operation(revision: snapshot.revision) else { return }
+            guard canApplyResult(), var current = operation(revision: snapshot.revision) else { return }
             let syncError = SyncError.from(error)
             current.attempt += 1
             current.lastError = Self.persistableError(syncError)
@@ -606,7 +631,7 @@ public final class PersistentSyncRetryCoordinator {
         guard fullUIEnabled, let scope = verifiedAccountScope,
               let next = state.operations
                 .filter({ operation in
-                    operation.accountScope == scope && !operation.paused
+                    operation.accountScope == scope && canRun(operation.domain) && !operation.paused
                         && operation.lastError?.isRetryable == true
                         && operation.notBefore > now()
                         && runningTasks[operationKey(operation)] == nil

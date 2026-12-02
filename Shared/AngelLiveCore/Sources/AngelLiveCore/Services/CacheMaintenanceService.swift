@@ -255,7 +255,9 @@ public struct CacheMaintenanceService: Sendable {
         state: LiveParsePluginState.PluginRecord?,
         storage: LiveParsePluginStorage = LiveParsePlugins.shared.storage
     ) -> [URL] {
-        let versions = storage.listInstalledVersions(pluginId: pluginId)
+        let versions = storage.listInstalledVersions(pluginId: pluginId).filter {
+            $0.lastPathComponent.wholeMatch(of: /[0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?/) != nil
+        }
         guard versions.count > 1 else { return [] }
 
         let pairs: [(version: String, url: URL)] = versions.map { url in
@@ -290,7 +292,9 @@ public struct CacheMaintenanceService: Sendable {
         var removed: [String] = []
         for url in stale {
             do {
-                try fm.removeItem(at: url)
+                let directory = try storage.validatedPluginVersionDirectory(pluginId: pluginId, version: url.lastPathComponent)
+                guard directory == url else { continue }
+                try fm.removeItem(at: directory)
                 removed.append(url.lastPathComponent)
             } catch {
                 // 静默忽略单个版本的清理失败(下次启动还会尝试)
@@ -300,16 +304,31 @@ public struct CacheMaintenanceService: Sendable {
     }
 
     private static func semverCompare(_ lhs: String, _ rhs: String) -> Int {
-        func parts(_ value: String) -> [Int] {
-            value.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0]
+        func parts(_ value: String) -> (core: [Substring], prerelease: [Substring]) {
+            let version = value.prefix { $0 != "+" }
+            let components = version.split(separator: "-", maxSplits: 1)
+            return (components[0].split(separator: "."), components.dropFirst().first?.split(separator: ".") ?? [])
         }
         let left = parts(lhs)
         let right = parts(rhs)
-        for idx in 0..<3 {
-            if left[idx] != right[idx] {
-                return left[idx] < right[idx] ? -1 : 1
+        for index in 0..<max(left.core.count, right.core.count) {
+            let a = left.core.indices.contains(index) ? left.core[index] : "0"
+            let b = right.core.indices.contains(index) ? right.core[index] : "0"
+            let comparison = a.compare(String(b), options: .numeric)
+            if comparison != .orderedSame { return comparison.rawValue }
+        }
+        if left.prerelease.isEmpty != right.prerelease.isEmpty { return left.prerelease.isEmpty ? 1 : -1 }
+        for (a, b) in zip(left.prerelease, right.prerelease) where a != b {
+            let aIsNumeric = a.allSatisfy(\.isNumber)
+            let bIsNumeric = b.allSatisfy(\.isNumber)
+            if aIsNumeric != bIsNumeric { return aIsNumeric ? -1 : 1 }
+            if aIsNumeric {
+                let comparison = a.compare(String(b), options: .numeric)
+                if comparison != .orderedSame { return comparison.rawValue }
+            } else {
+                return a < b ? -1 : 1
             }
         }
-        return 0
+        return left.prerelease.count - right.prerelease.count
     }
 }

@@ -20,6 +20,9 @@ struct FavoriteMainView: View {
     @State var firstLoad = true
     @State private var isManualRefreshRunning = false
     @State private var refreshCycle = 0
+    @State private var displaySections = TVFullUIArrayProjection<LiveModel, FavoriteLiveSectionModel> {
+        $0.groupedByDisplayLiveState()
+    }
     @ScaledMetric(relativeTo: .body) private var emptyActionContentHeight = 36
 
     private var favoriteSections: [FavoriteLiveSectionModel] {
@@ -31,7 +34,7 @@ struct FavoriteMainView: View {
         if style == .section {
             return model.groupedRoomList
         }
-        return model.roomList.groupedByDisplayLiveState()
+        return displaySections.values(for: model.roomList)
     }
 
     var body: some View {
@@ -73,7 +76,7 @@ struct FavoriteMainView: View {
                                     alignment: .center,
                                     spacing: 50
                                 ) {
-                                    ForEach(Array(section.roomList.enumerated()), id: \.element.id) { index, room in
+                                    ForEach(section.roomList.tvIndexedRooms, id: \.element.id) { index, room in
                                         LiveCardView(
                                             index: index,
                                             currentLiveModel: room,
@@ -102,7 +105,7 @@ struct FavoriteMainView: View {
 
                                 ScrollView(.horizontal) {
                                     LazyHGrid(rows: [GridItem(.fixed(280), spacing: 50, alignment: .leading)], spacing: 50) {
-                                        ForEach(Array(section.roomList.enumerated()), id: \.element.id) { index, room in
+                                        ForEach(section.roomList.tvIndexedRooms, id: \.element.id) { index, room in
                                             LiveCardView(
                                                 index: index,
                                                 currentLiveModel: room,
