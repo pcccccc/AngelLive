@@ -44,7 +44,7 @@ struct LiveRoomCardSkeleton: View {
             }
         }
         .frame(width: width)
-        .shimmering(active: shimmers)
+        .fullUIShimmering(active: shimmers)
     }
 }
 
@@ -55,7 +55,6 @@ struct RoomListSkeletonGrid: View {
     let horizontalSpacing: CGFloat
     let verticalSpacing: CGFloat
     let horizontalPadding: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let columnCount = max(columns, 1)
@@ -75,7 +74,7 @@ struct RoomListSkeletonGrid: View {
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, 20)
         }
-        .shimmering(active: !reduceMotion)
+        .fullUIShimmering()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("正在加载")
     }

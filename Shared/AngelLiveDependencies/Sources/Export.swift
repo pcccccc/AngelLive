@@ -19,7 +19,6 @@
 @_exported import NIO
 @_exported import NIOHTTP1
 @_exported import Pow
-@_exported import Shimmer
 #if os(iOS)
 @_exported import Toasts
 @_exported import WindowOverlay

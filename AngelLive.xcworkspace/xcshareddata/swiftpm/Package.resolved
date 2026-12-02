@@ -253,15 +253,6 @@
       }
     },
     {
-      "identity" : "swiftui-shimmer",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/markiv/SwiftUI-Shimmer",
-      "state" : {
-        "branch" : "iOS17-animate-start-end-points",
-        "revision" : "72769ccb238c86cfac69dd6aaa3239553188b27c"
-      }
-    },
-    {
       "identity" : "swiftui-toasts",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sunghyun-k/swiftui-toasts",

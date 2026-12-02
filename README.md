@@ -79,7 +79,7 @@ PackyCode 是一家稳定、高效的 API 中转服务商，提供 Claude Code�
 感谢以下开源项目及其作者的贡献：
 
 - **播放与弹幕**：[KSPlayer](https://github.com/TracyPlayer/KSPlayer)（FLV 播放）、[FFmpeg](https://github.com/FFmpeg/FFmpeg)、[DanmakuKit](https://github.com/qyz777/DanmakuKit)
-- **界面与图像**：[ColorfulX](https://github.com/Lakr233/ColorfulX)、[Kingfisher](https://github.com/onevcat/Kingfisher)、[Shimmer](https://github.com/markiv/SwiftUI-Shimmer)、[SimpleToast](https://github.com/sanzaru/SimpleToast)、[swiftui-toasts](https://github.com/sunghyun-k/swiftui-toasts)、[AcknowList](https://github.com/vtourraine/AcknowList)、[Pow](https://github.com/EmergeTools/Pow)
+- **界面与图像**：[ColorfulX](https://github.com/Lakr233/ColorfulX)、[Kingfisher](https://github.com/onevcat/Kingfisher)、[SimpleToast](https://github.com/sanzaru/SimpleToast)、[swiftui-toasts](https://github.com/sunghyun-k/swiftui-toasts)、[AcknowList](https://github.com/vtourraine/AcknowList)、[Pow](https://github.com/EmergeTools/Pow)
 - **网络与数据**：[Alamofire](https://github.com/Alamofire/Alamofire)、[Starscream](https://github.com/daltoniam/Starscream)、[GZipSwift](https://github.com/1024jp/GzipSwift)、[SWCompression](https://github.com/tsolomko/SWCompression)、[SwiftyJSON](https://github.com/SwiftyJSON/SwiftyJSON)、[swift-nio](https://github.com/apple/swift-nio.git)、[swift-protobuf](https://github.com/apple/swift-protobuf.git)、[UDPBroadcastConnection](https://github.com/gunterhager/UDPBroadcastConnection)
 - **开发工具**：[InjectionNext](https://github.com/johnno1962/InjectionNext)
 

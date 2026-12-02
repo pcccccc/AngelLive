@@ -83,13 +83,13 @@ struct PlatformDetailSkeletonView: View {
             ) {
                 // 显示 6 个骨架卡片
                 ForEach(0..<6, id: \.self) { _ in
-                    LiveRoomCardSkeleton(width: cardWidth)
+                    LiveRoomCardSkeleton(width: cardWidth, shimmers: false)
                 }
             }
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, AppConstants.Spacing.lg)
         }
-        .shimmering()  // 在最外层应用一次 shimmer
+        .fullUIShimmering()  // 在最外层应用一次 shimmer
     }
 }
 

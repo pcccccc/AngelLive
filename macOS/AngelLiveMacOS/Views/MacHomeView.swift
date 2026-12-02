@@ -6,10 +6,10 @@
 //
 
 import AngelLiveCore
+import AngelLiveDependencies
 import Combine
 import Kingfisher
 import SwiftUI
-internal import Shimmer
 
 struct MacHomeRefreshAction: Equatable {
     let id: ObjectIdentifier
@@ -125,6 +125,7 @@ struct MacHomeView: View {
                 Button(action: refreshAll) {
                     Image(systemName: "arrow.trianglehead.2.counterclockwise")
                 }
+                .accessibilityLabel("刷新首页")
                 .help("刷新首页")
                 .disabled(model.isRefreshing)
             }
@@ -819,7 +820,7 @@ private struct MacHomeHeroCard: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 bannerBadge
-                if let bannerTitle {
+                if bannerTitle != nil {
                     bannerTitleView
                         .font(.largeTitle.bold())
                         .lineLimit(2)
@@ -883,7 +884,7 @@ private struct MacHomeHeroCard: View {
 
             bannerBadge
 
-            if let bannerTitle {
+            if bannerTitle != nil {
                 bannerTitleView
                     .font(.title2.weight(.bold))
                     .lineLimit(2)
@@ -1175,6 +1176,7 @@ private struct MacHomeCategoryView: View {
                 } label: {
                     Image(systemName: "arrow.trianglehead.2.counterclockwise")
                 }
+                .accessibilityLabel("刷新")
                 .help("刷新")
                 .disabled(model.isLoading)
             }
