@@ -1,10 +1,26 @@
 import Foundation
 import SWCompression
+import os.lock
 
 public enum LiveParsePluginInstaller {
-    public static func install(zipData: Data, storage: LiveParsePluginStorage) throws -> LiveParsePluginManifest {
-        try storage.ensureDirectories()
+    // Every installer for this storage shares the reservation, including the synchronous ZIP API.
+    // Only Set mutations run under the lock. Consent, script loading and disk I/O run outside it.
+    private static let reservations = OSAllocatedUnfairLock(initialState: Set<String>())
 
+    static func reserve(pluginId: String, storage: LiveParsePluginStorage) throws -> String {
+        let directory = try storage.validatedPluginDirectory(pluginId: pluginId)
+        let key = directory.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        guard reservations.withLock({ $0.insert(key).inserted }) else {
+            throw LiveParsePluginError.installFailed("An installation is already in progress for this plugin")
+        }
+        return key
+    }
+
+    static func release(_ reservation: String) {
+        _ = reservations.withLock { $0.remove(reservation) }
+    }
+
+    public static func install(zipData: Data, storage: LiveParsePluginStorage) throws -> LiveParsePluginManifest {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("LiveParsePluginInstall", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -12,11 +28,21 @@ public enum LiveParsePluginInstaller {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let manifest = try extractPlugin(zipData: zipData, to: tempRoot)
-        try placeExtractedPlugin(at: tempRoot, manifest: manifest, storage: storage)
+        let reservation = try reserve(pluginId: manifest.pluginId, storage: storage)
+        defer { release(reservation) }
+        try placeExtractedPlugin(at: tempRoot, manifest: manifest, storage: storage, replacingExisting: false)
         return manifest
     }
 
     static func extractPlugin(zipData: Data, to directory: URL) throws -> LiveParsePluginManifest {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: directory.path) {
+            let attributes = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard attributes.isDirectory == true, attributes.isSymbolicLink != true,
+                  try fm.contentsOfDirectory(atPath: directory.path).isEmpty else {
+                throw LiveParsePluginError.installFailed("Expected an empty staging directory")
+            }
+        }
         try extract(zipData: zipData, to: directory)
         let manifestURL = directory.appendingPathComponent("manifest.json", isDirectory: false)
         guard FileManager.default.fileExists(atPath: manifestURL.path) else {
@@ -29,14 +55,41 @@ public enum LiveParsePluginInstaller {
         at directory: URL,
         manifest: LiveParsePluginManifest,
         storage: LiveParsePluginStorage,
-        replacingExisting: Bool = true
+        replacingExisting: Bool,
+        commit: (URL) throws -> Void = { _ in }
     ) throws {
-        let destination = storage.pluginVersionDirectory(pluginId: manifest.pluginId, version: manifest.version)
-        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if replacingExisting, FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
+        let fm = FileManager.default
+        let destination = try storage.validatedPluginVersionDirectory(pluginId: manifest.pluginId, version: manifest.version)
+        let parent = destination.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        // Finish any cross-volume copy before touching the old installation. The remaining
+        // moves are between siblings, and hidden transaction directories are never candidates.
+        let incoming = parent.appendingPathComponent(".incoming-" + UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: incoming) }
+        try fm.moveItem(at: directory, to: incoming)
+        var backup: URL?
+        if fm.fileExists(atPath: destination.path) {
+            guard replacingExisting else { throw CocoaError(.fileWriteFileExists) }
+            let previous = parent.appendingPathComponent(".backup-" + UUID().uuidString, isDirectory: true)
+            try fm.moveItem(at: destination, to: previous)
+            backup = previous
         }
-        try FileManager.default.moveItem(at: directory, to: destination)
+        do {
+            try fm.moveItem(at: incoming, to: destination)
+            do {
+                try commit(destination)
+            } catch {
+                try fm.removeItem(at: destination)
+                throw error
+            }
+        } catch {
+            if let backup { try fm.moveItem(at: backup, to: destination) }
+            throw error
+        }
+        if let backup {
+            do { try fm.removeItem(at: backup) }
+            catch { Logger.warning("Could not clean up the previous plugin version after activation", category: .plugin) }
+        }
     }
 
     public static func extract(zipData: Data, to destinationDirectory: URL) throws {

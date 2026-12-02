@@ -43,11 +43,7 @@ struct MacPluginConsentOrigin {
     let pluginID: String
 
     func matches(_ reason: PluginInstallConsentReason?) -> Bool {
-        switch reason {
-        case .installingLoginPlugin(let id, _): id == pluginID
-        case .installingLoginPluginsBatch(let plugins): plugins.count == 1 && plugins.first?.pluginId == pluginID
-        default: false
-        }
+        reason?.isLoginRequest(for: pluginID) == true
     }
 }
 
@@ -402,7 +398,7 @@ struct MacPluginSidebarRow: View {
     private var version: String { manager.installedVersion(for: item.id) ?? item.remote?.item.version ?? "未知" }
     private var metadata: String {
         var values = [manager.hasUpdate(for: item.id) ? "\(version) → \(manager.latestVersion(for: item.id) ?? version)" : version]
-        if availability.requiresLogin(for: item.id) || item.remote?.item.auth?.required == true {
+        if availability.requiresLogin(for: item.id, remote: item.remote) {
             values.append(credentials.isLoggedIn(pluginId: item.id) ? "已登录" : "需要登录")
         }
         if let sourceLabel { values.append(sourceLabel) }
@@ -459,7 +455,7 @@ struct MacPluginContextActions: View {
                     .disabled(consent.isPresenting || !manager.isPendingInstallation(for: item.id))
             default: EmptyView()
             }
-            if item.installed, availability.requiresLogin(for: item.id), !credentials.isLoggedIn(pluginId: item.id) {
+            if item.installed, availability.requiresLogin(for: item.id, remote: item.remote), !credentials.isLoggedIn(pluginId: item.id) {
                 Button("登录账号…", action: login).disabled(!canOperate)
             }
             if let source = item.sourceURL {
@@ -676,7 +672,11 @@ private struct MacPluginConsentPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(consent.alertTitle).font(.headline)
-            Text(consent.alertMessage).font(.callout).foregroundStyle(.secondary)
+            ViewThatFits(in: .vertical) {
+                message
+                ScrollView { message }
+            }
+            .frame(maxHeight: 360, alignment: .topLeading)
             HStack {
                 Spacer()
                 Button("取消安装") { resolve(false) }
@@ -688,6 +688,12 @@ private struct MacPluginConsentPanel: View {
         .controlSize(usesFullUI ? .regular : inheritedControlSize)
         .padding(16).frame(width: 320)
         .onExitCommand { resolve(false) }
+    }
+
+    private var message: some View {
+        Text(consent.alertMessage).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -707,7 +713,7 @@ struct MacPluginDetail: View {
     private var phase: PluginManagementRowPhase {
         item.phase(in: manager, isSuccessful: isSuccessful)
     }
-    private var needsLogin: Bool { availability.requiresLogin(for: item.id) || item.remote?.item.auth?.required == true }
+    private var needsLogin: Bool { availability.requiresLogin(for: item.id, remote: item.remote) }
     private var verifiedCurrent: Bool {
         guard item.installed, !manager.hasUpdate(for: item.id),
               manager.latestVersion(for: item.id) != nil, let source = item.sourceURL,

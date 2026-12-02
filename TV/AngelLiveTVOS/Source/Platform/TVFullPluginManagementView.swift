@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AngelLiveCore
 import AngelLiveDependencies
 
@@ -8,14 +9,13 @@ struct TVFullPluginManagementView: View {
     let pluginAvailability: PluginAvailabilityService
     let onClose: () -> Void
 
-    @Environment(PluginInstallConsentService.self) private var consentService
+    @State private var consentService = PluginInstallConsentService()
     @Environment(AppState.self) private var appViewModel
     @State private var selectedPlugin: TVFullPluginSelection?
     @State private var showSources = false
     @State private var focusToRestore: TVFullPluginFocus = .summary
     @State private var lastManagementFocus: TVFullPluginFocus = .summary
     @FocusState private var focusedAction: TVFullPluginFocus?
-    @State private var operation: Task<Void, Never>?
     @State private var deferredUninstall: PluginDeferredUninstall
     @State private var hasChecked = false
     @State private var installedIDs: [String] = []
@@ -113,13 +113,19 @@ struct TVFullPluginManagementView: View {
             if !showsConsent { undoUninstall() }
         }
         .task {
+            guard !Task.isCancelled else { return }
             seenInstallSuccesses = installSuccesses
             seenUpdateSuccesses = updateSuccesses
             rebuildShelves()
-            await reloadCatalog()
             if let action = appViewModel.pendingPluginManagementAction {
                 appViewModel.pendingPluginManagementAction = nil
-                await runAutoAction(action)
+                startOperation {
+                    await reloadCatalog()
+                    guard !Task.isCancelled else { return }
+                    await runAutoAction(action)
+                }
+            } else {
+                await reloadCatalog()
             }
         }
         .task(id: nextCompletionDeadline) {
@@ -156,8 +162,16 @@ struct TVFullPluginManagementView: View {
                 .environment(appViewModel)
         }
         .onDisappear {
-            // Covers do not dismiss this owner; its actual departure flushes the intent.
-            if selectedPlugin == nil && !showSources { commitUninstall() }
+            if selectedPlugin == nil && !showSources {
+                consentService.endFullUIPresentation()
+                commitUninstall()
+            }
+        }
+        .background {
+            TVFullPluginConsentLifetime(consent: consentService)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
         }
     }
 
@@ -223,8 +237,7 @@ struct TVFullPluginManagementView: View {
     }
 
     private func closeManagement() {
-        operation?.cancel()
-        consentService.resolve(false)
+        consentService.endFullUIPresentation()
         commitUninstall()
         onClose()
     }
@@ -272,10 +285,9 @@ struct TVFullPluginManagementView: View {
     }
 
     private func stopOperation() {
-        operation?.cancel()
+        consentService.cancelFullUIOperations()
         let ids = pluginSourceManager.installBatch.pluginIds + pluginSourceManager.updateBatch.pluginIds
         for id in ids { pluginSourceManager.cancelInstallation(pluginId: id) }
-        if consentService.isPresenting { consentService.resolve(false) }
     }
 
     private func checkUpdates() {
@@ -300,12 +312,7 @@ struct TVFullPluginManagementView: View {
 
     private func installPlugin(_ id: String) {
         guard !pluginSourceManager.isManagementBusy else { return }
-        commitUninstall()
-        if pluginSourceManager.remotePlugins.first(where: { $0.id == id })?.item.auth?.required == true {
-            consentService.approveNextLoginRequest(for: id)
-        }
-        operation = Task {
-            defer { consentService.clearInlineApproval() }
+        startOperation {
             _ = await pluginSourceManager.installPlugins(pluginIds: [id])
             await refreshAfterMutation()
         }
@@ -314,8 +321,7 @@ struct TVFullPluginManagementView: View {
     private func retryFailedInstalls() {
         guard !pluginSourceManager.isManagementBusy else { return }
         let ids = pluginSourceManager.installBatch.failedPluginIds
-        commitUninstall()
-        operation = Task {
+        startOperation {
             _ = await pluginSourceManager.installPlugins(pluginIds: ids)
             await refreshAfterMutation()
         }
@@ -323,11 +329,15 @@ struct TVFullPluginManagementView: View {
 
     private func updatePlugins(_ ids: [String]) {
         guard !ids.isEmpty, !pluginSourceManager.isManagementBusy else { return }
-        commitUninstall()
-        operation = Task {
+        startOperation {
             _ = await pluginSourceManager.updateAllPlugins(pluginIds: ids)
             await refreshAfterMutation()
         }
+    }
+
+    private func startOperation(_ action: @escaping @MainActor () async -> Void) {
+        commitUninstall()
+        consentService.startFullUIOperation(action)
     }
 
     private func reloadCatalog() async {
@@ -347,7 +357,6 @@ struct TVFullPluginManagementView: View {
     }
 
     private func runAutoAction(_ action: PluginManagementAutoAction) async {
-        commitUninstall()
         switch action {
         case .oneClickInstall:
             await appViewModel.pluginSourceSyncService.performOneClickInstall(
@@ -363,6 +372,20 @@ struct TVFullPluginManagementView: View {
             _ = await pluginSourceManager.installPlugins(pluginIds: ids, sourceURLs: added)
         }
         await refreshAfterMutation()
+    }
+}
+
+/// Removing the whole management tree can leave the root already hidden behind a cover.
+/// SwiftUI dismantles this view when that tree is removed, even if a download still retains its state.
+private struct TVFullPluginConsentLifetime: UIViewRepresentable {
+    let consent: PluginInstallConsentService
+
+    func makeCoordinator() -> PluginInstallConsentService { consent }
+    func makeUIView(context: Context) -> UIView { UIView() }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: PluginInstallConsentService) {
+        coordinator.endFullUIPresentation()
     }
 }
 
@@ -398,11 +421,16 @@ private struct TVFullPluginDetailView: View {
 
     private var remote: RemotePluginDisplayItem? { manager.remotePlugins.first { $0.id == pluginID } }
     private var installed: Bool { manager.installedVersion(for: pluginID) != nil }
-    private var needsLogin: Bool { availability.requiresLogin(for: pluginID) || remote?.item.auth?.required == true }
+    private var needsLogin: Bool { availability.requiresLogin(for: pluginID, remote: remote) }
     private var phase: PluginManagementRowPhase { TVPluginStatus.phase(pluginID, manager: manager) }
+    private var hasInlineConsent: Bool {
+        consent.isPresenting && manager.installBatch.pluginIds == [pluginID] &&
+            consent.pendingReason?.isLoginRequest(for: pluginID) == true
+    }
 
     var body: some View {
         let phase = phase
+        let showsConsentSurface = consent.isPresenting && !hasInlineConsent
         let activity = consent.isPresenting ? nil : TVPluginInstallationActivity(phase: phase, manager: manager, pluginID: pluginID)
         let canStop = manager.isPendingInstallation(for: pluginID)
         let showsInstalledStatus = installed && !canStop && !consent.isPresenting && (phase == .idle || phase == .success)
@@ -417,10 +445,7 @@ private struct TVFullPluginDetailView: View {
                 } else {
                     TVPluginConfirmRow(title: activity.map { canStop ? "\($0.title) · 停止" : $0.title } ?? primaryTitle,
                         symbol: primarySymbol,
-                        confirmation: consent.isPresenting || (!installed && needsLogin && (phase == .install || isInstallFailure))
-                            ? "需要登录 · 再按一次继续安装" : nil,
                         installation: activity, showsInstallationStop: canStop,
-                        cancel: { if consent.isPresenting { consent.resolve(false) } },
                         action: primaryAction)
                         .focused($focus, equals: .detailAction)
                         .accessibilityIdentifier("plugins.detail.primary")
@@ -444,10 +469,15 @@ private struct TVFullPluginDetailView: View {
             .focusSection()
         }
         .defaultFocus($focus, showsInstalledStatus && initialFocus == .detailAction ? .detailBack : initialFocus)
+        .disabled(showsConsentSurface)
+        .accessibilityHidden(showsConsentSurface)
+        .overlay {
+            if showsConsentSurface { TVPluginConsentSurface(consent: consent) }
+        }
         .interactiveDismissDisabled()
         .tvFullUIBackCommand(enabled: !showLogin, perform: close)
         .onChange(of: consent.isPresenting) { _, presenting in
-            if presenting { focus = .detailAction }
+            if presenting && hasInlineConsent { focus = .detailAction }
         }
         .onDisappear {
             if !showLogin && consent.isPresenting { consent.resolve(false) }
@@ -459,11 +489,6 @@ private struct TVFullPluginDetailView: View {
                 .background(.background)
                 .environment(appViewModel)
         }
-    }
-
-    private var isInstallFailure: Bool {
-        if case .failed = phase { return true }
-        return false
     }
 
     private var primaryTitle: String {
@@ -486,7 +511,8 @@ private struct TVFullPluginDetailView: View {
     }
 
     private func primaryAction() {
-        if consent.isPresenting { consent.resolve(true); return }
+        if hasInlineConsent { consent.resolve(true); return }
+        guard !consent.isPresenting else { return }
         if manager.isPendingInstallation(for: pluginID) {
             manager.cancelInstallation(pluginId: pluginID)
             return
@@ -537,7 +563,7 @@ private struct TVPluginDetailInformation: View {
             if let host = source.flatMap({ URL(string: $0)?.host() }) {
                 Text("来自 \(host)").foregroundStyle(.secondary).lineLimit(1)
             }
-            Text(availability.requiresLogin(for: pluginID) || remote?.item.auth?.required == true
+            Text(availability.requiresLogin(for: pluginID, remote: remote)
                 ? (loggedIn ? "已登录" : "需要登录") : "不需要登录")
                 .foregroundStyle(.secondary)
             if case .failed(let reason) = TVPluginStatus.phase(pluginID, manager: manager) {

@@ -126,12 +126,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
 
     public func pin(pluginId: String, version: String) throws {
         let retired = try lock.withLock { () -> [LiveParseLoadedPlugin] in
-            var nextState = state
-            var record = nextState.plugins[pluginId] ?? .init()
-            record.pinnedVersion = version
-            nextState.plugins[pluginId] = record
-            try storage.saveState(nextState)
-            state = nextState
+            state = try storage.setPinnedVersion(pluginId: pluginId, version: version)
             stateRevision &+= 1
             return loadedPlugins.removeValue(forKey: pluginId).map { [$0] } ?? []
         }
@@ -140,26 +135,25 @@ public final class LiveParsePluginManager: @unchecked Sendable {
 
     public func unpin(pluginId: String) throws {
         let retired = try lock.withLock { () -> [LiveParseLoadedPlugin] in
-            var nextState = state
-            var record = nextState.plugins[pluginId] ?? .init()
-            record.pinnedVersion = nil
-            nextState.plugins[pluginId] = record
-            try storage.saveState(nextState)
-            state = nextState
+            state = try storage.setPinnedVersion(pluginId: pluginId, version: nil)
             stateRevision &+= 1
             return loadedPlugins.removeValue(forKey: pluginId).map { [$0] } ?? []
         }
         retired.forEach { $0.runtime.invalidateOwnedResources() }
     }
 
-    public func setLastGoodVersion(pluginId: String, version: String?) throws {
+    public func setLastGoodVersion(
+        pluginId: String,
+        version: String?,
+        sourceURL: String? = nil,
+        approvedLoginRequired: Bool? = nil,
+        approvedCredentialDomains: [String]? = nil
+    ) throws {
         let retired = try lock.withLock { () -> LiveParseLoadedPlugin? in
-            var nextState = state
-            var record = nextState.plugins[pluginId] ?? .init()
-            record.lastGoodVersion = version
-            nextState.plugins[pluginId] = record
-            try storage.saveState(nextState)
-            state = nextState
+            state = try storage.setLastGoodVersion(
+                pluginId: pluginId, version: version, sourceURL: sourceURL,
+                approvedLoginRequired: approvedLoginRequired, approvedCredentialDomains: approvedCredentialDomains
+            )
             stateRevision &+= 1
             return loadedPlugins.removeValue(forKey: pluginId)
         }

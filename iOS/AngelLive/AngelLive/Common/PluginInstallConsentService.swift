@@ -84,8 +84,7 @@ final class PluginInstallConsentService: PluginInstallConsentRequesting {
         case .installingLoginPlugin(_, let displayName):
             return "插件「\(displayName)」需要您登录对应平台。该过程由插件代码处理您的凭证，存在信息泄露风险。请确认插件来自可信来源后再安装。"
         case .installingLoginPluginsBatch(let plugins):
-            let bullets = plugins.map { "• \($0.displayName)" }.joined(separator: "\n")
-            return "以下 \(plugins.count) 个插件需要您登录对应平台：\n\(bullets)\n\n登录类插件会处理您的账号密码或 Cookie，存在凭证泄露风险。请确认这些插件来自可信来源后再继续。取消安装将取消本次所有待安装项目。"
+            return LoginPluginEntry.batchMessage(for: plugins) + "取消安装将取消本次所有待安装项目。"
         case .cloudKitAutoInstall(let urls):
             return "iCloud 检测到您在其他设备保存的 \(urls.count) 个订阅源，其中可能包含需要登录的插件。请确认这些订阅来自可信来源后再继续自动安装。"
         case .none:

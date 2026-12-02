@@ -34,7 +34,9 @@ struct ContentView: View {
     @State private var updateToastSuccess = true
     @State private var homeRecommendationAvailability = TVHomeRecommendationAvailability.unconfirmed
     @State private var hasLoadedTopShelfFavorites = false
-    private let updateToastOptions = SimpleToastOptions(alignment: .topLeading, hideAfter: 2.0)
+    private var updateToastOptions: SimpleToastOptions {
+        SimpleToastOptions(alignment: presentsFullUI ? .topTrailing : .topLeading, hideAfter: 2.0)
+    }
 
     private var presentsFullUI: Bool {
         appViewModel.pluginAvailability.hasAvailablePlugins
@@ -143,16 +145,19 @@ struct ContentView: View {
                     if !updatableIds.isEmpty {
                         presentUpdateToast(success: true, title: "有 \(updatableIds.count) 个插件需要更新，正在更新...")
                         var successCount = 0
+                        var hadFailure = false
                         for id in updatableIds {
-                            if await appViewModel.pluginSourceManager.updatePlugin(pluginId: id) {
+                            if await appViewModel.pluginSourceManager.updatePlugin(pluginId: id, allowInteractiveConsent: false) {
                                 successCount += 1
+                            } else if appViewModel.pluginSourceManager.errorMessage != nil {
+                                hadFailure = true
                             }
                         }
                         await appViewModel.pluginAvailability.refresh()
                         updateHomeRecommendationAvailability()
                         if successCount > 0 {
                             presentUpdateToast(success: true, title: "\(successCount) 个插件已更新完成")
-                        } else {
+                        } else if hadFailure {
                             presentUpdateToast(success: false, title: "插件更新失败")
                         }
                     }
@@ -215,15 +220,18 @@ struct ContentView: View {
             }
         }
         .simpleToast(isPresented: $showUpdateToast, options: updateToastOptions) {
-            VStack(alignment: .leading) {
-                Label("提示", systemImage: updateToastSuccess ? "checkmark.circle" : "xmark.circle")
-                    .font(.headline.bold())
-                Text(updateToastTitle)
+            if presentsFullUI {
+                updateToastLabel
+                    .foregroundStyle(.primary)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius))
+                    .padding(.top, 36)
+                    .padding(.trailing, 48)
+            } else {
+                updateToastLabel
+                    .background(.black.opacity(0.6))
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
             }
-            .padding()
-            .background(.black.opacity(0.6))
-            .foregroundColor(.white)
-            .cornerRadius(10)
         }
         .onPlayPauseCommand(perform: {
             if contentVM.selection == 0 {
@@ -359,6 +367,15 @@ struct ContentView: View {
                 .tag(3)
                 .environment(appViewModel)
         }
+    }
+
+    private var updateToastLabel: some View {
+        VStack(alignment: .leading) {
+            Label("提示", systemImage: updateToastSuccess ? "checkmark.circle" : "xmark.circle")
+                .font(.headline.bold())
+            Text(updateToastTitle)
+        }
+        .padding()
     }
 
     @MainActor

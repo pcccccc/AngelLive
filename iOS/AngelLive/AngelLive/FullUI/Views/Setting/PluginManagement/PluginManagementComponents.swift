@@ -33,11 +33,7 @@ struct PluginActionConsentOrigin {
     let surface: Surface
 
     func matches(_ reason: PluginInstallConsentReason?) -> Bool {
-        switch reason {
-        case .installingLoginPlugin(let id, _): id == pluginID
-        case .installingLoginPluginsBatch(let plugins): plugins.count == 1 && plugins.first?.pluginId == pluginID
-        default: false
-        }
+        reason?.isLoginRequest(for: pluginID) == true
     }
 }
 
@@ -168,7 +164,7 @@ private struct PluginManagementMetadataUpdates: View {
             return Update(
                 metadata: .init(version: installedVersion ?? item.remote?.item.version ?? "未知",
                                 isInstalled: installedVersion != nil,
-                                requiresLogin: availability.requiresLogin(for: id)),
+                                requiresLogin: availability.requiresLogin(for: id, remote: item.remote)),
                 action: .init(state: manager.managementActionState(for: id, remote: item.remote),
                               pending: manager.isPendingInstallation(for: id),
                               succeeded: successes.contains(id),

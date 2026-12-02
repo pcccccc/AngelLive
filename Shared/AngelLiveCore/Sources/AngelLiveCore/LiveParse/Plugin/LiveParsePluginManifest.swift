@@ -66,6 +66,29 @@ public struct LiveParsePluginManifest: Codable, Equatable, Sendable {
         self.hostBehavior = hostBehavior
         self.sessionMigration = sessionMigration
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        pluginId = try container.decode(String.self, forKey: .pluginId)
+        version = try container.decode(String.self, forKey: .version)
+        try LiveParsePluginStorage.validatePathComponent(pluginId)
+        try LiveParsePluginStorage.validatePathComponent(version)
+        apiVersion = try container.decode(Int.self, forKey: .apiVersion)
+        displayName = try container.decodeIfPresent(String.self, forKey: .displayName)
+        platformDescription = try container.decodeIfPresent(String.self, forKey: .platformDescription)
+        changelog = try container.decodeIfPresent([String].self, forKey: .changelog)
+        liveTypes = try container.decode([String].self, forKey: .liveTypes)
+        entry = try container.decode(String.self, forKey: .entry)
+        minHostVersion = try container.decodeIfPresent(String.self, forKey: .minHostVersion)
+        preloadScripts = try container.decodeIfPresent([String].self, forKey: .preloadScripts)
+        auth = try container.decodeIfPresent(ManifestAuth.self, forKey: .auth)
+        loginFlow = try container.decodeIfPresent(ManifestLoginFlow.self, forKey: .loginFlow)
+        loginChallenge = try container.decodeIfPresent(ManifestLoginChallenge.self, forKey: .loginChallenge)
+        shareResolve = try container.decodeIfPresent(ManifestShareResolve.self, forKey: .shareResolve)
+        nativeStream = try container.decodeIfPresent(ManifestNativeStream.self, forKey: .nativeStream)
+        hostBehavior = try container.decodeIfPresent(ManifestHostBehavior.self, forKey: .hostBehavior)
+        sessionMigration = try container.decodeIfPresent(ManifestSessionMigration.self, forKey: .sessionMigration)
+    }
 }
 
 /// 当前宿主实现的登录挑战协议版本。该版本独立于各端的营销版本。
@@ -538,6 +561,13 @@ public struct ManifestAuth: Codable, Equatable, Sendable {
     public let supportsStatusCheck: Bool?
     public let supportsValidation: Bool?
 
+    /// Consent covers plugins that can receive credentials, including optional login.
+    static func requiresLogin(_ auth: Self?, declaresLogin: Bool) -> Bool {
+        declaresLogin || auth?.required == true || auth?.credentialKinds?.contains {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } == true
+    }
+
     public init(
         required: Bool? = nil,
         credentialKinds: [String]? = nil,
@@ -609,15 +639,18 @@ extension LiveParsePluginManifest {
            let host = URL(string: loginURL)?.host {
             domains.append(host)
         }
-        return Array(Set(domains.map {
+        return Set(domains.map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }.filter { !$0.isEmpty }))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        }.filter { !$0.isEmpty }).sorted()
     }
 
     static func load(from url: URL) throws -> LiveParsePluginManifest {
         let data = try Data(contentsOf: url)
         do {
             return try JSONDecoder().decode(LiveParsePluginManifest.self, from: data)
+        } catch let error as LiveParsePluginError {
+            throw error
         } catch {
             throw LiveParsePluginError.invalidManifest(error.localizedDescription)
         }
@@ -625,7 +658,7 @@ extension LiveParsePluginManifest {
 
     /// 该插件是否需要用户登录平台账号(用于安装前的凭证泄露风险确认)。
     public var requiresLogin: Bool {
-        (auth?.required == true) || (loginFlow != nil) || (loginChallenge != nil)
+        ManifestAuth.requiresLogin(auth, declaresLogin: loginFlow != nil || loginChallenge != nil)
     }
 }
 

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os.lock
 
 struct LiveParsePluginIndexResponseDiagnostics: Sendable {
     let url: URL
@@ -12,7 +13,7 @@ struct LiveParsePluginIndexResponseDiagnostics: Sendable {
     var logDescription: String {
         let statusText = statusCode.map(String.init) ?? "n/a"
         let contentTypeText = contentType ?? "unknown"
-        return "URL=\(url.absoluteString), HTTP=\(statusText), Content-Type=\(contentTypeText), bodyPreview=\(bodyPreview)"
+        return "URL=\(LiveParsePluginUpdater.redactedOrigin(for: url)), HTTP=\(statusText), Content-Type=\(contentTypeText)"
     }
 }
 
@@ -48,6 +49,14 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
 
     public let storage: LiveParsePluginStorage
     public let session: URLSession
+    // The two-step public install/rollback API owns only directories created by this instance.
+    // Access is lock-isolated across plugin IDs; the per-plugin reservation protects disk changes.
+    private let pendingDirectories = OSAllocatedUnfairLock(initialState: [URL: UInt64]())
+
+    static func redactedOrigin(for url: URL) -> String {
+        guard let scheme = url.scheme else { return "<unknown>" }
+        return "\(scheme)://\(url.host ?? "")"
+    }
 
     public init(storage: LiveParsePluginStorage, session: URLSession = .shared) {
         self.storage = storage
@@ -55,7 +64,8 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
     }
 
     public func fetchIndex(url: URL) async throws -> LiveParseRemotePluginIndex {
-        let (data, response) = try await session.data(from: url)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        let (data, response) = try await session.data(for: request)
         let httpResponse = response as? HTTPURLResponse
         if let httpResponse,
            !(200...299).contains(httpResponse.statusCode) {
@@ -74,13 +84,7 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         do {
             return try JSONDecoder().decode(LiveParseRemotePluginIndex.self, from: data)
         } catch let decodingError as DecodingError {
-            let codingPath = Self.codingPathDescription(for: decodingError)
-            let detail = Self.decodingDebugDescription(for: decodingError)
-            let codingPathDescription = codingPath.isEmpty ? "<root>" : codingPath
-            Logger.error(
-                "Plugin index decode failed. \(diagnostics.logDescription), codingPath=\(codingPathDescription), detail=\(detail)",
-                category: .plugin
-            )
+            Logger.error("Plugin index decode failed. \(diagnostics.logDescription)", category: .plugin)
             throw LiveParsePluginIndexFetchError.decodingFailed(diagnostics, decodingError)
         }
     }
@@ -155,98 +159,75 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         stagingDirectory: URL?,
         progress: PluginInstallationProgressHandler? = nil
     ) async throws -> LiveParsePluginManifest {
-        let entryId = await Self.consoleBegin(
-            method: "install",
-            request: Self.consoleRequestBody(for: item)
-        )
+        try LiveParsePluginStorage.validatePathComponent(item.pluginId)
+        try LiveParsePluginStorage.validatePathComponent(item.version)
+        let directory = stagingDirectory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = storage.pluginsRootDirectory.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        let stage = directory.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        guard directory.isFileURL, stage != root, !stage.hasPrefix(root + "/") else {
+            throw LiveParsePluginError.installFailed("Expected a separate staging directory")
+        }
+        defer {
+            if stagingDirectory == nil { try? FileManager.default.removeItem(at: directory) }
+        }
+        let entryId = await Self.consoleBegin(method: "install", request: Self.consoleRequestBody(for: item))
         let start = Date()
         do {
             let zipData = try await downloadVerifiedZip(item: item, progress: progress)
             try Task.checkCancellation()
-            let manifest: LiveParsePluginManifest
-            if let stagingDirectory {
-                manifest = try LiveParsePluginInstaller.extractPlugin(zipData: zipData, to: stagingDirectory)
-                guard manifest.pluginId == item.pluginId, manifest.version == item.version else {
-                    throw LiveParsePluginError.installFailed("Archive manifest does not match the catalog entry")
+            let manifest = try LiveParsePluginInstaller.extractPlugin(zipData: zipData, to: directory)
+            guard manifest.pluginId == item.pluginId, manifest.version == item.version else {
+                throw LiveParsePluginError.installFailed("Archive manifest does not match the catalog entry")
+            }
+            if stagingDirectory == nil {
+                let reservation = try LiveParsePluginInstaller.reserve(pluginId: manifest.pluginId, storage: storage)
+                defer { LiveParsePluginInstaller.release(reservation) }
+                try Task.checkCancellation()
+                try LiveParsePluginInstaller.placeExtractedPlugin(
+                    at: directory, manifest: manifest, storage: storage, replacingExisting: false
+                ) { destination in
+                    let identity = try directoryNumber(at: destination)
+                    pendingDirectories.withLock { $0[destination] = identity }
                 }
-            } else {
-                manifest = try LiveParsePluginInstaller.install(zipData: zipData, storage: storage)
             }
             await Self.consoleFinish(
-                id: entryId,
-                start: start,
-                status: .success,
+                id: entryId, start: start, status: .success,
                 responseBody: Self.consoleSuccessBody(manifest: manifest, zipBytes: zipData.count)
             )
             return manifest
         } catch {
-            await Self.consoleFinish(
-                id: entryId,
-                start: start,
-                status: .error,
-                errorMessage: error.localizedDescription
-            )
+            await Self.consoleFinish(id: entryId, start: start, status: .error, errorMessage: error.localizedDescription)
             throw error
         }
     }
 
-    /// Install plugin from remote item, run smoke test, and persist `lastGoodVersion`.
-    /// If smoke test fails, the newly installed version is removed.
-    ///
-    /// - Parameter afterInstallConsent: 文件落地、smoke test 之前调用的确认钩子。
-    ///   返回 `false` 时立即抛 `PluginInstallConsentError.userDeclined`,已写盘的版本会被回滚。
+    /// Checks the verified archive and requests consent while the previous installation is still active.
     @discardableResult
     public func installAndActivate(
         item: LiveParseRemotePluginItem,
         smokeFunction: String = "",
         smokePayload: [String: Any] = [:],
         manager: LiveParsePluginManager? = nil,
+        sourceURL: String? = nil,
         afterInstallConsent: (@Sendable (LiveParsePluginManifest) async -> Bool)? = nil
     ) async throws -> LiveParsePluginManifest {
-        let entryId = await Self.consoleBegin(
-            method: "installAndActivate",
-            request: Self.consoleRequestBody(for: item)
-        )
+        let entry = await Self.consoleBegin(method: "installAndActivate", request: Self.consoleRequestBody(for: item))
         let start = Date()
-
-        var installedManifest: LiveParsePluginManifest?
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         do {
-            let manifest = try await install(item: item)
-            installedManifest = manifest
-            try Task.checkCancellation()
-
-            if let afterInstallConsent {
-                let approved = await afterInstallConsent(manifest)
-                if !approved {
-                    throw PluginInstallConsentError.userDeclined
-                }
-            }
-
-            try await activateInstalled(
-                manifest: manifest,
-                smokeFunction: smokeFunction,
-                smokePayload: smokePayload,
-                manager: manager
+            let manifest = try await install(item: item, stagingDirectory: directory)
+            try await activateStaged(
+                manifest: manifest, directory: directory, manager: manager, sourceURL: sourceURL,
+                replacingExisting: true, progress: nil, afterInstallConsent: afterInstallConsent,
+                smokeFunction: smokeFunction, smokePayload: smokePayload
             )
-            await Self.consoleFinish(
-                id: entryId,
-                start: start,
-                status: .success,
-                responseBody: Self.consoleSuccessBody(manifest: manifest, smokeFunction: smokeFunction)
-            )
+            await Self.consoleFinish(id: entry, start: start, status: .success,
+                                     responseBody: Self.consoleSuccessBody(manifest: manifest, smokeFunction: smokeFunction))
             return manifest
         } catch {
-            if let manifest = installedManifest {
-                rollbackInstalled(manifest: manifest, manager: manager)
-            } else {
-                manager?.evict(pluginId: item.pluginId)
-            }
-            await Self.consoleFinish(
-                id: entryId,
-                start: start,
-                status: .error,
-                errorMessage: error.localizedDescription
-            )
+            await Self.consoleFinish(id: entry, start: start, status: .error, errorMessage: error.localizedDescription)
             throw error
         }
     }
@@ -254,88 +235,129 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
     func activateStaged(
         manifest: LiveParsePluginManifest,
         directory: URL,
-        manager: LiveParsePluginManager,
-        progress: PluginInstallationProgressHandler?
+        manager: LiveParsePluginManager?,
+        sourceURL: String? = nil,
+        replacingExisting: Bool = false,
+        progress: PluginInstallationProgressHandler?,
+        afterInstallConsent: (@Sendable (LiveParsePluginManifest) async -> Bool)? = nil,
+        smokeFunction: String = "",
+        smokePayload: [String: Any] = [:]
     ) async throws {
-        await progress?(.activating)
-        try Task.checkCancellation()
-        let plugin = makePluginForSmokeTest(manifest: manifest, directory: directory, session: manager.session)
-        defer { plugin.runtime.invalidateOwnedResources() }
-        try await plugin.load()
-        try Task.checkCancellation()
-        try LiveParsePluginInstaller.placeExtractedPlugin(
-            at: directory, manifest: manifest, storage: storage, replacingExisting: false
-        )
-        try await activateInstalled(manifest: manifest, manager: manager)
+        let reservation = try LiveParsePluginInstaller.reserve(pluginId: manifest.pluginId, storage: storage)
+        defer { LiveParsePluginInstaller.release(reservation) }
+        try await recordActivation(manifest: manifest, smokeFunction: smokeFunction) {
+            try Task.checkCancellation()
+            if !replacingExisting, !storage.listInstalledVersions(pluginId: manifest.pluginId).isEmpty {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            if let afterInstallConsent, !(await afterInstallConsent(manifest)) {
+                throw PluginInstallConsentError.userDeclined
+            }
+            try Task.checkCancellation()
+            await progress?(.activating)
+            try await smokeTest(manifest: manifest, directory: directory, function: smokeFunction, payload: smokePayload,
+                                session: manager?.session ?? session)
+            try Task.checkCancellation()
+            try LiveParsePluginInstaller.placeExtractedPlugin(
+                at: directory, manifest: manifest, storage: storage, replacingExisting: replacingExisting
+            ) { destination in
+                try commitActivation(manifest: manifest, manager: manager, sourceURL: sourceURL)
+                _ = pendingDirectories.withLock { $0.removeValue(forKey: destination) }
+            }
+        }
     }
 
-    /// 完成已落盘插件的 smoke test 并写入 `lastGoodVersion`。
-    /// 用于"先批量下载、再统一确认、最后激活"的两阶段安装流程。
-    /// smoke test 失败时会自动回滚该版本并抛出错误。
+    /// Activates a previously installed archive. On failure only this updater's provisional install can be removed.
     public func activateInstalled(
         manifest: LiveParsePluginManifest,
         smokeFunction: String = "",
         smokePayload: [String: Any] = [:],
         manager: LiveParsePluginManager? = nil
     ) async throws {
-        let entryId = await Self.consoleBegin(
-            method: "activate",
-            request: """
-            pluginId: \(manifest.pluginId)
-            version: \(manifest.version)
-            smokeFunction: \(smokeFunction.isEmpty ? "-" : smokeFunction)
-            """
+        let reservation = try LiveParsePluginInstaller.reserve(pluginId: manifest.pluginId, storage: storage)
+        defer { LiveParsePluginInstaller.release(reservation) }
+        try await recordActivation(manifest: manifest, smokeFunction: smokeFunction) {
+            let directory = try storage.validatedPluginVersionDirectory(pluginId: manifest.pluginId, version: manifest.version)
+            let onDisk = try LiveParsePluginManifest.load(from: directory.appendingPathComponent("manifest.json"))
+            guard onDisk == manifest else {
+                throw LiveParsePluginError.invalidManifest("Installed manifest does not match the requested activation")
+            }
+            do {
+                try await smokeTest(manifest: manifest, directory: directory, function: smokeFunction, payload: smokePayload,
+                                    session: manager?.session ?? session)
+                try commitActivation(manifest: manifest, manager: manager, sourceURL: nil)
+                _ = pendingDirectories.withLock { $0.removeValue(forKey: directory) }
+            } catch {
+                try rollbackPending(manifest: manifest, directory: directory, manager: manager)
+                throw error
+            }
+        }
+    }
+
+    private func commitActivation(
+        manifest: LiveParsePluginManifest, manager: LiveParsePluginManager?, sourceURL: String?
+    ) throws {
+        try Task.checkCancellation()
+        if let manager {
+            try manager.setLastGoodVersion(
+                pluginId: manifest.pluginId, version: manifest.version, sourceURL: sourceURL,
+                approvedLoginRequired: manifest.requiresLogin, approvedCredentialDomains: manifest.hostManagedCredentialDomains
+            )
+        } else {
+            try storage.setLastGoodVersion(
+                pluginId: manifest.pluginId, version: manifest.version, sourceURL: sourceURL,
+                approvedLoginRequired: manifest.requiresLogin, approvedCredentialDomains: manifest.hostManagedCredentialDomains
+            )
+        }
+    }
+
+    private func recordActivation(
+        manifest: LiveParsePluginManifest, smokeFunction: String, activate: () async throws -> Void
+    ) async throws {
+        let entry = await Self.consoleBegin(
+            method: "activate", request: Self.consoleSuccessBody(manifest: manifest, smokeFunction: smokeFunction)
         )
         let start = Date()
         do {
-            try Task.checkCancellation()
-            try await smokeTestInstalledPlugin(
-                manifest: manifest,
-                function: smokeFunction,
-                payload: smokePayload,
-                session: manager?.session ?? session
-            )
-            // Cancellation before the last-good commit rolls back the staged
-            // version. After the commit, the operation has succeeded.
-            try Task.checkCancellation()
-
-            if let manager {
-                try manager.setLastGoodVersion(pluginId: manifest.pluginId, version: manifest.version)
-                manager.evict(pluginId: manifest.pluginId)
-            } else {
-                try persistLastGoodVersion(pluginId: manifest.pluginId, version: manifest.version)
-            }
-
-            // 新版本激活成功后,清理同 pluginId 的旧版本目录(保留 pinned + lastGood + 最新版)
-            let prunedVersions = CacheMaintenanceService.prunePluginOldVersions(pluginId: manifest.pluginId, storage: storage)
-            let prunedDescription = prunedVersions.isEmpty
-                ? "lastGood 已写入"
-                : "lastGood 已写入,已清理旧版本: \(prunedVersions.joined(separator: ", "))"
-            await Self.consoleFinish(
-                id: entryId,
-                start: start,
-                status: .success,
-                responseBody: "已激活 \(manifest.pluginId)@\(manifest.version) (\(prunedDescription))"
-            )
+            try await activate()
+            let pruned = CacheMaintenanceService.prunePluginOldVersions(pluginId: manifest.pluginId, storage: storage)
+            let detail = pruned.isEmpty ? "" : "，已清理旧版本 " + pruned.joined(separator: ", ")
+            await Self.consoleFinish(id: entry, start: start, status: .success,
+                                     responseBody: "已激活 \(manifest.pluginId)@\(manifest.version)\(detail)")
         } catch {
-            rollbackInstalled(manifest: manifest, manager: manager)
-            await Self.consoleFinish(
-                id: entryId,
-                start: start,
-                status: .error,
-                errorMessage: error.localizedDescription
-            )
+            await Self.consoleFinish(id: entry, start: start, status: .error, errorMessage: error.localizedDescription)
             throw error
         }
     }
 
-    /// 回滚已落盘但尚未激活的插件版本(删除版本目录并清除运行时缓存)。
-    public func rollbackInstalled(
-        manifest: LiveParsePluginManifest,
-        manager: LiveParsePluginManager? = nil
-    ) {
-        try? removeInstalledVersion(pluginId: manifest.pluginId, version: manifest.version)
-        manager?.evict(pluginId: manifest.pluginId)
+    public func rollbackInstalled(manifest: LiveParsePluginManifest, manager: LiveParsePluginManager? = nil) {
+        do {
+            let reservation = try LiveParsePluginInstaller.reserve(pluginId: manifest.pluginId, storage: storage)
+            defer { LiveParsePluginInstaller.release(reservation) }
+            let directory = try storage.validatedPluginVersionDirectory(pluginId: manifest.pluginId, version: manifest.version)
+            try rollbackPending(manifest: manifest, directory: directory, manager: manager)
+        } catch {
+            Logger.warning("Could not roll back the provisional plugin installation", category: .plugin)
+        }
+    }
+
+    private func directoryNumber(at url: URL) throws -> UInt64 {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard let number = attributes[.systemFileNumber] as? NSNumber else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return number.uint64Value
+    }
+
+    private func rollbackPending(manifest: LiveParsePluginManifest, directory: URL, manager: LiveParsePluginManager?) throws {
+        guard let expected = pendingDirectories.withLock({ $0[directory] }) else { return }
+        let record = storage.loadState().plugins[manifest.pluginId]
+        if record?.lastGoodVersion != manifest.version, record?.pinnedVersion != manifest.version,
+           FileManager.default.fileExists(atPath: directory.path), try directoryNumber(at: directory) == expected {
+            try FileManager.default.removeItem(at: directory)
+            manager?.evict(pluginId: manifest.pluginId)
+        }
+        _ = pendingDirectories.withLock { $0.removeValue(forKey: directory) }
     }
 
     func downloadVerifiedZip(
@@ -353,7 +375,7 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         for (index, raw) in candidates.enumerated() {
             try Task.checkCancellation()
             guard let url = URL(string: raw) else {
-                diagnostics.append("invalid-url(\(raw))")
+                diagnostics.append("invalid-url")
                 continue
             }
 
@@ -373,13 +395,13 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
                 try Task.checkCancellation()
                 let actual = sha256Hex(zipData)
                 guard actual == expected else {
-                    diagnostics.append("checksum-mismatch(\(url.absoluteString))")
+                    diagnostics.append("checksum-mismatch(\(Self.redactedOrigin(for: url)))")
                     continue
                 }
                 return zipData
             } catch {
                 try Task.checkCancellation()
-                diagnostics.append("download-failed(\(url.absoluteString)): \(error.localizedDescription)")
+                diagnostics.append("download-failed(\(Self.redactedOrigin(for: url)), code \((error as NSError).code))")
             }
         }
 
@@ -393,32 +415,20 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         return digest.compactMap { String(format: "%02x", $0) }.joined()
     }
 
-    func persistLastGoodVersion(pluginId: String, version: String) throws {
-        var state = storage.loadState()
-        var record = state.plugins[pluginId] ?? .init()
-        record.lastGoodVersion = version
-        state.plugins[pluginId] = record
-        try storage.saveState(state)
-    }
-
-    func removeInstalledVersion(pluginId: String, version: String) throws {
-        let target = storage.pluginVersionDirectory(pluginId: pluginId, version: version)
-        guard FileManager.default.fileExists(atPath: target.path) else { return }
-        try FileManager.default.removeItem(at: target)
-    }
-
-    func smokeTestInstalledPlugin(
+    private func smokeTest(
         manifest: LiveParsePluginManifest,
+        directory: URL,
         function: String,
         payload: [String: Any] = [:],
         session: URLSession
     ) async throws {
+        let plugin = makePluginForSmokeTest(manifest: manifest, directory: directory, session: session)
+        defer { plugin.runtime.invalidateOwnedResources() }
+        try Task.checkCancellation()
+        try await plugin.load()
         let smoke = function.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !smoke.isEmpty else { return }
-
-        let directory = storage.pluginVersionDirectory(pluginId: manifest.pluginId, version: manifest.version)
-        let plugin = makePluginForSmokeTest(manifest: manifest, directory: directory, session: session)
-        try await plugin.load()
+        try Task.checkCancellation()
         _ = try await plugin.runtime.callPluginFunction(name: smoke, payload: payload)
     }
 
@@ -458,10 +468,10 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
     private func responseDiagnostics(url: URL, response: URLResponse, data: Data) -> LiveParsePluginIndexResponseDiagnostics {
         let httpResponse = response as? HTTPURLResponse
         return LiveParsePluginIndexResponseDiagnostics(
-            url: url,
+            url: URL(string: Self.redactedOrigin(for: url)) ?? URL(fileURLWithPath: "/"),
             statusCode: httpResponse?.statusCode,
-            contentType: httpResponse?.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType,
-            bodyPreview: Self.bodyPreview(from: data),
+            contentType: response.mimeType,
+            bodyPreview: "",
             isPlaylist: M3UPlaylistParser.looksLikePlaylist(data)
         )
     }
@@ -490,36 +500,6 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         return nil
     }
 
-    private static func bodyPreview(from data: Data, limit: Int = 200) -> String {
-        guard !data.isEmpty else { return "<empty>" }
-
-        let raw = String(decoding: data.prefix(limit), as: UTF8.self)
-        let collapsed = raw
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !collapsed.isEmpty else { return "<empty>" }
-        return data.count > limit ? collapsed + "..." : collapsed
-    }
-
-    private static func codingPathDescription(for error: DecodingError) -> String {
-        switch error {
-        case .typeMismatch(_, let context), .valueNotFound(_, let context), .keyNotFound(_, let context), .dataCorrupted(let context):
-            return context.codingPath.map(\.stringValue).joined(separator: ".")
-        @unknown default:
-            return ""
-        }
-    }
-
-    private static func decodingDebugDescription(for error: DecodingError) -> String {
-        switch error {
-        case .typeMismatch(_, let context), .valueNotFound(_, let context), .keyNotFound(_, let context), .dataCorrupted(let context):
-            return context.debugDescription
-        @unknown default:
-            return error.localizedDescription
-        }
-    }
 }
 
 /// Forwards native download events in delegate order. Only the stream consumer
@@ -629,7 +609,7 @@ private extension LiveParsePluginUpdater {
     }
 
     static func consoleRequestBody(for item: LiveParseRemotePluginItem) -> String {
-        let urls = item.downloadURLs.joined(separator: "\n  ")
+        let urls = item.downloadURLs.compactMap { URL(string: $0) }.map { redactedOrigin(for: $0) }.joined(separator: "\n  ")
         return """
         pluginId: \(item.pluginId)
         version: \(item.version)

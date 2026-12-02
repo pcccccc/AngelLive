@@ -164,17 +164,13 @@ public final class PluginSourceSyncService {
     // MARK: - 一键安装
 
     /// 一键安装：添加源 → 拉取索引 → 安装全部插件
-    /// - Parameter consentRequester: 仅 `pluginSourceManager` / `installAll` 内部 consent 使用,
-    ///   外层"检测到云端插件 - 一键安装"alert 已是用户主动触发,这里不再叠加额外 consent;
-    ///   登录类插件的凭证泄露风险由 installAll Phase 1 的批量 alert 列具体平台后一次性确认。
+    /// - Parameter consentRequester: 接收安装前完整的登录插件名单，默认沿用源管理器的请求器。
     @MainActor
     public func performOneClickInstall(
         pluginSourceManager: PluginSourceManager,
         pluginAvailability: PluginAvailabilityService,
         consentRequester: (any PluginInstallConsentRequesting)? = nil
     ) async {
-        _ = consentRequester  // 保留参数签名以兼容调用方,实际由 PluginSourceManager 自身注入的 requester 处理
-
         isInstalling = true
         installStatusMessage = "正在获取插件列表..."
         defer {
@@ -193,7 +189,7 @@ public final class PluginSourceSyncService {
 
         // 3. 安装所有插件
         installStatusMessage = "正在安装插件..."
-        let count = await pluginSourceManager.installAll()
+        let count = await pluginSourceManager.installAll(consentRequester: consentRequester)
 
         if count > 0 {
             installStatusMessage = "正在刷新..."

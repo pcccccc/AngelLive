@@ -281,16 +281,16 @@ public final class PluginConsoleService: @unchecked Sendable {
     private static let maxDiagnosticBodyBytesPerSession = 32 * 1_024 * 1_024
     private static let minimumRetainedBodyBytes = 4 * 1_024
 
-    public private(set) var entries: [PluginConsoleEntry] = []
+    @MainActor public private(set) var entries: [PluginConsoleEntry] = []
     @MainActor public private(set) var diagnosticEntries: [PluginConsoleEntry] = []
 
     /// 诊断 session 会由 FullUI 显式开启。锁只保护这个很小的跨隔离状态；
     /// entries 仍只允许主 actor 读写。
     @ObservationIgnored private let diagnosticStateLock = NSLock()
     @ObservationIgnored private var storedDiagnosticSessionID: UUID?
-    @ObservationIgnored private var omissionSummaries: [UUID: PluginConsoleOmissionSummary] = [:]
+    @MainActor @ObservationIgnored private var omissionSummaries: [UUID: PluginConsoleOmissionSummary] = [:]
 
-    private init() {}
+    init() {}
 
     public var diagnosticSessionID: UUID? {
         diagnosticStateLock.withLock { storedDiagnosticSessionID }
@@ -471,8 +471,11 @@ public final class PluginConsoleService: @unchecked Sendable {
 
     /// 开发者模式或一次显式诊断 session 任一开启时记录。
     public var isEnabled: Bool {
-        isDiagnosticRecording
-            || UserDefaults.shared.bool(forKey: GeneralSettingModel.globalDeveloperMode)
+        isDiagnosticRecording || isDeveloperModeEnabled
+    }
+
+    var isDeveloperModeEnabled: Bool {
+        UserDefaults.shared.bool(forKey: GeneralSettingModel.globalDeveloperMode)
     }
 
     @MainActor

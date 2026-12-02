@@ -160,7 +160,9 @@ struct PluginManagementView: View {
         .onChange(of: manager.sourceHealth) { _, _ in
             if !manager.isFetchingIndex { refreshCatalog() }
         }
-        .onChange(of: manager.remotePlugins.map(ObjectIdentifier.init)) { _, _ in refreshCatalog() }
+        .onChange(of: manager.catalogPlugins(forSourceURLs: context.sourceURLs).map(ObjectIdentifier.init)) { _, _ in
+            refreshCatalog()
+        }
         .onChange(of: availability.installedPluginIds) { old, new in
             let previous = Set(old)
             let current = Set(new)

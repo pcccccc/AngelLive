@@ -279,7 +279,7 @@ struct ContentView: View {
                     ))
                     var successCount = 0
                     for id in updatableIds {
-                        if await pluginSourceManager.updatePlugin(pluginId: id) {
+                        if await pluginSourceManager.updatePlugin(pluginId: id, allowInteractiveConsent: false) {
                             successCount += 1
                         }
                     }

@@ -351,7 +351,7 @@ struct ContentView: View {
                     )
                     var successCount = 0
                     for id in updatableIds {
-                        if await pluginSourceManager.updatePlugin(pluginId: id) {
+                        if await pluginSourceManager.updatePlugin(pluginId: id, allowInteractiveConsent: false) {
                             successCount += 1
                         }
                     }
@@ -530,6 +530,10 @@ struct ContentView: View {
     private func handleDeepLink(_ link: AngelLiveDeepLink) async {
         switch link {
         case .installSource(let input):
+            guard await consentService.requestConsent(reason: .addingSubscriptionSource(url: input)) else {
+                toastManager.show(icon: "info.circle", message: "已取消添加订阅源")
+                return
+            }
             toastManager.show(icon: "icloud.and.arrow.down", message: "正在添加订阅源...")
             let added = await pluginSourceManager.addSourceFromInput(input)
             guard !added.isEmpty else {
@@ -542,7 +546,7 @@ struct ContentView: View {
                 return
             }
             await pluginSourceManager.fetchAllSourceIndexes()
-            let count = await pluginSourceManager.installAll()
+            let count = await pluginSourceManager.installAll(consentRequester: consentService)
             if count > 0 {
                 await pluginAvailability.refresh()
                 platformViewModel.refreshPlatforms(installedPluginIds: pluginAvailability.installedPluginIds)

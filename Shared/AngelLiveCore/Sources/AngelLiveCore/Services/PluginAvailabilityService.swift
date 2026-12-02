@@ -20,7 +20,11 @@ public final class PluginAvailabilityService: @unchecked Sendable {
     public private(set) var installedPluginIds: [String] = []
 
     /// 已安装插件中需要登录平台账号的 pluginId 集合(由 manifest.requiresLogin 决定)。
-    public private(set) var loginRequiredInstalledPluginIds: Set<String> = []
+    public var loginRequiredInstalledPluginIds: Set<String> {
+        Set(installedLoginMetadata.compactMap { $0.value.requiresLogin ? $0.key : nil })
+    }
+
+    private var installedLoginMetadata: [String: (version: String, requiresLogin: Bool)] = [:]
 
     /// 当前正在检测中
     public private(set) var isChecking: Bool = false
@@ -105,11 +109,11 @@ public final class PluginAvailabilityService: @unchecked Sendable {
         // Keep Shell/Full UI availability driven strictly by sandbox presence,
         // but derive login metadata from the same effective version that will
         // execute (enabled, pinned, last-good, sandbox/built-in precedence).
-        loginRequiredInstalledPluginIds = Set(pluginMap.keys.compactMap { pluginId in
-            try? manager.resolve(pluginId: pluginId).manifest
+        installedLoginMetadata = pluginMap.keys.reduce(into: [:]) { result, id in
+            if let manifest = try? manager.resolve(pluginId: id).manifest {
+                result[id] = (manifest.version, manifest.requiresLogin)
+            }
         }
-        .filter { $0.requiresLogin }
-        .map { $0.pluginId })
         hasAvailablePlugins = !installedPluginIds.isEmpty
     }
 
@@ -118,9 +122,14 @@ public final class PluginAvailabilityService: @unchecked Sendable {
         installedPluginIds.contains(pluginId)
     }
 
-    /// 已安装的插件是否需要登录(仅基于本地 manifest)。
-    public func requiresLogin(for pluginId: String) -> Bool {
-        loginRequiredInstalledPluginIds.contains(pluginId)
+    /// Combines the effective installed manifest with the selected catalog artifact.
+    public func requiresLogin(for pluginId: String, remote: RemotePluginDisplayItem? = nil) -> Bool {
+        let installed = installedLoginMetadata[pluginId]
+        if installed?.requiresLogin == true { return true }
+        guard let remote, remote.id == pluginId else { return false }
+        // An index-only declaration applies to its version, including when an
+        // older installed version is pinned or selected as last-good.
+        return (installed == nil || installed?.version == remote.item.version) && remote.requiresLogin
     }
 
     /// 刷新状态（插件安装成功后调用）

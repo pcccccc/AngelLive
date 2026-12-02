@@ -15,7 +15,7 @@ struct PluginManagementDetailView: View {
     @State private var showsLogin = false
     private var version: String { item.row.metadata.version }
     private var installed: Bool { item.row.metadata.isInstalled }
-    private var needsLogin: Bool { item.row.metadata.requiresLogin || item.remote?.item.auth?.required == true }
+    private var needsLogin: Bool { item.row.metadata.requiresLogin }
     private var verifiedCurrent: Bool {
         guard let source = item.sourceURL, item.remote != nil,
               manager.latestVersion(for: item.pluginID) != nil,

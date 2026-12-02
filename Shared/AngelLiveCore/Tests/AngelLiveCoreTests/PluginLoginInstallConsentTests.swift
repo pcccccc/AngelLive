@@ -1,0 +1,350 @@
+import Foundation
+import Testing
+@testable import AngelLiveCore
+
+@Suite("Plugin login declarations")
+struct PluginLoginDeclarationTests {
+    @Test("Catalog summaries and projected login declarations survive decoding", arguments: [
+        (#"{}"#, false),
+        (#"{"auth":{"required":true}}"#, true),
+        (#"{"requiresLogin":true}"#, true),
+        (#"{"auth":{"required":false},"loginFlow":{"kind":"webview"}}"#, true),
+        (#"{"requiresLogin":false,"loginChallenge":{"kind":"qrcode"}}"#, true),
+        (#"{"loginFlow":null,"loginChallenge":null,"auth":{"credentialKinds":["","  "]}}"#, false)
+    ])
+    func indexDeclaration(fields: String, expected: Bool) throws {
+        var json = try #require(JSONSerialization.jsonObject(with: Data(fields.utf8)) as? [String: Any])
+        json["pluginId"] = "fixture.plugin"
+        json["version"] = "1.0.0"
+        json["zipURL"] = "https://source-a.example.invalid/plugin.zip"
+        json["sha256"] = String(repeating: "0", count: 64)
+        let item = try JSONDecoder().decode(LiveParseRemotePluginItem.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(item.requiresLogin == expected)
+        #expect(try JSONDecoder().decode(LiveParseRemotePluginItem.self, from: JSONEncoder().encode(item)) == item)
+    }
+
+    @Test("An optional credential kind requires consent in both the index and the manifest",
+          arguments: ["cookie", "token", "client_credentials", "oauth_device_code", "fixture-credential"])
+    func optionalCredential(_ kind: String) throws {
+        let auth = ManifestAuth(required: false, credentialKinds: [kind])
+        let manifest = LiveParsePluginManifest(pluginId: "fixture.plugin", version: "1.0.0", apiVersion: 1,
+                                              liveTypes: ["fixture"], entry: "plugin.js", auth: auth)
+        let item = LiveParseRemotePluginItem(pluginId: manifest.pluginId, version: manifest.version,
+                                             zipURL: "https://source-a.example.invalid/plugin.zip", sha256: "", auth: auth)
+        #expect(manifest.requiresLogin)
+        #expect(item.requiresLogin)
+    }
+}
+
+#if os(macOS)
+// Use the host ZIP utility to exercise the real archive verifier, installer and
+// version store. Each test owns its subscription files, preferences and runtime.
+@Suite("Plugin installation consent")
+@MainActor
+struct PluginLoginInstallConsentTests {
+    enum BatchEntry: CaseIterable { case scoped, automatic, oneClick, staged }
+
+    @Test("A mixed catalog asks once for every login plugin and rejects the entire selection", arguments: BatchEntry.allCases)
+    func rejectMixedBatch(entry: BatchEntry) async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let items = try fixture.mixedCatalog()
+        try fixture.publish(items)
+        await fixture.manager.fetchAllSourceIndexes()
+        let candidates = fixture.manager.remotePlugins
+        let expected = items.filter { $0.pluginId != "source-free" }
+            .map { LoginPluginEntry(pluginId: $0.pluginId, displayName: $0.platformName!) }
+        #expect(candidates.filter(\.requiresLogin).count == 4)
+        let consent = ConsentRecorder { reason in
+            #expect(reason == .installingLoginPluginsBatch(plugins: expected))
+            let bullets = LoginPluginEntry.batchMessage(for: expected).components(separatedBy: "\n").filter { $0.hasPrefix("• ") }
+            #expect(bullets == expected.map { "• \($0.displayName)" })
+            #expect(bullets.count == 7)
+            #expect(candidates.allSatisfy { fixture.storage.listInstalledVersions(pluginId: $0.id).isEmpty })
+            #expect(fixture.storage.loadState().plugins.isEmpty)
+            if entry == .staged {
+                #expect((try? FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).count) == candidates.count)
+            }
+            return false
+        }
+        let count: Int
+        switch entry {
+        case .scoped:
+            fixture.manager.consentRequester = consent
+            count = await fixture.manager.installPlugins(pluginIds: candidates.map(\.id), sourceURLs: [fixture.source.absoluteString])
+        case .automatic:
+            count = await fixture.manager.installAll(consentRequester: consent)
+        case .oneClick:
+            await PluginSourceSyncService().performOneClickInstall(
+                pluginSourceManager: fixture.manager, pluginAvailability: fixture.availability, consentRequester: consent
+            )
+            count = fixture.manager.installBatch.successCount
+        case .staged:
+            count = await PluginSourceManager.runInstallBatch(
+                fixture.manager.installBatch, candidates: candidates, updater: fixture.updater,
+                pluginManager: fixture.runtime, consentRequester: consent, stagingRoot: fixture.staging
+            )
+        }
+        #expect(count == 0)
+        #expect(consent.reasons.count == 1)
+        #expect(fixture.manager.installBatch.cancelledCount == candidates.count)
+        for candidate in candidates {
+            #expect(fixture.manager.installBatch.outcomes[candidate.id] == .cancelled)
+        }
+        #expect(candidates.allSatisfy { $0.installState == .notInstalled })
+        #expect(candidates.allSatisfy { fixture.storage.listInstalledVersions(pluginId: $0.id).isEmpty })
+        #expect(fixture.storage.loadState().plugins.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: fixture.staging.path))
+        #expect(fixture.manager.installTotalCount == 0)
+        #expect(candidates.filter(\.requiresLogin).map(\.id) == expected.map(\.pluginId))
+    }
+
+    enum InstallAllEntry { case noArguments, explicitRequester, oneClick }
+
+    @Test("Legacy and shell install-all entries continue after login denial and stop on task cancellation", arguments: [
+        (InstallAllEntry.noArguments, false, false),
+        (.noArguments, true, false),
+        (.noArguments, false, true),
+        (.explicitRequester, false, false),
+        (.oneClick, false, false)
+    ])
+    func installAllSkippingDeclinedLogin(entry: InstallAllEntry, fullUIEnabled: Bool, cancelTask: Bool) async throws {
+        let fixture = try CatalogFixture(fullUIEnabled: fullUIEnabled)
+        defer { fixture.cleanUp() }
+        let indexed = try fixture.archive("source-a", indexed: true)
+        let free = try fixture.archive("source-free")
+        let manifestOnly = try fixture.archive("source-b", flow: true)
+        try fixture.publish([indexed, free, manifestOnly])
+        await fixture.manager.fetchAllSourceIndexes()
+
+        let loginEntries = [indexed, manifestOnly].map {
+            LoginPluginEntry(pluginId: $0.pluginId, displayName: $0.platformName!)
+        }
+        let consent = ConsentRecorder { _ in
+            if cancelTask { withUnsafeCurrentTask { $0?.cancel() } }
+            return false
+        }
+        let count: Int
+        switch entry {
+        case .noArguments:
+            fixture.manager.consentRequester = consent
+            count = await Task { await fixture.manager.installAll() }.value
+        case .explicitRequester:
+            count = await fixture.manager.installAll(consentRequester: consent)
+        case .oneClick:
+            await PluginSourceSyncService().performOneClickInstall(
+                pluginSourceManager: fixture.manager, pluginAvailability: fixture.availability, consentRequester: consent
+            )
+            count = fixture.manager.installBatch.successCount
+        }
+
+        #expect(consent.reasons == [.installingLoginPluginsBatch(plugins: loginEntries)])
+        #expect(count == (cancelTask ? 0 : 1))
+        #expect(fixture.manager.installBatch.outcomes == [
+            indexed.pluginId: .cancelled, free.pluginId: cancelTask ? .cancelled : .installed,
+            manifestOnly.pluginId: .cancelled
+        ])
+        let expectedInstalledIds = cancelTask ? [] : [free.pluginId]
+        #expect(Set(fixture.storage.loadState().plugins.keys) == Set(expectedInstalledIds))
+        for item in fixture.manager.remotePlugins {
+            let installed = expectedInstalledIds.contains(item.id)
+            #expect(item.installState == (installed ? .installed : .notInstalled))
+            let versions = fixture.storage.listInstalledVersions(pluginId: item.id).map(\.lastPathComponent)
+            #expect(versions == (installed ? [free.version] : []))
+        }
+    }
+
+    @Test("An index-only login list longer than four installs after one approval")
+    func approveIndexOnlyBatch() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let ids = ["source-a", "source-b", "source-c", "source-d", "source-e", "source-f"]
+        let items = try ids.map { try fixture.archive($0, indexed: true) }
+        try fixture.publish(items + [items[0]])
+        await fixture.manager.fetchAllSourceIndexes()
+        let expected = items.map { LoginPluginEntry(pluginId: $0.pluginId, displayName: $0.platformName!) }
+        let consent = ConsentRecorder { reason in
+            #expect(reason == .installingLoginPluginsBatch(plugins: expected))
+            #expect(LoginPluginEntry.batchMessage(for: expected).contains("以下 6 个"))
+            #expect(fixture.storage.loadState().plugins.isEmpty)
+            return true
+        }
+        fixture.manager.consentRequester = consent
+        #expect(await fixture.manager.installAll() == ids.count)
+        #expect(consent.reasons.count == 1)
+        let availability = fixture.availability
+        await availability.checkAvailability()
+        #expect(availability.loginRequiredInstalledPluginIds.isEmpty)
+        for item in fixture.manager.remotePlugins {
+            #expect(item.installState == .installed)
+            #expect(fixture.storage.loadState().plugins[item.id]?.lastGoodVersion == item.item.version)
+            #expect(availability.requiresLogin(for: item.id, remote: item))
+        }
+    }
+
+    @Test("Installed login metadata follows the effective manifest and only consults a matching catalog version")
+    func effectiveInstalledManifest() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let item = try fixture.archive("fixture.plugin", auth: ManifestAuth(credentialKinds: ["token"]))
+        let remote = RemotePluginDisplayItem(item: item)
+        let consent = ConsentRecorder { _ in true }
+        fixture.manager.consentRequester = consent
+        #expect(await fixture.manager.installPlugin(remote))
+        #expect(consent.reasons.count == 1)
+        let availability = fixture.availability
+        await availability.checkAvailability()
+        #expect(availability.requiresLogin(for: item.pluginId))
+        let older = try fixture.archive(item.pluginId, version: "0.9.0")
+        _ = try await fixture.updater.install(item: older)
+        try fixture.runtime.pin(pluginId: item.pluginId, version: older.version)
+        await availability.checkAvailability()
+        #expect(!availability.requiresLogin(for: item.pluginId, remote: remote))
+        #expect(!availability.requiresLogin(for: "source-other", remote: remote))
+    }
+
+    @Test("Individual installs confirm index-only and manifest-only declarations before publication", arguments: [true, false])
+    func individualInstall(indexed: Bool) async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let item = try fixture.archive("source-a", indexed: indexed, challenge: !indexed)
+        let candidate = RemotePluginDisplayItem(item: item)
+        let consent = ConsentRecorder { reason in
+            #expect(reason == .installingLoginPlugin(pluginId: item.pluginId, displayName: candidate.displayName))
+            #expect(fixture.storage.listInstalledVersions(pluginId: item.pluginId).isEmpty)
+            return false
+        }
+        fixture.manager.consentRequester = consent
+        #expect(await !fixture.manager.installPlugin(candidate))
+        #expect(consent.reasons.count == 1)
+        #expect(candidate.installState == .notInstalled)
+        #expect(candidate.requiresLogin)
+        #expect(fixture.storage.loadState().plugins.isEmpty)
+        #expect(fixture.storage.listInstalledVersions(pluginId: item.pluginId).isEmpty)
+    }
+
+    @Test("A same-version republish refreshes scoped, displayed and latest metadata while preserving source priority")
+    func refreshMetadata() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let initial = try fixture.archive("fixture.plugin")
+        let revised = LiveParseRemotePluginItem(pluginId: initial.pluginId, version: initial.version,
+                                               zipURL: initial.zipURL, sha256: initial.sha256, requiresLogin: true)
+        try fixture.publish([initial])
+        try fixture.publish([revised], to: fixture.otherSource)
+        await fixture.manager.fetchAllSourceIndexes()
+        let first = try #require(fixture.manager.remotePlugins.first)
+        #expect(!first.requiresLogin)
+        #expect(fixture.manager.latestRemoteItemsByPluginId[first.id]?.requiresLogin == false)
+        #expect(fixture.manager.catalogPlugins(forSourceURLs: [fixture.otherSource.absoluteString]).first?.requiresLogin == true)
+
+        try fixture.publish([initial], to: fixture.otherSource)
+        await fixture.manager.refreshAvailableUpdates()
+        #expect(fixture.manager.remotePlugins.first === first)
+        #expect(fixture.manager.catalogPlugins(forSourceURLs: [fixture.otherSource.absoluteString]).first?.requiresLogin == false)
+
+        try fixture.publish([revised])
+        #expect(await fixture.manager.refreshSource(fixture.source.absoluteString))
+        let refreshed = try #require(fixture.manager.remotePlugins.first)
+        #expect(fixture.manager.catalogPlugins(forSourceURLs: [fixture.source.absoluteString]).first === refreshed)
+        #expect(refreshed.requiresLogin)
+        #expect(fixture.manager.latestRemoteItemsByPluginId[first.id]?.requiresLogin == true)
+        try fixture.publish([initial])
+        await fixture.manager.refreshAvailableUpdates()
+        #expect(fixture.manager.remotePlugins.first?.requiresLogin == false)
+        #expect(fixture.manager.latestRemoteItemsByPluginId[first.id]?.requiresLogin == false)
+    }
+}
+
+@MainActor
+private final class ConsentRecorder: PluginInstallConsentRequesting {
+    private(set) var reasons: [PluginInstallConsentReason] = []
+    let decide: (PluginInstallConsentReason) -> Bool
+
+    init(_ decide: @escaping (PluginInstallConsentReason) -> Bool) { self.decide = decide }
+
+    func requestConsent(reason: PluginInstallConsentReason) async -> Bool {
+        reasons.append(reason)
+        return decide(reason)
+    }
+}
+
+@MainActor
+private struct CatalogFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let suite = UUID().uuidString
+    let defaults: UserDefaults
+    let storage: LiveParsePluginStorage
+    let runtime: LiveParsePluginManager
+    let updater: LiveParsePluginUpdater
+    let manager: PluginSourceManager
+    let availability: PluginAvailabilityService
+    let source: URL
+    let otherSource: URL
+    var staging: URL { root.appendingPathComponent("staging") }
+
+    init(fullUIEnabled: Bool = true) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        source = root.appendingPathComponent("index.json")
+        otherSource = root.appendingPathComponent("second.json")
+        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set([source.absoluteString, otherSource.absoluteString], forKey: "AngelLive.PluginSource.URLs")
+        storage = try LiveParsePluginStorage(baseDirectory: root.appendingPathComponent("installed"))
+        let session = URLSession(configuration: .ephemeral)
+        let runtime = LiveParsePluginManager(storage: storage, session: session)
+        self.runtime = runtime
+        availability = PluginAvailabilityService(initialInstalledPluginIds: [], pluginManager: { runtime })
+        updater = LiveParsePluginUpdater(storage: storage, session: session)
+        manager = PluginSourceManager(pluginManager: runtime, defaults: defaults, isFullUIEnabled: { fullUIEnabled })
+        try publish([], to: otherSource)
+    }
+
+    func mixedCatalog() throws -> [LiveParseRemotePluginItem] {
+        try [
+            archive("source-free"),
+            archive("source-a", indexed: true), archive("source-b", indexed: true),
+            archive("source-c", indexed: true), archive("source-d", indexed: true),
+            archive("source-flow", flow: true), archive("source-challenge", challenge: true),
+            archive("source-credential", auth: ManifestAuth(required: false, credentialKinds: ["token"]))
+        ]
+    }
+
+    func archive(_ id: String, version: String = "1.0.0", indexed: Bool = false, flow: Bool = false, challenge: Bool = false,
+                 auth: ManifestAuth? = nil) throws -> LiveParseRemotePluginItem {
+        let manifest = LiveParsePluginManifest(
+            pluginId: id, version: version, apiVersion: 1, displayName: "Plugin \(id)",
+            liveTypes: [id], entry: "plugin.js", auth: auth,
+            loginFlow: flow ? ManifestLoginFlow(loginURL: "https://login.example.invalid", cookieDomains: [], authSignalCookies: []) : nil,
+            loginChallenge: challenge ? ManifestLoginChallenge(kind: .qrcode) : nil
+        )
+        let directory = root.appendingPathComponent(id, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent("manifest.json"))
+        try Data("var LiveParsePlugin = { apiVersion: 1 };".utf8).write(to: directory.appendingPathComponent(manifest.entry))
+        let url = root.appendingPathComponent("\(id)-\(version).zip")
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.currentDirectoryURL = directory
+        zip.arguments = ["-q", url.path, "manifest.json", manifest.entry]
+        try zip.run()
+        zip.waitUntilExit()
+        try #require(zip.terminationStatus == 0)
+        return LiveParseRemotePluginItem(
+            pluginId: id, version: manifest.version, platformName: manifest.displayName,
+            zipURL: url.absoluteString, sha256: updater.sha256Hex(try Data(contentsOf: url)),
+            auth: indexed ? ManifestAuth(required: true) : nil
+        )
+    }
+
+    func publish(_ items: [LiveParseRemotePluginItem], to url: URL? = nil) throws {
+        let index = LiveParseRemotePluginIndex(apiVersion: 1, generatedAt: nil, plugins: items)
+        try JSONEncoder().encode(index).write(to: url ?? source, options: .atomic)
+    }
+
+    func cleanUp() {
+        runtime.session.invalidateAndCancel()
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+}
+#endif

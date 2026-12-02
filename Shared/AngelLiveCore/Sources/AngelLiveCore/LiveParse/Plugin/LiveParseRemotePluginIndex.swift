@@ -40,10 +40,10 @@ public struct LiveParseRemotePluginItem: Codable, Equatable, Sendable {
     public let sha256: String
     public let signature: String?
     public let signingKeyId: String?
-    /// 索引层面的 auth 元数据。其中 `auth.required` 在索引语义里表示
-    /// "是否带登录入口"(由发布器把 manifest.auth.required 与 manifest.loginFlow
-    /// 合并写入),客户端在订阅列表里据此渲染"需登录"标签。
+    /// The publisher can summarize all credential handling in `auth.required`.
     public let auth: ManifestAuth?
+    /// Includes login declarations supplied separately by older or alternate indexes.
+    public let requiresLogin: Bool
 
     public init(
         pluginId: String,
@@ -65,7 +65,8 @@ public struct LiveParseRemotePluginItem: Codable, Equatable, Sendable {
         sha256: String,
         signature: String? = nil,
         signingKeyId: String? = nil,
-        auth: ManifestAuth? = nil
+        auth: ManifestAuth? = nil,
+        requiresLogin: Bool = false
     ) {
         self.pluginId = pluginId
         self.version = version
@@ -87,6 +88,7 @@ public struct LiveParseRemotePluginItem: Codable, Equatable, Sendable {
         self.signature = signature
         self.signingKeyId = signingKeyId
         self.auth = auth
+        self.requiresLogin = ManifestAuth.requiresLogin(auth, declaresLogin: requiresLogin)
     }
 
     /// Ordered, de-duplicated candidate download URLs.
@@ -134,12 +136,19 @@ public struct LiveParseRemotePluginItem: Codable, Equatable, Sendable {
         case signature
         case signingKeyId
         case auth
+        case requiresLogin
+    }
+
+    private enum LoginDeclarationKeys: String, CodingKey {
+        case loginFlow, loginChallenge
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         pluginId = try container.decode(String.self, forKey: .pluginId)
         version = try container.decode(String.self, forKey: .version)
+        try LiveParsePluginStorage.validatePathComponent(pluginId)
+        try LiveParsePluginStorage.validatePathComponent(version)
         changelog = try container.decodeIfPresent([String].self, forKey: .changelog)
         platform = try container.decodeIfPresent(String.self, forKey: .platform)
         platformName = try container.decodeIfPresent(String.self, forKey: .platformName)
@@ -158,6 +167,13 @@ public struct LiveParseRemotePluginItem: Codable, Equatable, Sendable {
         signature = try container.decodeIfPresent(String.self, forKey: .signature)
         signingKeyId = try container.decodeIfPresent(String.self, forKey: .signingKeyId)
         auth = try container.decodeIfPresent(ManifestAuth.self, forKey: .auth)
+        let summary = try container.decodeIfPresent(Bool.self, forKey: .requiresLogin) ?? false
+        // Indexes may project only part of these objects. Their presence is enough
+        // for consent. Only the verified archive supplies executable login settings.
+        let declarations = try decoder.container(keyedBy: LoginDeclarationKeys.self)
+        let hasFlow = (try? declarations.nestedContainer(keyedBy: LoginDeclarationKeys.self, forKey: .loginFlow)) != nil
+        let hasChallenge = (try? declarations.nestedContainer(keyedBy: LoginDeclarationKeys.self, forKey: .loginChallenge)) != nil
+        requiresLogin = ManifestAuth.requiresLogin(auth, declaresLogin: summary || hasFlow || hasChallenge)
 
         if downloadURLs.isEmpty {
             throw DecodingError.dataCorruptedError(

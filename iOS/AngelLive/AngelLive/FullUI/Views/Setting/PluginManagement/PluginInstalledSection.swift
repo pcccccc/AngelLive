@@ -14,6 +14,8 @@ struct PluginInstalledSection: View {
     let login: (String) -> Void
 
     var body: some View {
+        let separatorLeading = PluginManagementLayout.iconSize + PluginManagementLayout.iconTextSpacing
+        let separatorInset = PluginManagementLayout.contentInset
         Section {
             if items.isEmpty {
                 PluginManagementEmptyState(title: searchIsEmpty ? "还没有安装插件" : "没有匹配的插件", message: searchIsEmpty ? "从下面的发现里选择你需要的插件。" : "请尝试其他搜索词。")
@@ -26,10 +28,8 @@ struct PluginInstalledSection: View {
                     uninstall: { uninstall(item.pluginID, $0) }, login: { login(item.pluginID) }
                 )
                     .listRowInsets(PluginManagementLayout.rowInsets)
-                    .alignmentGuide(.listRowSeparatorLeading) { _ in
-                        PluginManagementLayout.iconSize + PluginManagementLayout.iconTextSpacing
-                    }
-                    .alignmentGuide(.listRowSeparatorTrailing) { $0.width + PluginManagementLayout.contentInset }
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in separatorLeading }
+                    .alignmentGuide(.listRowSeparatorTrailing) { $0.width + separatorInset }
             }
         } header: {
             PluginManagementSectionHeading(title: "已安装", subtitleCount: items.count, includesSectionSpacing: true)
@@ -143,7 +143,7 @@ struct PluginManagementRowContent: View {
     private var metadata: String {
         var parts = [version]
         if let next = item.row.action.updateVersion { parts[0] += " → \(next)" }
-        if item.row.metadata.requiresLogin || item.remote?.item.auth?.required == true {
+        if item.row.metadata.requiresLogin {
             parts.append(item.row.loggedIn ? "已登录" : "需要登录")
         }
         return parts.joined(separator: " · ")

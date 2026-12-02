@@ -75,7 +75,7 @@ struct PluginDiscoveryCard: View {
     let open: () -> Void
     let action: (UUID) -> Void
     private var installationMetadata: String {
-        let login = item.remote?.item.auth?.required == true ? "需要登录" : "不需要登录"
+        let login = item.row.metadata.requiresLogin ? "需要登录" : "不需要登录"
         guard let version = item.remote?.item.version, !version.isEmpty else { return login }
         return "\(login) · \(version)"
     }

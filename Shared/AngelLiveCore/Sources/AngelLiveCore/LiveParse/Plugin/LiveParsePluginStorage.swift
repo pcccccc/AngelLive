@@ -1,6 +1,10 @@
 import Foundation
 
 public struct LiveParsePluginStorage: Sendable {
+    // All in-process state.json mutations, including manager-less installs,
+    // read and replace the file under this lock. Readers see an atomic snapshot.
+    private static let stateWriteLock = NSLock()
+
     public let baseDirectory: URL
 
     public init(baseDirectory: URL? = nil) throws {
@@ -27,41 +31,149 @@ public struct LiveParsePluginStorage: Sendable {
     }
 
     public func ensureDirectories() throws {
+        try Self.rejectSymbolicLink(pluginsRootDirectory)
         try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: pluginsRootDirectory, withIntermediateDirectories: true)
     }
 
     public func loadState() -> LiveParsePluginState {
-        guard let data = try? Data(contentsOf: stateFileURL) else {
-            return LiveParsePluginState()
+        (try? readStoredState()) ?? .init()
+    }
+
+    private func readStoredState() throws -> LiveParsePluginState {
+        do {
+            let data = try Data(contentsOf: stateFileURL)
+            return try JSONDecoder().decode(LiveParsePluginState.self, from: data)
+        } catch CocoaError.fileReadNoSuchFile {
+            return .init()
         }
-        return (try? JSONDecoder().decode(LiveParsePluginState.self, from: data)) ?? LiveParsePluginState()
     }
 
     public func saveState(_ state: LiveParsePluginState) throws {
+        for (pluginId, record) in state.plugins {
+            try Self.validatePathComponent(pluginId)
+            if let version = record.pinnedVersion { try Self.validatePathComponent(version) }
+            if let version = record.lastGoodVersion { try Self.validatePathComponent(version) }
+        }
+        try Self.stateWriteLock.withLock { try writeState(state) }
+    }
+
+    private func writeState(_ state: LiveParsePluginState) throws {
         try ensureDirectories()
-        let data = try JSONEncoder().encode(state)
-        try data.write(to: stateFileURL, options: [.atomic])
+        try JSONEncoder().encode(state).write(to: stateFileURL, options: .atomic)
     }
 
-    public func pluginDirectory(pluginId: String) -> URL {
-        pluginsRootDirectory.appendingPathComponent(pluginId, isDirectory: true)
+    private func updateStoredState(_ update: (inout LiveParsePluginState) -> Void) throws -> LiveParsePluginState {
+        try Self.stateWriteLock.withLock {
+            var stored = try readStoredState()
+            update(&stored)
+            try writeState(stored)
+            return stored
+        }
     }
 
-    public func pluginVersionDirectory(pluginId: String, version: String) -> URL {
-        pluginDirectory(pluginId: pluginId).appendingPathComponent(version, isDirectory: true)
+    func removePluginRecord(pluginId: String) throws {
+        try Self.validatePathComponent(pluginId)
+        _ = try updateStoredState { $0.plugins.removeValue(forKey: pluginId) }
+    }
+
+    func setPinnedVersion(pluginId: String, version: String?) throws -> LiveParsePluginState {
+        try Self.validatePathComponent(pluginId)
+        if let version { try Self.validatePathComponent(version) }
+        return try updateStoredState { $0.plugins[pluginId, default: .init()].pinnedVersion = version }
+    }
+
+    @discardableResult
+    func setLastGoodVersion(
+        pluginId: String,
+        version: String?,
+        sourceURL: String? = nil,
+        approvedLoginRequired: Bool? = nil,
+        approvedCredentialDomains: [String]? = nil
+    ) throws -> LiveParsePluginState {
+        try Self.validatePathComponent(pluginId)
+        if let version { try Self.validatePathComponent(version) }
+        return try updateStoredState { stored in
+            var record = stored.plugins[pluginId] ?? .init()
+            record.lastGoodVersion = version
+            if let sourceURL { record.sourceURL = Self.normalizedSourceURL(sourceURL) }
+            if let approvedLoginRequired { record.approvedLoginRequired = approvedLoginRequired }
+            if let approvedCredentialDomains {
+                record.approvedCredentialDomains = Set(approvedCredentialDomains).sorted()
+            }
+            stored.plugins[pluginId] = record
+        }
+    }
+
+    static func normalizedSourceURL(_ source: String) -> String {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var parts = URLComponents(string: trimmed) else { return trimmed }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        parts.fragment = nil
+        if (parts.scheme == "https" && parts.port == 443) || (parts.scheme == "http" && parts.port == 80) {
+            parts.port = nil
+        }
+        return parts.string ?? trimmed
+    }
+
+    public static func validatePathComponent(_ value: String) throws {
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\"))
+        guard !value.isEmpty, value != ".", value != "..",
+              value == value.trimmingCharacters(in: .whitespacesAndNewlines),
+              value.rangeOfCharacter(from: forbidden) == nil else {
+            throw LiveParsePluginError.invalidManifest("Expected a single plugin path component")
+        }
+    }
+
+    private static func rejectSymbolicLink(_ directory: URL) throws {
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: directory.path)) != nil {
+            throw LiveParsePluginError.invalidManifest("Symbolic link in plugin directory path")
+        }
+    }
+
+    private static func childDirectory(_ component: String, of parent: URL) throws -> URL {
+        try validatePathComponent(component)
+        let child = parent.appendingPathComponent(component, isDirectory: true)
+        try rejectSymbolicLink(child)
+        let directory = child.standardizedFileURL
+        guard directory.deletingLastPathComponent().path == parent.standardizedFileURL.path else {
+            throw LiveParsePluginError.invalidManifest("Plugin directory has an unexpected parent")
+        }
+        return directory
+    }
+
+    public func validatedPluginDirectory(pluginId: String) throws -> URL {
+        try Self.rejectSymbolicLink(pluginsRootDirectory)
+        return try Self.childDirectory(pluginId, of: pluginsRootDirectory)
+    }
+
+    public func validatedPluginVersionDirectory(pluginId: String, version: String) throws -> URL {
+        try Self.childDirectory(version, of: validatedPluginDirectory(pluginId: pluginId))
+    }
+
+    /// Convenience for in-module demo and test fixtures with known identifiers.
+    func pluginVersionDirectory(pluginId: String, version: String) -> URL {
+        do {
+            return try validatedPluginVersionDirectory(pluginId: pluginId, version: version)
+        } catch {
+            preconditionFailure("Invalid fixture plugin directory")
+        }
     }
 
     public func listInstalledVersions(pluginId: String) -> [URL] {
-        let dir = pluginDirectory(pluginId: pluginId)
-        guard let urls = try? FileManager.default.contentsOfDirectory(
+        guard let dir = try? validatedPluginDirectory(pluginId: pluginId),
+              let urls = try? FileManager.default.contentsOfDirectory(
             at: dir,
-            includingPropertiesForKeys: nil,
+            includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
         }
-        return urls.filter { $0.hasDirectoryPath }
+        return urls.compactMap { url in
+            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return nil }
+            return try? Self.childDirectory(url.lastPathComponent, of: dir)
+        }
     }
 }
 

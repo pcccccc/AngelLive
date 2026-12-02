@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import AngelLiveCore
 
@@ -7,22 +8,22 @@ struct PluginRuntimeDiagnosticsTests {
     @Test("overlapping HTTP completions remain attached to their initiating calls")
     @MainActor
     func overlappingHTTPKeepsExactParent() async throws {
-        let fixture = try await RuntimeDiagnosticFixture()
-        defer { fixture.resetConsole() }
+        let fixture = RuntimeDiagnosticFixture(holdResponses: true)
+        defer { fixture.close() }
         try await fixture.runtime.evaluate(script: """
             globalThis.LiveParsePlugin = {
               apiVersion: 1,
               first() {
-                return Host.http.request({ url: "https://runtime-diagnostics.invalid/first" });
+                return Host.http.request({ url: "https://\(fixture.host)/first" });
               },
               second() {
-                return Host.http.request({ url: "https://runtime-diagnostics.invalid/second" });
+                return Host.http.request({ url: "https://\(fixture.host)/second" });
               }
             };
             """)
 
-        let firstContext = await fixture.makeContext(method: "first")
-        let secondContext = await fixture.makeContext(method: "second")
+        let firstContext = fixture.makeContext(method: "first")
+        let secondContext = fixture.makeContext(method: "second")
         async let first: Void = invoke(
             fixture.runtime,
             name: "first",
@@ -33,81 +34,91 @@ struct PluginRuntimeDiagnosticsTests {
             name: "second",
             context: secondContext
         )
+        await fixture.runtime.waitForPendingPromiseCallForTesting(minimumCount: 2)
+        fixture.releaseResponses()
         try await first
         try await second
+        try await fixture.waitForHTTPRecords(2)
 
-        let entries = PluginConsoleService.shared.snapshot(sessionID: fixture.sessionID)
+        let entries = fixture.console.snapshot(sessionID: fixture.sessionID)
         let firstEntry = try #require(entries.first { $0.id == firstContext.entryID })
         let secondEntry = try #require(entries.first { $0.id == secondContext.entryID })
         #expect(firstEntry.httpRecords.count == 1)
         #expect(secondEntry.httpRecords.count == 1)
-        #expect(firstEntry.httpRecords[0].url.hasSuffix("/first"))
-        #expect(secondEntry.httpRecords[0].url.hasSuffix("/second"))
-        #expect(firstEntry.httpRecords[0].association == .exact)
-        #expect(secondEntry.httpRecords[0].association == .exact)
+        let firstRecord = try #require(firstEntry.httpRecords.first)
+        let secondRecord = try #require(secondEntry.httpRecords.first)
+        #expect(firstRecord.url.hasSuffix("/first"))
+        #expect(secondRecord.url.hasSuffix("/second"))
+        #expect(firstRecord.association == .exact)
+        #expect(secondRecord.association == .exact)
     }
 
     @Test("a cancelled call cannot redirect its late HTTP response to a newer call")
     @MainActor
     func cancelledCallKeepsFrozenHTTPParent() async throws {
-        let fixture = try await RuntimeDiagnosticFixture()
-        defer { fixture.resetConsole() }
+        let fixture = RuntimeDiagnosticFixture(holdResponses: true)
+        defer { fixture.close() }
         try await fixture.runtime.evaluate(script: """
             globalThis.LiveParsePlugin = {
               apiVersion: 1,
               first() {
-                return Host.http.request({ url: "https://runtime-diagnostics.invalid/first" });
+                return Host.http.request({ url: "https://\(fixture.host)/first" });
               },
               second() {
-                return Host.http.request({ url: "https://runtime-diagnostics.invalid/second" });
+                return Host.http.request({ url: "https://\(fixture.host)/second" });
               }
             };
             """)
 
-        let cancelledContext = await fixture.makeContext(method: "first")
+        let cancelledContext = fixture.makeContext(method: "first")
         let cancelledTask = Task {
             try await invoke(fixture.runtime, name: "first", context: cancelledContext)
         }
-        await waitForPendingPromiseCount(1, runtime: fixture.runtime)
+        await fixture.runtime.waitForPendingPromiseCallForTesting()
         cancelledTask.cancel()
-        _ = try? await cancelledTask.value
+        await #expect(throws: CancellationError.self) { try await cancelledTask.value }
 
-        let newerContext = await fixture.makeContext(method: "second")
-        try await invoke(fixture.runtime, name: "second", context: newerContext)
-        await waitForHTTPRecord(entryID: cancelledContext.entryID)
+        let newerContext = fixture.makeContext(method: "second")
+        async let newer: Void = invoke(fixture.runtime, name: "second", context: newerContext)
+        await fixture.runtime.waitForPendingPromiseCallForTesting()
+        fixture.releaseResponses()
+        try await newer
+        try await fixture.waitForHTTPRecords(2)
 
-        let entries = PluginConsoleService.shared.snapshot(sessionID: fixture.sessionID)
+        let entries = fixture.console.snapshot(sessionID: fixture.sessionID)
         let cancelledEntry = try #require(entries.first { $0.id == cancelledContext.entryID })
         let newerEntry = try #require(entries.first { $0.id == newerContext.entryID })
         #expect(cancelledEntry.httpRecords.count == 1)
         #expect(newerEntry.httpRecords.count == 1)
-        #expect(cancelledEntry.httpRecords[0].url.hasSuffix("/first"))
-        #expect(newerEntry.httpRecords[0].url.hasSuffix("/second"))
+        let cancelledRecord = try #require(cancelledEntry.httpRecords.first)
+        let newerRecord = try #require(newerEntry.httpRecords.first)
+        #expect(cancelledRecord.url.hasSuffix("/first"))
+        #expect(newerRecord.url.hasSuffix("/second"))
     }
 
     @Test("HTTP started after a Promise suspension is retained without guessed attribution")
     @MainActor
     func delayedHTTPUsesStandaloneUncertainEntry() async throws {
-        let fixture = try await RuntimeDiagnosticFixture()
-        defer { fixture.resetConsole() }
+        let fixture = RuntimeDiagnosticFixture(holdResponses: true)
+        defer { fixture.close() }
         try await fixture.runtime.evaluate(script: """
             globalThis.LiveParsePlugin = {
               apiVersion: 1,
               delayedFirst() {
-                return Host.http.request({ url: "https://runtime-diagnostics.invalid/gate-first" }).then(function () {
+                return Host.http.request({ url: "https://\(fixture.host)/gate-first" }).then(function () {
                   return Host.http.request({ url: "https://runtime-diagnostics.invalid/delayed-first" });
                 });
               },
               delayedSecond() {
-                return Host.http.request({ url: "https://runtime-diagnostics.invalid/gate-second" }).then(function () {
+                return Host.http.request({ url: "https://\(fixture.host)/gate-second" }).then(function () {
                   return Host.http.request({ url: "https://runtime-diagnostics.invalid/delayed-second" });
                 });
               }
             };
             """)
 
-        let firstContext = await fixture.makeContext(method: "delayedFirst")
-        let secondContext = await fixture.makeContext(method: "delayedSecond")
+        let firstContext = fixture.makeContext(method: "delayedFirst")
+        let secondContext = fixture.makeContext(method: "delayedSecond")
         async let first: Void = invoke(
             fixture.runtime,
             name: "delayedFirst",
@@ -118,14 +129,18 @@ struct PluginRuntimeDiagnosticsTests {
             name: "delayedSecond",
             context: secondContext
         )
+        await fixture.runtime.waitForPendingPromiseCallForTesting(minimumCount: 2)
+        fixture.releaseResponses()
         try await first
         try await second
+        try await fixture.waitForHTTPRecords(4)
 
-        let entries = PluginConsoleService.shared.snapshot(sessionID: fixture.sessionID)
+        let entries = fixture.console.snapshot(sessionID: fixture.sessionID)
         let parents = entries.filter { [firstContext.entryID, secondContext.entryID].contains($0.id) }
         let standalone = entries.filter { $0.method == "Host.http" }
         #expect(parents.allSatisfy { $0.httpRecords.count == 1 })
-        #expect(parents.allSatisfy { $0.httpRecords[0].association == .exact })
+        #expect(parents.count == 2)
+        #expect(parents.allSatisfy { $0.httpRecords.first?.association == .exact })
         #expect(standalone.count == 2)
         #expect(standalone.allSatisfy { $0.httpRecords.first?.association == .uncertain })
         #expect(standalone.allSatisfy { $0.httpRecords.first?.candidateEntryIDs.isEmpty == false })
@@ -134,8 +149,8 @@ struct PluginRuntimeDiagnosticsTests {
     @Test("mixed diagnostic sessions never fall back to the newer session")
     @MainActor
     func mixedSessionsRemainUnassigned() async throws {
-        let fixture = try await RuntimeDiagnosticFixture()
-        defer { fixture.resetConsole() }
+        let fixture = RuntimeDiagnosticFixture()
+        defer { fixture.close() }
         try await fixture.runtime.evaluate(script: """
             globalThis.LiveParsePlugin = {
               apiVersion: 1,
@@ -148,19 +163,19 @@ struct PluginRuntimeDiagnosticsTests {
             };
             """)
 
-        let oldContext = await fixture.makeContext(method: "oldNever")
+        let oldContext = fixture.makeContext(method: "oldNever")
         let oldTask = Task {
             try await invoke(fixture.runtime, name: "never", context: oldContext)
         }
-        await waitForPendingPromiseCount(1, runtime: fixture.runtime)
+        await fixture.runtime.waitForPendingPromiseCallForTesting()
 
         let newSessionID = UUID()
-        PluginConsoleService.shared.setDiagnosticSessionID(newSessionID)
-        let newContext = await fixture.makeContext(method: "newNever")
+        fixture.console.setDiagnosticSessionID(newSessionID)
+        let newContext = fixture.makeContext(method: "newNever")
         let newTask = Task {
             try await invoke(fixture.runtime, name: "never", context: newContext)
         }
-        await waitForPendingPromiseCount(2, runtime: fixture.runtime)
+        await fixture.runtime.waitForPendingPromiseCallForTesting(minimumCount: 2)
 
         _ = try await fixture.runtime.callPluginFunction(name: "http")
 
@@ -169,8 +184,9 @@ struct PluginRuntimeDiagnosticsTests {
         _ = try? await oldTask.value
         _ = try? await newTask.value
 
+        try await fixture.waitForHTTPRecords(1)
         let standalone = try #require(
-            PluginConsoleService.shared.entries.first { $0.method == "Host.http" }
+            fixture.console.entries.first { $0.method == "Host.http" }
         )
         let record = try #require(standalone.httpRecords.first)
         #expect(standalone.diagnosticSessionID == nil)
@@ -178,20 +194,49 @@ struct PluginRuntimeDiagnosticsTests {
         #expect(Set(record.candidateEntryIDs) == Set([oldContext.entryID, newContext.entryID]))
         #expect(!record.url.contains("fixture-secret"))
         #expect(
-            PluginConsoleService.shared.omissionSummary(sessionID: fixture.sessionID)
+            fixture.console.omissionSummary(sessionID: fixture.sessionID)
                 .unassignedHTTPRecordCount == 1
         )
         #expect(
-            PluginConsoleService.shared.omissionSummary(sessionID: newSessionID)
+            fixture.console.omissionSummary(sessionID: newSessionID)
                 .unassignedHTTPRecordCount == 1
         )
+    }
+
+    @Test("standalone requests use the active session of their own console")
+    @MainActor
+    func standaloneRequestsKeepTheirRecordingScope() async throws {
+        let first = RuntimeDiagnosticFixture()
+        let second = RuntimeDiagnosticFixture()
+        defer {
+            first.close()
+            second.close()
+        }
+        let script = """
+            globalThis.LiveParsePlugin = {
+              apiVersion: 1,
+              http() { return Host.http.request({ url: "https://runtime-diagnostics.invalid/standalone" }); }
+            };
+            """
+        for fixture in [first, second] {
+            try await fixture.runtime.evaluate(script: script)
+            _ = try await fixture.runtime.callPluginFunction(name: "http")
+        }
+        for fixture in [first, second] {
+            try await fixture.waitForHTTPRecords(1)
+            try #require(fixture.console.entries.count == 1)
+            let entry = try #require(fixture.console.entries.first)
+            #expect(entry.diagnosticSessionID == fixture.sessionID)
+            #expect(entry.httpRecords.first?.association == .unassociated)
+            #expect(fixture.console.omissionSummary(sessionID: fixture.sessionID).unassignedHTTPRecordCount == 0)
+        }
     }
 
     @Test("synchronous and Promise errors retain safe JavaScript stacks")
     @MainActor
     func exceptionsRetainSnapshots() async throws {
-        let fixture = try await RuntimeDiagnosticFixture()
-        defer { fixture.resetConsole() }
+        let fixture = RuntimeDiagnosticFixture()
+        defer { fixture.close() }
         try await fixture.runtime.evaluate(script: """
             globalThis.LiveParsePlugin = {
               apiVersion: 1,
@@ -210,14 +255,14 @@ struct PluginRuntimeDiagnosticsTests {
             };
             """)
 
-        let syncContext = await fixture.makeContext(method: "syncFailure")
+        let syncContext = fixture.makeContext(method: "syncFailure")
         await #expect(throws: LiveParsePluginError.self) {
             _ = try await fixture.runtime.callPluginFunction(
                 name: "syncFailure",
                 consoleContext: syncContext
             )
         }
-        let promiseContext = await fixture.makeContext(method: "promiseFailure")
+        let promiseContext = fixture.makeContext(method: "promiseFailure")
         await #expect(throws: LiveParsePluginError.self) {
             _ = try await fixture.runtime.callPluginFunction(
                 name: "promiseFailure",
@@ -225,7 +270,7 @@ struct PluginRuntimeDiagnosticsTests {
             )
         }
 
-        let entries = PluginConsoleService.shared.snapshot(sessionID: fixture.sessionID)
+        let entries = fixture.console.snapshot(sessionID: fixture.sessionID)
         let syncException = try #require(entries.first { $0.id == syncContext.entryID }?.exception)
         let promiseException = try #require(entries.first { $0.id == promiseContext.entryID }?.exception)
         #expect(syncException.name == "TypeError")
@@ -241,8 +286,8 @@ struct PluginRuntimeDiagnosticsTests {
     @Test("HTTP bodies report truncation and sensitive calls retain omission")
     @MainActor
     func bodyMetadataAndSensitiveProtection() async throws {
-        let fixture = try await RuntimeDiagnosticFixture()
-        defer { fixture.resetConsole() }
+        let fixture = RuntimeDiagnosticFixture()
+        defer { fixture.close() }
         try await fixture.runtime.evaluate(script: """
             globalThis.LiveParsePlugin = {
               apiVersion: 1,
@@ -260,21 +305,22 @@ struct PluginRuntimeDiagnosticsTests {
             };
             """)
 
-        let longContext = await fixture.makeContext(method: "longBody")
+        let longContext = fixture.makeContext(method: "longBody")
         _ = try await fixture.runtime.callPluginFunction(
             name: "longBody",
             consoleContext: longContext
         )
 
-        let sensitiveContext = await fixture.makeContext(method: "sensitive")
+        let sensitiveContext = fixture.makeContext(method: "sensitive")
         await fixture.runtime.beginSensitiveLoggingSuppression()
         _ = try await fixture.runtime.callPluginFunction(
             name: "sensitive",
             consoleContext: sensitiveContext
         )
         await fixture.runtime.endSensitiveLoggingSuppression()
+        try await fixture.waitForHTTPRecords(2)
 
-        let entries = PluginConsoleService.shared.snapshot(sessionID: fixture.sessionID)
+        let entries = fixture.console.snapshot(sessionID: fixture.sessionID)
         let longRecord = try #require(entries.first { $0.id == longContext.entryID }?.httpRecords.first)
         #expect(longRecord.responseBodyKind == .utf8)
         #expect(
@@ -300,38 +346,72 @@ struct PluginRuntimeDiagnosticsTests {
 @MainActor
 private final class RuntimeDiagnosticFixture {
     let sessionID = UUID()
+    let console = PluginConsoleService()
     let runtime: JSRuntime
+    let host = "\(UUID().uuidString.lowercased()).runtime-diagnostics.invalid"
     private let session: URLSession
 
-    init() async throws {
+    init(holdResponses: Bool = false) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [RuntimeDiagnosticsURLProtocol.self]
         session = URLSession(configuration: configuration)
-        runtime = JSRuntime(pluginId: "fixture.plugin", session: session)
-        PluginConsoleService.shared.clear()
-        PluginConsoleService.shared.setDiagnosticSessionID(sessionID)
+        runtime = JSRuntime(
+            pluginId: "fixture.plugin", session: session, nativeStream: nil,
+            loginTransactionStore: .shared, credentialDomains: [], platformSessionOverride: nil,
+            logHandler: nil, console: console
+        )
+        console.setDiagnosticSessionID(sessionID)
+        if holdResponses { RuntimeDiagnosticsURLProtocol.holdResponses(for: host) }
     }
 
-    func makeContext(method: String) async -> PluginConsoleInvocationContext {
-        let entryID = PluginConsoleService.shared.log(
+    func makeContext(method: String) -> PluginConsoleInvocationContext {
+        let entryID = console.log(
             tag: "fixture.plugin",
             method: method,
             pluginVersion: "1.2.3",
             operationID: UUID()
         )
-        return PluginConsoleService.shared.invocationContext(for: entryID)!
+        return console.invocationContext(for: entryID)!
     }
 
-    func resetConsole() {
+    func releaseResponses() {
+        RuntimeDiagnosticsURLProtocol.releaseResponses(for: host)
+    }
+
+    func close() {
+        releaseResponses()
         session.invalidateAndCancel()
-        PluginConsoleService.shared.setDiagnosticSessionID(nil)
-        PluginConsoleService.shared.clear()
+    }
+
+    func waitForHTTPRecords(_ expected: Int) async throws {
+        // HTTP logging is delivered to the main actor independently of Promise completion.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        func count() -> Int { console.entries.reduce(0) { $0 + $1.httpRecords.count } }
+        while count() < expected, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(count() == expected)
     }
 }
 
 private final class RuntimeDiagnosticsURLProtocol: URLProtocol {
+    // The unique fixture host owns the gate. Promise registration and cancellation
+    // run on the JS queue and never need a response to release it.
+    private static let responseGates = OSAllocatedUnfairLock(initialState: [String: DispatchGroup]())
+
+    static func holdResponses(for host: String) {
+        let gate = DispatchGroup()
+        gate.enter()
+        responseGates.withLock { $0[host] = gate }
+    }
+
+    static func releaseResponses(for host: String) {
+        responseGates.withLock { $0.removeValue(forKey: host) }?.leave()
+    }
+
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "runtime-diagnostics.invalid"
+        guard let host = request.url?.host else { return false }
+        return host == "runtime-diagnostics.invalid" || host.hasSuffix(".runtime-diagnostics.invalid")
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest {
@@ -349,10 +429,11 @@ private final class RuntimeDiagnosticsURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        if url.path == "/first" {
-            Thread.sleep(forTimeInterval: 0.1)
-        }
         let data: Data
+        if let host = url.host {
+            let gate = Self.responseGates.withLock { $0[host] }
+            gate?.wait()
+        }
         if url.path == "/long" {
             data = Data(
                 repeating: 0x61,
@@ -375,23 +456,4 @@ private func invoke(
     context: PluginConsoleInvocationContext
 ) async throws {
     _ = try await runtime.callPluginFunction(name: name, consoleContext: context)
-}
-
-private func waitForPendingPromiseCount(_ expected: Int, runtime: JSRuntime) async {
-    for _ in 0..<1_000 {
-        if await runtime.pendingPromiseCallCountForTesting() == expected { return }
-        await Task.yield()
-    }
-}
-
-@MainActor
-private func waitForHTTPRecord(entryID: UUID) async {
-    for _ in 0..<100 {
-        if PluginConsoleService.shared.entries
-            .first(where: { $0.id == entryID })?
-            .httpRecords.isEmpty == false {
-            return
-        }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
 }

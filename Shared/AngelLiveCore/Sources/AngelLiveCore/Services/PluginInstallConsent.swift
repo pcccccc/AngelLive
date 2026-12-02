@@ -18,6 +18,11 @@ public struct LoginPluginEntry: Sendable, Equatable {
         self.pluginId = pluginId
         self.displayName = displayName
     }
+
+    public static func batchMessage(for plugins: [Self]) -> String {
+        let bullets = plugins.map { "• \($0.displayName)" }.joined(separator: "\n")
+        return "以下 \(plugins.count) 个插件需要您登录对应平台：\n\(bullets)\n\n登录类插件会处理您的账号密码或 Cookie，存在凭证泄露风险。请确认这些插件来自可信来源后再继续。"
+    }
 }
 
 /// 触发确认的场景
@@ -31,6 +36,14 @@ public enum PluginInstallConsentReason: Sendable, Equatable {
     case installingLoginPluginsBatch(plugins: [LoginPluginEntry])
     /// CloudKit 自动同步触发的批量安装
     case cloudKitAutoInstall(sourceURLs: [String])
+
+    public func isLoginRequest(for pluginID: String) -> Bool {
+        switch self {
+        case .installingLoginPlugin(let id, _): id == pluginID
+        case .installingLoginPluginsBatch(let plugins): plugins.count == 1 && plugins.first?.pluginId == pluginID
+        default: false
+        }
+    }
 }
 
 /// 由 UI 层实现,接收确认请求并返回用户选择(true = 继续,false = 取消)。

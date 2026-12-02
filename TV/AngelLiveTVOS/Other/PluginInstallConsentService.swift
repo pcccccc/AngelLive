@@ -21,36 +21,61 @@ final class PluginInstallConsentService: PluginInstallConsentRequesting {
     @ObservationIgnored
     private var continuation: CheckedContinuation<Bool, Never>?
 
-    // Only FullUI sets this one-shot approval after its inline confirmation.
-    @ObservationIgnored private var inlineApprovedPluginID: String?
-
-    func approveNextLoginRequest(for pluginID: String) {
-        inlineApprovedPluginID = pluginID
-    }
-
-    func clearInlineApproval() {
-        inlineApprovedPluginID = nil
-    }
+    // Batch child tasks inherit the presentation that started the download.
+    @TaskLocal private static var fullUIPresenter: PluginInstallConsentService?
+    @ObservationIgnored private var fullUIPresentationEnded = false
+    @ObservationIgnored private var fullUIOperations: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var pendingRequestID: UUID?
 
     nonisolated init() {}
 
+    func startFullUIOperation(_ operation: @escaping @MainActor () async -> Void) {
+        guard !fullUIPresentationEnded else { return }
+        let id = UUID()
+        fullUIOperations[id] = Task {
+            defer { fullUIOperations[id] = nil }
+            guard !Task.isCancelled else { return }
+            await Self.$fullUIPresenter.withValue(self) { await operation() }
+        }
+    }
+
+    func endFullUIPresentation() {
+        guard !fullUIPresentationEnded else { return }
+        fullUIPresentationEnded = true
+        cancelFullUIOperations()
+    }
+
+    func cancelFullUIOperations() {
+        for operation in fullUIOperations.values { operation.cancel() }
+        if continuation != nil { resolve(false) }
+    }
+
     func requestConsent(reason: PluginInstallConsentReason) async -> Bool {
-        if case .installingLoginPlugin(let pluginID, _) = reason,
-           inlineApprovedPluginID == pluginID {
-            inlineApprovedPluginID = nil
-            return true
+        guard let presenter = Self.fullUIPresenter else {
+            return await present(reason: reason)
         }
-        if case .installingLoginPluginsBatch(let plugins) = reason,
-           plugins.count == 1, plugins.first?.pluginId == inlineApprovedPluginID,
-           inlineApprovedPluginID != nil {
-            // Keep the same approval for the manifest hook after download.
-            return true
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            let approved = await presenter.present(reason: reason, id: id)
+            return approved && !Task.isCancelled
+        } onCancel: {
+            Task { @MainActor in
+                if presenter.pendingRequestID == id { presenter.resolve(false) }
+            }
         }
-        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+    }
+
+    private func present(reason: PluginInstallConsentReason, id: UUID? = nil) async -> Bool {
+        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            if id != nil && (fullUIPresentationEnded || Task.isCancelled) {
+                cont.resume(returning: false)
+                return
+            }
             if let existing = continuation {
                 existing.resume(returning: false)
             }
             continuation = cont
+            pendingRequestID = id
             pendingReason = reason
             isPresenting = true
         }
@@ -60,6 +85,7 @@ final class PluginInstallConsentService: PluginInstallConsentRequesting {
         isPresenting = false
         let cont = continuation
         continuation = nil
+        pendingRequestID = nil
         pendingReason = nil
         cont?.resume(returning: approved)
     }
@@ -84,8 +110,7 @@ final class PluginInstallConsentService: PluginInstallConsentRequesting {
         case .installingLoginPlugin(_, let displayName):
             return "插件「\(displayName)」需要您登录对应平台。该过程由插件代码处理您的凭证，存在信息泄露风险。请确认插件来自可信来源后再安装。"
         case .installingLoginPluginsBatch(let plugins):
-            let bullets = plugins.map { "• \($0.displayName)" }.joined(separator: "\n")
-            return "以下 \(plugins.count) 个插件需要您登录对应平台：\n\(bullets)\n\n登录类插件会处理您的账号密码或 Cookie，存在凭证泄露风险。请确认这些插件来自可信来源后再继续。"
+            return LoginPluginEntry.batchMessage(for: plugins)
         case .cloudKitAutoInstall(let urls):
             return "iCloud 检测到您在其他设备保存的 \(urls.count) 个订阅源，其中可能包含需要登录的插件。请确认这些订阅来自可信来源后再继续自动安装。"
         case .none:

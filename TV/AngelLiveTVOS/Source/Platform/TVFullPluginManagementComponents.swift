@@ -278,15 +278,18 @@ private struct TVPluginShelfCard: View {
     let open: () -> Void
     let action: () -> Void
     let uninstall: () -> Void
+    @ObservedObject private var credentials = PlatformCredentialSyncService.shared
     @Environment(\.colorSchemeContrast) private var contrast
     private var phase: PluginManagementRowPhase { TVPluginStatus.phase(pluginID, manager: manager) }
 
     var body: some View {
         let name = manager.managementDisplayName(for: pluginID)
-        let remote = manager.remotePlugins.first { $0.id == pluginID }?.item
+        let entry = manager.remotePlugins.first { $0.id == pluginID }
+        let remote = entry?.item
         let phase = phase
         let activity = TVPluginInstallationActivity(phase: phase, manager: manager, pluginID: pluginID)
-        let subtitle = subtitle(phase: phase, activity: activity, requiresLogin: remote?.auth?.required == true)
+        let subtitle = subtitle(phase: phase, activity: activity,
+                                requiresLogin: availability.requiresLogin(for: pluginID, remote: entry))
         Button(action: open) {
             if installed {
                 TVPluginInstalledArtwork(pluginID: pluginID, name: name, remote: remote,
@@ -331,7 +334,11 @@ private struct TVPluginShelfCard: View {
     private func subtitle(phase: PluginManagementRowPhase, activity: TVPluginInstallationActivity?, requiresLogin: Bool) -> String {
         if let activity { return activity.title }
         switch phase {
-        case .idle: return manager.installedVersion(for: pluginID) ?? "已安装"
+        case .idle:
+            let version = manager.installedVersion(for: pluginID) ?? "已安装"
+            guard requiresLogin else { return version }
+            let login = credentials.isLoggedIn(pluginId: pluginID) ? "已登录" : "需要登录"
+            return "\(version) · \(login)"
         case .install: return requiresLogin ? "需要登录" : "不需要登录"
         case .update: return "有更新"
         case .success: return showsCompletion ? "已完成" : "已安装"
@@ -767,7 +774,20 @@ struct TVPluginConsentSurface: View {
     var body: some View {
         VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
             Text(consent.alertTitle).font(.title2)
-            Text(consent.alertMessage).font(.callout)
+            ViewThatFits(in: .vertical) {
+                Text(consent.alertMessage).fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(consent.alertMessage.split(separator: "\n").enumerated()), id: \.offset) { _, line in
+                            Text(verbatim: String(line))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .focusable()
+                        }
+                    }
+                }
+            }
+            .font(.callout)
             TVPluginConfirmRow(title: consent.continueButtonTitle, symbol: "checkmark",
                 confirmation: "再按一次继续", cancel: { consent.resolve(false) },
                 action: { consent.resolve(true) })

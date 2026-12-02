@@ -640,7 +640,7 @@ public final class JSRuntime: @unchecked Sendable {
         let startedAt: CFAbsoluteTime
     }
 
-    private struct HostSessionCallback {
+    private struct HostPromiseCallback {
         let resolve: JSValue
         let reject: JSValue
     }
@@ -657,6 +657,7 @@ public final class JSRuntime: @unchecked Sendable {
     private let context: JSContext
     private let pluginId: String
     private let session: URLSession
+    private let console: PluginConsoleService
     private let nativeStream: ManifestNativeStream?
     private let httpFlightCoordinator: PluginHTTPFlightCoordinator
     private let loginTransactionStore: LoginTransactionStore
@@ -684,7 +685,8 @@ public final class JSRuntime: @unchecked Sendable {
     /// alive and deliver a late credential-bearing response.
     private var hostHTTPTasks: [UUID: Task<Void, Never>] = [:]
     /// 只允许在 `queue` 上读写；actor 任务仅携带 UUID 回到该队列。
-    private var hostSessionCallbacks: [UUID: HostSessionCallback] = [:]
+    private var hostSessionCallbacks: [UUID: HostPromiseCallback] = [:]
+    private var hostNativeStreamCallbacks: [UUID: HostPromiseCallback] = [:]
     /// 只允许在 `queue` 上读写。Promise 的 JS reaction 只捕获 call id；
     /// Swift continuation 在取消时会从这里移除，避免永不 settle 的插件
     /// Promise 永久保留 continuation 和敏感调用生命周期。
@@ -692,7 +694,7 @@ public final class JSRuntime: @unchecked Sendable {
 #if DEBUG
     /// Deterministic test barrier resumed on the JavaScriptCore queue when a
     /// plugin Promise has been registered. This avoids timing-based polling.
-    private var pendingPromiseCallWaitersForTesting: [CheckedContinuation<Void, Never>] = []
+    private var pendingPromiseCallWaitersForTesting: [(minimumCount: Int, continuation: CheckedContinuation<Void, Never>)] = []
 #endif
     /// 仅在插件函数的同步 invoke 区间非空。异步 Promise reaction 不冒充
     /// 精确上下文，而是从 pendingPromiseCalls 生成候选集合。
@@ -728,6 +730,7 @@ public final class JSRuntime: @unchecked Sendable {
         credentialDomains: [String],
         platformSessionOverride: LiveParsePlatformSession?,
         logHandler: LogHandler?,
+        console: PluginConsoleService = .shared,
         mediaTransformVersionProvider: @escaping @Sendable () -> Int = {
             LiveParseHostPlaybackCapabilities.mediaTransformVersion
         },
@@ -738,6 +741,7 @@ public final class JSRuntime: @unchecked Sendable {
         self.queue = DispatchQueue(label: "liveparse.jsruntime.\(UUID().uuidString)")
         self.pluginId = pluginId
         self.session = session
+        self.console = console
         self.nativeStream = nativeStream
         self.httpFlightCoordinator = PluginHTTPFlightCoordinator()
         self.hostWebSocketOwner = HostWebSocketRegistry.registerOwner()
@@ -763,7 +767,7 @@ public final class JSRuntime: @unchecked Sendable {
                 in: context, mediaTransformVersionProvider: mediaTransformVersionProvider,
                 dualStreamProvider: dualStreamProvider
             )
-            Self.configureHostNativeStream(in: context, queue: queue, nativeStream: nativeStream)
+            self.configureHostNativeStream(in: context)
             self.configureHostWebSocket(in: context)
         }
     }
@@ -908,7 +912,7 @@ public final class JSRuntime: @unchecked Sendable {
         } catch {
             if let snapshot = await takeExceptionSnapshot(callID: callID),
                let entryID = consoleContext?.entryID {
-                await PluginConsoleService.shared.updateException(
+                await console.updateException(
                     id: entryID,
                     exception: snapshot
                 )
@@ -938,11 +942,11 @@ public final class JSRuntime: @unchecked Sendable {
     }
 
 #if DEBUG
-    func waitForPendingPromiseCallForTesting() async {
+    func waitForPendingPromiseCallForTesting(minimumCount: Int = 1) async {
         await withCheckedContinuation { continuation in
             queue.async {
-                if self.pendingPromiseCalls.isEmpty {
-                    self.pendingPromiseCallWaitersForTesting.append(continuation)
+                if self.pendingPromiseCalls.count < minimumCount {
+                    self.pendingPromiseCallWaitersForTesting.append((minimumCount, continuation))
                 } else {
                     continuation.resume()
                 }
@@ -996,6 +1000,8 @@ public final class JSRuntime: @unchecked Sendable {
         let sessions = HostWebSocketRegistry.invalidate(owner: hostWebSocketOwner)
         for session in sessions { session.tearDown() }
         queue.async {
+            _ = self.context.globalObject.deleteProperty("__lp_host_native_stream_resolve")
+            self.hostNativeStreamCallbacks.removeAll()
             self.hostWebSocketHandlers.removeAll()
             for task in self.hostHTTPTasks.values { task.cancel() }
             self.hostHTTPTasks.removeAll()
@@ -1065,6 +1071,30 @@ public final class JSRuntime: @unchecked Sendable {
         await abandonInFlightOperations()
     }
 }
+
+#if DEBUG
+extension JSRuntime {
+    static func debugHTTPResponseBody(
+        data: Data,
+        parentSensitive: Bool,
+        loginDiagnosticSecrets: [String],
+        authorizationSecrets: [String],
+        requestHeaders: [String: String],
+        responseHeaders: [String: String]
+    ) -> String {
+        let sensitiveHeaders: Set<String> = ["cookie", "set-cookie", "authorization", "proxy-authorization"]
+        if parentSensitive || !loginDiagnosticSecrets.isEmpty || !authorizationSecrets.isEmpty
+            || requestHeaders.keys.contains(where: { sensitiveHeaders.contains($0.lowercased()) })
+            || responseHeaders.keys.contains(where: { sensitiveHeaders.contains($0.lowercased()) }) {
+            return "<redacted sensitive response, bytes=\(data.count)>"
+        }
+        if let text = String(data: data, encoding: .utf8) {
+            return "body=\(LiveParsePluginManager.redactedMediaTransformConsoleText(text))"
+        }
+        return "bodyBase64=\(data.base64EncodedString())"
+    }
+}
+#endif
 
 private extension JSRuntime {
     func configureConsole(in context: JSContext, logHandler: LogHandler?) {
@@ -1535,9 +1565,9 @@ private extension JSRuntime {
 
             // 开发者控制台：记录请求开始时间
             let httpStartTime = CFAbsoluteTimeGetCurrent()
-            let consoleContext = self.makeHTTPConsoleContext()
-            let shouldLog = PluginConsoleService.shared.isEnabled
-                || consoleContext.isDiagnosticCapture
+            let recordingSessionID = self.console.diagnosticSessionID
+            let consoleContext = self.makeHTTPConsoleContext(currentDiagnosticSessionID: recordingSessionID)
+            let shouldLog = consoleContext.isDiagnosticCapture || recordingSessionID != nil || self.console.isDeveloperModeEnabled
 
             let callbackID = UUID()
             self.hostHTTPCallbacks[callbackID] = HostHTTPCallback(
@@ -1684,7 +1714,7 @@ private extension JSRuntime {
     }
 
     /// 必须在 JavaScriptCore 串行队列调用。
-    func makeHTTPConsoleContext() -> PluginConsoleHTTPContext {
+    func makeHTTPConsoleContext(currentDiagnosticSessionID: UUID?) -> PluginConsoleHTTPContext {
         if let currentInvocationContext {
             return PluginConsoleHTTPContext(
                 parentEntryID: currentInvocationContext.entryID,
@@ -1716,11 +1746,10 @@ private extension JSRuntime {
             return first
         }
 
-        let currentDiagnosticSessionID = PluginConsoleService.shared.diagnosticSessionID
         let diagnosticSessionID = candidates.isEmpty
             ? currentDiagnosticSessionID
             : commonUUID(candidates.map(\.diagnosticSessionID))
-        let isDiagnosticCapture = PluginConsoleService.shared.isDiagnosticRecording
+        let isDiagnosticCapture = currentDiagnosticSessionID != nil
             || candidates.contains { $0.diagnosticSessionID != nil }
         let diagnosticSessionIDsForOmission: [UUID]
         if diagnosticSessionID == nil, isDiagnosticCapture {
@@ -2195,17 +2224,23 @@ private extension JSRuntime {
                 category: .plugin
             )
             #if DEBUG
-            // Keep media restoration key material out of diagnostic response text.
+            let loggedBody = Self.debugHTTPResponseBody(
+                data: snapshot.data,
+                parentSensitive: callback.parentSensitive || hidesManagedCookieValues
+                    || snapshot.requestContainsCookieHeader || !snapshot.setCookies.isEmpty,
+                loginDiagnosticSecrets: loginDiagnosticSecrets,
+                authorizationSecrets: authorizationSecrets,
+                requestHeaders: callback.requestHeaders,
+                responseHeaders: snapshot.headers
+            )
             Logger.debug(
-                "[JSRuntime][HTTP][RESPONSE] requestID=\(callbackID) pluginId=\(pluginId) method=\(callback.envelope.method) status=\(snapshot.statusCode) \(bodyText == nil ? "bodyBase64" : "body")=\(bodyText.map(LiveParsePluginManager.redactedMediaTransformConsoleText) ?? bodyBase64)",
+                "[JSRuntime][HTTP][RESPONSE] requestID=\(callbackID) pluginId=\(pluginId) method=\(callback.envelope.method) status=\(snapshot.statusCode) \(loggedBody)",
                 category: .plugin
             )
             #endif
-            if let loginErrorBody {
-                Logger.debug("[JSRuntime][HTTP][LOGIN] pluginId=\(pluginId) status=\(snapshot.statusCode) response=\(loginErrorBody)", category: .plugin)
-            }
             if callback.shouldLog {
                 Self.logHTTPRecord(
+                    console: console,
                     pluginId: pluginId,
                     envelope: callback.envelope,
                     request: callback.actualRequest,
@@ -2241,6 +2276,7 @@ private extension JSRuntime {
             )
             if callback.shouldLog {
                 Self.logHTTPRecord(
+                    console: console,
                     pluginId: pluginId,
                     envelope: callback.envelope,
                     request: callback.actualRequest,
@@ -2343,6 +2379,7 @@ private extension JSRuntime {
 
     /// 将 HTTP 请求/响应记录到开发者控制台
     private static func logHTTPRecord(
+        console: PluginConsoleService,
         pluginId: String,
         envelope: HostHTTPRequestEnvelope,
         request: URLRequest,
@@ -2443,7 +2480,7 @@ private extension JSRuntime {
         )
 
         Task { @MainActor in
-            PluginConsoleService.shared.appendHTTPRecord(
+            console.appendHTTPRecord(
                 pluginId: pluginId,
                 context: consoleContext,
                 record: record
@@ -2677,7 +2714,7 @@ private extension JSRuntime {
             let secure = (scope["secure"] as? Bool) ?? false
 
             let callbackID = UUID()
-            self.hostSessionCallbacks[callbackID] = HostSessionCallback(resolve: resolve, reject: reject)
+            self.hostSessionCallbacks[callbackID] = HostPromiseCallback(resolve: resolve, reject: reject)
             let store = self.loginTransactionStore
             let pluginId = self.pluginId
             Task { [weak self] in
@@ -2764,9 +2801,12 @@ private extension JSRuntime {
             consoleContext: consoleContext
         )
 #if DEBUG
-        let waiters = pendingPromiseCallWaitersForTesting
-        pendingPromiseCallWaitersForTesting.removeAll()
-        waiters.forEach { $0.resume() }
+        let count = pendingPromiseCalls.count
+        pendingPromiseCallWaitersForTesting.removeAll { waiter in
+            guard count >= waiter.minimumCount else { return false }
+            waiter.continuation.resume()
+            return true
+        }
 #endif
         context.setObject(promise, forKeyedSubscript: key as NSString)
         context.evaluateScript("""
@@ -2831,41 +2871,46 @@ private extension JSRuntime {
 
     // MARK: - Native Stream Bridge
 
-    static func configureHostNativeStream(in context: JSContext, queue: DispatchQueue, nativeStream: ManifestNativeStream?) {
-        let resolveNativeStream: @convention(block) (String, JSValue, JSValue) -> Void = { optionsJSON, resolve, reject in
-            nonisolated(unsafe) let resolve = resolve
-            nonisolated(unsafe) let reject = reject
-            let data = optionsJSON.data(using: .utf8) ?? Data()
-            let options = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    func configureHostNativeStream(in context: JSContext) {
+        let resolveNativeStream: @convention(block) (String, JSValue, JSValue) -> Void = {
+            [weak context, weak self] optionsJSON, resolve, reject in
+            guard let self, HostWebSocketRegistry.isActive(owner: self.hostWebSocketOwner) else {
+                reject.call(withArguments: ["Native stream runtime released"])
+                context?.evaluateScript("void(0)")
+                return
+            }
 
-            Task {
+            let callbackID = UUID()
+            self.hostNativeStreamCallbacks[callbackID] = HostPromiseCallback(resolve: resolve, reject: reject)
+            let declaration = self.nativeStream
+            Task { [weak self] in
+                let result: Result<String, Error>
                 do {
                     let streamInfo = try await NativeStreamBridge.resolve(
-                        options: options,
-                        declaration: nativeStream
+                        options: Self.jsonObject(from: optionsJSON),
+                        declaration: declaration
                     )
-
-                    // 在跳到 JS 队列之前先完成序列化:这样跨隔离域传递的只有 String(Sendable),
-                    // 而不是非 Sendable 的 [String: Any]。
-                    // 序列化失败改由下面的 catch 统一走 reject,错误文案保持区分。
-                    let jsonString: String
                     do {
-                        jsonString = try Self.jsonString(from: streamInfo)
+                        result = .success(try Self.jsonString(from: streamInfo))
                     } catch {
                         throw LiveParsePluginError.invalidReturnValue(
                             "Native stream serialize failed: \(error.localizedDescription)"
                         )
                     }
-
-                    queue.async {
-                        resolve.call(withArguments: [jsonString])
-                        context.evaluateScript("void(0)")
-                    }
                 } catch {
-                    queue.async {
-                        reject.call(withArguments: [error.localizedDescription])
-                        context.evaluateScript("void(0)")
+                    result = .failure(error)
+                }
+                self?.queue.async { [weak self] in
+                    guard let self,
+                          let callback = self.hostNativeStreamCallbacks.removeValue(forKey: callbackID),
+                          HostWebSocketRegistry.isActive(owner: self.hostWebSocketOwner) else { return }
+                    switch result {
+                    case .success(let json):
+                        callback.resolve.call(withArguments: [json])
+                    case .failure(let error):
+                        callback.reject.call(withArguments: [error.localizedDescription])
                     }
+                    self.context.evaluateScript("void(0)")
                 }
             }
         }
