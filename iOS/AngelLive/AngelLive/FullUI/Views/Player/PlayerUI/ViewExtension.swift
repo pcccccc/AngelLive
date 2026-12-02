@@ -108,7 +108,7 @@ private struct WhenFocusedModifier: ViewModifier {
     var isFocuse: Bool
     func body(content: Content) -> some View {
         content
-            .onChange(of: isFocused) { newValue in
+            .onChange(of: isFocused) { _, newValue in
                 isFocuse = newValue
             }
     }
@@ -124,10 +124,10 @@ private struct FocusModifier<T: Hashable>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .focused($focused)
-            .onChange(of: binding) { newValue in
+            .onChange(of: binding) { _, newValue in
                 focused = (newValue == value)
             }
-            .onChange(of: focused) { newValue in
+            .onChange(of: focused) { _, newValue in
                 if newValue {
                     binding = value
                 } else if binding == value {

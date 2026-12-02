@@ -143,7 +143,9 @@ struct MacShortDramaPlayerView: View {
                         .accessibilityHidden(!chromeVisible)
                     Spacer(minLength: 16)
                     bottomControls(availableWidth: geometry.size.width - 2 * inset)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MacPlayerChrome.hoverSpace)) } action: {
+                        .onGeometryChange(for: CGRect.self) { [hoverSpace = MacPlayerChrome.hoverSpace] in
+                            $0.frame(in: .named(hoverSpace))
+                        } action: {
                             bottomControlsFrame = $0
                         }
                 }
@@ -847,6 +849,8 @@ private final class MacShortDramaInteractionNSView: NSView {
 }
 
 private struct MacShortDramaEpisodesPanel: View {
+    @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.displayScale) private var displayScale
     let room: LiveModel
     let model: ShortDramaPlaybackModel
     let onSelect: (String) -> Void
@@ -877,6 +881,12 @@ private struct MacShortDramaEpisodesPanel: View {
             ?? groups.first
     }
     private var visibleEpisodes: [ShortDramaEpisode] { selectedGroup?.episodes ?? [] }
+    private var poster: KFImage {
+        let url = URL(string: room.roomCover)
+        guard usesFullUI else { return KFImage(url) }
+        return .fullUIDownsampled(url, size: CGSize(width: 75, height: 105), displayScale: displayScale)
+    }
+
     private var scrollEpisodeID: String? {
         selectedGroup?.contains(episodeID: model.selectedEpisodeID) == true
             ? model.selectedEpisodeID : visibleEpisodes.first?.id
@@ -904,7 +914,7 @@ private struct MacShortDramaEpisodesPanel: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24) {
                             HStack(alignment: .top, spacing: 12) {
-                                KFImage(URL(string: room.roomCover)).resizable().scaledToFill()
+                                poster.resizable().scaledToFill()
                                     .frame(width: 60, height: 84).clipped()
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                     .accessibilityHidden(true)

@@ -169,7 +169,7 @@ public enum KSVideoPlayerViewBuilder {
     static func volumeSlider(config: KSVideoPlayer.Coordinator, volume: Binding<Float>) -> some View {
         Slider(value: volume, in: 0 ... 1)
             .accentColor(.clear)
-            .onChange(of: config.playbackVolume) { newValue in
+            .onChange(of: config.playbackVolume) { _, newValue in
                 config.isMuted = newValue == 0
             }
     }

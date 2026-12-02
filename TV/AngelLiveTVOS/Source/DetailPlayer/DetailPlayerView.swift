@@ -274,16 +274,24 @@ struct DetailPlayerView: View {
             if showsControls {
                 playerControlLayers(avoidanceInput: avoidance?.input, size: size)
             }
-            if usesFullUILiveLoading, !roomInfoViewModel.hasObservedPlaybackProgress {
-                TVPlayerLoadingScreen(
-                    room: roomInfoViewModel.currentRoom,
-                    stage: roomInfoViewModel.startupStage,
-                    dynamicInfo: streamInfo(for: url)
-                )
-                .id(roomInfoViewModel.currentRoom.id)
+            if usesFullUILiveLoading {
+                let showsCover = !roomInfoViewModel.hasObservedPlaybackProgress
+                ZStack {
+                    if showsCover {
+                        TVPlayerLoadingScreen(
+                            room: roomInfoViewModel.currentRoom,
+                            stage: roomInfoViewModel.startupStage,
+                            dynamicInfo: streamInfo(for: url)
+                        )
+                        .id(roomInfoViewModel.currentRoom.id)
+                        .transition(accessibilityReduceMotion ? .identity : .asymmetric(insertion: .identity, removal: .opacity))
+                    }
+                }
+                .animation(accessibilityReduceMotion || showsCover ? nil : .easeOut(duration: 0.18), value: showsCover)
                 .allowsHitTesting(false)
                 .zIndex(2.75)
-            } else if url != nil, shouldShowStreamLoading {
+            }
+            if url != nil, (!usesFullUILiveLoading || roomInfoViewModel.hasObservedPlaybackProgress), shouldShowStreamLoading {
                 TVStreamLoadingOverlay(
                     dynamicInfo: playerCoordinator.playerLayer?.player.dynamicInfo,
                     stage: usesFullUILiveLoading ? .buffering : roomInfoViewModel.startupStage
@@ -506,7 +514,8 @@ struct DetailPlayerView: View {
         if roomInfoViewModel.hasObservedPlaybackProgress {
             guard let player = playerCoordinator.playerLayer?.player else { return false }
             return player.playbackState == .seeking
-                || (usesFullUILiveLoading && playerCoordinator.state == .buffering && player.loadState != .playable)
+                || (usesFullUILiveLoading && playerCoordinator.state == .buffering && player.loadState != .playable
+                    && !roomInfoViewModel.playbackDiagnostics.isClockAdvancing)
         }
         return isInitialStreamLoading
     }
@@ -536,13 +545,13 @@ private struct TVPlayerLoadingScreen: View {
             ZStack {
                 Color.black
                 if !room.roomCover.isEmpty, let url = URL(string: room.roomCover) {
-                    KFImage(url)
+                    KFImage.tvListThumbnail(url: url, size: CGSize(width: 480, height: 270),
+                                            displayScale: 1, blurRadius: 4.5)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                         .scaleEffect(1.04)
-                        .blur(radius: 18)
                         .accessibilityHidden(true)
                     Color.black.opacity(0.50)
                 }

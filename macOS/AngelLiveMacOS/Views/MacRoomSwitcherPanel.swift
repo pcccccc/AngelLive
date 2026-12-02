@@ -174,6 +174,7 @@ struct MacRoomSwitcherPanel: View {
 }
 
 private struct MacRoomSwitcherRow: View {
+    @Environment(\.displayScale) private var displayScale
     let room: LiveModel
     let coverWidth: CGFloat
     let isCurrent: Bool
@@ -245,10 +246,13 @@ private struct MacRoomSwitcherRow: View {
     }
 
     private var cover: some View {
-        KFImage(URL(string: room.roomCover))
+        let coverHeight = coverWidth * 9 / 16
+        let decodeSize = CGSize(width: ceil(coverWidth * 1.25), height: ceil(coverHeight * 1.25))
+        return KFImage.fullUIDownsampled(URL(string: room.roomCover), size: decodeSize, displayScale: displayScale)
+            .placeholder { Color.primary.opacity(0.05) }
             .resizable()
             .scaledToFill()
-            .frame(width: coverWidth, height: coverWidth * 9 / 16)
+            .frame(width: coverWidth, height: coverHeight)
             .background(Color.primary.opacity(0.05))
             .clipShape(.rect(cornerRadius: 7))
             .accessibilityHidden(true)

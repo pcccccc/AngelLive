@@ -152,7 +152,7 @@ public struct KSVideoPlayerView: View {
             .toolbar(.hidden, for: .navigationBar)
             .fullUITabBarHidden()
             .focusedObject(model.config)
-            .onChange(of: model.config.isMaskShow) { newValue in
+            .onChange(of: model.config.isMaskShow) { _, newValue in
                 if newValue {
                     model.focusableView = .slider
                 } else {
@@ -174,7 +174,7 @@ public struct KSVideoPlayerView: View {
                 #endif
             }
             // 父层传入的新 URL 时，复用同一个模型，只更新 URL，避免重复创建播放器
-            .onChange(of: providedURL) { newValue in
+            .onChange(of: providedURL) { _, newValue in
                 if let newValue, model.url != newValue {
                     model.url = newValue
                 }

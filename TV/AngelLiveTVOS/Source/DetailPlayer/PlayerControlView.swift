@@ -804,18 +804,9 @@ struct PlayerControlView: View {
     }
 
     private var fullUIProgress: some View {
-        Button {
+        TVRoomTimelineButton(timeline: timeline, focus: $state) {
             if let target = timeline.target { timeline.seek(to: target, on: currentTimelineLayer) }
-        } label: {
-            TVPlayerTimeline(elapsed: timeline.elapsed, duration: timeline.duration, target: timeline.target,
-                             isFocused: state == .progress)
         }
-        .buttonStyle(TVFullUIHiddenControlButtonStyle())
-        .focused($state, equals: .progress)
-        .focusSection()
-        .disabled(!timeline.canSeek)
-        .accessibilityLabel("播放进度")
-        .accessibilityValue("\(tvPlayerTimeLabel(timeline.target ?? timeline.elapsed))，总时长\(tvPlayerTimeLabel(timeline.duration))")
         .accessibilityHint(timeline.target == nil ? "左右调整进度" : "按下选择键确认，按菜单键取消")
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -928,7 +919,7 @@ struct PlayerControlView: View {
     @ViewBuilder
     private var relatedRoomCards: some View {
         if usesFullUI {
-            ForEach(Array(sectionList.enumerated()), id: \.element) { index, room in
+            ForEach(sectionList.tvIndexedRooms, id: \.element) { index, room in
                 relatedRoomCard(room, at: index)
             }
         } else {
@@ -1633,6 +1624,25 @@ struct PlayerControlView: View {
         }
     }
     
+}
+
+private struct TVRoomTimelineButton: View {
+    let timeline: KSRoomSeekTimeline
+    let focus: FocusState<PlayControlFocusableField?>.Binding
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            TVPlayerTimeline(elapsed: timeline.elapsed, duration: timeline.duration, target: timeline.target,
+                             isFocused: focus.wrappedValue == .progress)
+        }
+        .buttonStyle(TVFullUIHiddenControlButtonStyle())
+        .focused(focus, equals: .progress)
+        .focusSection()
+        .disabled(!timeline.canSeek)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(tvPlayerTimeLabel(timeline.target ?? timeline.elapsed))，总时长\(tvPlayerTimeLabel(timeline.duration))")
+    }
 }
 
 private struct TVPlayerBackCommand: ViewModifier {

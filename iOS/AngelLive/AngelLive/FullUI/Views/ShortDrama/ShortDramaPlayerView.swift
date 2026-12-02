@@ -77,6 +77,7 @@ struct ShortDramaPlayerView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
 
     init(room: LiveModel, presentsOverSource: Bool) {
         self.room = room
@@ -401,26 +402,26 @@ struct ShortDramaPlayerView: View {
                 )
                 .id(playback.id)
                 .frame(width: fittedSize.width, height: fittedSize.height)
-                .opacity(readyPlaybackID == playback.id && videoNaturalSize != nil ? 1 : 0)
+                .opacity(readyPlaybackID == playback.id ? 1 : 0)
                 .transition(.opacity)
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.playback?.id)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: readyPlaybackID)
         .overlay {
-            if model.errorMessage != nil {
-                loadState
-                    .transition(.opacity)
-            } else if isPreparingPlayback {
-                preparingOverlay
-                    .transition(.opacity)
-            } else if model.playback == nil {
-                loadState
-                    .transition(.opacity)
+            ZStack {
+                if isPreparingPlayback {
+                    preparingOverlay
+                        .transition(reduceMotion ? .identity : .asymmetric(insertion: .identity, removal: .opacity))
+                } else if model.errorMessage != nil || model.playback == nil {
+                    loadState
+                        .transition(.identity)
+                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isPreparingPlayback)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: playbackSurfaceAlignment)
         .background(Color.black)
-        .animation(.easeOut(duration: 0.15), value: model.playback?.id)
-        .animation(.easeOut(duration: 0.15), value: readyPlaybackID)
     }
 
     private func fittedVideoSize(in viewport: CGSize) -> CGSize {
@@ -450,7 +451,7 @@ struct ShortDramaPlayerView: View {
         guard model.errorMessage == nil else { return false }
         if model.isLoading { return true }
         guard let playbackID = model.playback?.id else { return false }
-        return readyPlaybackID != playbackID || videoNaturalSize == nil
+        return readyPlaybackID != playbackID
     }
 
     private var isCurrentPlaybackReady: Bool {
@@ -470,7 +471,9 @@ struct ShortDramaPlayerView: View {
             ZStack {
                 Color.black
                 if let url = URL(string: room.roomCover), !room.roomCover.isEmpty {
-                    KFImage(url)
+                    // The dimmed background uses one pixel budget throughout rotation and window resizing.
+                    let maxEdge = 1536 / displayScale
+                    KFImage.fullUIDownsampled(url, size: CGSize(width: maxEdge, height: maxEdge), displayScale: displayScale)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -759,9 +762,7 @@ struct ShortDramaPlayerView: View {
         guard model.playback?.id == playbackID,
               playerController.playbackID == playbackID else { return }
         model.playbackReady(id: playbackID, duration: playerController.timeSample(for: playbackID)?.duration ?? 0)
-        withAnimation(.easeOut(duration: 0.15)) {
-            readyPlaybackID = playbackID
-        }
+        readyPlaybackID = playbackID
     }
 
     private func handlePlayingChanged(_ playbackID: UUID, isPlaying: Bool) {
@@ -1672,26 +1673,31 @@ struct ShortDramaPlayerView: View {
     }
 
     private func observePlaybackTime(isActive: Bool) async {
-        guard isActive, model.playback != nil else {
+        guard isActive, let id = model.playback?.id else {
             currentTime = 0
             duration = 0
             seekValue = 0
             isPlaying = false
             return
         }
-        while !Task.isCancelled {
+        while !Task.isCancelled, !isLeavingPage, model.playback?.id == id {
             playerController.restoreIfPossible(model: model, onReady: handlePlaybackReady)
-            if let sample = playerController.timeSample(for: model.playback?.id) {
-                if let id = model.playback?.id {
-                    model.playbackReady(id: id, duration: sample.duration)
+            if playerController.playbackID == id, let layer = playerController.coordinator?.playerLayer {
+                if videoNaturalSize == nil, let size = PlayerVideoGeometry.readyNaturalSize(of: layer) {
+                    videoNaturalSize = size
                 }
+                let status = playerController.playbackStatus(for: id)
+                if isPlaying != status.isPlaying { handlePlayingChanged(id, isPlaying: status.isPlaying) }
+            }
+            if let sample = playerController.timeSample(for: id) {
+                model.playbackReady(id: id, duration: sample.duration)
                 let validDuration = sample.duration.isFinite && sample.duration > 0 ? sample.duration : 0
                 let validCurrent = model.hasFinished ? validDuration
                     : (sample.current.isFinite ? max(sample.current, 0) : 0)
                 duration = validDuration
                 currentTime = validDuration > 0 ? min(validCurrent, validDuration) : validCurrent
                 if !isSeeking { seekValue = min(currentTime, max(validDuration, 1)) }
-                if !isSeeking, let id = model.playback?.id {
+                if !isSeeking {
                     model.recordProgress(id: id, position: sample.current, duration: sample.duration)
                 }
             }
@@ -1852,11 +1858,13 @@ private struct ShortDramaPlayerSurface: View {
         )
         .background(Color.black)
         .onAppear {
+            guard model.playback?.id == playback.id else { return }
             coordinator.playbackRate = playbackRate
             controller.attach(
                 coordinator, playbackID: playback.id, url: playback.url,
                 resumePosition: playback.resumePosition, desiredPlayback: desiredPlayback
             )
+            if let layer = coordinator.playerLayer { handlePlayerState(layer, layer.state) }
         }
         .onChange(of: playbackRate) { _, newValue in
             coordinator.playbackRate = newValue
@@ -1874,17 +1882,17 @@ private struct ShortDramaPlayerSurface: View {
         playbackSession.attach(playerLayer: layer)
         playbackSession.activate()
         layer.player.playbackRate = playbackRate
-        controller.synchronize(layer: layer, state: state)
+        controller.synchronize(layer: layer, state: state, playbackID: playback.id)
         controller.restoreIfPossible(model: model, onReady: onReady)
         reportVideoSizeIfReady(from: layer)
         if !didReportReady && !controller.isRestoring(for: playback.id) && (
             state == .bufferFinished
-                || (state == .paused && layer.player.loadState == .playable)
+                || ((state == .paused || state == .readyToPlay) && layer.player.loadState == .playable)
         ) {
             didReportReady = true
             onReady(playback.id)
         }
-        onPlayingChanged(playback.id, layer.player.isPlaying)
+        onPlayingChanged(playback.id, controller.playbackStatus(for: playback.id).isPlaying)
     }
 
     private func reportVideoSizeIfReady(from layer: KSPlayerLayer) {

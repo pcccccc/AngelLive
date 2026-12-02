@@ -103,7 +103,7 @@ struct PlatformDetailView: View {
     }
 
     private func player(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(viewModel: RoomInfoViewModel(room: route.room))
+        DetailPlayerView(route)
             .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomNamespace)
             .fullUITabBarHidden()
     }
@@ -147,7 +147,7 @@ struct PlatformDetailView: View {
             case .empty:
                 roomEmptyView(mainIndex: mainIndex, subIndex: index, isRetrying: isLoading)
             case .content:
-                roomGridView(geometry: geometry, rooms: rooms, pageIndex: index)
+                roomGridView(geometry: geometry, rooms: rooms, mainIndex: mainIndex, pageIndex: index)
             }
         }
     }
@@ -266,7 +266,8 @@ struct PlatformDetailView: View {
     }
 
     @ViewBuilder
-    private func roomGridView(geometry: GeometryProxy, rooms: [LiveModel], pageIndex: Int) -> some View {
+    private func roomGridView(geometry: GeometryProxy, rooms: [LiveModel], mainIndex: Int, pageIndex: Int) -> some View {
+        let category = viewModel.switcherCategory(mainCategoryIndex: mainIndex, subCategoryIndex: pageIndex, rooms: rooms)
         let columns = horizontalSizeClass == .regular ? 3 : 2
         let horizontalSpacing: CGFloat = 15
         let verticalSpacing: CGFloat = 24
@@ -283,7 +284,7 @@ struct PlatformDetailView: View {
                 spacing: verticalSpacing
             ) {
                 ForEach(rooms, id: \.id) { room in
-                    LiveRoomCard(room: room, liveCheckMode: .none)
+                    LiveRoomCard(room: room, liveCheckMode: .none, category: category)
                         .environment(\.liveRoomNavigationState, navigationState)
                         .environment(\.roomTransitionNamespace, roomNamespace)
                         .frame(width: cardWidth, height: cardHeight)

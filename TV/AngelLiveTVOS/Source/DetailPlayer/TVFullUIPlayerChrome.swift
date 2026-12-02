@@ -16,6 +16,7 @@ extension View {
 struct TVLivePlayerRoomIdentity: View {
     let room: LiveModel
     var translatesTitle = true
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         if translatesTitle {
@@ -31,7 +32,8 @@ struct TVLivePlayerRoomIdentity: View {
                 if room.userHeadImg.isEmpty {
                     avatarPlaceholder
                 } else {
-                    KFImage(URL(string: room.userHeadImg))
+                    KFImage.tvListThumbnail(url: URL(string: room.userHeadImg), size: CGSize(width: 48, height: 48),
+                                            displayScale: displayScale)
                         .placeholder { avatarPlaceholder }
                         .resizable()
                 }

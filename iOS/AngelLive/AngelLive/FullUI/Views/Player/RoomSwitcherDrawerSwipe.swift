@@ -3,7 +3,7 @@ import UIKit
 
 struct RoomSwitcherDrawerSwipe: ViewModifier {
     let width: CGFloat
-    let trailingSafeArea: CGFloat
+    let trailingClearance: CGFloat
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -15,7 +15,7 @@ struct RoomSwitcherDrawerSwipe: ViewModifier {
     @GestureState private var legacyDragActive = false
 
     private var direction: CGFloat { layoutDirection == .leftToRight ? 1 : -1 }
-    private var travel: CGFloat { width + trailingSafeArea }
+    private var travel: CGFloat { width + trailingClearance }
 
     func body(content: Content) -> some View {
         TimelineView(.animation(paused: settlement == nil)) { timeline in

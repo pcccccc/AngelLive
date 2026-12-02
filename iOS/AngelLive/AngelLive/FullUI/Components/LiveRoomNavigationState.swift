@@ -10,11 +10,6 @@ import UIKit
 import AngelLiveCore
 import AngelLiveDependencies
 
-struct LiveRoomCategoryContext: Equatable {
-    let mainCategoryIndex: Int
-    let subCategoryIndex: Int
-}
-
 /// Each presentation owns its destination and source until the container releases it.
 struct RoomPlayerRoute: Identifiable, Hashable {
     let id = UUID()
@@ -22,8 +17,7 @@ struct RoomPlayerRoute: Identifiable, Hashable {
     let animation: RoomEntryAnimation
     let opensShortDramaHistory: Bool
     let sourceID: String
-    let categoryRooms: [LiveModel]
-    let categoryContext: LiveRoomCategoryContext?
+    let category: RoomSwitcherCategory
     let returnPreview: RoomPlayerReturnPreview?
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
@@ -37,8 +31,7 @@ final class LiveRoomNavigationState {
 
     func navigate(
         to room: LiveModel,
-        categoryRooms: [LiveModel] = [],
-        categoryContext: LiveRoomCategoryContext? = nil,
+        category: RoomSwitcherCategory = .init(),
         transitionSourceID: String? = nil,
         opensShortDramaHistory: Bool = false,
         hasNavigationStack: Bool = true
@@ -52,7 +45,7 @@ final class LiveRoomNavigationState {
         route = RoomPlayerRoute(
             room: room, animation: animation, opensShortDramaHistory: opensShortDramaHistory,
             sourceID: transitionSourceID ?? room.roomId,
-            categoryRooms: categoryRooms, categoryContext: categoryContext,
+            category: category,
             returnPreview: route?.returnPreview ?? returnSource.capture()
         )
     }
@@ -69,6 +62,10 @@ final class LiveRoomNavigationState {
     fileprivate func finish(_ completed: RoomPlayerRoute) {
         guard route?.id == completed.id else { return }
         route = nil
+    }
+
+    fileprivate func swipeAction(for route: RoomPlayerRoute) -> RoomPlayerSwipeAction {
+        RoomPlayerSwipeAction(id: route.id) { self.finish(route) }
     }
 }
 
@@ -127,7 +124,7 @@ extension View {
                 destination(route)
                     .environment(\.fullUIRoomPlayerPushed, true)
                     .environment(\.fullUIRoomPlayerReturnPreview, route.returnPreview)
-                    .environment(\.finishRoomPlayerSwipe, { navigationState.finish(route) })
+                    .environment(\.roomPlayerSwipeAction, navigationState.swipeAction(for: route))
             }
     }
 
@@ -138,7 +135,7 @@ extension View {
         fullScreenCover(item: navigationState.binding(for: .zoom)) { route in
             destination(route)
                 .environment(\.fullUIRoomPlayerReturnPreview, route.returnPreview)
-                .environment(\.finishRoomPlayerSwipe, { navigationState.finish(route) })
+                .environment(\.roomPlayerSwipeAction, navigationState.swipeAction(for: route))
         }
     }
 }
@@ -163,8 +160,19 @@ private struct LiveRoomNavigationStateKey: EnvironmentKey {
     static let defaultValue: LiveRoomNavigationState? = nil
 }
 
+nonisolated struct RoomPlayerSwipeAction: Equatable {
+    let id: AnyHashable
+    let perform: @MainActor () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    @MainActor func callAsFunction() { perform() }
+}
+
 extension EnvironmentValues {
-    @Entry var finishRoomPlayerSwipe: (@MainActor () -> Void)?
+    @Entry var roomPlayerSwipeAction: RoomPlayerSwipeAction?
+    // UIKit takes an escaping completion. Project the stored closure from the equatable entry.
+    var finishRoomPlayerSwipe: (@MainActor () -> Void)? { roomPlayerSwipeAction?.perform }
     @Entry var fullUIRoomPlayerPushed = false
     @Entry var fullUIRoomPlayerReturnPreview: RoomPlayerReturnPreview?
 

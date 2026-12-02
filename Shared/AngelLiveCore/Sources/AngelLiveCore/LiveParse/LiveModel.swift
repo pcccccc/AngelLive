@@ -115,6 +115,22 @@ public enum LivePlaybackLatencyMode: String, Codable, Sendable {
     case lowLatency
 }
 
+public enum LivePlaybackVideoFraming: String, Codable, Sendable {
+    case fit, fill
+
+    /// Returns a live-video policy when the picture or presentation is portrait.
+    /// A nil result leaves the host's normal window and landscape controls in charge.
+    public static func resolve(aspectRatio: Double?, portraitPresentation: Bool, hint: Self?) -> Self? {
+        guard let ratio = aspectRatio, ratio.isFinite, ratio > 0 else {
+            return portraitPresentation ? (hint ?? .fill) : nil
+        }
+        guard ratio < 1 else { return portraitPresentation ? .fit : nil }
+        if ratio > 0.62 { return .fit }
+        if portraitPresentation { return hint ?? .fill }
+        return hint == .fit ? .fit : nil
+    }
+}
+
 /// KSPlayer engine preference exposed to plugins without leaking concrete Swift types.
 public enum LivePlaybackEngine: String, Codable, Sendable, Hashable {
     case mePlayer
@@ -174,6 +190,8 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
     public var latencyMode: LivePlaybackLatencyMode?
     /// 插件建议的 KSPlayer 内核顺序；宿主会过滤与流格式不兼容的项。
     public var preferredEngines: [LivePlaybackEngine]?
+    /// Suggested framing for a portrait live picture. A fill hint applies only in portrait presentation.
+    public var videoFraming: LivePlaybackVideoFraming?
     /// 插件明确声明直播/点播语义；未提供时由 streamFormat 推断。
     public var isLive: Bool?
     /// 流需要自定义分片/加载管线时置 true，由宿主映射到合适的播放器能力。
@@ -194,6 +212,7 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         streamFormat: LivePlaybackStreamFormat? = nil,
         latencyMode: LivePlaybackLatencyMode? = nil,
         preferredEngines: [LivePlaybackEngine]? = nil,
+        videoFraming: LivePlaybackVideoFraming? = nil,
         isLive: Bool? = nil,
         requiresCustomSegmentLoader: Bool? = nil,
         selectionBehavior: LivePlaybackSelectionBehavior? = nil,
@@ -207,6 +226,7 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         self.streamFormat = streamFormat
         self.latencyMode = latencyMode
         self.preferredEngines = preferredEngines
+        self.videoFraming = videoFraming
         self.isLive = isLive
         self.requiresCustomSegmentLoader = requiresCustomSegmentLoader
         self.selectionBehavior = selectionBehavior
@@ -222,6 +242,7 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         case streamFormat
         case latencyMode
         case preferredEngines
+        case videoFraming
         case isLive
         case requiresCustomSegmentLoader
         case selectionBehavior
@@ -238,6 +259,7 @@ public struct LivePlaybackHints: Codable, Equatable, Sendable {
         streamFormat = try? container.decode(LivePlaybackStreamFormat.self, forKey: .streamFormat)
         latencyMode = try? container.decode(LivePlaybackLatencyMode.self, forKey: .latencyMode)
         preferredEngines = try? container.decode([LivePlaybackEngine].self, forKey: .preferredEngines)
+        videoFraming = try? container.decode(LivePlaybackVideoFraming.self, forKey: .videoFraming)
         isLive = try? container.decode(Bool.self, forKey: .isLive)
         requiresCustomSegmentLoader = try? container.decode(Bool.self, forKey: .requiresCustomSegmentLoader)
         selectionBehavior = try? container.decode(LivePlaybackSelectionBehavior.self, forKey: .selectionBehavior)

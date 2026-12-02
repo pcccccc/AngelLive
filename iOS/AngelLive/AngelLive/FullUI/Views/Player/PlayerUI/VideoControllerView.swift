@@ -145,19 +145,6 @@ struct VideoControllerView: View {
         }
     }
 
-    /// 状态栏内容（时间 + 电池），模仿系统状态栏样式，无背景
-    @ViewBuilder
-    private var statusBarContent: some View {
-        HStack(spacing: 4) {
-            Text(statusBarVM.formattedTime)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-            Image(systemName: statusBarVM.batteryIconName)
-                .font(.system(size: 11))
-                .foregroundStyle(statusBarVM.batteryColor)
-        }
-    }
-
     /// 处理返回按钮点击
     /// - 显式全屏或紧凑高度时：先退出全屏；需要旋转时请求竖屏
     /// - 其他情况：返回上一页
@@ -251,7 +238,7 @@ struct VideoControllerView: View {
                     if !model.isLocked {
                         if showsCenteredStatusBar {
                             VStack {
-                                statusBarContent
+                                VideoControllerStatusBar(model: statusBarVM)
                                     .frame(maxWidth: .infinity)
                                     .padding(.top, centeredStatusBarTopPadding)
                                 Spacer()
@@ -422,6 +409,21 @@ struct VideoControllerView: View {
             .onDisappear {
                 cancelAutoHideTimer()
             }
+        }
+    }
+}
+
+private struct VideoControllerStatusBar: View {
+    let model: StatusBarViewModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(model.formattedTime)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+            Image(systemName: model.batteryIconName)
+                .font(.system(size: 11))
+                .foregroundStyle(model.batteryColor)
         }
     }
 }

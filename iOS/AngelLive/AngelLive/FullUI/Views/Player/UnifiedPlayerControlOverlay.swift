@@ -240,8 +240,11 @@ struct UnifiedPlayerControlOverlay: View {
                     VStack(spacing: FullUILandscapePlayerLayout.progressGap) {
                         #if canImport(KSPlayer)
                         if viewModel.isOnDemand, timeline.duration > 0 {
-                            progressControl
-                                .modifier(ChromeVisibility(visible: isMaskVisible, reduceMotion: reduceMotion))
+                            RoomPlaybackProgressRow(
+                                timeline: timeline, onScrub: updateScrub,
+                                onCommit: { timeline.seek(to: $0, on: currentTimelineLayer) }
+                            )
+                            .modifier(ChromeVisibility(visible: isMaskVisible, reduceMotion: reduceMotion))
                         }
                         #endif
                         playbackBottomBar
@@ -303,29 +306,6 @@ struct UnifiedPlayerControlOverlay: View {
     private var currentTimelineLayer: KSPlayerLayer? {
         guard let layer = playerLayer(), layer.url == viewModel.currentPlayURL else { return nil }
         return layer
-    }
-
-    private var progressControl: some View {
-        HStack(spacing: 8) {
-            FullUIPlayerTimeLabel(time: timeline.elapsed)
-                .opacity(isScrubbing ? 0 : 1)
-                .accessibilityHidden(true)
-            ShortDramaProgressSlider(
-                value: Binding(get: { timeline.target ?? timeline.elapsed }, set: updateScrub),
-                range: 0...timeline.duration,
-                isEnabled: timeline.canSeek && !timeline.isCommitting,
-                accessibilityLabel: "播放进度",
-                accessibilityValue: "\(fullUIPlayerTime(timeline.target ?? timeline.elapsed)) / \(fullUIPlayerTime(timeline.duration))",
-                onEditingChanged: { if $0 { timeline.beginScrubbing() } },
-                onCommit: { timeline.seek(to: $0, on: currentTimelineLayer) },
-                showsCompactTrack: false,
-                onCancel: timeline.cancelScrubbing
-            )
-            FullUIPlayerTimeLabel(time: timeline.duration)
-                .opacity(isScrubbing ? 0 : 1)
-                .accessibilityHidden(true)
-        }
-        .frame(height: ShortDramaProgressSlider.hitHeight)
     }
 
     private func updateScrub(_ value: Double) {
@@ -598,6 +578,38 @@ struct UnifiedPlayerControlOverlay: View {
         autoHideTask = nil
     }
 }
+
+#if canImport(KSPlayer)
+private struct RoomPlaybackProgressRow: View {
+    let timeline: KSRoomSeekTimeline
+    let onScrub: @MainActor (Double) -> Void
+    let onCommit: (Double) -> Void
+
+    var body: some View {
+        let isScrubbing = timeline.target != nil
+        HStack(spacing: 8) {
+            FullUIPlayerTimeLabel(time: timeline.elapsed)
+                .opacity(isScrubbing ? 0 : 1)
+                .accessibilityHidden(true)
+            ShortDramaProgressSlider(
+                value: Binding(get: { timeline.target ?? timeline.elapsed }, set: onScrub),
+                range: 0...timeline.duration,
+                isEnabled: timeline.canSeek && !timeline.isCommitting,
+                accessibilityLabel: "播放进度",
+                accessibilityValue: "\(fullUIPlayerTime(timeline.target ?? timeline.elapsed)) / \(fullUIPlayerTime(timeline.duration))",
+                onEditingChanged: { if $0 { timeline.beginScrubbing() } },
+                onCommit: onCommit,
+                showsCompactTrack: false,
+                onCancel: timeline.cancelScrubbing
+            )
+            FullUIPlayerTimeLabel(time: timeline.duration)
+                .opacity(isScrubbing ? 0 : 1)
+                .accessibilityHidden(true)
+        }
+        .frame(height: ShortDramaProgressSlider.hitHeight)
+    }
+}
+#endif
 
 private struct ChromeVisibility: ViewModifier {
     let visible: Bool

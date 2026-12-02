@@ -14,6 +14,7 @@ struct ShortDramaEpisodesPanelContent: View {
     let presentationSettled: Bool
     let animateCurrentEpisode: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
     @State private var browseGroupID: String?
     @State private var positionedLayout: EpisodeGridLayout?
 
@@ -188,7 +189,7 @@ struct ShortDramaEpisodesPanelContent: View {
     @ViewBuilder
     private var poster: some View {
         if let url = URL(string: room.roomCover), !room.roomCover.isEmpty {
-            KFImage(url)
+            KFImage.fullUIDownsampled(url, size: CGSize(width: 75, height: 105), displayScale: displayScale)
                 .resizable()
                 .scaledToFill()
         } else {

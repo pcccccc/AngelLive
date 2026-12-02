@@ -68,4 +68,21 @@ public final class PlaybackEventLog {
         encoder.dateEncodingStrategy = .iso8601
         return try encoder.encode(entries)
     }
+
+    public func sessionMetrics(for sessionID: UUID) -> PlaybackSessionMetrics? {
+        let sessionEntries = entries.filter { $0.sessionID == sessionID }
+        guard !sessionEntries.isEmpty else { return nil }
+        return PlaybackSessionMetrics(sessionID: sessionID, sessionEntries: sessionEntries)
+    }
+
+    public func resilienceSummary() -> PlaybackResilienceSummary {
+        PlaybackResilienceSummary(sessions: PlaybackSessionMetrics.sessions(in: entries))
+    }
+
+    public func exportReportJSON() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(PlaybackResilienceReport(entries: entries))
+    }
 }

@@ -466,23 +466,29 @@ private extension RoomPlayerView {
             let isCurrentSource = viewModel.currentPlayURL != nil && layer?.url == viewModel.currentPlayURL
             let streamInfo = isCurrentSource && viewModel.startupStage != .fetchingSource
                 ? layer?.player.dynamicInfo : nil
+            let showsCover = !viewModel.hasObservedPlaybackProgress
+                && (!isCurrentSource || isInitialStreamLoading(viewModel: viewModel))
             ZStack {
                 if let url = viewModel.currentPlayURL {
                     videoSurface(url: url, viewModel: viewModel)
                 }
 
-                if !viewModel.hasObservedPlaybackProgress {
-                    if !isCurrentSource || isInitialStreamLoading(viewModel: viewModel) {
+                ZStack {
+                    if showsCover {
                         MacPlayerLoadingScreen(
                             room: viewModel.currentRoom,
                             stage: viewModel.startupStage,
                             dynamicInfo: streamInfo
                         )
-                        .allowsHitTesting(false)
+                        .transition(accessibilityReduceMotion ? .identity : .asymmetric(insertion: .identity, removal: .opacity))
                     }
-                } else if isCurrentSource,
-                          layer?.player.playbackState == .seeking ||
-                            (coordinator.state == .buffering && layer?.player.loadState == .loading) {
+                }
+                .animation(accessibilityReduceMotion || showsCover ? nil : .easeOut(duration: 0.18), value: showsCover)
+                .allowsHitTesting(false)
+                if viewModel.hasObservedPlaybackProgress, isCurrentSource,
+                   layer?.player.playbackState == .seeking ||
+                    (coordinator.state == .buffering && layer?.player.loadState == .loading
+                        && !viewModel.playbackDiagnostics.isClockAdvancing) {
                     MacStreamLoadingOverlay(dynamicInfo: streamInfo, stage: .buffering)
                         .allowsHitTesting(false)
                 }

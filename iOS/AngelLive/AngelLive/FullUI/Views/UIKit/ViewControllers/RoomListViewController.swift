@@ -705,14 +705,10 @@ extension RoomListViewController: UICollectionViewDelegate {
             return
         }
         // mode = .none(房间列表):直接进入,不判断在播状态
-        navigationState?.navigate(
-            to: room,
-            categoryRooms: currentRooms,
-            categoryContext: LiveRoomCategoryContext(
-                mainCategoryIndex: mainCategoryIndex,
-                subCategoryIndex: subCategoryIndex
-            )
-        )
+        let category = viewModel?.switcherCategory(
+            mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex, rooms: currentRooms
+        ) ?? RoomSwitcherCategory(rooms: currentRooms)
+        navigationState?.navigate(to: room, category: category)
     }
 
     /// 长按弹"收藏 / 取消收藏"菜单(UICollectionView 接管,因为 cell-based 路径下

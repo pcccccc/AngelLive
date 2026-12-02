@@ -44,8 +44,27 @@ private struct FullUIPlayerUsesInPlaceFullscreenKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+nonisolated struct FullUIPlayerOrientationAction: Equatable {
+    let roomID: String
+    let playerID: ObjectIdentifier
+    let contextID: ObjectIdentifier?
+    let windowID: ObjectIdentifier?
+    let perform: @MainActor (UIInterfaceOrientationMask) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.roomID == rhs.roomID && lhs.playerID == rhs.playerID
+            && lhs.contextID == rhs.contextID && lhs.windowID == rhs.windowID
+    }
+
+    @MainActor func callAsFunction(_ orientation: UIInterfaceOrientationMask) { perform(orientation) }
+}
+
 extension EnvironmentValues {
-    @Entry var requestPlayerOrientation: (@MainActor (UIInterfaceOrientationMask) -> Void)?
+    @Entry var fullUIPlayerOrientationAction: FullUIPlayerOrientationAction?
+    // The player control builder accepts an escaping closure.
+    var requestPlayerOrientation: (@MainActor (UIInterfaceOrientationMask) -> Void)? {
+        fullUIPlayerOrientationAction?.perform
+    }
 
     var fullUIWindowContext: FullUIWindowContext? {
         get { self[FullUIWindowContextKey.self] }

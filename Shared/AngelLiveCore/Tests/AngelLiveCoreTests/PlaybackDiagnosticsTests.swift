@@ -73,6 +73,101 @@ struct PlaybackDiagnosticsTests {
         #expect(session.hasStartedPlayback)
     }
 
+    @Test(arguments: [0.0, 9_000.0])
+    func realtimeClockStartsPresentationBeforeSampling(start: TimeInterval) {
+        let log = PlaybackEventLog()
+        var now: TimeInterval = 0
+        var outcomes: [CDNStartupOutcome] = []
+        let session = PlaybackDiagnosticsSession(clock: { now }, log: log, isLoggingEnabled: { true },
+                                                finishStartup: { outcomes.append($0) })
+        session.sourceAssigned(pluginID: "fixture.plugin", lineID: "source-a", line: 0, quality: 0)
+        session.recordReadyPlayhead(.nan)
+        session.recordReadyPlayhead(start)
+        session.observeRealtimePlayhead(start, isPlaying: true)
+        session.observeRealtimePlayhead(start + 0.012, isPlaying: true)
+        session.recordReadyPlayhead(start + 0.012)
+        #expect(!session.hasStartedPlayback)
+        now = 0.032
+        session.observeRealtimePlayhead(start + now, isPlaying: true)
+        #expect(session.hasStartedPlayback && session.hasCurrentSourceProgress)
+        #expect(outcomes.map(\.result) == [.success(milliseconds: 32)])
+        for step in 1...120 {
+            session.observeRealtimePlayhead(start + now + Double(step) / 60, isPlaying: true)
+        }
+        #expect(log.entries.map(\.event) == [.sessionStarted, .sourceAssigned(line: 0, quality: 0),
+                                             .startupCompleted(milliseconds: 32)])
+        session.observe(.sample(.init(bytesRead: 100, playhead: start + 3, buffered: 0, isPlaying: true)))
+        #expect(log.entries.last?.event == .sample(bytesRead: 100, playhead: start + 3, buffered: 0))
+        #expect(outcomes.count == 1)
+    }
+
+    @Test func reconnectNeedsProgressFromItsOwnPlayableClock() {
+        var outcomes: [CDNStartupOutcome] = []
+        let session = PlaybackDiagnosticsSession(isLoggingEnabled: { false },
+                                                 finishStartup: { outcomes.append($0) })
+        session.sourceAssigned(pluginID: "fixture.plugin", lineID: "source-a", line: 0, quality: 0)
+        session.recordReadyPlayhead(20)
+        session.observeRealtimePlayhead(20.1, isPlaying: true)
+        session.sourceAssigned(pluginID: "fixture.plugin", lineID: "source-a", line: 0, quality: 0)
+        #expect(session.hasStartedPlayback && !session.hasCurrentSourceProgress)
+        // No ready callback on this open. The first valid time can be a nonzero timestamp.
+        session.observeRealtimePlayhead(.infinity, isPlaying: true)
+        session.observeRealtimePlayhead(80, isPlaying: true)
+        #expect(!session.hasCurrentSourceProgress)
+        session.observeRealtimePlayhead(82, isPlaying: false)
+        session.observeRealtimePlayhead(82, isPlaying: true)
+        session.observeRealtimePlayhead(83, isPlaying: true, hasRenderableMedia: false)
+        session.observeRealtimePlayhead(83, isPlaying: true)
+        #expect(!session.hasCurrentSourceProgress)
+        session.observeRealtimePlayhead(3, isPlaying: true)
+        #expect(!session.hasCurrentSourceProgress)
+        session.observeRealtimePlayhead(3.04, isPlaying: true)
+        #expect(session.hasCurrentSourceProgress)
+        #expect(outcomes.count == 2)
+    }
+
+    @Test func preparingSampleReportsBufferWithoutSeedingTheLiveClock() {
+        let log = PlaybackEventLog()
+        let session = PlaybackDiagnosticsSession(log: log, isLoggingEnabled: { true }, finishStartup: { _ in })
+        session.sourceAssigned(pluginID: "fixture.plugin", lineID: "source-a", line: 0, quality: 0)
+        session.observeSample(.init(bytesRead: 10, playhead: 0, buffered: 1, isPlaying: false),
+                              observesPlayhead: false)
+        #expect(session.startupStage == .buffering)
+        #expect(log.entries.last?.event == .sample(bytesRead: 10, playhead: 0, buffered: 1))
+        session.recordReadyPlayhead(100)
+        session.observeRealtimePlayhead(100, isPlaying: true)
+        #expect(!session.hasCurrentSourceProgress)
+        session.observeRealtimePlayhead(100.04, isPlaying: true)
+        #expect(session.hasCurrentSourceProgress)
+    }
+
+    @Test func aStalledSamplingIntervalRestoresBufferingUntilTheClockMovesAgain() {
+        var outcomes: [CDNStartupOutcome] = []
+        let session = PlaybackDiagnosticsSession(isLoggingEnabled: { false }, finishStartup: { outcomes.append($0) })
+        session.sourceAssigned(pluginID: "fixture.plugin", lineID: "source-a", line: 0, quality: 0)
+        session.recordReadyPlayhead(0)
+        session.observeRealtimePlayhead(0.04, isPlaying: true)
+        #expect(session.isClockAdvancing)
+        let sample = PlaybackSample(bytesRead: 0, playhead: 0.04, buffered: 0, isPlaying: true)
+        session.observeSample(sample)
+        #expect(session.isClockAdvancing)
+        session.observeSample(sample)
+        #expect(session.hasCurrentSourceProgress && !session.isClockAdvancing)
+        session.observeRealtimePlayhead(0.08, isPlaying: true)
+        #expect(session.isClockAdvancing && outcomes.count == 1)
+    }
+
+    @Test func sampleOnlyConsumersStillRequireTwoConsecutiveSamplesOverTheOriginalThreshold() {
+        let session = PlaybackDiagnosticsSession(isLoggingEnabled: { false }, finishStartup: { _ in })
+        session.sourceAssigned(pluginID: "fixture.plugin", lineID: "source-a", line: 0, quality: 0)
+        for position in [0.0, 0.04, 0.08] {
+            session.observe(.sample(.init(bytesRead: 0, playhead: position, buffered: 0, isPlaying: true)))
+        }
+        #expect(!session.hasStartedPlayback)
+        session.observe(.sample(.init(bytesRead: 0, playhead: 0.14, buffered: 0, isPlaying: true)))
+        #expect(session.hasStartedPlayback)
+    }
+
     @Test func developerModeOnlyGatesLoggingNotLearning() {
         let log = PlaybackEventLog()
         var outcomes: [CDNStartupOutcome] = []

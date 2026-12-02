@@ -17,6 +17,192 @@
 import Foundation
 import AngelLiveCore
 
+#if canImport(KSPlayer)
+import KSPlayer
+
+/// KSPlayerLayer drops the media sender when it forwards state, time and finish to its coordinator.
+/// Check the sender here, before an engine retired by replacement or fallback can mutate the layer.
+@MainActor
+public final class LiveKSPlayerCallbacks: MediaPlayerDelegate {
+    private weak var layer: KSPlayerLayer?
+    public var onPlaybackTime: ((KSPlayerLayer, TimeInterval, TimeInterval) -> Void)?
+    public weak var diagnostics: PlaybackDiagnosticsSession?
+    private var startPositionSeek: (id: UUID, player: ObjectIdentifier, url: URL)?
+
+    public init() {}
+
+    public func bind(to layer: KSPlayerLayer) {
+        if self.layer !== layer {
+            unbind()
+            self.layer = layer
+        }
+        if layer.player.delegate !== self {
+            layer.player.delegate = self
+        }
+    }
+
+    public func unbind() {
+        if let layer, layer.player.delegate === self {
+            layer.player.delegate = layer
+        }
+        startPositionSeek = nil
+        layer = nil
+    }
+
+    public func isBound(to layer: KSPlayerLayer) -> Bool {
+        self.layer === layer && layer.player.delegate === self
+    }
+
+    /// A queued KS media callback supplies its player, but not its originating item.
+    /// Reopen with a distinct sender while retaining the mounted layer and its coordinator.
+    public func reopen(_ layer: KSPlayerLayer, url: URL, options: KSOptions) {
+        bind(to: layer)
+        startPositionSeek = nil
+        let previous = layer.player
+        let preferredType = options.playerTypes.first ?? KSAVPlayer.self
+        let sameType = type(of: previous) == preferredType
+        if sameType, !options.isAutoPlay {
+            // This sets the layer's internal autoplay flag without playing or preparing the old media.
+            layer.set(url: url, options: options)
+        }
+        if layer.isPictureInPictureActive || previous.isExternalPlaybackActive {
+            // An active system presentation owns this media instance. Keep its controller attached.
+            if !sameType, !options.isAutoPlay { layer.pause() }
+            previous.replace(url: url, options: options)
+            if let complexLayer = layer as? KSComplexPlayerLayer {
+                previous.pipController?.setValue(complexLayer, forKey: "delegate")
+            }
+            layer.prepareToPlay()
+            if options.isAutoPlay { layer.play() }
+            return
+        }
+
+        let contentMode = previous.contentMode
+        let subtitleMode = layer.subtitleView.contentMode
+        let muted = previous.isMuted
+        let allowsExternal = previous.allowsExternalPlayback
+        let usesExternalScreen = previous.usesExternalPlaybackWhileExternalScreenIsActive
+        layer.subtitleView.removeFromSuperview()
+        if sameType {
+            // For the same URL and type, set(url:) alone replays the old sender.
+            // The layer's player setter transfers volume/rate and replaces its mounted view.
+            let next = preferredType.init(url: url, options: options)
+            next.isMuted = muted
+            layer.player = next
+        }
+        layer.set(url: url, options: options)
+        bind(to: layer)
+        layer.player.contentMode = contentMode
+        layer.subtitleView.contentMode = subtitleMode
+        layer.player.isMuted = muted
+        layer.player.allowsExternalPlayback = allowsExternal
+        layer.player.usesExternalPlaybackWhileExternalScreenIsActive = usesExternalScreen
+        if !options.isAutoPlay { layer.prepareToPlay() }
+    }
+
+    private func currentLayer(for sender: some MediaPlayerProtocol) -> KSPlayerLayer? {
+        guard let layer, layer.player === sender, sender.delegate === self else { return nil }
+        return layer
+    }
+
+    public func seekToStartPosition(_ time: TimeInterval, on layer: KSPlayerLayer) {
+        let id = UUID()
+        startPositionSeek = (id, ObjectIdentifier(layer.player), layer.url)
+        diagnostics?.resetPlaybackClockBaseline()
+        // readyToPlay may call play() while this async seek is still in flight.
+        layer.seek(time: time, autoPlay: true) { [weak self] _ in
+            guard let self, self.startPositionSeek?.id == id else { return }
+            self.startPositionSeek = nil
+        }
+    }
+
+    fileprivate func isSeekingStartPosition(on layer: KSPlayerLayer) -> Bool {
+        guard let startPositionSeek else { return false }
+        return startPositionSeek.player == ObjectIdentifier(layer.player) && startPositionSeek.url == layer.url
+    }
+
+    public func readyToPlay(player: some MediaPlayerProtocol) {
+        currentLayer(for: player)?.readyToPlay(player: player)
+    }
+
+    public func changeLoadState(player: some MediaPlayerProtocol) {
+        guard let layer = currentLayer(for: player) else { return }
+        // KSPlayerLayer itself skips this transition; a quick seek may produce no intermediate tick.
+        if player.playbackState == .seeking { diagnostics?.resetPlaybackClockBaseline() }
+        layer.changeLoadState(player: player)
+    }
+
+    public func changeBuffering(player: some MediaPlayerProtocol, progress: UInt8) {
+        currentLayer(for: player)?.changeBuffering(player: player, progress: progress)
+    }
+
+    public func changePlaybackTime(player: some MediaPlayerProtocol, time: TimeInterval) {
+        guard let layer = currentLayer(for: player) else { return }
+        layer.changePlaybackTime(player: player, time: time)
+        if currentLayer(for: player) === layer {
+            onPlaybackTime?(layer, time, player.duration)
+        }
+    }
+
+    public func playBack(player: some MediaPlayerProtocol, loopCount: Int) {
+        currentLayer(for: player)?.playBack(player: player, loopCount: loopCount)
+    }
+
+    public func reachEndOfStream(player: some MediaPlayerProtocol) {
+        currentLayer(for: player)?.reachEndOfStream(player: player)
+    }
+
+    public func finish(player: some MediaPlayerProtocol, error: Error?) {
+        guard let layer = currentLayer(for: player) else { return }
+        layer.finish(player: player, error: error)
+        // KSComplexPlayerLayer can synchronously switch to its next engine on failure.
+        if self.layer === layer, layer.player !== player {
+            bind(to: layer)
+        }
+    }
+
+    public func playerDidClear(player: some MediaPlayerProtocol) {
+        currentLayer(for: player)?.playerDidClear(player: player)
+    }
+}
+
+public extension PlaybackDiagnosticsSession {
+    func observeMediaState(_ state: KSPlayerState, on layer: KSPlayerLayer) {
+        guard canObserveMediaClock(on: layer) else { return }
+        switch state {
+        case .readyToPlay:
+            recordReadyPlayhead(layer.player.currentPlaybackTime)
+        case .bufferFinished:
+            observeMediaTime(layer.player.currentPlaybackTime, on: layer)
+        default:
+            break
+        }
+    }
+
+    func observeMediaTime(_ time: TimeInterval, on layer: KSPlayerLayer) {
+        guard canObserveMediaClock(on: layer) else { return }
+        observeRealtimePlayhead(time, isPlaying: startupClockIsPlaying(layer.player))
+    }
+
+    fileprivate func canObserveMediaClock(on layer: KSPlayerLayer) -> Bool {
+        let player = layer.player
+        if player.playbackState == .seeking ||
+            (player.delegate as? LiveKSPlayerCallbacks)?.isSeekingStartPosition(on: layer) == true {
+            resetPlaybackClockBaseline()
+            return false
+        }
+        return player.isReadyToPlay
+    }
+}
+
+@MainActor
+private func startupClockIsPlaying(_ player: any MediaPlayerProtocol) -> Bool {
+    // KSME can deliver advancing media time while its buffering policy still reports loading.
+    // KSAV's isPlaying reads AVPlayer.timeControlStatus, including its actual waits and pauses.
+    player.isPlaying || (player is KSMEPlayer && player.playbackState == .playing)
+}
+#endif
+
 // MARK: - Host 协议
 
 /// 播放恢复协调器对宿主 VM 的要求。三端 VM 已有这些成员(签名一致),conform 即可,无需新增适配代码。
@@ -53,7 +239,8 @@ public enum PlaybackRecoveryFactory {
     public static func make(
         host: PlaybackRecoveryHost,
         config: RecoveryConfig,
-        diagnostics: PlaybackDiagnosticsSession? = nil
+        diagnostics: PlaybackDiagnosticsSession? = nil,
+        observesMediaCallbacks: Bool = false
     ) -> PlaybackRecoveryCoordinator {
         let actions = RecoveryActions(
             refreshSameURL: { [weak host] in
@@ -81,21 +268,38 @@ public enum PlaybackRecoveryFactory {
                 host.checkLiveStatusOnError(error: error)
             }
         )
+        let observeSample: @MainActor (PlaybackSample) -> Void = { [weak host, weak diagnostics] sample in
+            #if canImport(KSPlayer)
+            if observesMediaCallbacks {
+                guard let diagnostics, let layer = host?.watchedPlayerLayer else { return }
+                let diagnosticSample = PlaybackSample(bytesRead: sample.bytesRead, playhead: sample.playhead,
+                                                      buffered: sample.buffered, isPlaying: startupClockIsPlaying(layer.player))
+                diagnostics.observeSample(diagnosticSample, observesPlayhead: diagnostics.canObserveMediaClock(on: layer))
+                return
+            }
+            #endif
+            diagnostics?.observe(.sample(sample))
+        }
         return PlaybackRecoveryCoordinator(
             config: config,
             actions: actions,
-            sample: { [weak host, weak diagnostics] in
+            sample: { [weak host] in
                 guard let host else { return nil }
                 let recoverySample = host.currentPlaybackSample()
                 // KSAV remains exempt from recovery sampling. Its playhead is
                 // still useful for startup measurements without changing policy.
-                if recoverySample == nil, let diagnostics,
-                   let sample = host.currentPlaybackDiagnosticSample() {
-                    diagnostics.observe(.sample(sample))
+                if recoverySample == nil, let sample = host.currentPlaybackDiagnosticSample() {
+                    observeSample(sample)
                 }
                 return recoverySample
             },
-            observation: { [weak diagnostics] in diagnostics?.observe($0) }
+            observation: { [weak diagnostics] observation in
+                if case .sample(let sample) = observation {
+                    observeSample(sample)
+                } else {
+                    diagnostics?.observe(observation)
+                }
+            }
         )
     }
 }

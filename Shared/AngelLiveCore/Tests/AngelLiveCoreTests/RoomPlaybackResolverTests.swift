@@ -56,6 +56,89 @@ struct RoomPlaybackResolverTests {
         #expect(plan.playerKinds == [.mePlayer])
     }
 
+    @Test(arguments: [
+        (9.0 / 16, true, nil, .fill), (1088.0 / 1920, true, nil, .fill),
+        (360.0 / 640, true, nil, .fill), (0.62, true, nil, .fill),
+        (0.620001, true, nil, .fit), (2.0 / 3, true, nil, .fit),
+        (3.0 / 4, true, nil, .fit), (4.0 / 5, true, nil, .fit),
+        (9.0 / 16, true, .fit, .fit), (9.0 / 16, true, .fill, .fill),
+        (3.0 / 4, true, .fill, .fit), (3.0 / 4, false, .fill, .fit),
+        (2.0 / 3, false, nil, .fit), (16.0 / 9, false, nil, nil),
+        (9.0 / 16, false, nil, nil), (9.0 / 16, false, .fill, nil),
+        (9.0 / 16, false, .fit, .fit), (0.62, false, .fill, nil),
+        (0.620001, false, .fill, .fit),
+        (1.0, true, nil, .fit), (1.0, false, .fit, nil),
+        (16.0 / 9, true, .fill, .fit)
+    ] as [(Double?, Bool, LivePlaybackVideoFraming?, LivePlaybackVideoFraming?)])
+    func videoFramingResolution(aspectRatio: Double?, portrait: Bool,
+                                hint: LivePlaybackVideoFraming?, expected: LivePlaybackVideoFraming?) {
+        #expect(LivePlaybackVideoFraming.resolve(aspectRatio: aspectRatio, portraitPresentation: portrait, hint: hint) == expected)
+    }
+
+    @Test("Unknown dimensions use the portrait hint only in portrait presentation",
+          arguments: [nil, 0, -1, .nan, .infinity, -.infinity] as [Double?])
+    func unknownVideoDimensions(aspectRatio: Double?) {
+        #expect(LivePlaybackVideoFraming.resolve(aspectRatio: aspectRatio, portraitPresentation: true, hint: nil) == .fill)
+        #expect(LivePlaybackVideoFraming.resolve(aspectRatio: aspectRatio, portraitPresentation: true, hint: .fit) == .fit)
+        #expect(LivePlaybackVideoFraming.resolve(aspectRatio: aspectRatio, portraitPresentation: true, hint: .fill) == .fill)
+        for hint in [nil, .fit, .fill] as [LivePlaybackVideoFraming?] {
+            #expect(LivePlaybackVideoFraming.resolve(aspectRatio: aspectRatio, portraitPresentation: false, hint: hint) == nil)
+        }
+    }
+
+    @Test(arguments: [LivePlaybackVideoFraming.fit, .fill])
+    func videoFramingHintRoundTrips(_ framing: LivePlaybackVideoFraming) throws {
+        var hints = LivePlaybackHints(streamFormat: .hlsLive, isLive: true)
+        hints.videoFraming = framing
+        let data = try JSONEncoder().encode(hints)
+        let decoded = try JSONDecoder().decode(LivePlaybackHints.self, from: data)
+        #expect(decoded.videoFraming == framing)
+        #expect(decoded.streamFormat == .hlsLive && decoded.isLive == true)
+    }
+
+    @Test(arguments: [
+        #"{"streamFormat":"hlsLive","isLive":true,"videoFraming":"future"}"#,
+        #"{"streamFormat":"hlsLive","isLive":true,"videoFraming":null}"#,
+        #"{"streamFormat":"hlsLive","isLive":true}"#
+    ])
+    func absentOrUnknownVideoFramingDoesNotAffectOtherHints(_ json: String) throws {
+        let hints = try JSONDecoder().decode(LivePlaybackHints.self, from: Data(json.utf8))
+        #expect(hints.videoFraming == nil)
+        #expect(hints.streamFormat == .hlsLive && hints.isLive == true)
+    }
+
+    @Test("A refresh omitting all playback hints inherits only the original framing",
+          arguments: [.fit, .fill, nil] as [LivePlaybackVideoFraming?])
+    func refreshWithoutPlaybackHints(original: LivePlaybackVideoFraming?) async throws {
+        let prepared = try await prepareRefresh(original: original, refreshedHints: nil)
+        let expected = original.map { LivePlaybackHints(videoFraming: $0) }
+        #expect(prepared.playbackHints == expected)
+    }
+
+    @Test("Explicit refreshed playback hints preserve their own framing and other fields", arguments: [
+        (.fit, nil), (.fit, .fill), (nil, nil)
+    ] as [(LivePlaybackVideoFraming?, LivePlaybackVideoFraming?)])
+    func refreshWithPlaybackHints(original: LivePlaybackVideoFraming?, refreshed: LivePlaybackVideoFraming?) async throws {
+        let hints = LivePlaybackHints(streamFormat: .hlsLive, latencyMode: .lowLatency,
+                                      videoFraming: refreshed, isLive: true)
+        let prepared = try await prepareRefresh(original: original, refreshedHints: hints)
+        #expect(prepared.playbackHints == hints)
+    }
+
+    private func prepareRefresh(
+        original: LivePlaybackVideoFraming?, refreshedHints: LivePlaybackHints?
+    ) async throws -> LiveQualityDetail {
+        let originalHints = LivePlaybackHints(videoFraming: original, selectionBehavior: .refreshOnSelect)
+        let initial = quality(url: "", codeType: .hls, hints: originalHints)
+        let result = quality(url: "https://media.example.invalid/video.m3u8", codeType: .hls, hints: refreshedHints)
+        let cdn = LiveQualityModel(cdn: "source-a", qualitys: [initial])
+        let prepared = try await RoomPlaybackPreparer.prepare(
+            roomId: "room", cdn: cdn, quality: initial, plugin: FramingRefresher(result: result)
+        )
+        #expect(prepared.url == result.url)
+        return prepared
+    }
+
     @Test("explicit engine order overrides standard HLS default")
     func explicitEngineOrderWins() {
         let hints = LivePlaybackHints(
@@ -121,5 +204,14 @@ struct RoomPlaybackResolverTests {
         #expect(plan.isHLS)
         #expect(plan.isLive)
         #expect(plan.streamFormat == .hlsVod)
+    }
+}
+
+private struct FramingRefresher: LivePluginPlaybackRefreshing {
+    let result: LiveQualityDetail
+
+    func refreshPlayback(roomId: String, cdn: LiveQualityModel,
+                         quality: LiveQualityDetail) async throws -> LiveQualityDetail {
+        result
     }
 }

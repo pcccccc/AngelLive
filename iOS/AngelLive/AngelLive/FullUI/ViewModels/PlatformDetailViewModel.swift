@@ -52,6 +52,11 @@ class PlatformDetailViewModel {
         roomModels[cacheKey(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex)]?.rooms ?? []
     }
 
+    func switcherCategory(mainCategoryIndex: Int, subCategoryIndex: Int, rooms: [LiveModel]) -> RoomSwitcherCategory {
+        let pages = roomModels[cacheKey(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex)]
+        return RoomSwitcherCategory(rooms: rooms, pages: pages)
+    }
+
     // 加载状态
     var isLoadingCategories = false
     @ObservationIgnored private var catalogRequestID = UUID()

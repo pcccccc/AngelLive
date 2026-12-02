@@ -126,7 +126,7 @@ private extension HomeView {
     }
 
     func homeNavigationContent(containerSize: CGSize, backgroundTopExtension: CGFloat) -> some View {
-        let showsNavigationTitle = homeNavigationModel.scrollOffset > 0.5
+        let showsNavigationTitle = homeNavigationModel.showsNavigationTitle
         return homeScrollView(containerSize: containerSize, backgroundTopExtension: backgroundTopExtension)
             .navigationTitle(showsNavigationTitle ? "首页" : "")
             .navigationBarTitleDisplayMode(.inline)
@@ -178,8 +178,8 @@ private extension HomeView {
                         containerSize: containerSize,
                         backgroundTopExtension: backgroundTopExtension,
                         metrics: homeNavigationModel,
-                        onOpenRoom: { room in
-                            openRoom(room, rooms: [room], mode: .direct)
+                        onOpenRoom: { room, rooms in
+                            openRoom(room, rooms: rooms, mode: .direct)
                         }
                     )
                 } else if isAwaitingFirstContent {
@@ -194,8 +194,8 @@ private extension HomeView {
                         isRefreshing: favoriteModel.isFavoriteStatusRefreshing,
                         cardWidth: featuredCardWidth,
                         namespace: roomTransitionNamespace,
-                        onSelect: { room, rooms in
-                            openRoom(room, rooms: rooms, mode: .local)
+                        onSelect: { room in
+                            openRoom(room, mode: .local)
                         }
                     )
                     .padding(.top, HomeNavigationMetrics.heroSectionSpacingAdjustment)
@@ -315,10 +315,7 @@ private extension HomeView {
 
     @ViewBuilder
     func playerDestination(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(
-            viewModel: RoomInfoViewModel(room: route.room),
-            categoryRooms: route.categoryRooms
-        )
+        DetailPlayerView(route)
         .roomEntryTransition(
             route.animation,
             sourceID: route.sourceID,
@@ -327,17 +324,17 @@ private extension HomeView {
         .fullUITabBarHidden()
     }
 
-    func openRoom(_ room: LiveModel, rooms: [LiveModel], mode: HomeRoomOpenMode, transitionSourceID: String? = nil) {
+    func openRoom(_ room: LiveModel, rooms: [LiveModel] = [], mode: HomeRoomOpenMode, transitionSourceID: String? = nil) {
         switch mode {
         case .direct:
-            navigationState.navigate(to: room, categoryRooms: rooms, transitionSourceID: transitionSourceID)
+            navigationState.navigate(to: room, category: .init(rooms: rooms), transitionSourceID: transitionSourceID)
         case .local:
             if room.liveState == LiveState.close.rawValue,
                !VodRouting.declaresVod(room), !ShortDramaRouting.isShortDrama(room),
                !PlatformHostBehavior.isPlayableRoom(room) {
                 presentToast(ToastValue(icon: Image(systemName: "tv.slash"), message: "主播已下播"))
             } else {
-                navigationState.navigate(to: room, categoryRooms: rooms, transitionSourceID: transitionSourceID)
+                navigationState.navigate(to: room, category: .init(rooms: rooms), transitionSourceID: transitionSourceID)
             }
         }
     }
@@ -541,6 +538,7 @@ private final class HomeNavigationModel {
     /// scrolled up. Measured against `adjustedContentInset` so the bar does not
     /// flicker when the refresh control installs its own inset.
     private(set) var scrollOffset: CGFloat = 0
+    private(set) var showsNavigationTitle = false
 
     /// How far the first content item currently sits below the scroll view's
     /// safe content edge. Strip UIKit's system adjustment from `-contentOffset.y`,
@@ -566,6 +564,11 @@ private final class HomeNavigationModel {
     }
 
     func updateScrollMetrics(offset: CGFloat, contentTop: CGFloat) {
+        if showsNavigationTitle && offset < 0.5 {
+            showsNavigationTitle = false
+        } else if !showsNavigationTitle && offset > 2 {
+            showsNavigationTitle = true
+        }
         if abs(scrollOffset - offset) >= 0.5 {
             scrollOffset = offset
         }
@@ -618,7 +621,7 @@ private struct HomeFavoriteSection: View {
     let isRefreshing: Bool
     let cardWidth: CGFloat
     let namespace: Namespace.ID
-    let onSelect: (LiveModel, [LiveModel]) -> Void
+    let onSelect: (LiveModel) -> Void
 
     var body: some View {
         HomeRoomSection(
@@ -636,7 +639,7 @@ private struct HomeFavoriteSection: View {
                     HomeSeeAllLabel()
                 }
             },
-            onSelect: { item in onSelect(item.room, rooms) },
+            onSelect: { item in onSelect(item.room) },
             namespace: namespace
         )
     }
@@ -893,16 +896,17 @@ private struct HomeHeroCarousel: View {
     let containerSize: CGSize
     let backgroundTopExtension: CGFloat
     let metrics: HomeNavigationModel
-    let onOpenRoom: (LiveModel) -> Void
+    let onOpenRoom: (LiveModel, [LiveModel]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var selectedPageID: Int? = 1
     @State private var currentBannerID: String?
+    @State private var transitionTargetID: String?
+    @State private var anchoredEntries: [HomeBannerEntry] = []
     @State private var isScrolling = false
-    @State private var needsLayoutCorrection = false
-    @State private var layoutCorrectionTask: Task<Void, Never>?
-    @State private var layoutGeneration = 0
+    @State private var autoplayCycle = 0
     @State private var scrollViewport = HomeHeroScrollViewport()
     @State private var autoplayProgress: CGFloat = 1
     @State private var pageIndicatorWidth: CGFloat = 72
@@ -939,39 +943,37 @@ private struct HomeHeroCarousel: View {
         metrics.pullDistance > 1
     }
 
-    private var loopPages: [HomeHeroLoopPage] {
-        guard !entries.isEmpty else { return [] }
-        let index = entries.firstIndex { $0.id == currentBannerID } ?? 0
-        guard entries.count > 1 else {
-            return [HomeHeroLoopPage(id: 1, entry: entries[index])]
+    private var presentedEntries: [HomeBannerEntry] {
+        // Keep the actual neighbors under the finger until that gesture settles.
+        // A refresh with identical IDs can still update the artwork and titles.
+        if !anchoredEntries.isEmpty && !anchoredEntries.elementsEqual(entries, by: { $0.id == $1.id }) {
+            return anchoredEntries
+        }
+        return entries
+    }
+
+    private func loopPages(for banners: [HomeBannerEntry]) -> [HomeHeroLoopPage] {
+        guard !banners.isEmpty else { return [] }
+        let index = banners.firstIndex { $0.id == currentBannerID } ?? 0
+        guard banners.count > 1 else {
+            return [HomeHeroLoopPage(id: 1, entry: banners[index])]
         }
         // Keep three fully laid-out pages. Every entry remains reachable;
         // only the rendering window moves after scrolling has stopped.
         return [
-            HomeHeroLoopPage(id: 0, entry: entries[(index + entries.count - 1) % entries.count]),
-            HomeHeroLoopPage(id: 1, entry: entries[index]),
-            HomeHeroLoopPage(id: 2, entry: entries[(index + 1) % entries.count])
+            HomeHeroLoopPage(id: 0, entry: banners[(index + banners.count - 1) % banners.count]),
+            HomeHeroLoopPage(id: 1, entry: banners[index]),
+            HomeHeroLoopPage(id: 2, entry: banners[(index + 1) % banners.count])
         ]
     }
 
-    private var selectedBannerID: String? {
-        guard let selectedPageID else { return nil }
-        return loopPages.first(where: { $0.id == selectedPageID })?.entry.id
-    }
-
-    private var backdropEntry: HomeBannerEntry? {
-        if let selectedBannerID,
-           let entry = entries.first(where: { $0.id == selectedBannerID }) {
-            return entry
-        }
-        if let currentBannerID,
-           let entry = entries.first(where: { $0.id == currentBannerID }) {
-            return entry
-        }
-        return loopPages.first(where: { $0.id == 1 })?.entry
-    }
-
     var body: some View {
+        let banners = presentedEntries
+        let pages = loopPages(for: banners)
+        let selectedID = transitionTargetID ?? pages.first(where: { $0.id == selectedPageID })?.entry.id
+        let backdropEntry = pages.first(where: { $0.entry.id == selectedID })?.entry
+            ?? pages.first(where: { $0.id == 1 })?.entry
+        let indicatorSpace = banners.count > 1 ? pageIndicatorWidth + 16 : 0
         ZStack(alignment: .bottomTrailing) {
             if #available(iOS 26.0, *), let backdropEntry {
                 HomeHeroBackdrop(
@@ -994,20 +996,20 @@ private struct HomeHeroCarousel: View {
 
             ScrollView(.horizontal) {
                 HStack(spacing: cardSpacing) {
-                    ForEach(loopPages) { page in
-                        heroPage(for: page.entry)
+                    ForEach(pages) { page in
+                        heroPage(for: page.entry, indicatorSpace: indicatorSpace)
                             .id(page.entry.id)
                             .frame(width: viewportWidth, height: displayedCardHeight)
                             .id(page.id)
                     }
                 }
                 .scrollTargetLayout()
-                .background {
-                    HomeHeroScrollActivityProbe(viewport: scrollViewport, onChange: scrollingChanged)
+                .background(alignment: .trailing) {
+                    HomeHeroScrollActivityProbe(viewport: scrollViewport, onEvent: scrollingChanged)
                         .frame(width: 0, height: 0)
                 }
             }
-            .scrollPosition(id: $selectedPageID, anchor: .center)
+            .defaultScrollAnchor(.center)
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
             // Keep the real interaction viewport below the safe origin.
@@ -1018,21 +1020,15 @@ private struct HomeHeroCarousel: View {
             // Keep the opaque viewport fill from covering the artwork's
             // background extension in the surrounding safe area.
             .background(AppConstants.Colors.primaryBackground, ignoresSafeAreaEdges: [])
-            .onChange(of: viewportWidth) { oldWidth, newWidth in
-                guard abs(oldWidth - newWidth) > 0.5 else { return }
-                scheduleLayoutCorrection()
-            }
-            .onChange(of: isScrolling) { _, active in
-                if !active && needsLayoutCorrection {
-                    scheduleLayoutCorrection()
-                }
-            }
+            .onChange(of: viewportWidth) { normalizeSelection() }
+            .onChange(of: layoutDirection) { normalizeSelection() }
 
-            if entries.count > 1 {
+            if banners.count > 1 {
                 HomeHeroPageIndicator(
-                    entries: entries,
-                    selectedID: selectedBannerID,
-                    progress: autoplayProgress
+                    entries: banners,
+                    selectedID: selectedID,
+                    progress: autoplayProgress,
+                    progressAnimation: canAutoplay ? .linear(duration: autoplayInterval) : nil
                 )
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageIndicatorWidth = $0 }
                     .padding(.trailing, AppConstants.Spacing.xxl)
@@ -1046,136 +1042,126 @@ private struct HomeHeroCarousel: View {
         .offset(y: -pullExtension)
         .frame(height: cardHeight, alignment: .top)
         .frame(maxWidth: .infinity)
-        .onAppear(perform: normalizeSelection)
+        .onAppear {
+            scrollViewport.setActive(scenePhase == .active)
+            normalizeSelection()
+        }
         .onChange(of: entries.map(\.id)) { _, _ in normalizeSelection() }
-        .onChange(of: selectedPageID) { _, _ in
-            settleSelectionIfNeeded()
+        .onChange(of: scenePhase) { _, phase in
+            scrollViewport.setActive(phase == .active)
+            normalizeSelection()
+        }
+        .onChange(of: reduceMotion) {
+            if reduceMotion && transitionTargetID != nil { normalizeSelection() }
         }
         .onDisappear {
-            layoutCorrectionTask?.cancel()
+            scrollViewport.setActive(false)
+            transitionTargetID = nil
+            isScrolling = false
         }
-        .task(id: autoplayTaskID) {
+        .task(id: AutoplayTaskID(cycle: autoplayCycle, enabled: canAutoplay)) {
             await runAutoplayIfNeeded()
         }
     }
 
-    private var autoplayTaskID: String {
-        "\(entries.map(\.id).joined(separator: "|"))::\(currentBannerID ?? "")::\(scenePhase)::\(reduceMotion)::\(isScrolling)::\(isPulling)::\(needsLayoutCorrection)::\(layoutGeneration)"
+    private struct AutoplayTaskID: Equatable {
+        let cycle: Int
+        let enabled: Bool
+    }
+
+    private var canAutoplay: Bool {
+        entries.count > 1 && scenePhase == .active && !reduceMotion && !isScrolling && !isPulling
     }
 
     private func normalizeSelection() {
-        guard !entries.contains(where: { $0.id == currentBannerID }) else { return }
-        layoutCorrectionTask?.cancel()
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            currentBannerID = entries.first?.id
-            selectedPageID = entries.isEmpty ? nil : 1
-        }
+        guard !scrollViewport.beginInteractionIfTouching() else { return }
+        rebase(to: currentBannerID)
     }
 
-    private func scrollingChanged(_ active: Bool) {
-        isScrolling = active
-        if active {
-            layoutCorrectionTask?.cancel()
-        } else if !needsLayoutCorrection {
-            settleSelectionIfNeeded()
-        }
-    }
-
-    private func settleSelectionIfNeeded() {
-        guard !isScrolling, !needsLayoutCorrection,
-              selectedPageID != 1,
-              let bannerID = selectedBannerID else { return }
-        // Rebase the content and offset in one nonanimated transaction. The
-        // visible banner stays identical; there is no distant lazy-stack jump.
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            currentBannerID = bannerID
-            selectedPageID = 1
-        }
-    }
-
-    private func scheduleLayoutCorrection() {
-        layoutCorrectionTask?.cancel()
-        needsLayoutCorrection = true
-        guard !isScrolling else { return }
-
-        layoutCorrectionTask = Task { @MainActor in
-            // Rotation and Stage Manager resizing can publish a short series
-            // of intermediate sizes. Re-anchor only after that burst settles.
-            do {
-                try await Task.sleep(for: .milliseconds(120))
-            } catch {
-                return
+    private func scrollingChanged(_ event: HomeHeroScrollEvent) {
+        switch event {
+        case .interacting(let page):
+            if !isScrolling || transitionTargetID != nil {
+                anchoredEntries = presentedEntries
             }
-            guard !Task.isCancelled, !isScrolling, !entries.isEmpty else { return }
+            transitionTargetID = nil
+            isScrolling = true
+            selectedPageID = page
+        case .settled(let page):
+            settleSelectionIfNeeded(page: page)
+        case .autoplayFinished:
+            rebase(to: transitionTargetID)
+        case .layoutChanged:
+            normalizeSelection()
+        }
+    }
 
-            let bannerID = selectedBannerID.flatMap { selectedID in
-                entries.contains(where: { $0.id == selectedID }) ? selectedID : nil
-            } ?? entries[0].id
+    private func settleSelectionIfNeeded(page: Int) {
+        let landedID = loopPages(for: presentedEntries).first(where: { $0.id == page })?.entry.id
+        rebase(to: landedID)
+    }
 
-            // Re-anchor explicitly even when the selected ID is still 1.
-            // A binding reset can be coalesced while the viewport resizes,
-            // leaving the previous display's pixel offset between two pages.
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
+    private func rebase(to proposedID: String?) {
+        let bannerID = [proposedID, currentBannerID].compactMap { $0 }
+            .first { id in entries.contains(where: { $0.id == id }) } ?? entries.first?.id
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        UIView.performWithoutAnimation {
             withTransaction(transaction) {
+                anchoredEntries = entries
                 currentBannerID = bannerID
-                selectedPageID = 1
+                selectedPageID = bannerID == nil ? nil : 1
+                transitionTargetID = nil
+                isScrolling = false
                 scrollViewport.centerPage()
-                needsLayoutCorrection = false
-                layoutGeneration &+= 1
+                autoplayCycle &+= 1
             }
         }
     }
 
     @MainActor
     private func runAutoplayIfNeeded() async {
-        let canAutoplay = entries.count > 1 && scenePhase == .active && !reduceMotion
-            && !isScrolling && !isPulling && !needsLayoutCorrection
         var resetTransaction = Transaction()
         resetTransaction.disablesAnimations = true
         withTransaction(resetTransaction) {
             autoplayProgress = canAutoplay ? 0 : 1
         }
-
         guard canAutoplay else { return }
+
         await Task.yield()
         guard !Task.isCancelled else { return }
-        withAnimation(.linear(duration: autoplayInterval)) {
-            autoplayProgress = 1
-        }
+        autoplayProgress = 1
 
         do {
             try await Task.sleep(for: .seconds(autoplayInterval))
         } catch {
             return
         }
-
-        guard !Task.isCancelled, !isScrolling, !isPulling, !needsLayoutCorrection,
-              selectedPageID == 1 else { return }
-        // Mark motion before changing the binding so its onChange cannot
-        // rebase a programmatic page turn before the animation starts.
+        guard !Task.isCancelled, canAutoplay, selectedPageID == 1,
+              let next = loopPages(for: presentedEntries).first(where: { $0.id == 2 }),
+              scrollViewport.startNextPage() else { return }
+        transitionTargetID = next.entry.id
         isScrolling = true
-        withAnimation(.timingCurve(0.76, 0, 0.24, 1, duration: 0.78)) {
-            selectedPageID = 2
-        }
     }
 
     @ViewBuilder
-    private func heroPage(for entry: HomeBannerEntry) -> some View {
-        heroDestination(for: entry)
+    private func heroPage(for entry: HomeBannerEntry, indicatorSpace: CGFloat) -> some View {
+        heroDestination(for: entry, indicatorSpace: indicatorSpace)
             .frame(width: cardWidth, height: displayedCardHeight)
             .clipShape(HomeHeroArtworkClip(topExtension: backgroundTopExtension))
     }
 
     @ViewBuilder
-    private func heroDestination(for entry: HomeBannerEntry) -> some View {
+    private func heroDestination(for entry: HomeBannerEntry, indicatorSpace: CGFloat) -> some View {
         switch entry.banner.target {
         case .room(let room):
-            Button { onOpenRoom(room) } label: {
+            Button {
+                let rooms = entries.compactMap { entry -> LiveModel? in
+                    guard case .room(let target) = entry.banner.target else { return nil }
+                    return target
+                }
+                onOpenRoom(room, rooms.contains(where: { $0 != room }) ? rooms : [])
+            } label: {
                 HomeHeroCard(
                     entry: entry,
                     cardWidth: cardWidth,
@@ -1184,7 +1170,7 @@ private struct HomeHeroCarousel: View {
                     backgroundTopExtension: backgroundTopExtension,
                     pageInset: pageInset,
                     cardSpacing: cardSpacing,
-                    pageIndicatorReservedWidth: entries.count > 1 ? pageIndicatorWidth + 16 : 0
+                    pageIndicatorReservedWidth: indicatorSpace
                 )
             }
             .buttonStyle(.plain)
@@ -1206,7 +1192,7 @@ private struct HomeHeroCarousel: View {
                     backgroundTopExtension: backgroundTopExtension,
                     pageInset: pageInset,
                     cardSpacing: cardSpacing,
-                    pageIndicatorReservedWidth: entries.count > 1 ? pageIndicatorWidth + 16 : 0
+                    pageIndicatorReservedWidth: indicatorSpace
                 )
             }
             .buttonStyle(.plain)
@@ -1578,8 +1564,6 @@ private struct HomeHeroRemoteImage: View {
 
 private struct HomeHeroImageSkeleton: View {
     var isLoading = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Rectangle()
@@ -1594,8 +1578,8 @@ private struct HomeHeroImageSkeleton: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                .shimmering(
-                    active: isLoading && !reduceMotion && scenePhase == .active,
+                .fullUIShimmering(
+                    active: isLoading,
                     duration: 1.8,
                     delay: 0
                 )
@@ -1620,6 +1604,7 @@ private struct HomeHeroPageIndicator: View {
     let entries: [HomeBannerEntry]
     let selectedID: String?
     let progress: CGFloat
+    let progressAnimation: Animation?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1641,7 +1626,8 @@ private struct HomeHeroPageIndicator: View {
                     ForEach(entries) { entry in
                         HomeHeroPageProgressCapsule(
                             isSelected: entry.id == selectedID,
-                            progress: entry.id == selectedID ? progress : 0
+                            progress: entry.id == selectedID ? progress : 0,
+                            progressAnimation: progressAnimation
                         )
                     }
                 }
@@ -1660,6 +1646,7 @@ private struct HomeHeroPageIndicator: View {
 private struct HomeHeroPageProgressCapsule: View {
     let isSelected: Bool
     let progress: CGFloat
+    let progressAnimation: Animation?
 
     private let capsuleWidth: CGFloat = 18
     private let capsuleHeight: CGFloat = 5
@@ -1687,6 +1674,7 @@ private struct HomeHeroPageProgressCapsule: View {
                 )
                     .fill(AppConstants.Colors.primaryText)
                     .frame(width: fillWidth, height: capsuleHeight)
+                    .animation(progress == 1 ? progressAnimation : nil, value: progress)
             }
             .frame(
                 width: isSelected ? capsuleWidth : capsuleHeight,
@@ -1736,9 +1724,6 @@ private extension View {
 private struct HomeHeroLoadingCard: View {
     let containerSize: CGSize
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-
     private var viewportWidth: CGFloat {
         containerSize.width
     }
@@ -1773,7 +1758,7 @@ private struct HomeHeroLoadingCard: View {
             }
             .padding(.horizontal, AppConstants.Spacing.xl)
             .padding(.bottom, AppConstants.Spacing.xxl)
-            .shimmering(active: !reduceMotion && scenePhase == .active)
+            .fullUIShimmering()
         }
         .frame(width: viewportWidth, height: cardHeight)
         .frame(maxWidth: .infinity)
@@ -1830,7 +1815,7 @@ private struct HomeRoomSectionLoading: View {
                     .frame(width: 132, height: 12)
             }
             .padding(.horizontal, AppConstants.Spacing.xl)
-            .shimmering()
+            .fullUIShimmering()
 
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: AppConstants.Spacing.md) {
@@ -2004,10 +1989,7 @@ private struct HomeCategoryView: View {
 
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(
-            viewModel: RoomInfoViewModel(room: route.room),
-            categoryRooms: route.categoryRooms
-        )
+        DetailPlayerView(route)
         .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: namespace)
         .fullUITabBarHidden()
     }
@@ -2029,7 +2011,7 @@ private struct HomeCategoryView: View {
             ) {
                 ForEach(model.rooms) { room in
                     Button {
-                        navigationState.navigate(to: room, categoryRooms: model.rooms)
+                        navigationState.navigate(to: room, category: .init(pages: model))
                     } label: {
                         LiveRoomCard(
                             room: room,

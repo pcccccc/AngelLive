@@ -67,12 +67,7 @@ struct HistoryListView: View {
 
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(
-            viewModel: RoomInfoViewModel(room: route.room),
-            categoryRooms: route.categoryRooms,
-            entryRoomSource: .history,
-            opensShortDramaHistory: route.opensShortDramaHistory
-        )
+        DetailPlayerView(route, entryRoomSource: .history)
             .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
             .fullUITabBarHidden()
     }

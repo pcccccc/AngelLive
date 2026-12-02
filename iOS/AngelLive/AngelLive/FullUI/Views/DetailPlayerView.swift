@@ -16,9 +16,7 @@ struct DetailPlayerView: View {
     @State private var routedOnDemandRoom: LiveModel?
     let opensShortDramaHistory: Bool
     let viewModel: RoomInfoViewModel
-    let categoryRooms: [LiveModel]
-    let canLoadMoreCategoryRooms: () -> Bool
-    let onLoadMoreCategoryRooms: (() async -> [LiveModel])?
+    let category: RoomSwitcherCategory
     let entryRoomSource: RoomSwitchSource?
 
     private var presentsOverRoomList: Bool {
@@ -28,18 +26,19 @@ struct DetailPlayerView: View {
 
     init(
         viewModel: RoomInfoViewModel,
-        categoryRooms: [LiveModel] = [],
-        canLoadMoreCategoryRooms: @escaping () -> Bool = { false },
-        onLoadMoreCategoryRooms: (() async -> [LiveModel])? = nil,
+        category: RoomSwitcherCategory = .init(),
         entryRoomSource: RoomSwitchSource? = nil,
         opensShortDramaHistory: Bool = false
     ) {
         self.opensShortDramaHistory = opensShortDramaHistory
         self.viewModel = viewModel
-        self.categoryRooms = categoryRooms
-        self.canLoadMoreCategoryRooms = canLoadMoreCategoryRooms
-        self.onLoadMoreCategoryRooms = onLoadMoreCategoryRooms
+        self.category = category
         self.entryRoomSource = entryRoomSource
+    }
+
+    init(_ route: RoomPlayerRoute, entryRoomSource: RoomSwitchSource? = nil) {
+        self.init(viewModel: RoomInfoViewModel(room: route.room), category: route.category,
+                  entryRoomSource: entryRoomSource, opensShortDramaHistory: route.opensShortDramaHistory)
     }
 
     var body: some View {
@@ -70,9 +69,7 @@ struct DetailPlayerView: View {
             } else {
                 let player = LiveDetailPlayerView(
                     viewModel: viewModel,
-                    categoryRooms: categoryRooms,
-                    canLoadMoreCategoryRooms: canLoadMoreCategoryRooms,
-                    onLoadMoreCategoryRooms: onLoadMoreCategoryRooms,
+                    category: category,
                     entryRoomSource: entryRoomSource,
                     presentsOverRoomList: presentsOverRoomList,
                     onRouteOnDemandRoom: { routedOnDemandRoom = $0 }
@@ -105,9 +102,7 @@ struct LiveDetailPlayerView: View {
     }
 
     @State var viewModel: RoomInfoViewModel
-    let categoryRooms: [LiveModel]
-    let canLoadMoreCategoryRooms: () -> Bool
-    let onLoadMoreCategoryRooms: (() async -> [LiveModel])?
+    let category: RoomSwitcherCategory
     let presentsOverRoomList: Bool
     let onRouteOnDemandRoom: ((LiveModel) -> Void)?
     @Environment(\.dismiss) private var dismiss
@@ -191,7 +186,11 @@ struct LiveDetailPlayerView: View {
     @State private var portraitRoomSwitcherExpanded = false
     private static let roomSwitcherDetent = PresentationDetent.fraction(0.58)
     @State private var pendingPortraitRoom: LiveModel?
-    @State private var selectedRoomSource: RoomSwitchSource
+    @State private var preferredRoomSource: RoomSwitchSource
+    private var selectedRoomSource: RoomSwitchSource { category.resolve(preferredRoomSource) }
+    private var roomSourceSelection: Binding<RoomSwitchSource> {
+        Binding(get: { selectedRoomSource }, set: { preferredRoomSource = $0 })
+    }
     @State private var switchingRoom: LiveModel?
     @State private var failedRoomID: String?
     @State private var roomSwitchFailureMessage: String?
@@ -203,34 +202,26 @@ struct LiveDetailPlayerView: View {
     @State private var roomBannerID: String?
     @State private var lastBannerRoomID: String?
     @State private var roomBannerTask: Task<Void, Never>?
-    @State private var switcherCategoryRooms: [LiveModel]
-    @State private var loadMoreCategoryTask: Task<[LiveModel], Never>?
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     @Environment(\.presentToast) private var presentToast
 
 
     init(
         viewModel: RoomInfoViewModel,
-        categoryRooms: [LiveModel] = [],
-        canLoadMoreCategoryRooms: @escaping () -> Bool = { false },
-        onLoadMoreCategoryRooms: (() async -> [LiveModel])? = nil,
+        category: RoomSwitcherCategory = .init(),
         entryRoomSource: RoomSwitchSource? = nil,
         presentsOverRoomList: Bool = false,
         onRouteOnDemandRoom: ((LiveModel) -> Void)? = nil
     ) {
         _viewModel = State(initialValue: viewModel)
-        self.categoryRooms = categoryRooms
-        self.canLoadMoreCategoryRooms = canLoadMoreCategoryRooms
-        self.onLoadMoreCategoryRooms = onLoadMoreCategoryRooms
+        self.category = category
         self.presentsOverRoomList = presentsOverRoomList
         self.onRouteOnDemandRoom = onRouteOnDemandRoom
         let orientation = PlatformHostBehavior.declaredOrientation(for: viewModel.currentRoom)
         _declaredOrientation = State(initialValue: orientation)
         _isVerticalLiveMode = State(initialValue: orientation == .portrait)
         _entryPhase = State(initialValue: orientation == nil ? .waitingForSize : .resolvedLayout)
-        let enteredFromCategory = categoryRooms.contains(viewModel.currentRoom)
-        _selectedRoomSource = State(initialValue: entryRoomSource ?? (enteredFromCategory ? .category : .favorite))
-        _switcherCategoryRooms = State(initialValue: categoryRooms)
+        _preferredRoomSource = State(initialValue: category.resolve(entryRoomSource ?? .category))
     }
 
     private var currentPlaybackError: Error? {
@@ -279,10 +270,12 @@ struct LiveDetailPlayerView: View {
         let entryExpansionRatio = entryActive ? entryPhase.expandingAspectRatio : nil
         let expandsEntryDetails = entryExpansionRatio != nil
         let playback = portraitPlayback
+        let hasEntryPlayback = playback.hasProgress || entryVLCPlaybackStarted
         let defersEntryError = waitsForEntrySize || expandsEntryDetails
-        let showsEntryCover = entryActive && (!playback.hasFailed || defersEntryError)
+        let showsEntryCover = entryActive && (waitsForEntrySize || !hasEntryPlayback)
+            && (!playback.hasFailed || defersEntryError)
         let showsFullEntryCover = waitsForEntrySize || (isVerticalLiveMode && !expandsEntryDetails)
-        let entryReady = entryPhase == .resolvedLayout && (playback.hasProgress || entryVLCPlaybackStarted)
+        let entryReady = entryPhase == .resolvedLayout && hasEntryPlayback
         let usesPortraitRoomSwitcher = usesPhoneOrientationPolicy && isVerticalLiveMode
             && !isFullscreen && !isLandscape
         let landscapeLayout = isFullscreen && isLandscape ? FullUILandscapePlayerLayout(
@@ -464,18 +457,17 @@ struct LiveDetailPlayerView: View {
         }
 
         let pageWithEntryCover = page.overlay(alignment: .topLeading) {
-            if showsEntryCover {
-                entryLoadingCover(geometry: geometry, playerHeight: playerHeight, fullscreen: showsFullEntryCover)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+            ZStack(alignment: .topLeading) {
+                if showsEntryCover {
+                    entryLoadingCover(geometry: geometry, playerHeight: playerHeight, fullscreen: showsFullEntryCover)
+                        .allowsHitTesting(false)
+                        .transition(accessibilityReduceMotion ? .identity : PlayerLoadingScreen.transition)
+                    FullUIPlayerBackButton { dismiss() }
+                        .padding(FullUIPlayerChrome.inset)
+                        .transition(accessibilityReduceMotion ? .identity : PlayerLoadingScreen.transition)
+                }
             }
-        }
-        .overlay(alignment: .topLeading) {
-            if showsEntryCover {
-                FullUIPlayerBackButton { dismiss() }
-                    .padding(FullUIPlayerChrome.inset)
-                    .transition(.opacity)
-            }
+            .animation(accessibilityReduceMotion || showsEntryCover ? nil : PlayerLoadingScreen.fade, value: showsEntryCover)
         }
 
         let openDrawerSwipe: ((CGPoint, UIWindow) -> PlayerPanAction?)? = if allowsDrawerSwipe {
@@ -495,7 +487,7 @@ struct LiveDetailPlayerView: View {
             currentPlayback: { portraitPlayback },
             source: selectedRoomSource,
             adjacentRoom: adjacentPortraitRoom,
-            canLoadMore: canLoadMoreCategoryRooms,
+            canLoadMore: { category.pages?.hasMore == true },
             loadNextRoom: loadNextPortraitRoom,
             switchRoom: switchPortraitRoom,
             reportStartupFailure: reportPortraitRoomStartupFailure,
@@ -526,7 +518,13 @@ struct LiveDetailPlayerView: View {
                 : $isRoomSwitcherPresented.animation(roomSwitcherDrawerAnimation)
         )
         .environment(\.fullUILandscapePlayerLayout, landscapeLayout)
-        .environment(\.requestPlayerOrientation, requestPhoneOrientation)
+        .environment(\.fullUIPlayerOrientationAction, FullUIPlayerOrientationAction(
+            roomID: viewModel.currentRoom.id,
+            playerID: ObjectIdentifier(viewModel),
+            contextID: windowContext.map(ObjectIdentifier.init),
+            windowID: windowContext?.window.map(ObjectIdentifier.init),
+            perform: requestPhoneOrientation
+        ))
         .environment(\.presentsPlayerPanelsAsSheets, !isLandscape)
         .environment(\.fullUIPlayerShowsRoomBanner, roomBannerID == viewModel.currentRoom.id)
         .defersSystemGestures(on: landscapeLayout?.defersSystemGestures == true && streamAvailable
@@ -550,7 +548,7 @@ struct LiveDetailPlayerView: View {
         }
         .onChange(of: entryReady) { _, ready in
             if ready {
-                withAnimation(PlayerLoadingScreen.fade) { entryPhase = .finished }
+                entryPhase = .finished
             }
         }
         .onChange(of: bannerCandidate, initial: true) { _, roomID in
@@ -696,8 +694,8 @@ struct LiveDetailPlayerView: View {
         .onChange(of: playbackSession.owns(.pictureInPicture)) {
             viewModel.updateAutoPictureInPicture()
         }
-        .onChange(of: categoryRooms) { _, newValue in
-            switcherCategoryRooms = newValue
+        .onChange(of: category.isAvailable) { _, _ in
+            preferredRoomSource = selectedRoomSource
         }
 
         observedPlayback.task {
@@ -726,7 +724,6 @@ struct LiveDetailPlayerView: View {
             roomSwitchTask?.cancel()
             roomSwitchRequestID = nil
             portraitSwitchRoomID = nil
-            loadMoreCategoryTask?.cancel()
             cancelRoomBanner()
             viewModel.subtitlePlayback.stop()
             viewModel.endPlaybackDiagnostics()
@@ -799,34 +796,14 @@ struct LiveDetailPlayerView: View {
     }
 
     private var entryInformationTransition: AnyTransition {
-        accessibilityReduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+        accessibilityReduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)
     }
 
-    @ViewBuilder
     private func entryLoadingCover(geometry: GeometryProxy, playerHeight: CGFloat, fullscreen: Bool) -> some View {
         let diagnostics = PlayerLoadingDiagnostics(viewModel: viewModel, layer: playerCoordinator.playerLayer)
-        if accessibilityReduceMotion {
-            ZStack(alignment: .topLeading) {
-                if fullscreen {
-                    entryLoadingViewport(geometry, playerHeight: playerHeight, diagnostics: diagnostics, progress: 0)
-                        .transition(.opacity)
-                        .zIndex(1)
-                } else {
-                    entryLoadingViewport(geometry, playerHeight: playerHeight, diagnostics: diagnostics, progress: 1)
-                        .transition(.opacity)
-                }
-            }
-        } else {
-            entryLoadingViewport(geometry, playerHeight: playerHeight, diagnostics: diagnostics, progress: fullscreen ? 0 : 1)
-        }
-    }
-
-    private func entryLoadingViewport(
-        _ geometry: GeometryProxy, playerHeight: CGFloat, diagnostics: PlayerLoadingDiagnostics, progress: CGFloat
-    ) -> some View {
-        PlayerEntryLoadingViewport(
+        return PlayerEntryLoadingViewport(
             room: viewModel.currentRoom, diagnostics: diagnostics, size: geometry.size,
-            safeArea: geometry.safeAreaInsets, playerHeight: playerHeight, detailProgress: progress
+            safeArea: geometry.safeAreaInsets, playerHeight: playerHeight, detailProgress: fullscreen ? 0 : 1
         )
     }
 
@@ -844,7 +821,7 @@ struct LiveDetailPlayerView: View {
 
     private func expandEntryDetails(aspectRatio: CGFloat = 16.0 / 9.0) {
         guard entryPhase == .waitingForSize, supportsEntryLoading else { return }
-        let animation: Animation = accessibilityReduceMotion ? PlayerLoadingScreen.fade : .spring(
+        let animation: Animation? = accessibilityReduceMotion ? nil : Animation.spring(
             response: PortraitPlayerSpring.response, dampingFraction: PortraitPlayerSpring.dampingRatio
         ).logicallyComplete(after: 0.4)
         withAnimation(animation, completionCriteria: .logicallyComplete) {
@@ -1026,14 +1003,11 @@ struct LiveDetailPlayerView: View {
             currentRoom: viewModel.currentRoom,
             favorites: favoriteModel.roomList,
             history: switcherHistoryRooms ?? historyModel.watchList,
-            category: switcherCategoryRooms,
+            category: category,
             source: selectedRoomSource,
             switchingRoomID: switchingRoom?.id,
             failedRoomID: failedRoomID,
-            failureMessage: roomSwitchFailureMessage,
-            canLoadMoreCategory: canLoadMoreCategoryRooms,
-            isLoadingMoreCategory: loadMoreCategoryTask != nil,
-            onLoadMoreCategory: loadMoreSwitcherCategoryRooms
+            failureMessage: roomSwitchFailureMessage
         )
     }
 
@@ -1053,13 +1027,13 @@ struct LiveDetailPlayerView: View {
             direction, for: selectedRoomSource, currentRoom: room,
             favorites: favoriteModel.roomList,
             history: switcherHistoryRooms ?? historyModel.watchList,
-            category: switcherCategoryRooms,
+            category: category.rooms,
             includesOnDemand: true
         )
     }
 
     private func loadNextPortraitRoom(after room: LiveModel) async -> LiveModel? {
-        let rooms = await loadMoreSwitcherCategoryRooms()
+        let rooms = await category.loadMore()
         guard !Task.isCancelled, selectedRoomSource == .category else { return nil }
         return RoomSwitchCandidates.adjacentRoom(
             .next, for: .category, currentRoom: room,
@@ -1090,7 +1064,7 @@ struct LiveDetailPlayerView: View {
     private var portraitRoomSwitcherSheet: some View {
         RoomSwitcherPanel(
             content: roomSwitcherContent,
-            selectedSource: $selectedRoomSource,
+            selectedSource: roomSourceSelection,
             isSheet: true,
             onSelect: selectPortraitRoom,
             onDismiss: { isPortraitRoomSwitcherPresented = false }
@@ -1135,35 +1109,32 @@ struct LiveDetailPlayerView: View {
             }
 
             if showsDrawer {
-                roomSwitcherDrawer(width: roomSwitcherPanelWidth(for: availableSize), trailingSafeArea: trailingSafeArea)
-                    .transition(accessibilityReduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                let margin = FullUIPlayerDetailChrome.drawerMargin
+                let width = min(roomSwitcherPanelWidth(for: availableSize), max(0, availableSize.width - 2 * margin))
+                let clearance = trailingSafeArea + margin
+                let offscreenX = (layoutDirection == .leftToRight ? 1 : -1) * (width + clearance)
+                roomSwitcherDrawer(width: width, trailingClearance: clearance)
+                    .padding([.vertical, .trailing], margin)
+                    .transition(accessibilityReduceMotion ? .opacity : .offset(x: offscreenX).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func roomSwitcherDrawer(width: CGFloat, trailingSafeArea: CGFloat) -> some View {
+    private func roomSwitcherDrawer(width: CGFloat, trailingClearance: CGFloat) -> some View {
         RoomSwitcherPanel(
             content: roomSwitcherContent,
-            selectedSource: $selectedRoomSource,
+            selectedSource: roomSourceSelection,
             onSelect: selectDrawerRoom,
             onDismiss: dismissRoomSwitcher
         )
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, dismissRoomSwitcher)
         .frame(width: width)
-        .frame(maxHeight: .infinity)
-        .background { BlurredBackgroundView(imageURL: viewModel.currentRoom.userHeadImg) }
-        .clipShape(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 26,
-                bottomLeadingRadius: 26
-            )
-        )
-        .shadow(color: .black.opacity(0.34), radius: 24, x: -10)
+        .fullUIPlayerDrawerSurface()
         .environment(\.colorScheme, .dark)
         .modifier(RoomSwitcherDrawerSwipe(
-            width: width, trailingSafeArea: trailingSafeArea, onDismiss: dismissRoomSwitcher
+            width: width, trailingClearance: trailingClearance, onDismiss: dismissRoomSwitcher
         ))
     }
 
@@ -1334,22 +1305,6 @@ struct LiveDetailPlayerView: View {
         roomBannerID = nil
     }
 
-    @MainActor
-    private func loadMoreSwitcherCategoryRooms() async -> [LiveModel] {
-        if let loadMoreCategoryTask {
-            return await loadMoreCategoryTask.value
-        }
-        guard let onLoadMoreCategoryRooms else { return switcherCategoryRooms }
-        let task = Task { @MainActor in
-            let rooms = await onLoadMoreCategoryRooms()
-            guard !Task.isCancelled else { return switcherCategoryRooms }
-            switcherCategoryRooms = rooms
-            return rooms
-        }
-        loadMoreCategoryTask = task
-        defer { loadMoreCategoryTask = nil }
-        return await task.value
-    }
 }
 
 // MARK: - iPad Fullscreen Support

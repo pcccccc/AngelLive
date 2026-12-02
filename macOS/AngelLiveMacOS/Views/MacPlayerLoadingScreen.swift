@@ -14,13 +14,20 @@ struct MacPlayerLoadingScreen: View {
             ZStack {
                 Color.black
                 if !room.roomCover.isEmpty, let url = URL(string: room.roomCover) {
-                    KFImage(url)
+                    KFImage.url(url, cacheKey: "mac.player.loading." + url.cacheKey)
+                        .setProcessor(
+                            DownsamplingImageProcessor(size: CGSize(width: 384, height: 384))
+                                |> BlurImageProcessor(blurRadius: 4)
+                        )
+                        .scaleFactor(1)
+                        .serialize(by: FormatIndicatedCacheSerializer.png)
+                        .backgroundDecode()
+                        .loadDiskFileSynchronously(false)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                         .scaleEffect(1.04)
-                        .blur(radius: 12)
                         .accessibilityHidden(true)
                     Color.black.opacity(0.48)
                 }

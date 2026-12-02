@@ -14,7 +14,7 @@ struct RoomSwitcherPanel: View {
             NavigationStack {
                 List {
                     Picker("换台来源", selection: $selectedSource) {
-                        ForEach(RoomSwitchSource.allCases, id: \.self) { source in
+                        ForEach(content.category.availableSources, id: \.self) { source in
                             Text(source.title).tag(source)
                         }
                     }
@@ -36,17 +36,8 @@ struct RoomSwitcherPanel: View {
 
     private var drawer: some View {
         VStack(spacing: 0) {
-            RoomSwitcherHeader(title: "换台", selectedSource: $selectedSource) {
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title2)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.secondary)
-                        .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭换台")
+            FullUIPlayerDrawerHeader(title: "换台", closeLabel: "关闭换台", onClose: onDismiss) {
+                RoomSwitcherSourceMenu(selection: $selectedSource, sources: content.category.availableSources)
             }
 
             GeometryReader { geometry in
@@ -75,18 +66,15 @@ struct RoomSwitcherListContent {
     let currentRoom: LiveModel
     let favorites: [LiveModel]
     let history: [LiveModel]
-    let category: [LiveModel]
+    let category: RoomSwitcherCategory
     let source: RoomSwitchSource
     let switchingRoomID: String?
     let failedRoomID: String?
     let failureMessage: String?
-    let canLoadMoreCategory: () -> Bool
-    let isLoadingMoreCategory: Bool
-    let onLoadMoreCategory: (() async -> [LiveModel])?
 
     var rooms: [LiveModel] {
         RoomSwitchCandidates.orderedRooms(for: source, favorites: favorites, history: history,
-                                          category: category, includesOnDemand: true)
+                                          category: category.rooms, includesOnDemand: true)
             .map { $0 == currentRoom ? currentRoom : $0 }
     }
 
@@ -94,7 +82,7 @@ struct RoomSwitcherListContent {
         switch source {
         case .favorite: "收藏中没有其他正在直播的房间"
         case .history: "还没有其他观看记录"
-        case .category: "从直播分区进入后，这里会显示同分区直播间"
+        case .category: "当前分区暂时没有直播间"
         }
     }
 }
@@ -115,7 +103,9 @@ struct RoomSwitcherRows: View {
 
     @ViewBuilder private var rows: some View {
         let rooms = content.rooms
-        if rooms.isEmpty {
+        let pages = content.source == .category ? content.category.pages : nil
+        let showsPagination = pages.map { $0.hasMore || $0.isLoading } ?? false
+        if rooms.isEmpty && !showsPagination {
             emptyState
         }
 
@@ -137,15 +127,30 @@ struct RoomSwitcherRows: View {
             }
         }
 
-        if content.source == .category, content.canLoadMoreCategory(), let onLoadMoreCategory = content.onLoadMoreCategory {
-            ProgressView()
-                .controlSize(.small)
-                .padding(8)
-                .accessibilityLabel("正在加载更多直播间")
-                .task {
-                    guard !content.isLoadingMoreCategory else { return }
-                    _ = await onLoadMoreCategory()
+        if let pages, showsPagination {
+            VStack(spacing: 6) {
+                if pages.isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("正在加载更多直播间")
+                } else {
+                    if let error = pages.paginationError {
+                        Text(error).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button {
+                        Task { await content.category.loadMore() }
+                    } label: {
+                        Text(pages.paginationError == nil ? "加载更多直播间" : "重新加载")
+                            .frame(maxWidth: .infinity, minHeight: FullUIPlayerChrome.controlSize)
+                            .contentShape(.rect)
+                    }
                 }
+            }
+            .frame(maxWidth: .infinity, minHeight: FullUIPlayerChrome.controlSize)
+            .task(id: rooms.last?.id) {
+                guard !pages.isLoading, pages.paginationError == nil else { return }
+                await content.category.loadMore()
+            }
         }
     }
 
@@ -173,6 +178,7 @@ struct RoomSwitcherRows: View {
 }
 
 private struct RoomSwitcherRow: View {
+    @Environment(\.displayScale) private var displayScale
     let room: LiveModel
     let coverWidth: CGFloat
     let isSheet: Bool
@@ -247,11 +253,13 @@ private struct RoomSwitcherRow: View {
     }
 
     private var cover: some View {
-        KFImage(URL(string: room.roomCover))
+        let coverHeight = coverWidth * 9 / 16
+        let decodeSize = CGSize(width: ceil(coverWidth * 1.25), height: ceil(coverHeight * 1.25))
+        return KFImage.fullUIDownsampled(URL(string: room.roomCover), size: decodeSize, displayScale: displayScale)
             .placeholder { Color.primary.opacity(0.05) }
             .resizable()
             .scaledToFill()
-            .frame(width: coverWidth, height: coverWidth * 9 / 16)
+            .frame(width: coverWidth, height: coverHeight)
             .background(Color.primary.opacity(0.05))
             .clipShape(.rect(cornerRadius: 7))
             .accessibilityHidden(true)
@@ -284,7 +292,13 @@ struct RoomActionDock: View {
     var onJumpToLatestChat: (() -> Void)?
 
     var body: some View {
-        RoomSwitcherHeader(title: "聊天", selectedSource: nil) {
+        HStack(spacing: 8) {
+            Text("聊天")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
             RoomSwitcherOpenButton(action: onOpenSwitcher)
             MoreActionsButton(
                 room: room,
@@ -295,6 +309,8 @@ struct RoomActionDock: View {
             .padding(.leading, -6)
             .padding(.trailing, -6)
         }
+        .frame(minHeight: FullUIPlayerChrome.controlSize)
+        .padding(.horizontal, FullUIPlayerDetailChrome.inset)
     }
 }
 
@@ -321,35 +337,14 @@ private struct RoomSwitcherOpenButton: View {
     }
 }
 
-private struct RoomSwitcherHeader<Actions: View>: View {
-    let title: LocalizedStringKey
-    let selectedSource: Binding<RoomSwitchSource>?
-    @ViewBuilder let actions: () -> Actions
+private struct RoomSwitcherSourceMenu: View {
+    @Binding var selection: RoomSwitchSource
+    let sources: [RoomSwitchSource]
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-
-            if let selectedSource {
-                sourceMenu(selection: selectedSource)
-            }
-
-            Spacer(minLength: 0)
-
-            actions()
-        }
-        .frame(minHeight: FullUIPlayerChrome.controlSize)
-        .padding(.horizontal, FullUIPlayerDetailChrome.inset)
-    }
-
-    private func sourceMenu(selection: Binding<RoomSwitchSource>) -> some View {
         Menu {
-            Picker("来源", selection: selection) {
-                ForEach(RoomSwitchSource.allCases, id: \.self) { source in
+            Picker("来源", selection: $selection) {
+                ForEach(sources, id: \.self) { source in
                     Label(source.title, systemImage: source.systemImage)
                         .tag(source)
                 }
@@ -358,7 +353,7 @@ private struct RoomSwitcherHeader<Actions: View>: View {
             HStack(spacing: 4) {
                 Text("·")
                     .accessibilityHidden(true)
-                Text(selection.wrappedValue.inlineTitle)
+                Text(selection.inlineTitle)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
@@ -372,7 +367,7 @@ private struct RoomSwitcherHeader<Actions: View>: View {
         .tint(FullUIPlayerDetailChrome.accent)
         .menuIndicator(.hidden)
         .accessibilityLabel("换台来源")
-        .accessibilityValue(selection.wrappedValue.inlineTitle)
+        .accessibilityValue(selection.inlineTitle)
     }
 }
 

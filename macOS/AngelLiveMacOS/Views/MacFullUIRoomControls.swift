@@ -138,6 +138,35 @@ private extension View {
     }
 }
 
+@MainActor
+@Observable
+final class MacPlayerTimelineClock {
+    var currentTime = 0.0
+}
+
+struct MacSampledPlayerProgressRow: View {
+    let clock: MacPlayerTimelineClock
+    let duration: Double
+    let seekTarget: Double?
+    let isCommitting: Bool
+    let isScrubbing: Bool
+    let canSeek: Bool
+    let updatePosition: @MainActor @Sendable (Double) -> Void
+    let onEditingChanged: (Bool) -> Void
+    let onCancel: () -> Void
+    let seekBy: (Double) -> Void
+    var cues: [Double] = []
+
+    var body: some View {
+        MacPlayerProgressRow(
+            currentTime: isCommitting ? seekTarget ?? clock.currentTime : clock.currentTime,
+            duration: duration, position: Binding(get: { seekTarget ?? clock.currentTime }, set: updatePosition),
+            isScrubbing: isScrubbing, canSeek: canSeek, onEditingChanged: onEditingChanged,
+            onCancel: onCancel, seekBy: seekBy, cues: cues
+        )
+    }
+}
+
 struct MacFullUIRoomControls: View {
     @Bindable var viewModel: RoomInfoViewModel
     @ObservedObject var coordinator: KSVideoPlayer.Coordinator
@@ -174,7 +203,7 @@ struct MacFullUIRoomControls: View {
     @State private var playerSettings = PlayerSettingModel()
     @State private var subtitleActivationID = UUID()
     @State private var duration = 0.0
-    @State private var currentTime = 0.0
+    @State private var timelineClock = MacPlayerTimelineClock()
     @State private var targetTime = 0.0
     @State private var isScrubbing = false
     @State private var resumeAfterScrub = false
@@ -261,7 +290,9 @@ struct MacFullUIRoomControls: View {
                                 .animation(chromeAnimation, value: chromeVisible)
                         }
                     }
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MacPlayerChrome.hoverSpace)) } action: {
+                    .onGeometryChange(for: CGRect.self) { [hoverSpace = MacPlayerChrome.hoverSpace] in
+                        $0.frame(in: .named(hoverSpace))
+                    } action: {
                         bottomControlsFrame = $0
                     }
                 }
@@ -465,10 +496,10 @@ struct MacFullUIRoomControls: View {
     private func onDemandBottom(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             if duration > 0 {
-                MacPlayerProgressRow(
-                    currentTime: seekRequestID != nil ? targetTime : currentTime, duration: duration,
-                    position: Binding(get: { isScrubbing || seekRequestID != nil ? targetTime : currentTime }, set: updateScrub),
-                    isScrubbing: isScrubbing, canSeek: canSeek && seekRequestID == nil,
+                MacSampledPlayerProgressRow(
+                    clock: timelineClock, duration: duration,
+                    seekTarget: isScrubbing || seekRequestID != nil ? targetTime : nil, isCommitting: seekRequestID != nil,
+                    isScrubbing: isScrubbing, canSeek: canSeek && seekRequestID == nil, updatePosition: updateScrub,
                     onEditingChanged: seekEditingChanged, onCancel: cancelScrubbing, seekBy: seekBy
                 )
                 .padding(.bottom, MacPlayerProgressRow.buttonGap)
@@ -713,7 +744,7 @@ struct MacFullUIRoomControls: View {
                 let total = player.duration
                 let position = player.currentPlaybackTime
                 duration = total.isFinite ? max(0, total) : 0
-                currentTime = position.isFinite ? min(duration, max(0, position)) : 0
+                timelineClock.currentTime = position.isFinite ? min(duration, max(0, position)) : 0
             }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
@@ -725,7 +756,7 @@ struct MacFullUIRoomControls: View {
         seekRequestID = nil
         isScrubbing = false
         duration = 0
-        currentTime = 0
+        timelineClock.currentTime = 0
         targetTime = 0
         #if canImport(KSPlayer)
         seekPreview.cancel()
@@ -753,7 +784,7 @@ struct MacFullUIRoomControls: View {
         if editing {
             guard canSeek, seekRequestID == nil, !isScrubbing else { return }
             isScrubbing = true
-            targetTime = currentTime
+            targetTime = timelineClock.currentTime
             resumeAfterScrub = layer.player.isPlaying
             if resumeAfterScrub { layer.pause() }
         } else {
@@ -768,6 +799,7 @@ struct MacFullUIRoomControls: View {
     private func seekBy(_ offset: Double) {
         #if canImport(KSPlayer)
         guard canSeek, seekRequestID == nil, !isScrubbing, let layer = coordinator.playerLayer else { return }
+        let currentTime = timelineClock.currentTime
         let target = min(duration, max(0, currentTime + offset))
         guard target != currentTime else { return }
         commitSeek(target, layer: layer, resume: layer.player.isPlaying)
@@ -794,7 +826,7 @@ struct MacFullUIRoomControls: View {
             guard seekRequestID == requestID else { return }
             seekRequestID = nil
             guard let layer, coordinator.playerLayer === layer else { return }
-            if didSeek { currentTime = target }
+            if didSeek { timelineClock.currentTime = target }
             else {
                 toastManager?.show(icon: "exclamationmark.triangle", message: "未能调整播放进度，请重试", type: .info)
             }

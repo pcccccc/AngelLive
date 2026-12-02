@@ -33,6 +33,10 @@ public enum RoomPlaybackPreparer {
         guard RoomPlaybackResolver.requiresRefreshOnSelect(quality) else {
             return quality
         }
-        return try await plugin.refreshPlayback(roomId: roomId, cdn: cdn, quality: quality)
+        var refreshed = try await plugin.refreshPlayback(roomId: roomId, cdn: cdn, quality: quality)
+        if refreshed.playbackHints == nil, let framing = quality.playbackHints?.videoFraming {
+            refreshed.playbackHints = LivePlaybackHints(videoFraming: framing)
+        }
+        return refreshed
     }
 }

@@ -28,6 +28,7 @@ struct LiveRoomCard: View {
     let room: LiveModel
     let width: CGFloat?
     let liveCheckMode: LiveCheckMode
+    let category: RoomSwitcherCategory
     let showsCoverBadge: Bool
     let subtitle: String?
     let presentation: Presentation
@@ -72,7 +73,7 @@ struct LiveRoomCard: View {
 
     private func openPlayer() {
         (externalNavigationState ?? localNavigationState).navigate(
-            to: room, transitionSourceID: resolvedTransitionSourceID, hasNavigationStack: hasNavigationStack
+            to: room, category: category, transitionSourceID: resolvedTransitionSourceID, hasNavigationStack: hasNavigationStack
         )
     }
 
@@ -90,6 +91,7 @@ struct LiveRoomCard: View {
         room: LiveModel,
         width: CGFloat? = nil,
         liveCheckMode: LiveCheckMode = .local,
+        category: RoomSwitcherCategory = .init(),
         showsCoverBadge: Bool = false,
         subtitle: String? = nil,
         presentation: Presentation = .standard,
@@ -100,6 +102,7 @@ struct LiveRoomCard: View {
         self.room = room
         self.width = width
         self.liveCheckMode = liveCheckMode
+        self.category = category
         self.showsCoverBadge = showsCoverBadge
         self.subtitle = subtitle
         self.presentation = presentation
@@ -189,7 +192,7 @@ struct LiveRoomCard: View {
     }
 
     private func localPlayer(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(viewModel: RoomInfoViewModel(room: route.room))
+        DetailPlayerView(route)
             .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: namespace)
             .fullUITabBarHidden()
     }

@@ -124,10 +124,7 @@ struct FavoriteView: View {
 
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(
-            viewModel: RoomInfoViewModel(room: route.room),
-            categoryRooms: route.categoryRooms
-        )
+        DetailPlayerView(route, entryRoomSource: .favorite)
             .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
             .fullUITabBarHidden()
     }
