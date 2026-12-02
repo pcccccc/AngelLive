@@ -44,7 +44,7 @@ struct VodPlayerDrawer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            FullUIPlayerDrawerHeader(title: kind.title, closeLabel: "关闭抽屉", onClose: onClose) { EmptyView() }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     switch kind {
@@ -57,14 +57,7 @@ struct VodPlayerDrawer: View {
                 .padding(.vertical, 8)
             }
         }
-        .padding(.vertical, 10)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .adaptivePanelGlassEffect(cornerRadius: 26)
-        .overlay {
-            RoundedRectangle(cornerRadius: 26).strokeBorder(.white.opacity(0.12), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .shadow(color: .black.opacity(0.2), radius: 20, y: 10)
+        .fullUIPlayerDrawerSurface()
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, onClose)
@@ -79,29 +72,6 @@ struct VodPlayerDrawer: View {
                 break
             }
         }
-    }
-
-    private var header: some View {
-        HStack {
-            Text(kind.title)
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .adaptivePanelCircleGlassEffect()
-                    .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("关闭抽屉")
-        }
-        .padding(.horizontal, FullUIPlayerDetailChrome.inset)
     }
 
     private var seasonEpisodes: [VodEpisode] {
@@ -299,31 +269,6 @@ struct VodPlayerDrawer: View {
 
     static func rateTitle(_ rate: Float) -> String {
         rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
-    }
-}
-private extension View {
-    @ViewBuilder
-    func adaptivePanelGlassEffect(cornerRadius: CGFloat) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(
-                .regular.interactive().tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)),
-                in: .rect(cornerRadius: cornerRadius)
-            )
-        } else {
-            self.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
-    }
-
-    @ViewBuilder
-    func adaptivePanelCircleGlassEffect() -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(
-                .regular.interactive().tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)),
-                in: .circle
-            )
-        } else {
-            self.background(.ultraThinMaterial, in: Circle())
-        }
     }
 }
 #endif

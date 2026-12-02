@@ -53,7 +53,7 @@ struct MacVodEpisodeRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                MacVodArtwork(path: episode.stillURL)
+                MacVodArtwork.sized(path: episode.stillURL)
                     .frame(width: 96, height: 54)
                     .overlay(alignment: .bottomLeading) {
                         if let progress, !progress.completed, progress.duration > 0, progress.position > 0 {
@@ -185,7 +185,7 @@ struct MacVodEpisodeList: View {
                                            duration: (progress?.duration ?? episode.durationHint).map(macPlayerTime),
                                            completed: progress?.completed == true, lastWatched: episode.id == selectedEpisodeID,
                                            progress: progress?.fractionWatched, compact: !wide) {
-                                MacVodArtwork(path: episode.stillURL)
+                                MacVodArtwork.sized(path: episode.stillURL)
                             }
                         }
                         .buttonStyle(.plain)

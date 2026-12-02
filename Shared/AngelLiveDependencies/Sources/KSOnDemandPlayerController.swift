@@ -32,13 +32,7 @@ public enum OnDemandSubtitleFontSizeTier: Double, CaseIterable, Sendable {
 @Observable
 public final class KSOnDemandPlayerController {
     public typealias PlaybackFinishDisposition = KSShortDramaPlayerController.PlaybackFinishDisposition
-
-    public struct PlaybackStatus: Equatable, Sendable {
-        public let isPlaying: Bool
-        public let isPreparing: Bool
-
-        public static let preparing = Self(isPlaying: false, isPreparing: true)
-    }
+    public typealias PlaybackStatus = KSShortDramaPlayerController.PlaybackStatus
 
     public private(set) var subtitleTracks: [OnDemandSubtitleTrack] = []
     public private(set) var selectedSubtitleID: String?
@@ -123,23 +117,7 @@ public final class KSOnDemandPlayerController {
     public func isRestoring(for playbackID: UUID) -> Bool { transport.isRestoring(for: playbackID) }
 
     public func playbackStatus(for id: UUID?) -> PlaybackStatus {
-        guard let id, id == playbackID, !isRestoring(for: id),
-              let layer = coordinator?.playerLayer else { return .preparing }
-        let playing = layer.player.isPlaying
-        let playable = layer.player.loadState == .playable
-        let isPreparing = switch layer.state {
-        case .initialized, .preparing:
-            true
-        case .bufferFinished, .paused, .playedToTheEnd, .error:
-            false
-        case .buffering:
-            !playable || !playing
-        case .readyToPlay:
-            // A local asset may start and keep advancing without another layer state transition.
-            !playable && !playing
-        }
-        return PlaybackStatus(isPlaying: wantsPlayback && (playing || layer.state == .bufferFinished),
-                              isPreparing: isPreparing)
+        transport.playbackStatus(for: id)
     }
 
     public func playbackHasFailed(for playbackID: UUID) -> Bool { transport.playbackHasFailed(for: playbackID) }
@@ -160,7 +138,7 @@ public final class KSOnDemandPlayerController {
         guard let current = self.playbackID, playbackID == nil || playbackID == current,
               coordinator?.playerLayer === layer else { return }
         if layer.player.isReadyToPlay { refreshTracks() }
-        transport.synchronize(layer: layer, state: state)
+        transport.synchronize(layer: layer, state: state, playbackID: current)
     }
 
     public func handlePlaybackFinished(

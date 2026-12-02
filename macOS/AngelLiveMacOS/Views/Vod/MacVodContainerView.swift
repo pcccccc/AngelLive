@@ -44,7 +44,7 @@ struct MacVodContainerView: View {
                 )
                 .task(id: reloadRevision) {
                     guard VodHostRouting.isVod(room) else { return }
-                    await model.loadDetail()
+                    await model.showDetail()
                 }
             }
         }

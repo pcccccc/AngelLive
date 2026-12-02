@@ -13,6 +13,7 @@ struct TVVodWorkDetailView: View {
 
     @FocusState private var focus: Item?
     @State private var sourceOptions: VodEpisodeSourceOptions?
+    @State private var groups: [TVVodEpisodeRange] = []
     @State private var selectedGroup = 0
     @State private var reload = 0
     @State private var loadedRevision: Int?
@@ -34,11 +35,6 @@ struct TVVodWorkDetailView: View {
     }
 
     private var supported: Bool { VodHostRouting.isVod(room) }
-    private var groups: [TVVodEpisodeRange] { TVVodEpisodeRange.make(from: model.seasonEpisodes) }
-    private var episodes: ArraySlice<VodEpisode> {
-        let groups = groups
-        return groups.indices.contains(selectedGroup) ? groups[selectedGroup].episodes : []
-    }
 
     var body: some View {
         let revision = reload
@@ -87,13 +83,16 @@ struct TVVodWorkDetailView: View {
         .task(id: revision) {
             guard !Task.isCancelled, revision == reload, supported else { return }
             loadedRevision = nil
-            await model.loadDetail()
+            await model.showDetail()
             guard !Task.isCancelled, revision == reload else { return }
-            if model.detail?.kind == .series,
-               let episode = model.detail?.episodes.first(where: { $0.id == returnEpisodeID }) {
-                model.selectSeason(id: episode.seasonID)
-                selectedGroup = groups.firstIndex { $0.episodes.contains(episode) } ?? 0
-                restoredEpisodeID = episode.id
+            if let detail = model.detail, detail.kind == .series {
+                let returningEpisode = detail.episodes.first { $0.id == returnEpisodeID }
+                if let returningEpisode { model.selectSeason(id: returningEpisode.seasonID) }
+                groups = TVVodEpisodeRange.make(from: model.seasonEpisodes)
+                if let returningEpisode {
+                    selectedGroup = groups.firstIndex { $0.episodes.contains(returningEpisode) } ?? 0
+                    restoredEpisodeID = returningEpisode.id
+                }
             }
             loadedRevision = revision
         }
@@ -165,7 +164,8 @@ struct TVVodWorkDetailView: View {
     }
 
     private func episodeBrowser(_ detail: VodWorkDetail, page: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let episodes = groups.indices.contains(selectedGroup) ? groups[selectedGroup].episodes : []
+        return VStack(alignment: .leading, spacing: 16) {
             Text("分集").font(.system(size: 38, weight: .bold)).accessibilityAddTraits(.isHeader)
             let hasSeasons = detail.hasExplicitSeasons && detail.seasons.count > 1
             let hasRanges = groups.count > 1
@@ -177,6 +177,7 @@ struct TVVodWorkDetailView: View {
                                 picker(season.title, selected: model.selectedSeasonID == season.id) {
                                     restoredEpisodeID = nil
                                     model.selectSeason(id: season.id)
+                                    groups = TVVodEpisodeRange.make(from: model.seasonEpisodes)
                                     selectedGroup = 0
                                 }
                             }
@@ -255,8 +256,8 @@ struct TVVodWorkDetailView: View {
 
     private func discoverSources(for query: VodEpisodeSourceOptions.Query?) async {
         guard !Task.isCancelled, let query, query == sourceQuery,
-              let detail = model.detail, let episode = model.preferredEpisode else { return }
-        let offered = (try? await VodHostRouting.sources(for: detail, episode: episode)) ?? []
+              let episode = model.preferredEpisode else { return }
+        let offered = (try? await model.sources(for: episode)) ?? []
         guard !Task.isCancelled, query == sourceQuery else { return }
         sourceOptions = VodEpisodeSourceOptions(query: query, sources: offered, previous: sourceOptions)
     }
@@ -277,6 +278,7 @@ struct TVVodEpisodeRange {
 struct TVVodArtwork: View {
     let path: String?
     var contentMode: SwiftUI.ContentMode = .fill
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geometry in
@@ -288,8 +290,16 @@ struct TVVodArtwork: View {
                         } else {
                             placeholder
                         }
+                    } else if geometry.size.width > 0, geometry.size.height > 0 {
+                        KFImage.tvListThumbnail(
+                            url: url,
+                            size: CGSize(width: ceil(geometry.size.width * 1.25),
+                                         height: ceil(geometry.size.height * 1.25)),
+                            displayScale: displayScale
+                        )
+                        .placeholder { placeholder }.resizable().aspectRatio(contentMode: contentMode)
                     } else {
-                        KFImage(url).placeholder { placeholder }.resizable().aspectRatio(contentMode: contentMode)
+                        placeholder
                     }
                 } else {
                     placeholder

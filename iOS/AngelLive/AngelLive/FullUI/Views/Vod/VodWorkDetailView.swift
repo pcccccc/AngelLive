@@ -1,4 +1,5 @@
 import AngelLiveCore
+import Kingfisher
 import SharedAssets
 import SwiftUI
 import UIKit
@@ -82,7 +83,7 @@ struct VodWorkDetailView: View {
         .task(id: revision) {
             guard !Task.isCancelled, revision == reload, !playing, VodRouting.isVod(room) else { return }
             loadedRevision = nil
-            await model.loadDetail()
+            await model.showDetail()
             guard !Task.isCancelled, revision == reload else { return }
             loadedRevision = revision
         }
@@ -122,7 +123,7 @@ struct VodWorkDetailView: View {
                                titleFont: wide ? .system(size: 36, weight: .bold) : .title.bold(),
                                height: heroHeight, inset: inset, topClearance: geometry.safeAreaInsets.top + 52,
                                landscape: !portrait, fitsPoster: artwork.fitsPoster) {
-                    VodArtwork(path: artwork.url, symbol: "film", contentMode: artwork.fitsPoster ? .fit : .fill)
+                    VodPlayerArtwork(path: artwork.url, contentMode: artwork.fitsPoster ? .fit : .fill)
                 } actions: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 12) {
@@ -217,7 +218,7 @@ struct VodWorkDetailView: View {
                                        duration: (progress?.duration ?? episode.durationHint).map(fullUIPlayerTime),
                                        completed: progress?.completed == true, lastWatched: current,
                                        progress: progress?.fractionWatched, compact: gridWidth == nil) {
-                            VodArtwork(path: episode.stillURL, symbol: "film")
+                            VodPlayerArtwork(path: episode.stillURL)
                         }
                     }
                     .buttonStyle(.plain)
@@ -250,9 +251,36 @@ struct VodWorkDetailView: View {
 
     private func discoverSources(for query: VodEpisodeSourceOptions.Query?) async {
         guard !Task.isCancelled, let query, query == sourceQuery,
-              let detail = model.detail, let episode = model.preferredEpisode else { return }
-        let offered = (try? await VodRouting.sources(for: detail, episode: episode)) ?? []
+              let episode = model.preferredEpisode else { return }
+        let offered = (try? await model.sources(for: episode)) ?? []
         guard !Task.isCancelled, query == sourceQuery else { return }
         sourceOptions = VodEpisodeSourceOptions(query: query, sources: offered, previous: sourceOptions)
+    }
+}
+
+struct VodPlayerArtwork: View {
+    @Environment(\.displayScale) private var displayScale
+    let path: String?
+    var contentMode: SwiftUI.ContentMode = .fill
+
+    var body: some View {
+        if let path, let url = URL(string: path), !url.isFileURL {
+            GeometryReader { geometry in
+                Color.secondary.opacity(0.12)
+                    .overlay {
+                        if geometry.size.width > 0, geometry.size.height > 0 {
+                            KFImage.fullUIPlayerThumbnail(url: url, size: geometry.size, displayScale: displayScale,
+                                                          fillsSlot: contentMode == .fill)
+                                .placeholder { MediaArtworkPlaceholder(symbol: "film") }
+                                .resizable()
+                                .aspectRatio(contentMode: contentMode)
+                        }
+                    }
+            }
+            .clipped()
+            .accessibilityHidden(true)
+        } else {
+            VodArtwork(path: path, symbol: "film", contentMode: contentMode)
+        }
     }
 }

@@ -45,10 +45,9 @@ struct VodLongVideoTests {
         let behavior = ManifestHostBehavior(contentKind: kind, episodeSelection: episodeSelection, orientation: orientation)
         let fixture = try Fixture(behavior: behavior)
         let manifest = fixture.plugin.manifest
-        let direct = kind == "longVideo" && declaresVod
         #expect(VodHostRouting.declaresVod(manifest) == declaresVod)
-        #expect(VodHostRouting.usesDirectPlayer(manifest) == direct)
-        #expect(VodHostRouting.isVod(fixture.plugin) == (direct || kind == "vod"))
+        #expect(!VodHostRouting.usesDirectPlayer(manifest))
+        #expect(VodHostRouting.isVod(fixture.plugin) == (declaresVod && (kind == "longVideo" || kind == "vod")))
         #expect(VodHostRouting.preferredOrientation(for: manifest) == (orientation == "portrait" ? .portrait : .landscape))
         #expect(manifest.hostBehavior?.selectsShortDramaEpisodes == (kind == "shortDrama" && episodeSelection == "qualityList"))
         #expect(manifest.hostBehavior?.declaredOrientation == behavior.declaredOrientation)
@@ -57,6 +56,85 @@ struct VodLongVideoTests {
             room.liveState = state
             #expect(PlatformHostBehavior.isPlayableRoom(room, manifest: manifest) == (onDemand || state == "1"))
         }
+    }
+
+    @Test func posterLoadsOnceAndPlaysPreResolvedFirstEpisodeBeforeRefreshingOthers() async throws {
+        let fixture = try Fixture()
+        let model = fixture.makeModel { ["mode": "preResolved"] }
+        await model.loadDetail()
+        let episodes = try #require(model.detail?.episodes)
+        #expect(model.playback == nil)
+        #expect(try await model.sources(for: episodes[0]).isEmpty)
+        #expect(try await fixture.vodPlaybackCallCount() == 0)
+        #expect(try await fixture.playbackCallCount() == 1)
+        await model.selectEpisode(id: episodes[0].id)
+        #expect(model.playback?.rawEpisodeID == "1")
+        #expect(try await fixture.refreshCalls().isEmpty)
+        await model.selectEpisode(id: episodes[2].id)
+        #expect(model.playback?.rawEpisodeID == "3")
+        #expect(try await fixture.refreshCalls() == [3])
+        await model.selectEpisode(id: episodes[0].id)
+        #expect(try await fixture.refreshCalls() == [3, 1])
+        model.cancel()
+        await model.showDetail()
+        #expect(model.detail?.episodes == episodes)
+        #expect(try await fixture.playbackCallCount() == 1)
+        await model.selectEpisode(id: episodes[2].id)
+        #expect(model.playback?.rawEpisodeID == "3")
+        #expect(try await fixture.refreshCalls() == [3, 1, 3])
+        #expect(try await fixture.playbackCallCount() == 1)
+    }
+
+    @Test(arguments: ["preResolved", "movie"], [30_000, 30_001])
+    func firstSelectionTicketExpiresAfterThirtySecondsFromDetailCompletion(
+        mode: String, elapsedMilliseconds: Int
+    ) async throws {
+        let behavior = ManifestHostBehavior(contentKind: "longVideo", episodeSelection: mode == "movie" ? nil : "qualityList")
+        let fixture = try Fixture(behavior: behavior)
+        let model = fixture.makeModel {
+            fixture.now = fixture.now.advanced(by: .seconds(60))
+            return ["mode": mode]
+        }
+        await model.loadDetail()
+        let episode = try #require(model.detail?.episodes.first)
+        fixture.now = fixture.now.advanced(by: .milliseconds(elapsedMilliseconds))
+        await model.selectEpisode(id: episode.id)
+
+        let playback = try #require(model.playback)
+        #expect(playback.rawEpisodeID == (mode == "movie" ? "main" : "1"))
+        let expired = elapsedMilliseconds > 30_000
+        #expect(playback.quality.headers?["X-Fixture"] == (expired ? "refreshed" : "initial"))
+        #expect(try await fixture.refreshCalls() == (expired ? [1] : []))
+        #expect(try await fixture.playbackCallCount() == 1)
+    }
+
+    @Test func selectingAnotherPreResolvedEpisodeFirstConsumesTheTicket() async throws {
+        let fixture = try Fixture()
+        let model = fixture.makeModel { ["mode": "preResolved"] }
+        await model.loadDetail()
+        let episodes = try #require(model.detail?.episodes)
+        let third = try #require(episodes.first { $0.number == 3 })
+        let first = try #require(episodes.first)
+        await model.selectEpisode(id: third.id)
+        #expect(model.playback?.rawEpisodeID == third.episodeID)
+        #expect(model.playback?.quality.headers?["X-Fixture"] == "refreshed")
+        #expect(try await fixture.refreshCalls() == [3])
+        await model.selectEpisode(id: first.id)
+        #expect(model.playback?.rawEpisodeID == first.episodeID)
+        #expect(try await fixture.refreshCalls() == [3, 1])
+        #expect(try await fixture.playbackCallCount() == 1)
+    }
+
+    @Test func historyOmitsAnEmptyEpisodeTitleAndKeepsItsNumber() async throws {
+        let fixture = try Fixture()
+        let model = fixture.makeModel()
+        await model.loadAndPlayInitialEpisode()
+        let playback = try #require(model.playback)
+        model.playbackReady(id: playback.id, duration: 60)
+        let entry = try #require(fixture.progress.historyEntries.first)
+        #expect(entry.episodeTitle == nil)
+        #expect(entry.episodeNumber == 1)
+        #expect(entry.metadata.episodeID == playback.episodeID)
     }
 
     @Test func directPlaybackUsesRealPluginAndKeepsDeferredEpisodes() async throws {
@@ -210,6 +288,9 @@ struct VodLongVideoTests {
         await model.retry()
         #expect(model.playback?.rawEpisodeID == "5" && model.errorMessage == nil)
         #expect(try await fixture.refreshCalls() == [5, 5])
+        let playback = try #require(model.playback)
+        model.playbackReady(id: playback.id, duration: 60)
+        #expect(fixture.progress.historyEntries.first?.episodeTitle == "末班渡船")
 
         await model.selectEpisode(id: episodes[5].id)
         #expect(model.errorMessage == "本集已锁定")
@@ -263,20 +344,27 @@ struct VodLongVideoTests {
     @Test func standardMovieUsesPlaybackFallbackAndOffersQualityAcrossLines() async throws {
         let fixture = try Fixture(behavior: .init(contentKind: "longVideo"), playbackFunction: "getPlayArgs")
         let model = fixture.makeModel { ["mode": "movie"] }
-        await model.loadAndPlayInitialEpisode()
+        await model.loadDetail()
         let detail = try #require(model.detail)
         #expect(detail.kind == .movie && !detail.hasExplicitSeasons)
         #expect(detail.seasons.map(\.id) == [VodCatalog.movieSeasonID])
         let episode = try #require(detail.episodes.first)
         #expect(detail.episodes.count == 1 && episode.episodeID == "main")
         #expect(episode.title == fixture.room.roomTitle)
+        let sources = try await model.sources(for: episode)
+        #expect(try await fixture.vodPlaybackCallCount() == 0)
+        #expect(sources.map(\.id) == ["0:1", "0:3", "1:0"])
+        #expect(sources.map(\.title) == ["线路一 · 1080p", "线路一 · 1080p", "线路二 · 720p"])
+        #expect(try await fixture.playbackCallCount() == 1)
+        await model.selectEpisode(id: episode.id)
         let first = try #require(model.playback)
         #expect(first.sourceID == "0:1")
-        #expect(first.sources.map(\.title) == ["线路一 · 1080p", "线路二 · 720p"])
-        await model.selectEpisode(id: episode.id, sourceID: first.sources[1].id)
+        #expect(first.sources == sources)
+        await model.selectEpisode(id: episode.id, sourceID: sources[2].id)
         #expect(model.playback?.sourceID == "1:0")
         #expect(model.playback?.rawEpisodeID == "main")
         #expect(try await fixture.refreshCalls() == [3])
+        #expect(try await fixture.playbackCallCount() == 1)
     }
 
     @Test func oneQualityListItemIsAMovieAndRefreshesOnInitialSelection() async throws {
@@ -305,8 +393,10 @@ struct VodLongVideoTests {
         (1, "", "第 1 集"), (1, " \n ", "第 1 集"),
         (1, " 末班渡船 ", "第 1 集 · 末班渡船"), (1, "第2集", "第 1 集 · 第2集"),
         (2, "选集 · 第2集", "第 2 集"), (2, " 选集 · 第 02 集 ", "第 2 集"),
-        (2, "选集 · 第3集", "第 2 集 · 选集 · 第3集"),
-        (2, "选集", "第 2 集 · 选集"),
+        (2, "选集 · 第3集", "第 2 集 · 第3集"),
+        (2, "选集", "第 2 集"),
+        (2, "选集 · 终点", "第 2 集 · 终点"),
+        (1, "HD中字", "第 1 集 · HD中字"),
         (2, "末班 · 渡船 · 第2集", "第 2 集 · 末班 · 渡船")
     ])
     func displayTitleUsesAQualifiedEpisodeNumberOnce(number: Int, raw: String, expected: String) {
@@ -336,6 +426,7 @@ struct VodLongVideoTests {
 
 @MainActor
 private final class Fixture {
+    var now = ContinuousClock.now
     nonisolated let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let manager: LiveParsePluginManager
     let plugin: LiveParseLoadedPlugin
@@ -375,7 +466,8 @@ private final class Fixture {
     deinit { try? FileManager.default.removeItem(at: directory) }
 
     func makeModel(autoplay: Bool = true, loadContext: @escaping @MainActor () async throws -> [String: String] = { [:] }) -> VodPlaybackModel {
-        let source = VodLongVideoSource(room: room, plugin: plugin, pluginManager: manager, loadContext: loadContext)
+        let source = VodLongVideoSource(room: room, plugin: plugin, now: { self.now },
+                                        pluginManager: manager, loadContext: loadContext)
         return VodPlaybackModel(dependencies: source.dependencies, progressStore: progress, autoplayEnabled: { autoplay })
     }
 
@@ -383,8 +475,26 @@ private final class Fixture {
         try await manager.callDecodable(pluginId: plugin.manifest.pluginId, function: "refreshCalls")
     }
 
+    func playbackCallCount() async throws -> Int {
+        let counts: [Int] = try await manager.callDecodable(
+            pluginId: plugin.manifest.pluginId, function: "playbackCallCount"
+        )
+        #expect(counts.count == 1)
+        return try #require(counts.first)
+    }
+
+    func vodPlaybackCallCount() async throws -> Int {
+        let counts: [Int] = try await manager.callDecodable(
+            pluginId: plugin.manifest.pluginId, function: "vodPlaybackCallCount"
+        )
+        #expect(counts.count == 1)
+        return try #require(counts.first)
+    }
+
     private static let script = #"""
     const calls = [];
+    let playbackCalls = 0;
+    let vodPlaybackCalls = 0;
     const media = "https://media.example.invalid";
     function quality(roomId, qn, title, url, playbackHints) {
       return {
@@ -405,10 +515,16 @@ private final class Fixture {
     };
     globalThis.LiveParsePlugin = {
       apiVersion: 1,
+      getVodPlayback() {
+        vodPlaybackCalls++;
+        throw new Error("unexpected point-in-time playback request");
+      },
       __playbackFunction__({ roomId, mode }) {
+        playbackCalls++;
         if (mode === "fail") throw new Error("目录暂不可用");
         const hints = { isLive: false, preferredEngines: ["mePlayer"], streamFormat: "hlsLive" };
-        const direct = quality(roomId, 1, "第01集", media + "/ep-1.m3u8", hints);
+        const direct = quality(roomId, 1, "第01集", media + "/ep-1.m3u8",
+          mode === "preResolved" || mode === "movie" ? { ...hints, selectionBehavior: "refreshOnSelect" } : hints);
         const locked = quality(roomId, 2, "第2集", media + "/ep-2.m3u8", {
           ...hints, authLimit: { reason: "loginRequired", message: "本集需要登录" }
         });
@@ -419,12 +535,16 @@ private final class Fixture {
         const unavailable = quality(roomId, 4, "第4集", "", hints);
         if (mode === "movie") {
           return [
-            { cdn: "source-a", displayName: "线路一", qualitys: [unavailable, { ...direct, title: "1080p" }] },
+            { cdn: "source-a", displayName: "线路一", qualitys: [unavailable,
+              { ...direct, title: "1080p" }, { ...direct, title: "1080p" },
+              { ...direct, title: "1080p", url: media + "/alternate.m3u8" }] },
             { cdn: "source-b", displayName: "线路二", qualitys: [deferred(3, "720p")] }
           ];
         }
+        const third = deferred(3, "第 03 集");
+        if (mode === "preResolved") third.url = media + "/ep-3.m3u8";
         const episodes = mode === "single" ? [deferred(3, "")] : [
-          deferred(7, "第7集"), direct, locked, deferred(3, "第 03 集"), unavailable,
+          deferred(7, "第7集"), direct, locked, third, unavailable,
           deferred(5, "末班渡船"), deferred(6, "第6集")
         ];
         return [{ cdn: "source-a", qualitys: episodes }];
@@ -450,7 +570,9 @@ private final class Fixture {
           decryption: { method: "cenc", key: "00112233445566778899aabbccddeeff" }
         };
       },
-      refreshCalls() { return calls; }
+      refreshCalls() { return calls; },
+      playbackCallCount() { return [playbackCalls]; },
+      vodPlaybackCallCount() { return [vodPlaybackCalls]; }
     };
     """#
 }

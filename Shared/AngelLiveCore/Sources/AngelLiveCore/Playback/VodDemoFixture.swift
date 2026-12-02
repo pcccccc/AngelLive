@@ -39,7 +39,7 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
         switch self {
         case .series: "一场海雾，把多年未归的人重新带回港口。"
         case .movie: "一封寄自山间的信，让两位旧友踏上重逢的旅程。"
-        case .longVideo: "直达横屏"
+        case .longVideo: "分集点播演示"
         case .incompatible: "查看插件未提供受支持的点播能力时的提示。"
         }
     }
@@ -118,7 +118,8 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
                     introMarker: self == .series ? .init(kind: .intro, start: 0, end: 8) : nil,
                     creditsMarker: self == .series ? .init(kind: .credits, start: 50, end: 60) : nil
                 )
-            }
+            },
+            loadSources: { _, _ in Self.sources }
         ), progressStore: progressStore)
     }
 

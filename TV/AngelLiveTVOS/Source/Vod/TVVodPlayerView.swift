@@ -54,7 +54,8 @@ struct TVVodPlayerView: View {
         }
     }
 
-    private struct PlaybackClock {
+    @Observable
+    fileprivate final class PlaybackClock {
         var position = 0.0
         var duration = 0.0
     }
@@ -211,13 +212,17 @@ struct TVVodPlayerView: View {
                     }
                     if let offer = countdownOffer { creditsCard(offer) }
                 }
-                if isPreparing {
-                    ProgressView()
-                        .fullUIArcLoadingStyle(size: 64, lineWidth: 2.5)
-                        .tint(.white)
-                        .accessibilityLabel("正在准备播放")
-                        .allowsHitTesting(false)
+                ZStack {
+                    if isPreparing {
+                        ProgressView()
+                            .fullUIArcLoadingStyle(size: 64, lineWidth: 2.5)
+                            .tint(.white)
+                            .accessibilityLabel("正在准备播放")
+                            .allowsHitTesting(false)
+                            .transition(reduceMotion ? .identity : .asymmetric(insertion: .identity, removal: .opacity))
+                    }
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isPreparing)
                 if let notice, panel == nil {
                     Text(verbatim: notice)
                         .font(.system(size: 23, weight: .medium))
@@ -356,18 +361,10 @@ struct TVVodPlayerView: View {
     }
 
     private var timeline: some View {
-        Button {
+        TimelineButton(clock: clock, target: scrubTarget, cues: cueTimes, focus: $focus,
+                       disabled: !canSeek && seek == nil) {
             if let target = scrubTarget { finishSeek(target) }
-        } label: {
-            TVPlayerTimeline(elapsed: clock.position, duration: clock.duration, target: scrubTarget,
-                             isFocused: focus == .timeline, cues: cueTimes)
         }
-        .buttonStyle(TVFullUIHiddenControlButtonStyle())
-        .focused($focus, equals: .timeline)
-        .focusSection()
-        .disabled(!canSeek && seek == nil)
-        .accessibilityLabel("播放进度")
-        .accessibilityValue("\(tvPlayerTimeLabel(scrubTarget ?? clock.position))，总时长 \(tvPlayerTimeLabel(clock.duration))")
         .accessibilityHint(scrubTarget == nil ? "左右调整进度" : "按选择键确认，按菜单键取消")
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -389,6 +386,28 @@ struct TVVodPlayerView: View {
                 else if countdownOffer != nil { focus = .playNext }
             @unknown default: break
             }
+        }
+    }
+
+    private struct TimelineButton: View {
+        let clock: PlaybackClock
+        let target: Double?
+        let cues: [Double]
+        let focus: FocusState<Control?>.Binding
+        let disabled: Bool
+        let action: () -> Void
+
+        var body: some View {
+            Button(action: action) {
+                TVPlayerTimeline(elapsed: clock.position, duration: clock.duration, target: target,
+                                 isFocused: focus.wrappedValue == .timeline, cues: cues)
+            }
+            .buttonStyle(TVFullUIHiddenControlButtonStyle())
+            .focused(focus, equals: .timeline)
+            .focusSection()
+            .disabled(disabled)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue("\(tvPlayerTimeLabel(target ?? clock.position))，总时长 \(tvPlayerTimeLabel(clock.duration))")
         }
     }
 
@@ -569,7 +588,8 @@ struct TVVodPlayerView: View {
             if seek == nil, scenePhase == .active, !model.hasFinished, !controller.isRestoring(for: id),
                let sample = controller.timeSample(for: id), sample.duration.isFinite, sample.duration > 0 {
                 model.playbackReady(id: id, duration: sample.duration)
-                clock = .init(position: sample.current, duration: sample.duration)
+                clock.position = sample.current
+                if clock.duration != sample.duration { clock.duration = sample.duration }
                 model.recordProgress(id: id, position: sample.current, duration: sample.duration)
                 if let start = model.playback?.creditsMarker?.start, sample.current < start { countdown = 8 }
                 if focus == .intro, model.activeIntroSkipTarget == nil { focus = canSeek ? .timeline : .playPause }

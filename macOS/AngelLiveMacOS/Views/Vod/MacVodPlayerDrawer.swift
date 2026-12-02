@@ -39,9 +39,7 @@ struct MacVodPlayerDrawer: View {
             }
         } content: {
             if kind == .episodes, let detail = model.detail {
-                MacVodEpisodeList(detail: detail, snapshot: model.progressSnapshot,
-                                  selectedEpisodeID: model.selectedEpisodeID, locatesCurrentEpisode: true,
-                                  onSelect: onEpisode)
+                MacVodDrawerEpisodeList(detail: detail, model: model, onSelect: onEpisode)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -132,6 +130,18 @@ struct MacVodPlayerDrawer: View {
     private func subtitleTitle(_ track: OnDemandSubtitleTrack) -> String {
         if let format = track.format { return "\(track.name) · 外挂 \(format.rawValue.uppercased())" }
         return "\(track.name) · 内嵌"
+    }
+}
+
+private struct MacVodDrawerEpisodeList: View {
+    let detail: VodWorkDetail
+    let model: VodPlaybackModel
+    let onSelect: (VodEpisode) -> Void
+
+    var body: some View {
+        MacVodEpisodeList(detail: detail, snapshot: model.progressSnapshot,
+                          selectedEpisodeID: model.selectedEpisodeID, locatesCurrentEpisode: true,
+                          onSelect: onSelect)
     }
 }
 #endif

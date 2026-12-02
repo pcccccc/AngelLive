@@ -19,15 +19,15 @@ public enum VodHostRouting {
     }
 
     static func declaresVod(_ manifest: LiveParsePluginManifest) -> Bool {
-        VodPluginPolicy.declaresVodContent(manifest) || usesDirectPlayer(manifest)
+        VodPluginPolicy.declaresVodContent(manifest) || VodPluginPolicy.isLongVideoSupported(manifest)
     }
 
     static func isVod(_ plugin: LiveParseLoadedPlugin) -> Bool {
-        VodPluginPolicy.isSupported(plugin) || usesDirectPlayer(plugin.manifest)
+        VodPluginPolicy.isSupported(plugin) || VodPluginPolicy.isLongVideoSupported(plugin.manifest)
     }
 
-    static func usesDirectPlayer(_ manifest: LiveParsePluginManifest) -> Bool {
-        VodPluginPolicy.isLongVideoSupported(manifest)
+    static func usesDirectPlayer(_: LiveParsePluginManifest) -> Bool {
+        false
     }
 
     static func preferredOrientation(for manifest: LiveParsePluginManifest?) -> HostContentOrientation {
@@ -41,20 +41,6 @@ public enum VodHostRouting {
         }
         #endif
         return VodPlaybackModel(room: room)
-    }
-
-    public static func sources(for detail: VodWorkDetail, episode: VodEpisode) async throws -> [VodPlaybackSource] {
-        #if DEBUG
-        if VodDemoWork.isEnabled {
-            return detail.pluginID == VodDemoSandbox.pluginID ? VodDemoWork.sources : []
-        }
-        #endif
-        guard let platform = LiveParseJSPlatformManager.platform(forPluginId: detail.pluginID) else { return [] }
-        // The plugin publishes its line labels with the playback response for the episode.
-        let playback = try await LiveParseJSPlatformManager.getVodPlayback(
-            platform: platform, workId: detail.workID, episode: episode
-        )
-        return playback.sources
     }
 
     static func selectedPlugin(for room: LiveModel) -> LiveParseLoadedPlugin? {

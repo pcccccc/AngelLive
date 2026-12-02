@@ -66,7 +66,9 @@ private struct VodDemoRoot: View {
                 } else {
                     VodWorkDetailView(room: work.room, presentsOverSource: false)
                         .environment(\.fullUIRoomPlayerPushed, true)
-                        .environment(\.finishRoomPlayerSwipe, { if path.last == work { path.removeLast() } })
+                        .environment(\.roomPlayerSwipeAction, RoomPlayerSwipeAction(id: work) {
+                            if path.last == work { path.removeLast() }
+                        })
                         .fullUIWindowContext()
                         .interactivePopGestureEnabled(false, edgeOnly: true)
                         .interactiveDismissDisabled()

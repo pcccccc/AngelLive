@@ -172,7 +172,9 @@ struct VodCatalogTests {
 
     @Test(arguments: [
         #"{"url":"https://fixture.example.invalid/media"}"#,
-        #"{"url":"https://fixture.example.invalid/media","isLive":true}"#
+        #"{"url":"https://fixture.example.invalid/media","isLive":true}"#,
+        #"{"url":"https://media.example.invalid/stream","playbackHints":{"isLive":false}}"#,
+        #"{"url":"https://media.example.invalid/stream","isLive":false,"playbackHints":{"isLive":true}}"#
     ]) func playbackRequiresExplicitOnDemandMedia(_ json: String) {
         #expect(throws: VodCatalogError.requiresOnDemandMedia) { try playback(json) }
     }
@@ -182,6 +184,32 @@ struct VodCatalogTests {
         #expect(throws: VodCatalogError.invalidPlaybackURL) {
             try playback(#"{"url":"\#(url)","isLive":false}"#)
         }
+    }
+
+    @Test func explicitSourceAcceptsTheMatchingResponse() throws {
+        let result = try playback(#"{"url":"https://media.example.invalid/movie","isLive":false,"sourceId":"line-b"}"#,
+                                  sourceID: "line-b")
+        #expect(result.sourceID == "line-b")
+    }
+
+    @Test(arguments: [
+        #"{"url":"https://media.example.invalid/movie","isLive":false,"sourceId":"line-a"}"#,
+        #"{"url":"https://media.example.invalid/movie","isLive":false,"sourceId":""}"#,
+        #"{"url":"https://media.example.invalid/movie","isLive":false,"sourceId":null}"#,
+        #"{"url":"https://media.example.invalid/movie","isLive":false,"sources":[{"id":"line-b","title":"线路 B"}]}"#
+    ]) func explicitSourceRejectsAnUnconfirmedResponse(_ json: String) {
+        #expect(throws: VodCatalogError.mismatchedIdentity) {
+            try playback(json, sourceID: "line-b")
+        }
+    }
+
+    @Test(arguments: [nil, ""] as [String?])
+    func defaultSourceUsesTheIdentityReportedByThePlugin(_ sourceID: String?) throws {
+        let unnamed = try playback(#"{"url":"https://media.example.invalid/movie","isLive":false}"#, sourceID: sourceID)
+        let named = try playback(#"{"url":"https://media.example.invalid/movie","isLive":false,"sourceId":"line-a"}"#,
+                                 sourceID: sourceID)
+        #expect(unnamed.sourceID == nil)
+        #expect(named.sourceID == "line-a")
     }
 
     @Test func playbackPreservesRequestDataAndDropsInvalidAnnotations() throws {
@@ -214,11 +242,76 @@ struct VodCatalogTests {
         #expect(result.introMarker == nil && result.creditsMarker == nil)
     }
 
-    private func playback(_ json: String) throws -> VodResolvedPlayback {
+    @Test func declaredOnDemandFormatAndEngineOrderReachThePlayer() throws {
+        let result = try playback("""
+        {"url":"https://media.example.invalid/stream","isLive":false,
+         "playbackHints":{"streamFormat":"hlsVod","preferredEngines":["mePlayer","avPlayer"],
+                          "width":1280,"height":720,"selectionBehavior":"refreshOnSelect",
+                          "latencyMode":"standard","startPositionSeconds":12}}
+        """)
+        let quality = result.quality
+        let plan = RoomPlaybackResolver.resolvePlan(selectedQuality: quality)
+        #expect(quality.liveCodeType == .hls)
+        #expect(quality.playbackHints?.preferredEngines == [.mePlayer, .avPlayer])
+        #expect(quality.playbackHints?.width == 1280 && quality.playbackHints?.height == 720)
+        #expect(plan.streamFormat == .hlsVod && plan.isHLS && !plan.isLive)
+        #expect(plan.playerKinds == [.mePlayer, .avPlayer])
+        #expect(quality.playbackHints?.selectionBehavior == .refreshOnSelect)
+        #expect(quality.playbackHints?.latencyMode == .standard && quality.playbackHints?.startPositionSeconds == 12)
+        #expect(!result.refreshOnSelect && result.resumePosition == nil)
+    }
+
+    @Test func declaredFormatOverridesTheURLSuffix() throws {
+        let result = try playback("""
+        {"url":"https://media.example.invalid/stream.m3u8","isLive":false,
+         "playbackHints":{"streamFormat":"dash","preferredEngines":["avPlayer","mePlayer"]}}
+        """)
+        let plan = RoomPlaybackResolver.resolvePlan(selectedQuality: result.quality)
+        #expect(result.quality.liveCodeType == .flv)
+        #expect(plan.streamFormat == .dash && !plan.isHLS && !plan.isLive)
+        #expect(plan.playerKinds == [.mePlayer])
+    }
+
+    @Test func enginePreferenceSurvivesInferredHLSFormat() throws {
+        let result = try playback("""
+        {"url":"https://media.example.invalid/playlist.m3u8","isLive":false,
+         "playbackHints":{"preferredEngines":["avPlayer","mePlayer"]}}
+        """)
+        let plan = RoomPlaybackResolver.resolvePlan(selectedQuality: result.quality)
+        #expect(plan.streamFormat == .hlsVod && plan.playerKinds == [.avPlayer, .mePlayer])
+    }
+
+    @Test(arguments: ["", #","playbackHints":{"streamFormat":"hlsLive"}"#,
+                      #","playbackHints":{"streamFormat":"unknown"}"#,
+                      #","playbackHints":{"streamFormat":"future"}"#])
+    func onDemandFormatFallsBackToTheMediaPath(_ fields: String) throws {
+        let hls = try playback(#"{"url":"https://media.example.invalid/movie.M3U8?v=1","isLive":false\#(fields)}"#)
+        let other = try playback(#"{"url":"https://media.example.invalid/movie","isLive":false\#(fields)}"#)
+        #expect(hls.quality.playbackHints?.streamFormat == .hlsVod)
+        #expect(other.quality.playbackHints?.streamFormat == nil)
+        #expect(hls.quality.playbackHints?.isLive == false && other.quality.playbackHints?.isLive == false)
+    }
+
+    @Test func customLoaderRequirementTakesPrecedenceOverEnginePreference() throws {
+        let result = try playback("""
+        {"url":"https://media.example.invalid/playlist.m3u8","isLive":false,
+         "playbackHints":{"requiresCustomSegmentLoader":true,"preferredEngines":["avPlayer"]}}
+        """)
+        #expect(result.quality.playbackHints?.requiresCustomSegmentLoader == true)
+        #expect(RoomPlaybackResolver.resolvePlan(selectedQuality: result.quality).playerKinds == [.mePlayer])
+    }
+
+    @Test func invalidMediaTransformRejectsPlayback() {
+        #expect(throws: LiveMediaTransformError.invalidConfiguration) {
+            try playback(#"{"url":"https://media.example.invalid/movie","isLive":false,"playbackHints":{"mediaTransform":{}}}"#)
+        }
+    }
+
+    private func playback(_ json: String, sourceID: String? = nil) throws -> VodResolvedPlayback {
         let episode = VodEpisode(pluginID: "fixture.plugin", workID: "work-a", episodeID: "episode-a",
                                  seasonID: "season-a", number: 1, title: "雾港回声", durationHint: 10)
         return try VodCatalog.playback(from: Data(json.utf8), workID: "work-a", episode: episode,
-                                       liveType: "fixture.plugin")
+                                       liveType: "fixture.plugin", sourceID: sourceID)
     }
 }
 

@@ -21,17 +21,21 @@ final class VodLongVideoSource {
     private let room: LiveModel
     private let platform: LiveParseJSPlatform
     private let refresher: Refresher
+    private let now: @MainActor () -> ContinuousClock.Instant
     private let loadArguments: @MainActor () async throws -> [LiveQualityModel]
     private let qualityList: Bool
     private var episodeSelections: [String: [Selection]] = [:]
     private var defaultMovieSourceID: String?
+    private var initialPlaybackTicket: (episodeID: String, expiresAt: ContinuousClock.Instant)?
 
     init(room: LiveModel, plugin: LiveParseLoadedPlugin,
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          pluginManager: LiveParsePluginManager = LiveParsePlugins.shared,
          loadContext: @escaping @MainActor () async throws -> [String: String] = { [:] }) {
         let platform = LiveParseJSPlatform(pluginId: plugin.manifest.pluginId, liveTypes: [room.liveType])
         self.room = room
         self.platform = platform
+        self.now = now
         refresher = Refresher(platform: platform, manager: pluginManager)
         qualityList = plugin.manifest.hostBehavior?.episodeSelection == "qualityList"
         loadArguments = {
@@ -48,6 +52,7 @@ final class VodLongVideoSource {
         VodPlaybackDependencies(
             loadDetail: { try await self.loadDetail() },
             resolvePlayback: { try await self.resolvePlayback(detail: $0, episode: $1, sourceID: $2) },
+            loadSources: { _, episode in self.sources(for: episode) },
             isEpisodeAutoSelectable: { episode in
                 self.episodeSelections[episode.episodeID]?.contains(where: \.isAutoSelectable) == true
             }
@@ -63,7 +68,8 @@ final class VodLongVideoSource {
             let catalog = try ShortDramaCatalog.episodes(pluginID: platform.pluginId, roomID: room.roomId, playArgs: args)
             kind = catalog.count > 1 ? .series : .movie
             episodes = catalog.map {
-                episode(id: String($0.number), number: $0.number, title: $0.quality.title, kind: kind)
+                episode(id: String($0.number), number: $0.number,
+                        title: VodEpisode.subtitle(from: $0.quality.title, number: $0.number), kind: kind)
             }
             episodeSelections = Dictionary(uniqueKeysWithValues: zip(episodes, catalog).map { episode, item in
                 (episode.episodeID, [Selection(cdn: item.cdn, quality: item.quality, source: nil)])
@@ -71,12 +77,13 @@ final class VodLongVideoSource {
         } else {
             kind = .movie
             episodes = [episode(id: "main", number: 1, title: room.roomTitle, kind: kind)]
-            episodeSelections = ["main": movieSelections(in: args)]
             let initial = RoomPlaybackResolver.initialSelection(
                 in: args, preferredCdnIndex: 0, preference: PlayerSettingModel().defaultPlaybackQuality
             )
             defaultMovieSourceID = sourceID(cdnIndex: initial.cdnIndex, qualityIndex: initial.qualityIndex)
+            episodeSelections = ["main": movieSelections(in: args)]
         }
+        initialPlaybackTicket = episodes.first.map { ($0.episodeID, now().advanced(by: .seconds(30))) }
         return VodWorkDetail(
             pluginID: platform.pluginId, workID: room.roomId, title: room.roomTitle, kind: kind,
             posterURL: VodCatalog.hasIdentity(room.roomCover) ? room.roomCover : nil,
@@ -94,14 +101,21 @@ final class VodLongVideoSource {
 
     private func movieSelections(in args: [LiveQualityModel]) -> [Selection] {
         args.enumerated().flatMap { cdnIndex, cdn in
-            cdn.qualitys.enumerated().compactMap { qualityIndex, quality in
+            var seen: [Int: [Selection]] = [:]
+            return cdn.qualitys.enumerated().compactMap { qualityIndex, quality -> Selection? in
                 guard RoomPlaybackResolver.requiresRefreshOnSelect(quality)
                         || Self.mediaURL(for: quality) != nil else { return nil }
+                let id = sourceID(cdnIndex: cdnIndex, qualityIndex: qualityIndex)
+                if let previous = seen[quality.qn]?.first(where: { $0.quality == quality }) {
+                    if defaultMovieSourceID == id { defaultMovieSourceID = previous.source?.id }
+                    return nil
+                }
                 let qualityTitle = RoomPlaybackResolver.qualityDisplayTitle(quality, in: args)
                 let title = args.count > 1
                     ? "\(RoomPlaybackResolver.cdnDisplayName(for: cdn)) · \(qualityTitle)" : qualityTitle
-                let source = VodPlaybackSource(id: sourceID(cdnIndex: cdnIndex, qualityIndex: qualityIndex), title: title)
-                return Selection(cdn: cdn, quality: quality, source: source)
+                let selection = Selection(cdn: cdn, quality: quality, source: VodPlaybackSource(id: id, title: title))
+                seen[quality.qn, default: []].append(selection)
+                return selection
             }
         }
     }
@@ -110,8 +124,16 @@ final class VodLongVideoSource {
         "\(cdnIndex):\(qualityIndex)"
     }
 
+    private func sources(for episode: VodEpisode) -> [VodPlaybackSource] {
+        episodeSelections[episode.episodeID]?.compactMap(\.source) ?? []
+    }
+
     private func resolvePlayback(detail: VodWorkDetail, episode: VodEpisode,
                                  sourceID: String?) async throws -> VodResolvedPlayback {
+        let hasFreshInitialTicket = initialPlaybackTicket.map {
+            $0.episodeID == episode.episodeID && now() <= $0.expiresAt
+        } ?? false
+        initialPlaybackTicket = nil
         let selections = episodeSelections[episode.episodeID] ?? []
         let selection: Selection?
         if let sourceID {
@@ -124,9 +146,12 @@ final class VodLongVideoSource {
         }
         guard let selection else { throw VodCatalogError.invalidPlaybackURL }
         try Self.checkLock(selection.quality)
-        var quality = try await RoomPlaybackPreparer.prepare(
-            roomId: room.roomId, cdn: selection.cdn, quality: selection.quality, plugin: refresher
-        )
+        var quality = selection.quality
+        if !hasFreshInitialTicket || Self.mediaURL(for: quality) == nil {
+            quality = try await RoomPlaybackPreparer.prepare(
+                roomId: room.roomId, cdn: selection.cdn, quality: quality, plugin: refresher
+            )
+        }
         try Task.checkCancellation()
         try Self.checkLock(quality)
         guard quality.playbackHints?.isLive != true else { throw VodCatalogError.requiresOnDemandMedia }
@@ -149,7 +174,7 @@ final class VodLongVideoSource {
         // The original selection stays cached for re-selection and retry. This result is already prepared.
         return VodResolvedPlayback(
             workID: detail.workID, episodeID: episode.id, rawEpisodeID: episode.episodeID,
-            sourceID: selection.source?.id, sources: selections.compactMap(\.source),
+            sourceID: selection.source?.id, sources: sources(for: episode),
             url: url, quality: quality, refreshOnSelect: false
         )
     }

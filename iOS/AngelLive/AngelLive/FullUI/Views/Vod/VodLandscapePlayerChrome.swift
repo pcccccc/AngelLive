@@ -52,8 +52,11 @@ extension VodLandscapePlayerView {
             }
             if showsChrome || seek != nil {
                 VStack(spacing: 0) {
-                    progressRow
-                        .modifier(VodChromeVisibility(isVisible: drawer == nil && hasPlayback))
+                    VodLandscapeProgressRow(
+                        clock: $clock, seek: $seek, cues: { Array(Set([introEnd, creditsStart].compactMap { $0 })) },
+                        canSeek: { canSeek }, onChange: trackSeek, onEnd: finishSeek
+                    )
+                    .modifier(VodChromeVisibility(isVisible: drawer == nil && hasPlayback))
                     bottomBar(hasPlayback: hasPlayback, hasEpisodeCatalog: hasEpisodeCatalog)
                         .modifier(VodChromeVisibility(isVisible: showsChrome && (hasPlayback || hasEpisodeCatalog)))
                 }
@@ -95,26 +98,6 @@ extension VodLandscapePlayerView {
             }
         }
         .frame(height: FullUIPlayerChrome.controlSize)
-    }
-
-    private var progressRow: some View {
-        HStack(spacing: 8) {
-            FullUIPlayerTimeLabel(time: currentTime)
-                .offset(y: VodProgressTrack.baselineOffset)
-                .accessibilityHidden(true)
-            VodProgressTrack(
-                time: currentTime, duration: clock.duration, cues: Array(Set([introEnd, creditsStart].compactMap { $0 })),
-                isScrubbing: seek != nil, isEnabled: canSeek && seek?.fromPicture != true,
-                onChange: trackSeek, onEnd: finishSeek
-            )
-            FullUIPlayerTimeLabel(time: clock.duration)
-                .offset(y: VodProgressTrack.baselineOffset)
-                .accessibilityHidden(true)
-        }
-        .environment(\.layoutDirection, .leftToRight)
-        .frame(height: FullUIPlayerChrome.controlSize)
-        .opacity(clock.duration > 0 ? 1 : 0)
-        .accessibilityHidden(clock.duration <= 0)
     }
 
     private func bottomBar(hasPlayback: Bool, hasEpisodeCatalog: Bool) -> some View {
@@ -212,19 +195,27 @@ extension VodLandscapePlayerView {
                 }
                 .foregroundStyle(.white)
                 .padding()
-            } else if isLoading {
-                ProgressView().tint(.white).fullUIArcLoadingStyle(size: 42, lineWidth: 1.8)
-            } else if !playing && countdownOffer == nil {
-                Button(action: togglePlayback) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 23, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 56, height: 56)
-                        .contentShape(Circle())
+            } else {
+                if !isLoading && !playing && countdownOffer == nil {
+                    Button(action: togglePlayback) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 23, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 56, height: 56)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .fullUIPlayerGlass(in: Circle())
+                    .accessibilityLabel(model.hasFinished ? "重播" : "播放")
                 }
-                .buttonStyle(.plain)
-                .fullUIPlayerGlass(in: Circle())
-                .accessibilityLabel(model.hasFinished ? "重播" : "播放")
+                ZStack {
+                    if isLoading {
+                        ProgressView().tint(.white).fullUIArcLoadingStyle(size: 42, lineWidth: 1.8)
+                            .transition(reduceMotion ? .identity : PlayerLoadingScreen.transition)
+                    }
+                }
+                .animation(reduceMotion || isLoading ? nil : PlayerLoadingScreen.fade, value: isLoading)
+                .allowsHitTesting(false)
             }
         }
     }
@@ -245,7 +236,7 @@ extension VodLandscapePlayerView {
     private func creditsCard(_ offer: VodCreditsOffer) -> some View {
         let next = offer.nextEpisode
         return MediaUpNextCard(episodeTitle: next.displayTitle, countdown: countdown) {
-            VodArtwork(path: next.stillURL, symbol: "film")
+            VodPlayerArtwork(path: next.stillURL)
         } actions: {
             Button(action: advanceFromCredits) { Label("立即播放", systemImage: "play.fill") }
                 .buttonStyle(MediaUpNextButtonStyle(primary: true))
@@ -301,6 +292,8 @@ extension VodLandscapePlayerView {
     func drawerOverlay(_ kind: VodPlayerDrawer.Kind, geometry: GeometryProxy) -> some View {
         let safeArea = geometry.safeAreaInsets
         let width = drawerWidth(in: geometry)
+        let margin = FullUIPlayerDetailChrome.drawerMargin
+        let trailingClearance = safeArea.trailing + margin
         return ZStack(alignment: .trailing) {
             Color.clear
                 .contentShape(.rect)
@@ -317,12 +310,40 @@ extension VodLandscapePlayerView {
                 onTracks: { openDrawer(.tracks(.subtitles)) }, onClose: closeDrawer
             )
             .frame(width: width)
-            .modifier(RoomSwitcherDrawerSwipe(width: width, trailingSafeArea: 0, onDismiss: closeDrawer))
-            .padding(.top, safeArea.top + 12)
-            .padding(.bottom, safeArea.bottom + 12)
-            .padding(.trailing, safeArea.trailing + 12)
+            .modifier(RoomSwitcherDrawerSwipe(width: width, trailingClearance: trailingClearance, onDismiss: closeDrawer))
+            .padding(.top, safeArea.top + margin)
+            .padding(.bottom, safeArea.bottom + margin)
+            .padding(.trailing, trailingClearance)
         }
         .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+    }
+}
+
+private struct VodLandscapeProgressRow: View {
+    @Binding var clock: VodLandscapePlayerView.PlaybackClock
+    @Binding var seek: VodLandscapePlayerView.SeekInteraction?
+    let cues: () -> [Double]
+    let canSeek: () -> Bool
+    let onChange: (Double) -> Void
+    let onEnd: (Double?) -> Void
+
+    var body: some View {
+        let time = seek?.target ?? clock.current
+        HStack(spacing: 8) {
+            FullUIPlayerTimeLabel(time: time)
+                .offset(y: VodProgressTrack.baselineOffset)
+                .accessibilityHidden(true)
+            VodProgressTrack(time: time, duration: clock.duration, cues: cues(),
+                             isScrubbing: seek != nil, isEnabled: canSeek() && seek?.fromPicture != true,
+                             onChange: onChange, onEnd: onEnd)
+            FullUIPlayerTimeLabel(time: clock.duration)
+                .offset(y: VodProgressTrack.baselineOffset)
+                .accessibilityHidden(true)
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .frame(height: FullUIPlayerChrome.controlSize)
+        .opacity(clock.duration > 0 ? 1 : 0)
+        .accessibilityHidden(clock.duration <= 0)
     }
 }
 

@@ -53,6 +53,7 @@ public final class VodPlaybackModel {
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var progress: VodProgressSession?
     @ObservationIgnored private var progressStorageAvailable = true
+    @ObservationIgnored private var protectedResumePosition: Double?
     @ObservationIgnored private var selectedSourceID: String?
     @ObservationIgnored private var cancelled = false
     @ObservationIgnored private var startsInPlayer = false
@@ -82,6 +83,20 @@ public final class VodPlaybackModel {
 
     public func loadDetail() async {
         await loadDetail(playInitialEpisode: false)
+    }
+
+    public func showDetail() async {
+        guard let detail else {
+            await loadDetail()
+            return
+        }
+        cancelled = false
+        loadProgress(for: detail)
+    }
+
+    public func sources(for episode: VodEpisode) async throws -> [VodPlaybackSource] {
+        guard let detail, detail.episodes.contains(where: { $0.id == episode.id }) else { return [] }
+        return try await dependencies.loadSources(detail, episode)
     }
 
     public func loadAndPlayInitialEpisode() async {
@@ -246,17 +261,20 @@ public final class VodPlaybackModel {
     }
 
     public func playbackReady(id: UUID, duration: Double) {
-        guard playback?.id == id, progress?.ready(playbackID: id, duration: duration) == true else { return }
+        guard playback?.id == id, protectedResumePosition == nil,
+              progress?.ready(playbackID: id, duration: duration) == true else { return }
         commitProgress(flush: false, playbackStarted: true)
     }
 
     public func restorationCompleted(id: UUID, position: Double, duration: Double,
                                      succeeded: Bool, resumePlayback: Bool) async {
-        guard playback?.id == id else { return }
+        guard let playback, playback.id == id else { return }
         guard succeeded else {
+            protectedResumePosition = playback.resumePosition
             selectionNote = "暂时无法恢复观看位置，可重试本集"
             return
         }
+        protectedResumePosition = nil
         playbackReady(id: id, duration: duration)
         acceptPosition(id: id, position: position, duration: duration, flush: true)
         if duration > 0, position >= duration {
@@ -301,6 +319,7 @@ public final class VodPlaybackModel {
     private func beginRequest() -> UUID {
         flushProgress()
         progress?.invalidate()
+        protectedResumePosition = nil
         request?.cancel()
         request = nil
         generation = UUID()
@@ -367,6 +386,19 @@ public final class VodPlaybackModel {
 
         let creditsStart = playback.creditsMarker.flatMap { $0.fits(duration: duration) ? $0.start : nil }
         let isInCredits = creditsStart.map { position >= $0 } ?? false
+        if isInCredits {
+            if !creditsDismissed, let next = nextEpisode {
+                pendingCreditsOffer = VodCreditsOffer(playbackID: id, nextEpisode: next)
+            }
+        } else {
+            pendingCreditsOffer = nil
+        }
+
+        if let protectedResumePosition {
+            guard confirmedSeek || min(position, duration) >= protectedResumePosition else { return }
+            self.protectedResumePosition = nil
+            playbackReady(id: id, duration: duration)
+        }
         let changed: Bool?
         if confirmedSeek {
             changed = progress?.seekSucceeded(playbackID: id, position: position, duration: duration,
@@ -377,14 +409,6 @@ public final class VodPlaybackModel {
             changed = progress?.record(playbackID: id, position: position, duration: duration)
         }
         if changed == true { commitProgress(flush: flush || isInCredits) }
-
-        if isInCredits {
-            if !creditsDismissed, let next = nextEpisode {
-                pendingCreditsOffer = VodCreditsOffer(playbackID: id, nextEpisode: next)
-            }
-        } else {
-            pendingCreditsOffer = nil
-        }
     }
 
     private func commitProgress(flush: Bool, playbackStarted: Bool = false) {
@@ -394,7 +418,8 @@ public final class VodPlaybackModel {
         guard progressStorageAvailable else { return }
         let metadata = VodHistoryMetadata(
             title: detail.title, posterURL: detail.posterURL, kind: detail.kind, episodeID: episode.id,
-            episodeTitle: episode.title, episodeNumber: episode.number, lastWatchedAt: sample.updatedAt
+            episodeTitle: episode.title.isEmpty ? nil : episode.title, episodeNumber: episode.number,
+            lastWatchedAt: sample.updatedAt
         )
         do {
             try progressStore.updateEpisode(sample, episodeID: episode.id, for: snapshot.key,
@@ -425,11 +450,13 @@ public final class VodPlaybackModel {
         guard let playback, playback.id == id else { return }
         let duration = selectedEpisodeID.flatMap { progressSnapshot?.episodes[$0]?.duration }
         let hasCredits = playback.creditsMarker.map { $0.fits(duration: duration) } ?? false
-        if hasCredits, let duration {
-            // A short credits interval can fall between the last periodic sample and EOF.
-            acceptPosition(id: id, position: duration, duration: duration, flush: true)
-        } else if progress?.complete(playbackID: id) == true {
-            commitProgress(flush: true)
+        if protectedResumePosition == nil {
+            if hasCredits, let duration {
+                // A short credits interval can fall between the last periodic sample and EOF.
+                acceptPosition(id: id, position: duration, duration: duration, flush: true)
+            } else if progress?.complete(playbackID: id) == true {
+                commitProgress(flush: true)
+            }
         }
         activeIntroSkipTarget = nil
         hasFinished = true
@@ -445,13 +472,18 @@ public final class VodPlaybackModel {
 public struct VodPlaybackDependencies {
     let loadDetail: @MainActor () async throws -> VodWorkDetail
     let resolvePlayback: @MainActor (VodWorkDetail, VodEpisode, String?) async throws -> VodResolvedPlayback
+    let loadSources: @MainActor (VodWorkDetail, VodEpisode) async throws -> [VodPlaybackSource]
     let isEpisodeAutoSelectable: (@MainActor (VodEpisode) -> Bool)?
 
     public init(loadDetail: @escaping @MainActor () async throws -> VodWorkDetail,
                 resolvePlayback: @escaping @MainActor (VodWorkDetail, VodEpisode, String?) async throws -> VodResolvedPlayback,
+                loadSources: (@MainActor (VodWorkDetail, VodEpisode) async throws -> [VodPlaybackSource])? = nil,
                 isEpisodeAutoSelectable: (@MainActor (VodEpisode) -> Bool)? = nil) {
         self.loadDetail = loadDetail
         self.resolvePlayback = resolvePlayback
+        self.loadSources = loadSources ?? { detail, episode in
+            try await resolvePlayback(detail, episode, nil).sources
+        }
         self.isEpisodeAutoSelectable = isEpisodeAutoSelectable
     }
 

@@ -13,7 +13,7 @@ struct VodEpisodeRow: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 12) {
-                VodArtwork(path: episode.stillURL, symbol: "film")
+                VodPlayerArtwork(path: episode.stillURL)
                     .frame(width: 96, height: 54)
                     .overlay(alignment: .bottomLeading) {
                         if let progress, !progress.completed, progress.position > 0, progress.duration > 0 {

@@ -28,6 +28,7 @@ struct VodLandscapePlayerView: View {
 
     @State var clock = PlaybackClock()
     @State private var playbackStatus = KSOnDemandPlayerController.PlaybackStatus.preparing
+    @State private(set) var canSeek = false
     @State var controlsVisible = true
     @State var chromeRevision = 0
     @State var isLocked = false
@@ -47,7 +48,7 @@ struct VodLandscapePlayerView: View {
     @State private var isLeaving = false
     @State private var resumeOnForegroundID: UUID?
 
-    struct PlaybackClock {
+    @Observable final class PlaybackClock {
         var current: Double = 0
         var duration: Double = 0
     }
@@ -151,9 +152,6 @@ struct VodLandscapePlayerView: View {
             .onChange(of: playing) { _, active in
                 if !active && seek == nil { showControls() }
             }
-            .onChange(of: clock.current) { _, position in
-                if let start = creditsStart, position < start { countdown = 8 }
-            }
             .task(id: HideTimerKey(eligible: shouldAutoHide, revision: chromeRevision)) { await autoHide() }
             .task(id: countdownOffer) { await countDown() }
             .task(id: adjustmentRevision) {
@@ -194,9 +192,8 @@ struct VodLandscapePlayerView: View {
 
     private func resetPlaybackReadout() {
         countdown = 8
-        if model.playback == nil {
-            clock = PlaybackClock()
-        }
+        clock.current = 0
+        clock.duration = 0
         refreshPlaybackStatus()
         showControls()
     }
@@ -256,14 +253,13 @@ struct VodLandscapePlayerView: View {
     }
 
     var playing: Bool { playbackStatus.isPlaying && !model.hasFinished }
-    var canSeek: Bool { controller.isSeekable(for: model.playback?.id) && clock.duration > 0 }
+    private var seekIsAvailable: Bool { clock.duration > 0 && controller.isSeekable(for: model.playback?.id) }
     var showsChrome: Bool { controlsVisible && !isLocked && seek == nil && drawer == nil }
     var isLoading: Bool {
         guard model.errorMessage == nil else { return false }
         return model.playback == nil || model.isLoadingPlayback || playbackStatus.isPreparing
     }
     var isSeries: Bool { model.detail?.kind == .series }
-    var currentTime: Double { seek?.target ?? clock.current }
     var creditsStart: Double? { markerBoundary(model.playback?.creditsMarker, useEnd: false) }
     var introEnd: Double? { markerBoundary(model.playback?.introMarker, useEnd: true) }
     var countdownOffer: VodCreditsOffer? {
@@ -314,14 +310,22 @@ struct VodLandscapePlayerView: View {
                 guard let sample = controller.timeSample(for: readyID) else { return }
                 model.playbackReady(id: readyID, duration: sample.duration)
             }
-            refreshPlaybackStatus()
             if seek == nil, !model.hasFinished, !controller.isRestoring(for: id),
                let sample = controller.timeSample(for: id), sample.duration.isFinite, sample.duration > 0 {
                 model.playbackReady(id: id, duration: sample.duration)
-                clock = .init(current: sample.current, duration: sample.duration)
+                clock.duration = sample.duration
+                updateClockPosition(sample.current)
                 model.recordProgress(id: id, position: sample.current, duration: sample.duration)
             }
+            refreshPlaybackStatus()
             try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    private func updateClockPosition(_ position: Double) {
+        clock.current = position
+        if countdown != 8, let start = creditsStart, position < start {
+            countdown = 8
         }
     }
 
@@ -332,7 +336,11 @@ struct VodLandscapePlayerView: View {
     }
 
     private func refreshPlaybackStatus() {
-        playbackStatus = controller.playbackStatus(for: model.playback?.id)
+        let id = model.playback?.id
+        let status = controller.playbackStatus(for: id)
+        if playbackStatus != status { playbackStatus = status }
+        let seekable = seekIsAvailable
+        if canSeek != seekable { canSeek = seekable }
     }
 
     func togglePlayback() {
@@ -410,7 +418,7 @@ struct VodLandscapePlayerView: View {
     }
 
     private func beginSeek(fromPicture: Bool) -> Bool {
-        guard canSeek, seek == nil, seekTask == nil, let id = model.playback?.id,
+        guard seekIsAvailable, seek == nil, seekTask == nil, let id = model.playback?.id,
               model.beginScrubbing(playbackID: id) else { return false }
         let origin = controller.timeSample(for: id)?.current ?? clock.current
         seek = SeekInteraction(id: id, origin: origin, duration: clock.duration,
@@ -454,7 +462,7 @@ struct VodLandscapePlayerView: View {
             seekTask = nil
             seek = nil
             guard model.playback?.id == value.id else { return }
-            clock.current = succeeded ? target ?? value.origin : value.origin
+            updateClockPosition(succeeded ? target ?? value.origin : value.origin)
             if target != nil && !succeeded { showNotice("暂时无法跳转") }
             if value.resume && !model.hasFinished { controller.play() }
             showControls()
@@ -467,7 +475,7 @@ struct VodLandscapePlayerView: View {
     }
 
     func skipIntro() {
-        guard canSeek, let id = model.playback?.id, let target = model.skipIntro(playbackID: id) else { return }
+        guard seekIsAvailable, let id = model.playback?.id, let target = model.skipIntro(playbackID: id) else { return }
         finishSeek(target)
     }
 

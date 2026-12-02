@@ -84,8 +84,12 @@ public struct VodEpisode: Identifiable, Codable, Equatable, Sendable {
 
     public var displayTitle: String {
         let prefix = "第 \(number) 集"
+        let subtitle = Self.subtitle(from: title, number: number)
+        return subtitle.isEmpty ? prefix : "\(prefix) · \(subtitle)"
+    }
+
+    static func subtitle(from title: String, number: Int) -> String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return prefix }
         let parts = trimmed.split(separator: "·")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -93,10 +97,8 @@ public struct VodEpisode: Identifiable, Codable, Equatable, Sendable {
             guard part.hasPrefix("第"), part.hasSuffix("集") else { return true }
             let digits = part.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
             return Int(digits) != number
-        }
-        guard names.count < parts.count else { return "\(prefix) · \(trimmed)" }
-        if names.isEmpty || names == ["选集"] { return prefix }
-        return ([prefix] + names).joined(separator: " · ")
+        }.drop(while: { $0 == "选集" })
+        return names.count == parts.count ? trimmed : names.joined(separator: " · ")
     }
 
     public init(pluginID: String, workID: String, episodeID: String, seasonID: String,
@@ -442,29 +444,40 @@ struct VodPlaybackResponse: Decodable, Sendable {
     let headers: [String: String]?
     let requestContext: [String: String]?
     let refreshOnSelect: Bool?
+    let playbackHints: LivePlaybackHints?
     let subtitles: [VodAnnotation<Subtitle>]?
     let markers: [VodAnnotation<VodMarker>]?
 
     func normalized(workID: String, episode: VodEpisode, liveType: LiveType,
                     sourceID: String?) throws -> VodResolvedPlayback {
-        guard isLive == false else { throw VodCatalogError.requiresOnDemandMedia }
-        guard workId.map({ $0 == workID }) ?? true, episodeId.map({ $0 == episode.episodeID }) ?? true,
-              sourceID == nil || sourceId == nil || sourceID == sourceId else {
+        guard isLive == false, playbackHints?.isLive != true else {
+            throw VodCatalogError.requiresOnDemandMedia
+        }
+        guard workId.map({ $0 == workID }) ?? true, episodeId.map({ $0 == episode.episodeID }) ?? true else {
+            throw VodCatalogError.mismatchedIdentity
+        }
+        if let sourceID, !sourceID.isEmpty, sourceId != sourceID {
             throw VodCatalogError.mismatchedIdentity
         }
         guard let url = url.flatMap(VodCatalog.mediaURL) else { throw VodCatalogError.invalidPlaybackURL }
-        let isHLS = url.pathExtension.lowercased() == "m3u8"
+        var hints = playbackHints ?? LivePlaybackHints()
+        switch hints.streamFormat {
+        case .hlsVod, .dash, .flv:
+            break
+        case .hlsLive, .unknown, nil:
+            hints.streamFormat = url.pathExtension.lowercased() == "m3u8" ? .hlsVod : nil
+        }
+        hints.isLive = false
         let quality = LiveQualityDetail(
             roomId: workID, title: episode.title, qn: episode.number, url: url.absoluteString,
-            liveCodeType: isHLS ? .hls : .flv, liveType: liveType, userAgent: userAgent, headers: headers,
-            requestContext: requestContext,
-            playbackHints: LivePlaybackHints(streamFormat: isHLS ? .hlsVod : nil, isLive: false)
+            liveCodeType: hints.streamFormat == .hlsVod ? .hls : .flv, liveType: liveType,
+            userAgent: userAgent, headers: headers, requestContext: requestContext, playbackHints: hints
         )
         let markers = markers?.compactMap(\.value).filter { $0.fits(duration: episode.durationHint) } ?? []
         let subtitles = subtitles?.compactMap { $0.value?.normalized } ?? []
         return VodResolvedPlayback(
             workID: workID, episodeID: episode.id, rawEpisodeID: episode.episodeID,
-            sourceID: sourceId ?? sourceID, sources: sources ?? [], url: url, quality: quality,
+            sourceID: sourceId, sources: sources ?? [], url: url, quality: quality,
             refreshOnSelect: refreshOnSelect ?? false, subtitles: subtitles,
             introMarker: markers.first { $0.kind == .intro }, creditsMarker: markers.first { $0.kind == .credits }
         )

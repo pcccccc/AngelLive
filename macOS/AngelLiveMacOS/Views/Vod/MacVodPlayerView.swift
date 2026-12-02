@@ -32,7 +32,7 @@ struct MacVodPlayerView: View {
     @State private var volumeHovered = false
     @State private var volumeEditing = false
     private var volumeExpanded: Bool { volumeHovered || volumeEditing || voiceOverEnabled }
-    @State private var currentTime = 0.0
+    @State private var timelineClock = MacPlayerTimelineClock()
     @State private var duration = 0.0
     @State private var seek: Scrub?
     @State private var seekCommitInFlight = false
@@ -145,7 +145,10 @@ struct MacVodPlayerView: View {
                 chrome(size: geometry.size)
                     .allowsHitTesting(!hasPanel)
                     .accessibilityHidden(hasPanel)
-                if !hasPanel, seek == nil, chromeVisible { status }
+                if !hasPanel, seek == nil, chromeVisible {
+                    ZStack { status }
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isLoading)
+                }
                 if isScrubbing, let seek {
                     MacPlayerScrubPreview(position: seek.target, duration: seek.duration, state: seekPreview.state)
                         .allowsHitTesting(false)
@@ -199,7 +202,7 @@ struct MacVodPlayerView: View {
                 seekCommitInFlight = false
                 seekPreview.cancel()
                 refreshPlaybackStatus()
-                currentTime = 0
+                timelineClock.currentTime = 0
                 duration = 0
                 countdown = 8
             }
@@ -374,10 +377,10 @@ struct MacVodPlayerView: View {
     }
 
     private var progressRow: some View {
-        MacPlayerProgressRow(
-            currentTime: seekCommitInFlight ? seek?.target ?? currentTime : currentTime,
-            duration: duration, position: Binding(get: { seek?.target ?? currentTime }, set: updateSeek),
+        MacSampledPlayerProgressRow(
+            clock: timelineClock, duration: duration, seekTarget: seek?.target, isCommitting: seekCommitInFlight,
             isScrubbing: isScrubbing, canSeek: canSeek && !seekCommitInFlight,
+            updatePosition: updateSeek,
             onEditingChanged: { editing in
                 if editing { _ = beginSeek() }
                 else if let seek { finishSeek(seek.target) }
@@ -508,11 +511,14 @@ struct MacVodPlayerView: View {
             }
             .padding(inset)
             .macPlayerGlass(in: .rect(cornerRadius: 16))
+            .transition(.identity)
         } else if isLoading {
             ProgressView("正在准备播放").fullUIArcLoadingStyle()
                 .allowsHitTesting(false)
+                .transition(reduceMotion ? .identity : .asymmetric(insertion: .identity, removal: .opacity))
         } else if !isPlaying {
             MacPlayerCenterPlayButton(title: model.hasFinished ? "重播" : "继续播放", action: togglePlayback)
+                .transition(.identity)
         }
     }
 
@@ -520,7 +526,7 @@ struct MacVodPlayerView: View {
         let next = offer.nextEpisode
         let rect = videoRect(in: size)
         return MediaUpNextCard(episodeTitle: next.macVodTitle, countdown: countdown) {
-            MacVodArtwork(path: next.stillURL)
+            MacVodArtwork.sized(path: next.stillURL)
         } actions: {
             Button(action: advanceFromCredits) { Label("立即播放", systemImage: "play.fill") }
                 .buttonStyle(MediaUpNextButtonStyle(primary: true))
@@ -600,7 +606,8 @@ struct MacVodPlayerView: View {
             refreshPlaybackStatus()
             if seek == nil, !controller.isRestoring(for: id), let sample = controller.timeSample(for: id),
                sample.current.isFinite, sample.duration.isFinite, sample.duration > 0 {
-                currentTime = max(0, sample.current)
+                let currentTime = max(0, sample.current)
+                timelineClock.currentTime = currentTime
                 duration = sample.duration
                 model.playbackReady(id: id, duration: duration)
                 model.recordProgress(id: id, position: currentTime, duration: duration)
@@ -691,7 +698,7 @@ struct MacVodPlayerView: View {
             return false
         }
         seek = Scrub(id: id, duration: duration, resume: controller.wantsPlayback && !model.hasFinished,
-                     target: currentTime)
+                     target: timelineClock.currentTime)
         controller.pause()
         return true
     }
@@ -721,7 +728,7 @@ struct MacVodPlayerView: View {
             self.seek = nil
             seekCommitInFlight = false
             if let target {
-                if succeeded { currentTime = target }
+                if succeeded { timelineClock.currentTime = target }
                 else { showNotice("暂时无法跳转") }
             }
             if resume, !model.hasFinished { controller.play() }
