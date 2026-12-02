@@ -142,8 +142,8 @@ struct SearchRoomView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("请输入要搜索的主播名或平台链接/分享口令/房间号")
                     Picker(selection: $appModel.searchViewModel.searchTypeIndex) {
-                        ForEach(liveViewModel.searchTypeArray.indices, id: \.self) { index in
-                            Text(liveViewModel.searchTypeArray[index])
+                        ForEach(appModel.searchViewModel.searchTypeArray.indices, id: \.self) { index in
+                            Text(appModel.searchViewModel.searchTypeArray[index])
                         }
                     } label: {
                         Text("搜索类型")
@@ -264,11 +264,11 @@ struct SearchRoomView: View {
                     authenticationRecovery = AuthenticationRecoveryRequest(pluginIDs: error.authRequiredPluginIDs)
                 }
             )
-        } else if platform != nil,
+        } else if platform != nil || appViewModel.pluginAvailability.hasAvailablePlugins,
                   liveViewModel.searchRequest.hasSearched,
                   !liveViewModel.searchRequest.isLoading,
                   liveViewModel.roomList.isEmpty {
-            ContentUnavailableView.search(text: platformSearchText)
+            ContentUnavailableView.search(text: searchText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             if !liveViewModel.searchRequest.authenticationRequiredPluginIDs.isEmpty {
@@ -280,7 +280,7 @@ struct SearchRoomView: View {
             }
             ScrollView {
                 LazyVGrid(columns: resultColumns, alignment: .center, spacing: searchGridSpacing) {
-                    ForEach(Array(liveViewModel.roomList.enumerated()), id: \.element.id) { index, room in
+                    ForEach(liveViewModel.roomList.tvIndexedRooms, id: \.element.id) { index, room in
                         LiveCardView(index: index, currentLiveModel: room)
                             .environment(liveViewModel)
                             .frame(width: searchCardWidth, height: 280)

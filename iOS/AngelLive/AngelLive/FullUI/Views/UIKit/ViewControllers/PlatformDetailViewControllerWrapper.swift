@@ -74,33 +74,8 @@ struct PlatformDetailViewControllerWrapper: View {
 
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(
-            viewModel: RoomInfoViewModel(room: route.room),
-            categoryRooms: route.categoryRooms,
-            canLoadMoreCategoryRooms: { canLoadMoreCategoryRooms(in: route) },
-            onLoadMoreCategoryRooms: { await loadMoreCategoryRooms(in: route) }
-        )
+        DetailPlayerView(route)
             .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
-    }
-
-    private func canLoadMoreCategoryRooms(in route: RoomPlayerRoute) -> Bool {
-        guard let context = route.categoryContext else { return false }
-        return viewModel.canLoadMoreRooms(
-            mainCategoryIndex: context.mainCategoryIndex,
-            subCategoryIndex: context.subCategoryIndex
-        )
-    }
-
-    @MainActor
-    private func loadMoreCategoryRooms(in route: RoomPlayerRoute) async -> [LiveModel] {
-        guard let context = route.categoryContext else {
-            return route.categoryRooms
-        }
-
-        return await viewModel.loadMoreRooms(
-            mainCategoryIndex: context.mainCategoryIndex,
-            subCategoryIndex: context.subCategoryIndex
-        )
     }
 
     private var playerPresentation: some View {

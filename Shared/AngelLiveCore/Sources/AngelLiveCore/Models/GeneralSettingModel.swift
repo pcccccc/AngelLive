@@ -42,17 +42,29 @@ public final class GeneralSettingModel {
     public static let globalDeveloperMode = "SimpleLive.Setting.developerMode"
     public static let globalVodAutoplay = "SimpleLive.Setting.vodAutoplay"
 
-    public init() {}
+    private static let sharedChanges = ObservationRegistrar()
+    private let changes: ObservationRegistrar
+    private let defaults: UserDefaults
+
+    public convenience init() {
+        self.init(defaults: .shared, changes: Self.sharedChanges)
+    }
+
+    /// 同一偏好域的实例共用一个 registrar，以便按属性通知观察者。
+    public init(defaults: UserDefaults, changes: ObservationRegistrar) {
+        self.defaults = defaults
+        self.changes = changes
+    }
 
     @ObservationIgnored
     public var vodAutoplayEnabled: Bool {
         get {
-            access(keyPath: \.vodAutoplayEnabled)
-            return UserDefaults.shared.value(forKey: Self.globalVodAutoplay, synchronize: true) as? Bool ?? true
+            changes.access(self, keyPath: \.vodAutoplayEnabled)
+            return defaults.object(forKey: Self.globalVodAutoplay) as? Bool ?? true
         }
         set {
-            withMutation(keyPath: \.vodAutoplayEnabled) {
-                UserDefaults.shared.set(newValue, forKey: Self.globalVodAutoplay, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.vodAutoplayEnabled) {
+                defaults.set(newValue, forKey: Self.globalVodAutoplay, synchronize: true)
             }
         }
     }
@@ -60,13 +72,13 @@ public final class GeneralSettingModel {
     @ObservationIgnored
     public var roomEntryAnimation: RoomEntryAnimation {
         get {
-            access(keyPath: \.roomEntryAnimation)
-            let value = UserDefaults.shared.string(forKey: Self.roomEntryAnimationKey)
+            changes.access(self, keyPath: \.roomEntryAnimation)
+            let value = defaults.string(forKey: Self.roomEntryAnimationKey)
             return value.flatMap(RoomEntryAnimation.init(rawValue:)) ?? .zoom
         }
         set {
-            withMutation(keyPath: \.roomEntryAnimation) {
-                UserDefaults.shared.set(newValue.rawValue, forKey: Self.roomEntryAnimationKey, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.roomEntryAnimation) {
+                defaults.set(newValue.rawValue, forKey: Self.roomEntryAnimationKey, synchronize: true)
             }
         }
     }
@@ -74,12 +86,12 @@ public final class GeneralSettingModel {
     @ObservationIgnored
     public var generalDisableMaterialBackground: Bool {
         get {
-            access(keyPath: \.generalDisableMaterialBackground)
-            return UserDefaults.shared.value(forKey: GeneralSettingModel.globalGeneralDisableMaterialBackground, synchronize: true) as? Bool ?? false
+            changes.access(self, keyPath: \.generalDisableMaterialBackground)
+            return defaults.object(forKey: Self.globalGeneralDisableMaterialBackground) as? Bool ?? false
         }
         set {
-            withMutation(keyPath: \.generalDisableMaterialBackground) {
-                 UserDefaults.shared.set(newValue, forKey: GeneralSettingModel.globalGeneralDisableMaterialBackground, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.generalDisableMaterialBackground) {
+                defaults.set(newValue, forKey: Self.globalGeneralDisableMaterialBackground, synchronize: true)
             }
         }
     }
@@ -87,12 +99,12 @@ public final class GeneralSettingModel {
     @ObservationIgnored
     public var globalGeneralSettingFavoriteStyle: Int {
         get {
-            access(keyPath: \.globalGeneralSettingFavoriteStyle)
-            return UserDefaults.shared.value(forKey: GeneralSettingModel.globalGeneralSettingFavoriteStyle, synchronize: true) as? Int ?? 0
+            changes.access(self, keyPath: \.globalGeneralSettingFavoriteStyle)
+            return defaults.object(forKey: Self.globalGeneralSettingFavoriteStyle) as? Int ?? 0
         }
         set {
-            withMutation(keyPath: \.globalGeneralSettingFavoriteStyle) {
-                 UserDefaults.shared.set(newValue, forKey: GeneralSettingModel.globalGeneralSettingFavoriteStyle, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.globalGeneralSettingFavoriteStyle) {
+                defaults.set(newValue, forKey: Self.globalGeneralSettingFavoriteStyle, synchronize: true)
             }
         }
     }
@@ -100,12 +112,12 @@ public final class GeneralSettingModel {
     @ObservationIgnored
     public var enablePlayerGesture: Bool {
         get {
-            access(keyPath: \.enablePlayerGesture)
-            return UserDefaults.shared.value(forKey: GeneralSettingModel.globalEnablePlayerGesture, synchronize: true) as? Bool ?? true
+            changes.access(self, keyPath: \.enablePlayerGesture)
+            return defaults.object(forKey: Self.globalEnablePlayerGesture) as? Bool ?? true
         }
         set {
-            withMutation(keyPath: \.enablePlayerGesture) {
-                UserDefaults.shared.set(newValue, forKey: GeneralSettingModel.globalEnablePlayerGesture, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.enablePlayerGesture) {
+                defaults.set(newValue, forKey: Self.globalEnablePlayerGesture, synchronize: true)
             }
         }
     }
@@ -113,12 +125,12 @@ public final class GeneralSettingModel {
     @ObservationIgnored
     public var developerModeEnabled: Bool {
         get {
-            access(keyPath: \.developerModeEnabled)
-            return UserDefaults.shared.value(forKey: GeneralSettingModel.globalDeveloperMode, synchronize: true) as? Bool ?? false
+            changes.access(self, keyPath: \.developerModeEnabled)
+            return defaults.object(forKey: Self.globalDeveloperMode) as? Bool ?? false
         }
         set {
-            withMutation(keyPath: \.developerModeEnabled) {
-                UserDefaults.shared.set(newValue, forKey: GeneralSettingModel.globalDeveloperMode, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.developerModeEnabled) {
+                defaults.set(newValue, forKey: Self.globalDeveloperMode, synchronize: true)
             }
         }
     }

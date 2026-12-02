@@ -18,13 +18,13 @@ class ContentProvider: TVTopShelfContentProvider {
     /// 整体超时时间（秒）
     private let totalTimeout: TimeInterval = 20
     /// 单个请求超时时间（秒）
-    private let singleRequestTimeout: TimeInterval = 8
+    private static let singleRequestTimeout: TimeInterval = 8
 
     private static let appGroupIdentifier = "group.dev.idog.angellivetvos"
 
     /// 从 App Group 容器复制插件到 TopShelf 的 Caches 目录，
     /// 使 LiveParsePlugins.shared 能加载到沙盒插件。
-    private func syncPluginsFromAppGroup() {
+    private static func syncPluginsFromAppGroup() {
         let fm = FileManager.default
 
         guard let containerURL = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier) else {
@@ -72,7 +72,7 @@ class ContentProvider: TVTopShelfContentProvider {
         }
     }
 
-    override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
+    nonisolated override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
         Logger.debug("[TopShelf] loadTopShelfContent() called", category: .app)
 
         // FullUI 使用宿主已刷新的展示快照。空快照同样是有效结果，不能回退
@@ -82,7 +82,7 @@ class ContentProvider: TVTopShelfContentProvider {
         ) {
             do {
                 if let snapshot = try TopShelfSnapshotStore(containerURL: container).load() {
-                    return createTopShelfContent(from: snapshot)
+                    return Self.createTopShelfContent(from: snapshot)
                 }
             } catch {
                 Logger.warning("[TopShelf] Favorite snapshot could not be read.", category: .app)
@@ -90,6 +90,12 @@ class ContentProvider: TVTopShelfContentProvider {
             }
         }
 
+        guard let liveStreamers = await Self.loadLiveStreamers() else { return nil }
+        return Self.createTopShelfContent(from: liveStreamers)
+    }
+
+    @MainActor
+    private static func loadLiveStreamers() async -> [LiveModel]? {
         // 打印 App Group 插件目录内容
         let fm = FileManager.default
         if let container = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier) {
@@ -127,8 +133,7 @@ class ContentProvider: TVTopShelfContentProvider {
                 return nil
             }
 
-            // 3. 生成 Top Shelf 内容
-            return createTopShelfContent(from: liveStreamers)
+            return liveStreamers
 
         } catch {
             Logger.warning("[TopShelf] Error loading content: \(error)", category: .app)
@@ -137,12 +142,12 @@ class ContentProvider: TVTopShelfContentProvider {
     }
 
     /// 带超时保护的并行获取直播状态
-    private func fetchLiveStatusWithTimeout(favorites: [LiveModel]) async -> [LiveModel] {
+    private static func fetchLiveStatusWithTimeout(favorites: [LiveModel]) async -> [LiveModel] {
         await withTaskGroup(of: LiveModel?.self) { group in
             // 为每个收藏添加任务
             for favorite in favorites {
                 group.addTask {
-                    await self.fetchSingleLiveStatus(favorite: favorite)
+                    await fetchSingleLiveStatus(favorite: favorite)
                 }
             }
 
@@ -160,7 +165,7 @@ class ContentProvider: TVTopShelfContentProvider {
     }
 
     /// 获取单个主播的直播状态
-    private func fetchSingleLiveStatus(favorite: LiveModel) async -> LiveModel? {
+    private static func fetchSingleLiveStatus(favorite: LiveModel) async -> LiveModel? {
         do {
             // 带单个请求超时
             return try await withThrowingTaskGroup(of: LiveModel.self) { group in
@@ -169,7 +174,7 @@ class ContentProvider: TVTopShelfContentProvider {
                 }
 
                 group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64(self.singleRequestTimeout * 1_000_000_000))
+                    try await Task.sleep(nanoseconds: UInt64(singleRequestTimeout * 1_000_000_000))
                     throw CancellationError()
                 }
 
@@ -187,7 +192,7 @@ class ContentProvider: TVTopShelfContentProvider {
     }
 
     /// FullUI 快照只包含标题、图片和跳转地址，不在扩展中初始化插件或云同步。
-    private func createTopShelfContent(from snapshot: TopShelfSnapshot) -> TVTopShelfSectionedContent? {
+    private nonisolated static func createTopShelfContent(from snapshot: TopShelfSnapshot) -> TVTopShelfSectionedContent? {
         guard !snapshot.items.isEmpty else { return nil }
         let items = snapshot.items.map { entry in
             let item = TVTopShelfSectionedItem(identifier: entry.identifier)
@@ -207,7 +212,7 @@ class ContentProvider: TVTopShelfContentProvider {
     }
 
     /// 创建 Top Shelf 内容
-    private func createTopShelfContent(from streamers: [LiveModel]) -> TVTopShelfSectionedContent {
+    private nonisolated static func createTopShelfContent(from streamers: [LiveModel]) -> TVTopShelfSectionedContent {
         let items = streamers.compactMap { streamer -> TVTopShelfSectionedItem? in
             // 创建 item identifier
             let identifier = "\(streamer.liveType.rawValue)_\(streamer.roomId)"

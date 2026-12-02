@@ -27,21 +27,38 @@ struct MacPlatformSearchView: View {
 
 struct SearchView: View {
     @Environment(SearchViewModel.self) private var viewModel
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @FocusState private var searchFieldFocused: Bool
-    @State private var searchRequest = SearchRequestModel(
-        fetchOutcome: SearchView.fetchOutcome,
-        onAccepted: SearchView.recordAcceptedSearch
-    )
+    @State private var searchRequest = SearchRequestModel.makeLiveModel()
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
-    @State private var platformSearchKind: RoomSearchKind
+    @State private var platformSearchKind: RoomSearchKind = .keyword
+    @State private var searchKindsByPlugin: [String: [RoomSearchKind]] = [:]
     private let platform: Platformdescription?
-    private let platformSearchKinds: [RoomSearchKind]
 
     init(platform: Platformdescription? = nil) {
-        let kinds = platform.map { RoomSearchKind.platformOptions(for: $0.liveType) } ?? []
         self.platform = platform
-        self.platformSearchKinds = kinds
-        _platformSearchKind = State(initialValue: kinds.contains(.keyword) ? .keyword : .share)
+    }
+
+    private var platformSearchKinds: [RoomSearchKind] {
+        guard let platform else { return [] }
+        return searchKindsByPlugin[platform.pluginId] ?? []
+    }
+
+    private func refreshSearchCatalog() {
+        let sources = SandboxPluginCatalog.availablePlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
+        var kindsByPlugin: [String: [RoomSearchKind]] = [:]
+        for source in sources {
+            if let platform, platform.pluginId != source.pluginId { continue }
+            let kinds = RoomSearchKind.platformOptions(for: platform?.liveType ?? source.liveType)
+            if !kinds.isEmpty { kindsByPlugin[source.pluginId] = kinds }
+        }
+        guard kindsByPlugin != searchKindsByPlugin else { return }
+        searchKindsByPlugin = kindsByPlugin
+        searchRequest.clear()
+        if let platform, let kinds = kindsByPlugin[platform.pluginId],
+           !kinds.contains(platformSearchKind), let replacement = kinds.first {
+            platformSearchKind = replacement
+        }
     }
 
     var body: some View {
@@ -64,6 +81,7 @@ struct SearchView: View {
             }
         }
         .onChange(of: viewModel.searchTypeIndex) { _, _ in searchRequest.clear() }
+        .onChange(of: pluginAvailability.catalogRevision, initial: true) { refreshSearchCatalog() }
         .onChange(of: platformSearchKind) { _, _ in
             searchRequest.clear()
             viewModel.searchText = ""
@@ -145,7 +163,7 @@ struct SearchView: View {
                     Label(isPlatformShareSearch ? "解析" : "搜索", systemImage: "magnifyingglass")
                 }
                 .buttonStyle(.bordered)
-                .disabled(searchInput.isEmpty)
+                .disabled(searchInput.isEmpty || platformSearchKinds.isEmpty)
             }
         }
         .onAppear { searchFieldFocused = true }
@@ -244,11 +262,11 @@ struct SearchView: View {
                 .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, 16)
 
-                if platform != nil {
+                if !searchRequest.rooms.isEmpty && searchRequest.hasMore {
                     if searchRequest.isLoading {
                         ProgressView("加载更多…")
                             .padding(.bottom, 16)
-                    } else if searchRequest.hasMore {
+                    } else {
                         Button("加载更多", action: searchRequest.loadMore)
                             .padding(.bottom, 16)
                     }
@@ -308,50 +326,10 @@ struct SearchView: View {
             pluginID: platform?.pluginId
         )
     }
-
-    @MainActor
-    private static func fetchOutcome(_ request: RoomSearchRequest) async throws -> RoomSearchOutcome {
-        let operationID = SupportDiagnosticsService.shared.recordAction(
-            .searched,
-            context: request.kind == .keyword
-                ? SupportDiagnosticActionContext.search(keyword: request.input, page: request.page, additional: ["searchKind": "keyword"])
-                : SupportDiagnosticActionContext.shareSearch(page: request.page)
-        )
-        do {
-            return try await SupportDiagnosticContext.$operationID.withValue(operationID) {
-                switch request.kind {
-                case .keyword:
-                    return try await LiveService.searchRoomsWithOutcome(
-                        keyword: request.input,
-                        page: request.page,
-                        pluginID: request.pluginID
-                    )
-                case .share:
-                    return try await LiveService.searchRoomWithShareCodeWithOutcome(
-                        shareCode: request.input,
-                        pluginID: request.pluginID
-                    )
-                }
-            }
-        } catch let error as LiveParseError where error.detail.contains("返回结果为空") {
-            return RoomSearchOutcome(rooms: [])
-        }
-    }
-
-    @MainActor
-    private static func recordAcceptedSearch(_ request: RoomSearchRequest, _ rooms: [LiveModel]) {
-        guard request.kind == .share, let room = rooms.first else { return }
-        SupportDiagnosticsService.shared.recordAction(
-            .searched,
-            context: SupportDiagnosticActionContext.room(
-                room,
-                additional: ["searchKind": "share", "entryPoint": "searchResult"]
-            )
-        )
-    }
 }
 
 #Preview {
     SearchView()
         .environment(SearchViewModel())
+        .environment(PluginAvailabilityService())
 }

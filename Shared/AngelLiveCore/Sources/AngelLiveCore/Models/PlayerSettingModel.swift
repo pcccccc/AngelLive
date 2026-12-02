@@ -75,26 +75,34 @@ public final class PlayerSettingModel {
     public static let globalPlayerKernel = "SimpleLive.Setting.PlayerKernel"
     public static let globalDefaultPlaybackQuality = "AngelLive.Setting.DefaultPlaybackQuality"
 
-    @ObservationIgnored private let qualityDefaults: UserDefaults
+    private static let sharedChanges = ObservationRegistrar()
+    private let changes: ObservationRegistrar
+    private let defaults: UserDefaults
 
     public convenience init() {
-        self.init(qualityDefaults: .shared)
+        self.init(defaults: .shared, changes: Self.sharedChanges)
     }
 
-    init(qualityDefaults: UserDefaults) {
-        self.qualityDefaults = qualityDefaults
+    /// 同一偏好域的实例共用一个 registrar，以便按属性通知观察者。
+    public init(defaults: UserDefaults, changes: ObservationRegistrar) {
+        self.defaults = defaults
+        self.changes = changes
+    }
+
+    convenience init(qualityDefaults: UserDefaults, changes: ObservationRegistrar = .init()) {
+        self.init(defaults: qualityDefaults, changes: changes)
     }
 
     @ObservationIgnored
     public var defaultPlaybackQuality: DefaultPlaybackQuality {
         get {
-            access(keyPath: \.defaultPlaybackQuality)
-            let rawValue = qualityDefaults.value(forKey: Self.globalDefaultPlaybackQuality, synchronize: true) as? Int
+            changes.access(self, keyPath: \.defaultPlaybackQuality)
+            let rawValue = defaults.object(forKey: Self.globalDefaultPlaybackQuality) as? Int
             return rawValue.flatMap(DefaultPlaybackQuality.init(rawValue:)) ?? .highest
         }
         set {
-            withMutation(keyPath: \.defaultPlaybackQuality) {
-                qualityDefaults.set(newValue.rawValue, forKey: Self.globalDefaultPlaybackQuality, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.defaultPlaybackQuality) {
+                defaults.set(newValue.rawValue, forKey: Self.globalDefaultPlaybackQuality, synchronize: true)
             }
         }
     }
@@ -104,56 +112,57 @@ public final class PlayerSettingModel {
     @ObservationIgnored
     public var videoScaleMode: VideoScaleMode {
         get {
-            access(keyPath: \.videoScaleMode)
-            let rawValue = UserDefaults.shared.value(forKey: PlayerSettingModel.globalVideoScaleMode, synchronize: true) as? Int ?? 0
+            changes.access(self, keyPath: \.videoScaleMode)
+            let rawValue = defaults.object(forKey: Self.globalVideoScaleMode) as? Int ?? 0
             return VideoScaleMode(rawValue: rawValue) ?? .fit
         }
         set {
-            withMutation(keyPath: \.videoScaleMode) {
-                UserDefaults.shared.set(newValue.rawValue, forKey: PlayerSettingModel.globalVideoScaleMode, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.videoScaleMode) {
+                defaults.set(newValue.rawValue, forKey: Self.globalVideoScaleMode, synchronize: true)
             }
         }
     }
 
     /// 用户是否主动设置过视频缩放模式。
-    /// 未设置时调用方应回退到平台默认（竖屏 fill / 横屏 fit）；设置过后再读取 `videoScaleMode`。
+    /// 未设置时使用宿主的默认画面比例。
     public var hasUserSetVideoScaleMode: Bool {
-        UserDefaults.shared.object(forKey: PlayerSettingModel.globalVideoScaleMode) != nil
+        changes.access(self, keyPath: \.videoScaleMode)
+        return defaults.object(forKey: Self.globalVideoScaleMode) != nil
     }
 
     @ObservationIgnored
     public var openExitPlayerViewWhenLiveEnd: Bool {
         get {
-            access(keyPath: \.openExitPlayerViewWhenLiveEnd)
-            return UserDefaults.shared.value(forKey: PlayerSettingModel.globalOpenExitPlayerViewWhenLiveEnd, synchronize: true) as? Bool ?? false
+            changes.access(self, keyPath: \.openExitPlayerViewWhenLiveEnd)
+            return defaults.object(forKey: Self.globalOpenExitPlayerViewWhenLiveEnd) as? Bool ?? false
         }
         set {
-            withMutation(keyPath: \.openExitPlayerViewWhenLiveEnd) {
-                UserDefaults.shared.set(newValue, forKey: PlayerSettingModel.globalOpenExitPlayerViewWhenLiveEnd, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.openExitPlayerViewWhenLiveEnd) {
+                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEnd, synchronize: true)
             }
         }
     }
 
     public var openExitPlayerViewWhenLiveEndSecond: Int {
         get {
-            access(keyPath: \.openExitPlayerViewWhenLiveEndSecond)
-            return UserDefaults.shared.value(forKey: PlayerSettingModel.globalOpenExitPlayerViewWhenLiveEndSecond, synchronize: true) as? Int ?? 180
+            changes.access(self, keyPath: \.openExitPlayerViewWhenLiveEndSecond)
+            return defaults.object(forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecond) as? Int ?? 180
         }
         set {
-            withMutation(keyPath: \.openExitPlayerViewWhenLiveEndSecond) {
-                UserDefaults.shared.set(newValue, forKey: PlayerSettingModel.globalOpenExitPlayerViewWhenLiveEndSecond, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.openExitPlayerViewWhenLiveEndSecond) {
+                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecond, synchronize: true)
             }
         }
     }
 
     public var openExitPlayerViewWhenLiveEndSecondIndex: Int {
         get {
-            access(keyPath: \.openExitPlayerViewWhenLiveEndSecondIndex)
-            return UserDefaults.shared.value(forKey: PlayerSettingModel.globalOpenExitPlayerViewWhenLiveEndSecondIndex, synchronize: true) as? Int ?? 2
+            changes.access(self, keyPath: \.openExitPlayerViewWhenLiveEndSecondIndex)
+            return defaults.object(forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecondIndex) as? Int ?? 2
         }
         set {
-            withMutation(keyPath: \.openExitPlayerViewWhenLiveEndSecondIndex) {
-                UserDefaults.shared.set(newValue, forKey: PlayerSettingModel.globalOpenExitPlayerViewWhenLiveEndSecondIndex, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.openExitPlayerViewWhenLiveEndSecondIndex) {
+                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecondIndex, synchronize: true)
             }
         }
     }
@@ -161,12 +170,12 @@ public final class PlayerSettingModel {
     @ObservationIgnored
     public var enableBackgroundAudio: Bool {
         get {
-            access(keyPath: \.enableBackgroundAudio)
-            return UserDefaults.shared.value(forKey: PlayerSettingModel.globalEnableBackgroundAudio, synchronize: true) as? Bool ?? false
+            changes.access(self, keyPath: \.enableBackgroundAudio)
+            return defaults.object(forKey: Self.globalEnableBackgroundAudio) as? Bool ?? false
         }
         set {
-            withMutation(keyPath: \.enableBackgroundAudio) {
-                UserDefaults.shared.set(newValue, forKey: PlayerSettingModel.globalEnableBackgroundAudio, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.enableBackgroundAudio) {
+                defaults.set(newValue, forKey: Self.globalEnableBackgroundAudio, synchronize: true)
             }
         }
     }
@@ -174,12 +183,12 @@ public final class PlayerSettingModel {
     @ObservationIgnored
     public var enableAutoPiPOnBackground: Bool {
         get {
-            access(keyPath: \.enableAutoPiPOnBackground)
-            return UserDefaults.shared.value(forKey: PlayerSettingModel.globalEnableAutoPiPOnBackground, synchronize: true) as? Bool ?? false
+            changes.access(self, keyPath: \.enableAutoPiPOnBackground)
+            return defaults.object(forKey: Self.globalEnableAutoPiPOnBackground) as? Bool ?? false
         }
         set {
-            withMutation(keyPath: \.enableAutoPiPOnBackground) {
-                UserDefaults.shared.set(newValue, forKey: PlayerSettingModel.globalEnableAutoPiPOnBackground, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.enableAutoPiPOnBackground) {
+                defaults.set(newValue, forKey: Self.globalEnableAutoPiPOnBackground, synchronize: true)
             }
         }
     }
@@ -187,13 +196,13 @@ public final class PlayerSettingModel {
     @ObservationIgnored
     public var playerKernel: PlayerKernel {
         get {
-            access(keyPath: \.playerKernel)
-            let rawValue = UserDefaults.shared.value(forKey: PlayerSettingModel.globalPlayerKernel, synchronize: true) as? Int ?? PlayerKernel.ksplayer.rawValue
+            changes.access(self, keyPath: \.playerKernel)
+            let rawValue = defaults.object(forKey: Self.globalPlayerKernel) as? Int ?? PlayerKernel.ksplayer.rawValue
             return PlayerKernel(rawValue: rawValue) ?? .ksplayer
         }
         set {
-            withMutation(keyPath: \.playerKernel) {
-                UserDefaults.shared.set(newValue.rawValue, forKey: PlayerSettingModel.globalPlayerKernel, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.playerKernel) {
+                defaults.set(newValue.rawValue, forKey: Self.globalPlayerKernel, synchronize: true)
             }
         }
     }

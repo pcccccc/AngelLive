@@ -35,10 +35,7 @@ struct SearchView: View {
     @Environment(SearchViewModel.self) private var viewModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var searchRequest = SearchRequestModel(
-        fetchOutcome: SearchView.fetchOutcome,
-        onAccepted: SearchView.recordAcceptedSearch
-    )
+    @State private var searchRequest = SearchRequestModel.makeLiveModel()
     @State private var selectedSearchPluginID: String?
     @State private var searchPlatformOptions: [LiveParseJSPlatform] = []
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
@@ -68,10 +65,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
-        DetailPlayerView(
-            viewModel: RoomInfoViewModel(room: route.room),
-            categoryRooms: route.categoryRooms
-        )
+        DetailPlayerView(route)
             .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
             .fullUITabBarHidden()
     }
@@ -503,48 +497,6 @@ struct SearchView: View {
         }
 
         updateSelectedSearchPlatform(nil)
-    }
-
-    @MainActor
-    private static func fetchOutcome(_ request: RoomSearchRequest) async throws -> RoomSearchOutcome {
-        let operationID = SupportDiagnosticsService.shared.recordAction(
-            .searched,
-            context: request.kind == .keyword
-                ? SupportDiagnosticActionContext.search(keyword: request.input, page: request.page, additional: ["searchKind": "keyword"])
-                : SupportDiagnosticActionContext.shareSearch(page: request.page)
-        )
-        do {
-            return try await SupportDiagnosticContext.$operationID.withValue(operationID) {
-                switch request.kind {
-                case .keyword:
-                    return try await LiveService.searchRoomsWithOutcome(
-                        keyword: request.input,
-                        page: request.page,
-                        pluginID: request.pluginID
-                    )
-                case .share:
-                    return try await LiveService.searchRoomWithShareCodeWithOutcome(
-                        shareCode: request.input,
-                        pluginID: request.pluginID
-                    )
-                }
-            }
-        } catch let error as LiveParseError where error.detail.contains("返回结果为空") {
-            Logger.info("搜索无结果: \(error.liveParseMessage)", category: .network)
-            return RoomSearchOutcome(rooms: [])
-        }
-    }
-
-    @MainActor
-    private static func recordAcceptedSearch(_ request: RoomSearchRequest, _ rooms: [LiveModel]) {
-        guard request.kind == .share, let room = rooms.first else { return }
-        SupportDiagnosticsService.shared.recordAction(
-            .searched,
-            context: SupportDiagnosticActionContext.room(
-                room,
-                additional: ["searchKind": "share", "entryPoint": "searchResult"]
-            )
-        )
     }
 
     private func hideKeyboard() {

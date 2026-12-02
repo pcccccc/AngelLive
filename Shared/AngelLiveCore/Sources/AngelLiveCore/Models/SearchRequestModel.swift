@@ -50,6 +50,50 @@ public final class SearchRequestModel {
     private var didLoadFirstPage = false
     var pendingTask: Task<Void, Never>? { task }
 
+    public static func makeLiveModel() -> SearchRequestModel {
+        makeLiveModel(fetch: { request in
+            switch request.kind {
+            case .keyword:
+                try await LiveService.searchRoomsWithOutcome(
+                    keyword: request.input, page: request.page, pluginID: request.pluginID
+                )
+            case .share:
+                try await LiveService.searchRoomWithShareCodeWithOutcome(
+                    shareCode: request.input, pluginID: request.pluginID
+                )
+            }
+        }, recordSearch: { context in
+            SupportDiagnosticsService.shared.recordAction(.searched, context: context)
+        })
+    }
+
+    static func makeLiveModel(
+        fetch: @escaping @MainActor (RoomSearchRequest) async throws -> RoomSearchOutcome,
+        recordSearch: @escaping @MainActor ([String: String]) -> UUID?
+    ) -> SearchRequestModel {
+        SearchRequestModel(fetchOutcome: { request in
+            let context = request.kind == .keyword
+                ? SupportDiagnosticActionContext.search(keyword: request.input, page: request.page, additional: ["searchKind": "keyword"])
+                : SupportDiagnosticActionContext.shareSearch(page: request.page)
+            let operationID = recordSearch(context)
+            do {
+                return try await SupportDiagnosticContext.$operationID.withValue(operationID) {
+                    try await fetch(request)
+                }
+            } catch let error as LiveParseError where error.detail.contains("返回结果为空") {
+                #if os(iOS)
+                Logger.info("搜索无结果", category: .network)
+                #endif
+                return RoomSearchOutcome(rooms: [])
+            }
+        }, onAccepted: { request, rooms in
+            guard request.kind == .share, let room = rooms.first else { return }
+            _ = recordSearch(SupportDiagnosticActionContext.room(
+                room, additional: ["searchKind": "share", "entryPoint": "searchResult"]
+            ))
+        })
+    }
+
     public init(
         fetch: @escaping @MainActor (RoomSearchRequest) async throws -> [LiveModel],
         onAccepted: (@MainActor (RoomSearchRequest, [LiveModel]) -> Void)? = nil

@@ -83,7 +83,8 @@ class LiveViewModel {
     @ObservationIgnored private var categoryTaskTokens: [String: UUID] = [:]
     private var displayedCategoryKey: String?
     private var catalogResolved = false
-    private var displayedCategoryModel: CategoryRoomListModel? {
+    private(set) var platformRoomContentRevision = 0
+    var displayedCategoryModel: CategoryRoomListModel? {
         guard let displayedCategoryKey else { return nil }
         return categoryModels[displayedCategoryKey]
     }
@@ -117,7 +118,12 @@ class LiveViewModel {
             guard roomListType != .search else { return }
             if usesCategoryRoomCache {
                 if let displayedCategoryKey, let model = categoryModels[displayedCategoryKey] {
+                    let changed = appViewModel.pluginAvailability.hasAvailablePlugins &&
+                        !model.rooms.isTriviallyIdentical(to: newValue)
                     model.replaceRooms(newValue)
+                    if changed {
+                        platformRoomContentRevision &+= 1
+                    }
                 }
                 return
             }
@@ -126,10 +132,11 @@ class LiveViewModel {
     }
     var favoriteRoomList: [LiveModel] = []
     var currentRoom: LiveModel? {
-         didSet {
-             currentRoomIsFavorited = appViewModel.favoriteViewModel.roomList.contains { $0.roomId == currentRoom?.roomId }
-         }
-     }
+        didSet {
+            guard !appViewModel.pluginAvailability.hasAvailablePlugins else { return }
+            currentRoomIsFavorited = appViewModel.favoriteViewModel.roomList.contains { $0.roomId == currentRoom?.roomId }
+        }
+    }
     
     //当前选择房间ViewModel
     var roomInfoViewModel: RoomInfoViewModel?
@@ -139,9 +146,6 @@ class LiveViewModel {
     var isLeftFocused: Bool = false
     
     var loadingText: String = "正在获取内容"
-    var searchTypeArray = ["链接/口令 🔗", "关键词 🔍（不推荐）"]
-    var searchTypeIndex = 0
-    var searchText: String = ""
     var showAlert: Bool = false
     var currentRoomIsFavorited: Bool = false
     
@@ -158,10 +162,7 @@ class LiveViewModel {
     var lodingTimer: Timer?
     private var catalogRequestGeneration = UUID()
     private var fullUIHistoryGeneration = UUID()
-    let searchRequest = SearchRequestModel(
-        fetchOutcome: LiveViewModel.fetchSearch,
-        onAccepted: LiveViewModel.recordAcceptedSearch
-    )
+    let searchRequest = SearchRequestModel.makeLiveModel()
 
     
     init(roomListType: LiveRoomListType, liveType: LiveType, appViewModel: AppState, shouldLoadData: Bool = true) {
@@ -285,45 +286,6 @@ class LiveViewModel {
 
     func submitSearch(input: String, kind: RoomSearchKind, pluginID: String? = nil) {
         searchRequest.submit(input: input, kind: kind, pluginID: pluginID)
-    }
-
-    private static func fetchSearch(_ request: RoomSearchRequest) async throws -> RoomSearchOutcome {
-        let operationID = SupportDiagnosticsService.shared.recordAction(
-            .searched,
-            context: request.kind == .keyword
-                ? SupportDiagnosticActionContext.search(keyword: request.input, page: request.page, additional: ["searchKind": "keyword"])
-                : SupportDiagnosticActionContext.shareSearch(page: request.page)
-        )
-        do {
-            return try await SupportDiagnosticContext.$operationID.withValue(operationID) {
-                switch request.kind {
-                case .keyword:
-                    return try await LiveService.searchRoomsWithOutcome(
-                        keyword: request.input,
-                        page: request.page,
-                        pluginID: request.pluginID
-                    )
-                case .share:
-                    return try await LiveService.searchRoomWithShareCodeWithOutcome(
-                        shareCode: request.input,
-                        pluginID: request.pluginID
-                    )
-                }
-            }
-        } catch let error as LiveParseError where error.detail.contains("返回结果为空") {
-            return RoomSearchOutcome(rooms: [])
-        }
-    }
-
-    private static func recordAcceptedSearch(_ request: RoomSearchRequest, _ rooms: [LiveModel]) {
-        guard request.kind == .share, let room = rooms.first else { return }
-        SupportDiagnosticsService.shared.recordAction(
-            .searched,
-            context: SupportDiagnosticActionContext.room(
-                room,
-                additional: ["searchKind": "share", "entryPoint": "searchResult"]
-            )
-        )
     }
 
     /**
@@ -471,7 +433,13 @@ class LiveViewModel {
             guard !Task.isCancelled,
                   self.catalogRequestGeneration == generation,
                   let model = self.categoryModels[key] else { return }
+            let previousRooms = model.rooms
             await model.load(refresh: refresh)
+            if self.appViewModel.pluginAvailability.hasAvailablePlugins,
+               self.displayedCategoryModel === model,
+               !previousRooms.isTriviallyIdentical(to: model.rooms) {
+                self.platformRoomContentRevision &+= 1
+            }
             guard self.categoryTaskTokens[key] == token else { return }
             if model.phase != .failure {
                 self.dismissedRoomFailure = false

@@ -1,9 +1,82 @@
+import Foundation
 import Testing
 @testable import AngelLiveCore
 
 @Suite("Search request ownership")
 @MainActor
 struct SearchRequestModelTests {
+    @Test(arguments: [RoomSearchKind.keyword, .share])
+    func emptyResultDetailCompletesWithoutAnError(kind: RoomSearchKind) async {
+        let model = SearchRequestModel.makeLiveModel(fetch: { _ in
+            throw LiveParseError.liveParseError("搜索失败", "查询完成，返回结果为空。")
+        }, recordSearch: { _ in nil })
+        model.submit(input: "query", kind: kind)
+        await model.pendingTask?.value
+        #expect(model.hasSearched)
+        #expect(!model.isLoading)
+        #expect(model.rooms.isEmpty)
+        #expect(model.error == nil)
+        #expect(!model.hasMore)
+    }
+
+    @Test func otherParseFailuresRemainErrors() async {
+        let model = SearchRequestModel.makeLiveModel(fetch: { _ in
+            throw LiveParseError.liveParseError("返回结果为空", "响应无效")
+        }, recordSearch: { _ in nil })
+        model.submit(input: "query", kind: .share)
+        await model.pendingTask?.value
+        #expect((model.error as? LiveParseError)?.detail == "响应无效")
+    }
+
+    @Test func globalKeywordPagesKeepTheirScopeUntilTheFirstEmptyPage() async {
+        var requests: [RoomSearchRequest] = []
+        let first = room("first", plugin: "source-a")
+        let second = room("second", plugin: "source-b")
+        let model = SearchRequestModel(fetch: { request in
+            requests.append(request)
+            switch request.page {
+            case 1: return [first]
+            case 2: return [second]
+            default: return []
+            }
+        })
+        model.submit(input: "query", kind: .keyword, pluginID: nil)
+        await model.pendingTask?.value
+        #expect(model.hasMore)
+        model.loadMore()
+        await model.pendingTask?.value
+        #expect(model.hasMore)
+        #expect(model.rooms == [first, second])
+        model.loadMore()
+        await model.pendingTask?.value
+        #expect(!model.hasMore)
+        model.loadMore()
+        #expect(model.pendingTask == nil)
+        #expect(requests == (1...3).map { RoomSearchRequest(input: "query", kind: .keyword, page: $0) })
+        #expect(model.rooms == [first, second])
+    }
+
+    @Test func acceptedShareRecordsOnlyItsFirstRoom() async {
+        let operationID = UUID()
+        var contexts: [[String: String]] = []
+        let rooms = [room("first"), room("second")]
+        let model = SearchRequestModel.makeLiveModel(fetch: { _ in
+            #expect(SupportDiagnosticContext.operationID == operationID)
+            return RoomSearchOutcome(rooms: rooms)
+        }, recordSearch: { context in
+            contexts.append(context)
+            return operationID
+        })
+        model.submit(input: "fixture-share", kind: .share)
+        await model.pendingTask?.value
+        #expect(model.rooms == rooms)
+        #expect(!model.hasMore)
+        #expect(contexts.map { $0["searchKind"] } == ["share", "share"])
+        #expect(contexts.first?["query"] == nil)
+        #expect(contexts.last?["entryPoint"] == "searchResult")
+        #expect(contexts.last?["roomID"] == "first")
+    }
+
     @Test func scopedShareReplacesInflightKeywordAndCannotPaginate() async {
         let gate = SearchRequestGate()
         let model = SearchRequestModel(fetch: gate.fetch)

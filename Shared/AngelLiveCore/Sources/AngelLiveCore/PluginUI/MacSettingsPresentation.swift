@@ -5,14 +5,24 @@ extension EnvironmentValues {
     @Entry public var usesMacSettingsPresentation = false
     #if os(macOS)
     @Entry public var showsMacSettingsHeaderDivider = true
-    @Entry var macSettingsCloseSheet: (@MainActor () -> Void)? = nil
+    @Entry fileprivate var macSettingsCloseSheet: MacSettingsCloseAction? = nil
     #endif
 }
 
 #if os(macOS)
+private struct MacSettingsCloseAction: Equatable {
+    let id: UUID
+    let dismiss: DismissAction
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    @MainActor func callAsFunction() { dismiss() }
+}
+
 private struct MacSettingsSheetPresentation: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usesMacSettingsPresentation) private var enabled
+    @State private var actionID = UUID()
     let inheriting: Bool
 
     @ViewBuilder
@@ -20,7 +30,7 @@ private struct MacSettingsSheetPresentation: ViewModifier {
         if !inheriting || enabled {
             content
                 .environment(\.usesMacSettingsPresentation, true)
-                .environment(\.macSettingsCloseSheet, { dismiss() })
+                .environment(\.macSettingsCloseSheet, MacSettingsCloseAction(id: actionID, dismiss: dismiss))
         } else {
             content
         }

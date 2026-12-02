@@ -25,160 +25,94 @@ public final class DanmuSettingModel {
     public static let globalDanmuBlockedKeywords = "SimpleLive.Setting.danmuBlockedKeywords"
     public static let globalDanmuAvoidanceMode = "SimpleLive.Setting.danmuAvoidanceMode"
 
-    // Each window owns a settings model, but they all edit the same preference.
-    private static let sharedAvoidanceChanges = ObservationRegistrar()
-    private let avoidanceChanges: ObservationRegistrar
-    private let avoidanceDefaults: UserDefaults
+    // Windows have separate models but observe the same persisted preferences.
+    private static let sharedChanges = ObservationRegistrar()
+    private let changes: ObservationRegistrar
+    private let defaults: UserDefaults
 
     public convenience init() {
-        self.init(avoidanceDefaults: .shared, avoidanceChanges: Self.sharedAvoidanceChanges)
+        self.init(defaults: .shared, changes: Self.sharedChanges)
     }
 
-    init(avoidanceDefaults: UserDefaults, avoidanceChanges: ObservationRegistrar = .init()) {
-        self.avoidanceDefaults = avoidanceDefaults
-        self.avoidanceChanges = avoidanceChanges
+    public init(defaults: UserDefaults, changes: ObservationRegistrar) {
+        self.defaults = defaults
+        self.changes = changes
+    }
+
+    convenience init(avoidanceDefaults: UserDefaults, avoidanceChanges: ObservationRegistrar = .init()) {
+        self.init(defaults: avoidanceDefaults, changes: avoidanceChanges)
     }
 
     nonisolated public static let danmuAreaArray: [String] = ["顶部1/4", "顶部1/2", "全屏", "底部1/2", "底部1/4"]
     nonisolated public static let danmuSpeedArray: [String] = ["慢速", "正常", "快速"]
     nonisolated public static let danmuFontSizeArray: [String] = ["30", "40", "50", "60", "65"]
 
-    @ObservationIgnored
     public var showDanmu: Bool {
-        get {
-            access(keyPath: \.showDanmu)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalShowDanmu, synchronize: true) as? Bool ?? true
-        }
-        set {
-            withMutation(keyPath: \.showDanmu) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalShowDanmu, synchronize: true)
-            }
-        }
+        get { preference(\.showDanmu, key: Self.globalShowDanmu, default: true) }
+        set { setPreference(newValue, for: \.showDanmu, key: Self.globalShowDanmu) }
     }
 
     public var showColorDanmu: Bool {
-        get {
-            access(keyPath: \.showColorDanmu)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalShowColorDanmu, synchronize: true) as? Bool ?? true
-        }
-        set {
-            withMutation(keyPath: \.showColorDanmu) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalShowColorDanmu, synchronize: true)
-            }
-        }
+        get { preference(\.showColorDanmu, key: Self.globalShowColorDanmu, default: true) }
+        set { setPreference(newValue, for: \.showColorDanmu, key: Self.globalShowColorDanmu) }
     }
 
     public var danmuTopMargin: Double {
-        get {
-            access(keyPath: \.danmuTopMargin)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuTopMargin, synchronize: true) as? Double ?? 0.0
-        }
-        set {
-            withMutation(keyPath: \.danmuTopMargin) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuTopMargin, synchronize: true)
-            }
-        }
+        get { preference(\.danmuTopMargin, key: Self.globalDanmuTopMargin, default: 0) }
+        set { setPreference(newValue, for: \.danmuTopMargin, key: Self.globalDanmuTopMargin) }
     }
 
     public var danmuBottomMargin: Double {
-        get {
-            access(keyPath: \.danmuBottomMargin)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuBottomMargin, synchronize: true) as? Double ?? 0.0
-        }
-        set {
-            withMutation(keyPath: \.danmuBottomMargin) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuBottomMargin, synchronize: true)
-            }
-        }
+        get { preference(\.danmuBottomMargin, key: Self.globalDanmuBottomMargin, default: 0) }
+        set { setPreference(newValue, for: \.danmuBottomMargin, key: Self.globalDanmuBottomMargin) }
     }
 
     public var danmuFontSize: Int {
         get {
-            access(keyPath: \.danmuFontSize)
             #if os(tvOS)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuFontSize, synchronize: true) as? Int ?? 50
+            let defaultSize = 50
             #else
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuFontSize, synchronize: true) as? Int ?? 15
+            let defaultSize = 15
             #endif
+            return preference(\.danmuFontSize, key: Self.globalDanmuFontSize, default: defaultSize)
         }
-        set {
-            withMutation(keyPath: \.danmuFontSize) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuFontSize, synchronize: true)
-            }
-        }
+        set { setPreference(newValue, for: \.danmuFontSize, key: Self.globalDanmuFontSize) }
     }
 
     public var danmuSpeed: Double {
-        get {
-            access(keyPath: \.danmuSpeed)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuSpeed, synchronize: true) as? Double ?? 0.7
-        }
-        set {
-            withMutation(keyPath: \.danmuSpeed) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuSpeed, synchronize: true)
-            }
-        }
+        get { preference(\.danmuSpeed, key: Self.globalDanmuSpeed, default: 0.7) }
+        set { setPreference(newValue, for: \.danmuSpeed, key: Self.globalDanmuSpeed) }
     }
 
     public var danmuAlpha: Double {
-        get {
-            access(keyPath: \.danmuAlpha)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuAlpha, synchronize: true) as? Double ?? 1.0
-        }
-        set {
-            withMutation(keyPath: \.danmuAlpha) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuAlpha, synchronize: true)
-            }
-        }
+        get { preference(\.danmuAlpha, key: Self.globalDanmuAlpha, default: 1) }
+        set { setPreference(newValue, for: \.danmuAlpha, key: Self.globalDanmuAlpha) }
     }
 
     public var danmuAreaIndex: Int {
-        get {
-            access(keyPath: \.danmuAreaIndex)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuAreaIndex, synchronize: true) as? Int ?? 2
-        }
-        set {
-            withMutation(keyPath: \.danmuAreaIndex) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuAreaIndex, synchronize: true)
-            }
-        }
+        get { preference(\.danmuAreaIndex, key: Self.globalDanmuAreaIndex, default: 2) }
+        set { setPreference(newValue, for: \.danmuAreaIndex, key: Self.globalDanmuAreaIndex) }
+    }
+
+    public var danmuFontSizeIndex: Int {
+        get { preference(\.danmuFontSizeIndex, key: Self.globalDanmuFontSizeIndex, default: 1) }
+        set { setPreference(newValue, for: \.danmuFontSizeIndex, key: Self.globalDanmuFontSizeIndex) }
+    }
+
+    public var danmuSpeedIndex: Int {
+        get { preference(\.danmuSpeedIndex, key: Self.globalDanmuSpeedIndex, default: 1) }
+        set { setPreference(newValue, for: \.danmuSpeedIndex, key: Self.globalDanmuSpeedIndex) }
     }
 
     public var avoidanceMode: DanmakuAvoidanceMode {
         get {
-            avoidanceChanges.access(self, keyPath: \.avoidanceMode)
-            guard let value = avoidanceDefaults.object(forKey: Self.globalDanmuAvoidanceMode) as? Int else {
-                return .off
-            }
-            return DanmakuAvoidanceMode(rawValue: value) ?? .off
+            changes.access(self, keyPath: \.avoidanceMode)
+            guard let rawValue = defaults.object(forKey: Self.globalDanmuAvoidanceMode) as? Int else { return .off }
+            return DanmakuAvoidanceMode(rawValue: rawValue) ?? .off
         }
         set {
-            avoidanceChanges.withMutation(of: self, keyPath: \.avoidanceMode) {
-                avoidanceDefaults.set(newValue.rawValue, forKey: Self.globalDanmuAvoidanceMode, synchronize: true)
-            }
-        }
-    }
-
-    public var danmuFontSizeIndex: Int {
-        get {
-            access(keyPath: \.danmuFontSizeIndex)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuFontSizeIndex, synchronize: true) as? Int ?? 1
-        }
-        set {
-            withMutation(keyPath: \.danmuFontSizeIndex) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuFontSizeIndex, synchronize: true)
-            }
-        }
-    }
-
-    public var danmuSpeedIndex: Int {
-        get {
-            access(keyPath: \.danmuSpeedIndex)
-            return UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuSpeedIndex, synchronize: true) as? Int ?? 1
-        }
-        set {
-            withMutation(keyPath: \.danmuSpeedIndex) {
-                UserDefaults.shared.set(newValue, forKey: DanmuSettingModel.globalDanmuSpeedIndex, synchronize: true)
+            changes.withMutation(of: self, keyPath: \.avoidanceMode) {
+                defaults.set(newValue.rawValue, forKey: Self.globalDanmuAvoidanceMode, synchronize: true)
             }
         }
     }
@@ -186,18 +120,25 @@ public final class DanmuSettingModel {
     /// User-defined terms that are suppressed before they reach either danmaku surface.
     public var blockedKeywords: [String] {
         get {
-            access(keyPath: \.blockedKeywords)
-            let stored = UserDefaults.shared.value(forKey: DanmuSettingModel.globalDanmuBlockedKeywords) as? [String] ?? []
-            return Self.normalizedBlockedKeywords(stored)
+            Self.normalizedBlockedKeywords(preference(\.blockedKeywords, key: Self.globalDanmuBlockedKeywords, default: []))
         }
         set {
-            withMutation(keyPath: \.blockedKeywords) {
-                UserDefaults.shared.set(
-                    Self.normalizedBlockedKeywords(newValue),
-                    forKey: DanmuSettingModel.globalDanmuBlockedKeywords,
-                    synchronize: true
-                )
-            }
+            setPreference(Self.normalizedBlockedKeywords(newValue), for: \.blockedKeywords, key: Self.globalDanmuBlockedKeywords)
+        }
+    }
+
+    private func preference<Value>(
+        _ keyPath: KeyPath<DanmuSettingModel, Value>, key: String, default fallback: Value
+    ) -> Value {
+        changes.access(self, keyPath: keyPath)
+        return defaults.object(forKey: key) as? Value ?? fallback
+    }
+
+    private func setPreference<Value: Sendable>(
+        _ value: Value, for keyPath: KeyPath<DanmuSettingModel, Value>, key: String
+    ) {
+        changes.withMutation(of: self, keyPath: keyPath) {
+            defaults.set(value, forKey: key, synchronize: true)
         }
     }
 
