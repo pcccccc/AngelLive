@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 struct PluginManagementView: View {
@@ -63,6 +64,9 @@ struct PluginManagementView: View {
     }
 
     var body: some View {
+        let searchIsEmpty = availability.hasAvailablePlugins ? searchQuery.isEmpty : searchText.isEmpty
+        let searching = availability.hasAvailablePlugins && !searchIsEmpty
+        let loadingDiscovery = installation.isPreparing || manager.isFetchingIndex
         List {
             Section {
                 PluginManagementStatusCard(
@@ -76,32 +80,49 @@ struct PluginManagementView: View {
             if let urls = context.sourceURLs {
                 PluginInstallationScopeNotice(sourceURLs: urls, showAll: showAllSources, retry: retrySource)
             }
-            PluginInstalledSection(
-                items: installedItems, highlightedIDs: highlightedIDs, searchIsEmpty: searchText.isEmpty,
-                canOperate: canOperate,
-                open: { detail = $0 }, action: { perform($0, buttonID: $1) },
-                uninstall: stageUninstall, login: { if canOperate { loginPluginID = $0 } }
-            )
-            Section {
-                PluginDiscoveryShelf(
-                    items: discoveredItems, isLoading: installation.isPreparing || manager.isFetchingIndex,
-                    hasSources: !(context.sourceURLs ?? manager.sourceURLs).isEmpty,
-                    sourcesVerified: !(context.sourceURLs ?? manager.sourceURLs).isEmpty && (context.sourceURLs ?? manager.sourceURLs).allSatisfy { if case .healthy = manager.health(for: $0) { true } else { false } },
-                    searchIsEmpty: searchText.isEmpty, canOperate: canOperate,
-                    open: { detail = $0 }, action: { perform($0, buttonID: $1) }, addSource: { showAddSource = true }
-                )
-            } header: {
-                PluginManagementSectionHeading(
-                    title: "发现", subtitle: "来自你的订阅源",
-                    actionTitle: searchText.isEmpty && discoveredItems.count > 1 ? "全部安装" : nil,
-                    actionDisabled: !canOperate, action: installAll, includesSectionSpacing: true
+            if !searching || !installedItems.isEmpty {
+                PluginInstalledSection(
+                    items: installedItems, highlightedIDs: highlightedIDs, searchIsEmpty: searchIsEmpty,
+                    canOperate: canOperate,
+                    open: { detail = $0 }, action: { perform($0, buttonID: $1) },
+                    uninstall: stageUninstall, login: { if canOperate { loginPluginID = $0 } }
                 )
             }
-            .listRowInsets(PluginManagementLayout.zeroInsets).listRowBackground(Color.clear)
+            if !searching || !discoveredItems.isEmpty || loadingDiscovery {
+                Section {
+                    PluginDiscoveryShelf(
+                        items: discoveredItems, isLoading: loadingDiscovery,
+                        hasSources: !(context.sourceURLs ?? manager.sourceURLs).isEmpty,
+                        sourcesVerified: !(context.sourceURLs ?? manager.sourceURLs).isEmpty && (context.sourceURLs ?? manager.sourceURLs).allSatisfy { if case .healthy = manager.health(for: $0) { true } else { false } },
+                        searchIsEmpty: searchIsEmpty, canOperate: canOperate,
+                        open: { detail = $0 }, action: { perform($0, buttonID: $1) }, addSource: { showAddSource = true }
+                    )
+                } header: {
+                    PluginManagementSectionHeading(
+                        title: "发现", subtitle: "来自你的订阅源",
+                        actionTitle: searchIsEmpty && discoveredItems.count > 1 ? "全部安装" : nil,
+                        actionDisabled: !canOperate, action: installAll, includesSectionSpacing: true
+                    )
+                }
+                .listRowInsets(PluginManagementLayout.zeroInsets).listRowBackground(Color.clear)
+            } else if installedItems.isEmpty {
+                Section {
+                    PluginManagementEmptyState(
+                        title: "没有匹配的插件", message: "请尝试其他搜索词。", icon: .puzzleSearch, tone: .neutral
+                    )
+                } header: {
+                    PluginManagementSectionGap()
+                }
+                .listRowInsets(PluginManagementLayout.zeroInsets)
+                .listRowBackground(Color.clear)
+            }
             Section {
                 Button { showSources = true } label: {
                     HStack(spacing: PluginManagementLayout.iconTextSpacing) {
-                        PluginManagementToolIcon(symbol: "link", color: .gray)
+                        PluginManagementToolIcon(
+                            symbol: "link",
+                            color: availability.hasAvailablePlugins ? Color(.sRGB, red: 0.055, green: 0.647, blue: 0.914) : .gray
+                        )
                         Text("来源").foregroundStyle(.primary)
                         Spacer()
                         Text("\(manager.sourceURLs.count + playlistCount)").foregroundStyle(.secondary)
@@ -286,8 +307,12 @@ struct PluginManagementView: View {
         applySearch()
     }
 
+    private var searchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func applySearch() {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = searchQuery
         func matches(_ item: ManagedPluginItem) -> Bool {
             query.isEmpty || item.name.localizedCaseInsensitiveContains(query) || item.pluginID.localizedCaseInsensitiveContains(query)
         }
@@ -331,7 +356,8 @@ struct PluginManagementView: View {
         operationTask = Task {
             defer { feedback.consentOrigin = nil; operationTask = nil; refreshItems() }
             _ = await manager.updateAllPlugins(pluginIds: ids)
-            await availability.refresh(); await manager.refreshAvailableUpdates()
+            await availability.refresh()
+            await manager.refreshCatalogFromLoadedSources()
         }
     }
     private func retryInstall() {
@@ -383,7 +409,7 @@ struct PluginManagementView: View {
         if let urls = context.sourceURLs {
             await installation.prepare(.sources(urls), context: context, manager: manager, resetsResult: false)
         } else {
-            await manager.fetchAllSourceIndexes(); await manager.refreshAvailableUpdates()
+            await manager.fetchAllSourceIndexes()
         }
         guard !Task.isCancelled else { return }
         lastChecked = Date()

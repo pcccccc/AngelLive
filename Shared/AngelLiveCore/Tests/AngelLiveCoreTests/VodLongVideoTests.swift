@@ -227,7 +227,7 @@ struct VodLongVideoTests {
     @Test(arguments: ["", "resolve://ticket/unresolved"])
     func unresolvedRefreshThrowsInvalidPlaybackURL(_ refreshedURL: String) async throws {
         let fixture = try Fixture(refreshedURL: refreshedURL)
-        let source = VodLongVideoSource(room: fixture.room, plugin: fixture.plugin, pluginManager: fixture.manager)
+        let source = VodLongVideoSource(room: fixture.room, manifest: fixture.plugin.manifest, pluginManager: fixture.manager)
         let dependencies = source.dependencies
         let detail = try await dependencies.loadDetail()
         let episode = try #require(detail.episodes.first { $0.number == 3 })
@@ -466,7 +466,7 @@ private final class Fixture {
     deinit { try? FileManager.default.removeItem(at: directory) }
 
     func makeModel(autoplay: Bool = true, loadContext: @escaping @MainActor () async throws -> [String: String] = { [:] }) -> VodPlaybackModel {
-        let source = VodLongVideoSource(room: room, plugin: plugin, now: { self.now },
+        let source = VodLongVideoSource(room: room, manifest: plugin.manifest, now: { self.now },
                                         pluginManager: manager, loadContext: loadContext)
         return VodPlaybackModel(dependencies: source.dependencies, progressStore: progress, autoplayEnabled: { autoplay })
     }

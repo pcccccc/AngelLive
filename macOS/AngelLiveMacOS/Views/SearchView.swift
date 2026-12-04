@@ -189,7 +189,7 @@ struct SearchView: View {
         ErrorView.empty(
             title: isPlatformShareSearch ? "解析分享链接或口令" : "搜索直播间",
             message: searchEmptyMessage,
-            symbolName: "magnifyingglass",
+            symbolName: isPlatformShareSearch ? "link" : "magnifyingglass.circle",
             tint: .secondary
         )
     }

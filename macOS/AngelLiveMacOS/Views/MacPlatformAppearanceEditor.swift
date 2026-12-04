@@ -102,7 +102,8 @@ struct MacPlatformAppearancePage: View {
         .overlay {
             if !store.isReady {
                 if store.persistenceFailed {
-                    ContentUnavailableView("无法读取外观设置", systemImage: "exclamationmark.triangle")
+                    FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .overlay,
+                                         title: "无法读取外观设置")
                 } else {
                     ProgressView()
                 }

@@ -20,6 +20,22 @@ struct SettingView: View {
     @State var titles = ["账号管理", "插件管理", "通用设置", "弹幕设置", "数据同步", "历史记录", "开源许可", "清除缓存", "关于&问题反馈", "问题诊断与反馈", "翻译与字幕", "播放时间轴", "赞助商"]
     private static let sponsorsIndex = 12
     private static let platformAppearanceIndex = 13
+    private static let menuIcons: [Int: (icon: KubaiIconName, palette: AngelLiveSettingIconPalette)] = [
+        0: (.userCheck, .brandCoralChecked),
+        1: (.puzzle, .brandCoral),
+        2: (.sliders, .systemBlue),
+        3: (.messageSquare, .messageGreen),
+        4: (.cloudSync, .skyCyan),
+        5: (.history, .amberOrange),
+        6: (.fileText, .violet),
+        7: (.trash, .coralRed),
+        8: (.info, .royalBlue),
+        9: (.activity, .tangerine),
+        10: (.languages, .indigo),
+        11: (.clock, .steelBlue),
+        sponsorsIndex: (.heart, .brandCoral),
+        platformAppearanceIndex: (.sparkles, .brandCoral)
+    ]
     @State private var selectedIndex: Int? = nil
     @State private var fullScreenIndex: Int? = nil
     @State private var lastFocusedIndex: Int?
@@ -195,6 +211,12 @@ struct SettingView: View {
                             }
                         } label: {
                             HStack(spacing: 15) {
+                                if appViewModel.pluginAvailability.hasAvailablePlugins, let entry = Self.menuIcons[index] {
+                                    FullUISettingRowKubaiIcon(
+                                        entry.icon, palette: entry.palette, size: 28,
+                                        frameWidth: 36, isActive: focusedIndex == index
+                                    )
+                                }
                                 menuTitle(for: index).foregroundColor(.primary)
                                 Spacer()
                                 menuTrailingStatus(for: index)

@@ -331,11 +331,10 @@ final class HistoryContentListViewController: UIViewController {
 
     private func showEmptyView() {
         let emptyView = AnyView(
-            ErrorView.empty(
+            FullUIEmptyStateView(
+                icon: .history, tone: .neutral, surface: .page,
                 title: "暂无观看记录",
-                message: isShortDrama ? "开始观看短剧后，最近播放的剧集和进度会显示在这里。" : "开始观看直播后，最近打开的内容会显示在这里。",
-                symbolName: "clock.badge.questionmark",
-                tint: .orange
+                message: isShortDrama ? "开始观看短剧后，最近播放的剧集和进度会显示在这里。" : "开始观看直播后，最近打开的内容会显示在这里。"
             )
         )
 

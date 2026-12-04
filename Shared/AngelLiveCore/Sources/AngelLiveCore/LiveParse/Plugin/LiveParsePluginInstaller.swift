@@ -68,14 +68,20 @@ public enum LiveParsePluginInstaller {
         defer { try? fm.removeItem(at: incoming) }
         try fm.moveItem(at: directory, to: incoming)
         var backup: URL?
+        var changedInstallation = false
+        defer {
+            if changedInstallation { LiveParsePluginStorage.bumpMutationRevision() }
+        }
         if fm.fileExists(atPath: destination.path) {
             guard replacingExisting else { throw CocoaError(.fileWriteFileExists) }
             let previous = parent.appendingPathComponent(".backup-" + UUID().uuidString, isDirectory: true)
             try fm.moveItem(at: destination, to: previous)
             backup = previous
+            changedInstallation = true
         }
         do {
             try fm.moveItem(at: incoming, to: destination)
+            changedInstallation = true
             do {
                 try commit(destination)
             } catch {

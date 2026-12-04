@@ -12,6 +12,7 @@ struct QualitySelectionPanel: View {
     var isSheet = false
     @Environment(RoomInfoViewModel.self) private var viewModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.displayScale) private var displayScale
     @State private var expandedSections: Set<Int> = []
 
     private var panelWidth: CGFloat {
@@ -33,7 +34,7 @@ struct QualitySelectionPanel: View {
                     .adaptivePanelGlassEffect(cornerRadius: 26)
                     .overlay {
                         RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .stroke(.white.opacity(0.12), lineWidth: 1)
+                            .strokeBorder(.white.opacity(0.12), lineWidth: 1 / displayScale)
                             .allowsHitTesting(false)
                     }
                     .shadow(color: .black.opacity(0.2), radius: 20, y: 10)

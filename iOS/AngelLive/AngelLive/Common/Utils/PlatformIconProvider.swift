@@ -11,8 +11,8 @@ import AngelLiveCore
 
 enum PlatformIconProvider {
     private static let installedCardIconPrefix = "assets/tv_"
-    private static let installedTabIconPrefix = "assets/live_card_"
-    private static let installedListIconPrefix = "assets/pad_live_card_"
+    nonisolated private static let installedTabIconPrefix = "assets/live_card_"
+    nonisolated private static let installedListIconPrefix = "assets/pad_live_card_"
 
     /// 内存缓存：避免滚动时反复进行磁盘 I/O
     private static var tabImageCache: [String: UIImage] = [:]
@@ -129,18 +129,38 @@ enum PlatformIconProvider {
 
     /// 管理页独立选图，不读取或写入账号页共用的列表图标缓存。
     static func pluginManagementImage(
-        for liveType: LiveType, targetSide: CGFloat, displayScale: CGFloat
-    ) -> UIImage? {
-        if PlaylistPlatformIdentity.isPlaylist(liveType) {
-            return playlistIcon(for: liveType)
+        pluginID: String, targetSide: CGFloat, displayScale: CGFloat
+    ) async -> UIImage? {
+        let icon = await managementIcon(pluginID: pluginID, targetPixels: targetSide * displayScale)
+        guard !Task.isCancelled else { return nil }
+        switch icon {
+        case .bitmap(let bitmap): return UIImage(cgImage: bitmap)
+        case .playlist(let liveType): return playlistIcon(for: liveType)
+        case .asset(let name): return UIImage(named: name)
+        case .unavailable: return nil
         }
-        guard let platform = SandboxPluginCatalog.platform(for: liveType) else { return nil }
+    }
+
+    nonisolated private enum ManagementIcon: Sendable {
+        case bitmap(CGImage)
+        case playlist(LiveType)
+        case asset(String)
+        case unavailable
+    }
+
+    @concurrent
+    nonisolated private static func managementIcon(pluginID: String, targetPixels: CGFloat) async -> ManagementIcon {
+        guard let liveType = LiveParseJSPlatformManager.platform(forPluginId: pluginID)?.liveType else { return .unavailable }
+        if PlaylistPlatformIdentity.isPlaylist(liveType) {
+            return .playlist(liveType)
+        }
+        guard let platform = SandboxPluginCatalog.platform(for: liveType) else { return .unavailable }
         let pluginId = platform.pluginId
         let fileNames = [installedListIconPrefix, installedTabIconPrefix, "assets/mini_live_card_"]
             .map { $0 + pluginId }
         let versions = LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginId)
             .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
-        let targetPixels = targetSide * displayScale
+        let decodeOptions = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         for version in versions {
             var smallestCovering: CGImage?
             var largest: CGImage?
@@ -148,7 +168,7 @@ enum PlatformIconProvider {
                 let url = version.appendingPathComponent(fileName).appendingPathExtension("png")
                 guard FileManager.default.fileExists(atPath: url.path),
                       let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
+                      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, decodeOptions) else { continue }
                 let area = Double(bitmap.width) * Double(bitmap.height)
                 if largest.map({ area > Double($0.width) * Double($0.height) }) ?? true { largest = bitmap }
                 if CGFloat(bitmap.width) >= targetPixels, CGFloat(bitmap.height) >= targetPixels,
@@ -157,10 +177,10 @@ enum PlatformIconProvider {
                 }
             }
             if let best = smallestCovering ?? largest {
-                return UIImage(cgImage: best)
+                return .bitmap(best)
             }
         }
-        return UIImage(named: installedListIconPrefix.replacingOccurrences(of: "assets/", with: "") + pluginId)
+        return .asset(installedListIconPrefix.replacingOccurrences(of: "assets/", with: "") + pluginId)
     }
 
     private static func loadInstalledIcon(pluginId: String, fileName: String) -> UIImage? {

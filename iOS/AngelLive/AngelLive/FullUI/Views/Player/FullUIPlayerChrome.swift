@@ -27,26 +27,34 @@ enum FullUIPlayerDetailChrome {
     static var accent: Color { SharedAssets.Colors.appAccent }
 }
 
-struct FullUIPlayerDrawerHeader<Accessory: View>: View {
+struct FullUIPlayerDrawerHeader: View {
     let title: LocalizedStringKey
     let closeLabel: LocalizedStringKey
+    var centersTitle = false
     let onClose: () -> Void
-    @ViewBuilder let accessory: () -> Accessory
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.title2.bold())
-                .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
-            accessory()
-            Spacer(minLength: 0)
+        let spacing: CGFloat = 8
+        let heading = Text(title)
+            .foregroundStyle(.white)
+            .accessibilityAddTraits(.isHeader)
+        HStack(alignment: .center, spacing: spacing) {
+            if centersTitle {
+                heading.font(.headline)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.leading, FullUIPlayerChrome.controlSize + spacing)
+                    .accessibilitySortPriority(1)
+            } else {
+                heading.font(.title2.bold())
+                Spacer(minLength: 0)
+            }
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .playerDrawerGlass(in: Circle())
+                    .playerDrawerGlass(in: Circle(), interactive: true)
                     .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
                     .contentShape(.rect)
             }
@@ -59,24 +67,47 @@ struct FullUIPlayerDrawerHeader<Accessory: View>: View {
 }
 
 private extension View {
-    @ViewBuilder func playerDrawerGlass(in shape: some Shape) -> some View {
+    @ViewBuilder func playerDrawerGlass(in shape: some Shape, interactive: Bool) -> some View {
         if #available(iOS 26.0, *) {
-            glassEffect(.regular.interactive().tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)), in: shape)
+            glassEffect(.regular.interactive(interactive).tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)), in: shape)
         } else {
             background(.ultraThinMaterial, in: shape)
         }
     }
 }
 
-extension View {
-    func fullUIPlayerDrawerSurface() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        return padding(.vertical, 10)
+private struct FullUIPlayerDrawerSurface: ViewModifier {
+    @Environment(\.displayScale) private var displayScale
+    let concentricMinimumRadius: CGFloat?
+
+    func body(content: Content) -> some View {
+        let hairline = 1 / displayScale
+        if #available(iOS 26.0, *), let concentricMinimumRadius {
+            let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(concentricMinimumRadius)), isUniform: true)
+            surface(content, in: shape, border: shape.stroke(.white.opacity(0.12), lineWidth: hairline)
+                .padding(hairline / 2))
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+            surface(content, in: shape, border: shape.strokeBorder(.white.opacity(0.12), lineWidth: hairline))
+        }
+    }
+
+    private func surface(_ content: Content, in shape: some Shape, border: some View) -> some View {
+        content
+            .padding(.top, concentricMinimumRadius == nil ? 10 : FullUIPlayerDetailChrome.inset)
             .frame(maxHeight: .infinity, alignment: .top)
             .clipShape(shape)
-            .playerDrawerGlass(in: shape)
-            .overlay { shape.strokeBorder(.white.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
+            .background {
+                Color.clear.playerDrawerGlass(in: shape, interactive: false)
+            }
+            .overlay { border.allowsHitTesting(false) }
             .shadow(color: .black.opacity(0.2), radius: 20, y: 10)
+    }
+}
+
+extension View {
+    func fullUIPlayerDrawerSurface(concentricMinimumRadius: CGFloat? = nil) -> some View {
+        modifier(FullUIPlayerDrawerSurface(concentricMinimumRadius: concentricMinimumRadius))
     }
 
     @ViewBuilder

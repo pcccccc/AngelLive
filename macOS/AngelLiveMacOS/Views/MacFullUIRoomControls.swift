@@ -3,6 +3,7 @@ internal import AVFoundation
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 #if canImport(KSPlayer)
 import KSPlayer
 #endif
@@ -198,7 +199,8 @@ struct MacFullUIRoomControls: View {
     @State private var isFullscreen = false
     @State private var isPinned = false
     @State private var isFavoriteLoading = false
-    @State private var isFavoriteAnimating = false
+    @State private var isFavoriteHovered = false
+    @State private var refreshTrigger = 0
     @State private var closeDeadline: ContinuousClock.Instant?
     @State private var playerSettings = PlayerSettingModel()
     @State private var subtitleActivationID = UUID()
@@ -476,9 +478,17 @@ struct MacFullUIRoomControls: View {
             MacPlayerGlassGroup {
                 Button(action: togglePlayback) { macPlayerIcon(viewModel.isPlaying ? "pause.fill" : "play.fill") }
                     .accessibilityLabel(viewModel.isPlaying ? "暂停" : "播放")
-                Button { viewModel.refreshPlayback() } label: { macPlayerIcon("arrow.counterclockwise") }
-                    .accessibilityLabel("刷新")
-                    .disabled(viewModel.isLoading)
+                Button {
+                    refreshTrigger += 1
+                    viewModel.refreshPlayback()
+                } label: {
+                    KubaiLineIcon(.rotateCw, trigger: refreshTrigger, size: 17, strokeWidth: 2, color: .white)
+                        .frame(width: MacPlayerChrome.controlSize, height: MacPlayerChrome.controlSize)
+                        .contentShape(Rectangle())
+                }
+                .onHover { if $0 && !viewModel.isLoading { refreshTrigger += 1 } }
+                .accessibilityLabel("刷新")
+                .disabled(viewModel.isLoading)
                 volumeControl(width: includesPercentage ? 80 : min(80, max(40, sliderRoom)), showsPercentage: includesPercentage)
             }
             .fixedSize()
@@ -549,15 +559,19 @@ struct MacFullUIRoomControls: View {
 
     private var favoriteButton: some View {
         Button { Task { await toggleFavorite() } } label: {
-            macPlayerIcon(isFavorite ? "heart.fill" : "heart", color: isFavorite ? .red : .white)
+            KubaiLineIcon(.heart, isActive: isFavorite, size: 17, strokeWidth: 2,
+                          variant: isFavorite ? .fill : .outline,
+                          color: isFavorite ? SharedAssets.Colors.appAccent : .white)
+                .scaleEffect(isFavoriteHovered && !reduceMotion ? 1.1 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFavoriteHovered)
+                .frame(width: MacPlayerChrome.controlSize, height: MacPlayerChrome.controlSize)
+                .contentShape(Rectangle())
                 .opacity(isFavoriteLoading ? 0.4 : 1)
         }
+        .onHover { isFavoriteHovered = $0 }
         .disabled(isFavoriteLoading)
         .accessibilityLabel(isFavorite ? "取消收藏" : "收藏")
         .help(isFavorite ? "取消收藏" : "收藏")
-        .changeEffect(.spray(origin: .center) {
-            Image(systemName: isFavorite ? "heart.fill" : "heart.slash.fill").foregroundStyle(.red)
-        }, value: isFavoriteAnimating, isEnabled: !reduceMotion)
     }
 
     private var danmakuButton: some View {
@@ -900,7 +914,6 @@ struct MacFullUIRoomControls: View {
         do {
             if wasFavorite { try await favorites.removeFavoriteRoom(room: target) }
             else { try await favorites.addFavorite(room: target) }
-            if target == room { isFavoriteAnimating.toggle() }
             toastManager?.show(
                 icon: wasFavorite ? "heart.slash.fill" : "heart.fill",
                 message: wasFavorite ? "已取消收藏" : "收藏成功", type: wasFavorite ? .info : .success

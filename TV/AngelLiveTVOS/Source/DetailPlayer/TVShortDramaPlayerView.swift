@@ -11,7 +11,7 @@ enum TVShortDramaRoute {
         #if canImport(KSPlayer)
         guard appViewModel.pluginAvailability.hasAvailablePlugins,
               let platform = SandboxPluginCatalog.platform(for: room.liveType),
-              let behavior = try? LiveParsePlugins.shared.resolve(pluginId: platform.pluginId).manifest.hostBehavior else {
+              let behavior = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId).manifest.hostBehavior else {
             return false
         }
         return behavior.contentKind == "shortDrama" && behavior.episodeSelection == "qualityList"
@@ -402,11 +402,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private func statusView(title: String, message: String) -> some View {
-        VStack(spacing: 30) {
-            Image(systemName: "tv.slash").font(.system(size: 80)).foregroundStyle(.gray)
-            Text(title).font(.title).foregroundStyle(.white)
-            Text(message).font(.headline).foregroundStyle(.gray)
-                .multilineTextAlignment(.center).frame(maxWidth: 900)
+        FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: title, message: message) {
             HStack(spacing: 30) {
                 Button("重试", action: retryPlayback)
                     .focused($focusedControl, equals: .retry)
@@ -418,7 +414,6 @@ struct TVShortDramaPlayerView: View {
                     .focused($focusedControl, equals: .exit)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(80)
     }
 

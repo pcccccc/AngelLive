@@ -215,7 +215,10 @@ struct TVPlatformAppearanceControls: View {
                 .accessibilityAddTraits(.isHeader)
             Menu {
                 Button("自动") { setLogo(.auto, for: id) }
-                Button("系统符号") { setLogo(.symbol(name: "tv", tintHex: nil), for: id) }
+                Button("符号图标") {
+                    if case .symbol = appearance.logoMode { return }
+                    setLogo(.symbol(name: "tv", tintHex: nil), for: id)
+                }
                 Button("缩写徽章") {
                     let glyph = PluginManagementMonogramStyle(pluginID: id, displayName: platform.title).glyph
                     setLogo(.monogramBadge(text: glyph, tintHex: nil), for: id)
@@ -228,19 +231,36 @@ struct TVPlatformAppearanceControls: View {
             switch appearance.logoMode {
             case let .symbol(name, tint):
                 Menu {
-                    ForEach(PlatformAppearanceOptions.symbols) { symbol in
-                        Button {
-                            setLogo(.symbol(name: symbol.id, tintHex: tint), for: id)
-                        } label: {
-                            Label {
-                                Text(symbol.title)
-                            } icon: {
-                                Image(systemName: symbol.id)
+                    Section("Kubai 图标") {
+                        ForEach(PlatformAppearanceOptions.kubaiSymbols) { item in
+                            Button {
+                                setLogo(.symbol(name: item.id, tintHex: tint), for: id)
+                            } label: {
+                                Text(item.title)
+                            }
+                        }
+                    }
+                    Section("系统符号") {
+                        ForEach(PlatformAppearanceOptions.symbols) { symbol in
+                            Button {
+                                setLogo(.symbol(name: symbol.id, tintHex: tint), for: id)
+                            } label: {
+                                Label {
+                                    Text(symbol.title)
+                                } icon: {
+                                    Image(systemName: symbol.id)
+                                }
                             }
                         }
                     }
                 } label: {
-                    TVAppearanceControlLabel("选择符号", value: Image(systemName: name))
+                    if let item = PlatformAppearanceOptions.kubaiSymbols.first(where: { $0.id == name }) {
+                        TVAppearanceControlLabel("选择符号", value: Text(item.title))
+                    } else if name.hasPrefix("kubai:") {
+                        TVAppearanceControlLabel("选择符号", value: Text("当前图标"))
+                    } else {
+                        TVAppearanceControlLabel("选择符号", value: Image(systemName: name))
+                    }
                 }
                 accentMenu(tint) { setLogo(.symbol(name: name, tintHex: $0), for: id) }
             case let .monogramBadge(text, tint):

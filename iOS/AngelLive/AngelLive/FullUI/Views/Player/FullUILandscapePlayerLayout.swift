@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import UIKit
 
 struct FullUILandscapePlayerLayout {
@@ -85,9 +86,8 @@ struct FullUILandscapePlayerLock: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: isLocked ? "lock.fill" : "lock.open")
-                .font(FullUIPlayerChrome.symbolFont)
-                .foregroundStyle(.white)
+            KubaiLineIcon(isLocked ? .lock : .lockOpen, trigger: isLocked, size: 22, strokeWidth: 2.2,
+                          variant: isLocked ? .fill : .outline, color: .white)
                 .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
                 .contentShape(Circle())
         }

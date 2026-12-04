@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 
@@ -95,8 +96,8 @@ struct StreamerInfoView: View {
                 } label: {
                     HStack(spacing: 4) {
                         if !isFavorited {
-                            Image(systemName: "heart.fill")
-                                .font(.system(size: 14, weight: .semibold))
+                            KubaiLineIcon(.heart, trigger: isFavoriteAnimating, size: 16, strokeWidth: 2.2,
+                                          variant: .fill, color: .white)
                         }
                         Text(isFavorited ? "已关注" : "关注")
                     }
@@ -119,7 +120,7 @@ struct StreamerInfoView: View {
                     .spray(origin: UnitPoint(x: 0.5, y: 0.5)) {
                         Image(systemName: isFavorited ? "heart.fill" : "heart.slash.fill")
                             .foregroundStyle(.red)
-                    }, value: isFavoriteAnimating
+                    }, value: isFavoriteAnimating, isEnabled: !reduceMotion
                 )
             }
             .animation(
@@ -184,12 +185,13 @@ struct StreamerInfoView: View {
 
 struct FullUIRoomPopularity: View {
     let count: String?
+    var tintsIcon: Bool = true
 
     var body: some View {
         if let popularity = PlaybackDisplay.popularityTitle(count) {
             HStack(spacing: 4) {
                 Image(systemName: "flame.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(tintsIcon ? Color.orange : Color.secondary)
                     .accessibilityHidden(true)
                 Text(popularity)
             }

@@ -413,54 +413,76 @@ struct RoomPlayerView: View {
 
 private extension RoomPlayerView {
     @ViewBuilder
+    func playbackErrorActions(for viewModel: RoomInfoViewModel) -> some View {
+        if viewModel.playError?.showsLoginAction == true {
+            Button {
+                let platform = SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)
+                authenticationRecoveryRequest = AuthenticationRecoveryRequest(
+                    pluginIDs: platform.map { [$0.pluginId] } ?? []
+                )
+            } label: {
+                let platformName = SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)?.displayName
+                Text(platformName.map { "登录 \($0)" } ?? "选择登录平台")
+            }
+            .buttonStyle(.bordered)
+        }
+        Button("重试") {
+            viewModel.displayState = .loading
+            viewModel.refreshPlayback()
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    @ViewBuilder
     func playerSurface(for viewModel: RoomInfoViewModel) -> some View {
         if viewModel.displayState == .streamerOffline {
-            VStack(spacing: 20) {
-                Image(systemName: "tv.slash")
-                    .font(.system(size: 60))
-                    .foregroundColor(.gray)
-                Text("主播已下播")
-                    .font(.title2)
-                    .foregroundColor(.white)
-                Text(viewModel.currentRoom.userName.orDash)
-                    .font(.subheadline)
-                    .foregroundColor(.gray)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
-        } else if viewModel.displayState == .error {
-            VStack(spacing: 20) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 60))
-                    .foregroundColor(.orange)
-                Text("播放失败")
-                    .font(.title2)
-                    .foregroundColor(.white)
-                if let errorMsg = viewModel.playErrorMessage {
-                    Text(viewModel.playError.map { $0.showsLoginAction ? $0.liveParseMessage : errorMsg } ?? errorMsg)
+            if usesFullUI {
+                FullUIEmptyStateView(icon: .tvOff, tone: .neutral, surface: .darkMedia,
+                                     title: String(localized: "主播已下播"), message: viewModel.currentRoom.userName.orDash)
+                    .background(Color.black)
+            } else {
+                VStack(spacing: 20) {
+                    Image(systemName: "tv.slash")
+                        .font(.system(size: 60))
+                        .foregroundColor(.gray)
+                    Text("主播已下播")
+                        .font(.title2)
+                        .foregroundColor(.white)
+                    Text(viewModel.currentRoom.userName.orDash)
                         .font(.subheadline)
                         .foregroundColor(.gray)
                 }
-                if viewModel.playError?.showsLoginAction == true {
-                    Button {
-                        let platform = SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)
-                        authenticationRecoveryRequest = AuthenticationRecoveryRequest(
-                            pluginIDs: platform.map { [$0.pluginId] } ?? []
-                        )
-                    } label: {
-                        let platformName = SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)?.displayName
-                        Text(platformName.map { "登录 \($0)" } ?? "选择登录平台")
-                    }
-                    .buttonStyle(.bordered)
-                }
-                Button("重试") {
-                    viewModel.displayState = .loading
-                    viewModel.refreshPlayback()
-                }
-                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
+        } else if viewModel.displayState == .error {
+            let message = viewModel.playErrorMessage.map { text in
+                viewModel.playError.map { $0.showsLoginAction ? $0.liveParseMessage : text } ?? text
+            }
+            if usesFullUI {
+                FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
+                                     title: String(localized: "播放失败"), message: message) {
+                    HStack { playbackErrorActions(for: viewModel) }
+                }
+                .background(Color.black)
+            } else {
+                VStack(spacing: 20) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 60))
+                        .foregroundColor(.orange)
+                    Text("播放失败")
+                        .font(.title2)
+                        .foregroundColor(.white)
+                    if let message {
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundColor(.gray)
+                    }
+                    playbackErrorActions(for: viewModel)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+            }
         } else if usesFullUI {
             let layer = coordinator.playerLayer
             let isCurrentSource = viewModel.currentPlayURL != nil && layer?.url == viewModel.currentPlayURL

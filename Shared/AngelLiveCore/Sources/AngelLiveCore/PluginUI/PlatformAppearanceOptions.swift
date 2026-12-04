@@ -1,3 +1,4 @@
+import SharedAssets
 import SwiftUI
 
 public extension PlatformGridDensity {
@@ -55,7 +56,7 @@ public extension PlatformLogoMode {
     var appearanceTitle: LocalizedStringKey {
         switch self {
         case .auto: "自动"
-        case .symbol: "系统符号"
+        case let .symbol(name, _): name.hasPrefix("kubai:") ? "Kubai 图标" : "系统符号"
         case .monogramBadge: "缩写徽章"
         case .customImage: "自定义图片"
         }
@@ -82,6 +83,39 @@ public enum PlatformAppearanceOptions {
         .init(id: "list.and.film", title: "片单"),
         .init(id: "square.stack.fill", title: "专题")
     ]
+
+    public struct KubaiSymbol: Identifiable, Sendable, Equatable {
+        public let id: String
+        public let icon: KubaiIconName
+        public let title: LocalizedStringResource
+
+        fileprivate init(_ icon: KubaiIconName, title: LocalizedStringResource) {
+            id = "kubai:\(icon.rawValue)"
+            self.icon = icon
+            self.title = title
+        }
+    }
+
+    public static let kubaiSymbols: [KubaiSymbol] = [
+        .init(.tv, title: "电视"),
+        .init(.trophy, title: "赛事"),
+        .init(.film, title: "影视"),
+        .init(.gamepad, title: "游戏"),
+        .init(.music, title: "音乐"),
+        .init(.radio, title: "电台"),
+        .init(.flame, title: "热播"),
+        .init(.compass, title: "探索"),
+        .init(.globe, title: "国际"),
+        .init(.bookOpen, title: "人文"),
+        .init(.sparkles, title: "精选"),
+        .init(.layers, title: "专题")
+    ]
+
+    public static func kubaiIconName(from symbolID: String) -> KubaiIconName? {
+        let prefix = "kubai:"
+        guard symbolID.hasPrefix(prefix) else { return nil }
+        return KubaiIconName(rawValue: String(symbolID.dropFirst(prefix.count)))
+    }
 
     public struct Accent: Identifiable, Sendable {
         public let id: String

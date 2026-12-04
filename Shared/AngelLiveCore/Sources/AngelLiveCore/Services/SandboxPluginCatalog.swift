@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 
 public struct SandboxPluginMetadata: Sendable, Hashable {
     public let pluginId: String
@@ -33,12 +34,36 @@ public struct SandboxPluginMetadata: Sendable, Hashable {
 }
 
 public enum SandboxPluginCatalog {
+    private typealias Snapshot = (path: String, revision: UInt64, plugins: [String: SandboxPluginMetadata])
+    // The lock owns the shared root's revision-tagged metadata; scans occur outside it.
+    private static let cache = OSAllocatedUnfairLock(initialState: Optional<Snapshot>.none)
+
     /// 返回每个 pluginId 在沙盒中已安装的最高版本 manifest 信息。
     public static func installedPluginMap() -> [String: SandboxPluginMetadata] {
         installedPluginMap(storage: LiveParsePlugins.shared.storage)
     }
 
     static func installedPluginMap(storage: LiveParsePluginStorage) -> [String: SandboxPluginMetadata] {
+        let path = storage.pluginsRootDirectory.standardizedFileURL.path
+        guard path == LiveParsePlugins.shared.storage.pluginsRootDirectory.standardizedFileURL.path else {
+            return scanInstalledPlugins(storage: storage)
+        }
+        while true {
+            let revision = LiveParsePluginStorage.currentMutationRevision
+            if let cached = cache.withLock({ $0 }), cached.path == path, cached.revision == revision {
+                return cached.plugins
+            }
+            let plugins = scanInstalledPlugins(storage: storage)
+            let isCurrent = cache.withLock {
+                guard revision == LiveParsePluginStorage.currentMutationRevision else { return false }
+                $0 = (path, revision, plugins)
+                return true
+            }
+            if isCurrent { return plugins }
+        }
+    }
+
+    private static func scanInstalledPlugins(storage: LiveParsePluginStorage) -> [String: SandboxPluginMetadata] {
         let pluginsRoot = storage.pluginsRootDirectory
 
         guard let pluginDirs = try? FileManager.default.contentsOfDirectory(

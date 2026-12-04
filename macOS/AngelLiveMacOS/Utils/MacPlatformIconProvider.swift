@@ -10,8 +10,8 @@ import ImageIO
 import AngelLiveCore
 
 enum MacPlatformIconProvider {
-    private static let tabIconPrefix = "assets/mini_live_card_"
-    private static let managementIconPrefixes = [
+    nonisolated private static let tabIconPrefix = "assets/mini_live_card_"
+    nonisolated private static let managementIconPrefixes = [
         "assets/pad_live_card_",
         "assets/live_card_",
         tabIconPrefix
@@ -54,11 +54,12 @@ enum MacPlatformIconProvider {
         return nil
     }
 
-    private static func loadManagementIcon(
+    nonisolated private static func loadManagementBitmap(
         pluginId: String, fileNames: [String], targetPixels: CGFloat
-    ) -> NSImage? {
+    ) -> CGImage? {
         let versions = LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginId)
             .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
+        let decodeOptions = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         for version in versions {
             var smallestCovering: CGImage?
             var largest: CGImage?
@@ -66,7 +67,7 @@ enum MacPlatformIconProvider {
                 let url = version.appendingPathComponent(fileName).appendingPathExtension("png")
                 guard FileManager.default.fileExists(atPath: url.path),
                       let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
+                      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, decodeOptions) else { continue }
                 let area = Double(bitmap.width) * Double(bitmap.height)
                 if largest.map({ area > Double($0.width) * Double($0.height) }) ?? true { largest = bitmap }
                 if CGFloat(bitmap.width) >= targetPixels, CGFloat(bitmap.height) >= targetPixels,
@@ -76,40 +77,53 @@ enum MacPlatformIconProvider {
             }
             // Keep the first available version; select resolution only among its resources.
             if let best = smallestCovering ?? largest {
-                return NSImage(cgImage: best, size: NSSize(width: CGFloat(best.width), height: CGFloat(best.height)))
+                return best
             }
         }
         return nil
     }
 
     /// 管理页按目标像素选择最小足够资源，不复用侧栏的逻辑尺寸。
-    static func pluginManagementImage(
-        for liveType: LiveType, targetSide: CGFloat, displayScale: CGFloat
-    ) -> NSImage? {
+    static func pluginManagementBitmap(
+        pluginID: String, targetSide: CGFloat, displayScale: CGFloat
+    ) async -> CGImage? {
+        let icon = await managementIcon(pluginID: pluginID, targetPixels: targetSide * displayScale)
+        guard !Task.isCancelled else { return nil }
+        if let playlist = icon.playlist {
+            return playlistIcon(for: playlist)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+        return icon.bitmap
+    }
+
+    @concurrent
+    nonisolated private static func managementIcon(
+        pluginID: String, targetPixels: CGFloat
+    ) async -> (bitmap: CGImage?, playlist: LiveType?) {
+        guard let liveType = LiveParseJSPlatformManager.platform(forPluginId: pluginID)?.liveType else { return (nil, nil) }
         if PlaylistPlatformIdentity.isPlaylist(liveType) {
-            return playlistIcon(for: liveType)
+            return (nil, liveType)
         }
         if let pluginId = resolveInstalledPluginId(for: liveType),
-           let image = loadManagementIcon(
+           let image = loadManagementBitmap(
                pluginId: pluginId,
                fileNames: managementIconPrefixes.map { $0 + pluginId },
-               targetPixels: targetSide * displayScale
+               targetPixels: targetPixels
            ) {
-            return image
+            return (image, nil)
         }
 
         if let platform = SandboxPluginCatalog.platform(for: liveType) {
-            return loadManagementIcon(
+            return (loadManagementBitmap(
                 pluginId: platform.pluginId,
                 fileNames: managementIconPrefixes.map { $0 + platform.pluginId },
-                targetPixels: targetSide * displayScale
-            )
+                targetPixels: targetPixels
+            ), nil)
         }
 
-        return nil
+        return (nil, nil)
     }
 
-    private static func resolveInstalledPluginId(for liveType: LiveType) -> String? {
+    nonisolated private static func resolveInstalledPluginId(for liveType: LiveType) -> String? {
         let rawValue = liveType.rawValue
 
         for (pluginId, metadata) in SandboxPluginCatalog.installedPluginMap() {

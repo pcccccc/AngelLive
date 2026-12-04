@@ -33,7 +33,7 @@ let package = Package(
                 .product(name: "SWCompression", package: "SWCompression"),
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
                 .product(name: "Cache", package: "Cache"),
-                .product(name: "SharedAssets", package: "SharedAssets", condition: .when(platforms: [.iOS, .tvOS]))
+                .product(name: "SharedAssets", package: "SharedAssets")
             ],
             path: "Sources",
             linkerSettings: [

@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import Observation
 
@@ -21,7 +22,6 @@ private final class PluginSourceRemovalOperation {
             guard !Task.isCancelled else { return }
             let removalError = manager.errorMessage
             await manager.fetchAllSourceIndexes()
-            await manager.refreshAvailableUpdates()
             if let removalError { manager.errorMessage = removalError }
             guard !Task.isCancelled else { return }
             if manager.errorMessage == nil, !manager.sourceURLs.contains(url) { finished() }
@@ -46,7 +46,7 @@ struct PluginSourceListView: View {
         let separatorTrailingInset = PluginManagementLayout.contentInset
         return List {
             if !hasAnySource {
-                PluginManagementEmptyState(title: "暂无来源", message: "添加插件来源或 m3u 播放列表。")
+                PluginManagementEmptyState(title: "暂无来源", message: "添加插件来源或 m3u 播放列表。", icon: .link)
                     .listRowInsets(PluginManagementLayout.zeroInsets)
             }
             if hasAnySource {
@@ -204,7 +204,7 @@ private struct PluginSourceDetailView: View {
             defer { refreshing = false }
             _ = await manager.refreshSource(sourceURL)
             guard !Task.isCancelled else { return }
-            await manager.fetchAllSourceIndexes(); await manager.refreshAvailableUpdates()
+            await manager.fetchAllSourceIndexes()
         }
     }
 }

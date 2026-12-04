@@ -1,4 +1,5 @@
 import Observation
+import SharedAssets
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -14,9 +15,12 @@ struct PlatformAppearanceIcon: View {
     let square: CGImage?
     let side: CGFloat
     let radius: CGFloat
+    var isAnimated: Bool = true
+    var isFocused: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -62,39 +66,71 @@ struct PlatformAppearanceIcon: View {
         let tint = tintHex.flatMap(PlatformRGBAColor.init(hex:))
         let dark = colorScheme == .dark
         let highlight = tint != nil ? 0.24 : (dark ? 0.20 : 0.70)
+        let kubai = symbol.flatMap(PlatformAppearanceOptions.kubaiIconName(from:))
+        let accent = tint?.swiftUIColor ?? SharedAssets.Colors.appAccent
+        let border = kubai == nil ? Color.white.opacity(highlight) : accent.opacity(dark ? 0.28 : 0.18)
 
         return ZStack {
-            if let tint {
-                shape.fill(tint.swiftUIColor.gradient)
+            if let kubai {
+                shape.fill(kubaiBackground)
+                shape.fill(accent.opacity(dark ? 0.18 : 0.12))
+                kubaiIcon(kubai, color: accent)
             } else {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(.white.opacity(dark ? 0.14 : 0.76))
-            }
-
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(.system(size: side * 0.47, weight: .semibold))
-            } else {
-                Text(
-                    verbatim: text
-                        ?? PluginManagementMonogramStyle(pluginID: pluginID, displayName: title).glyph
-                )
-                .font(.system(size: side * 0.48, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.46)
-                .padding(.horizontal, side * 0.08)
+                if let tint {
+                    shape.fill(tint.swiftUIColor.gradient)
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(.white.opacity(dark ? 0.14 : 0.76))
+                }
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: side * 0.47, weight: .semibold))
+                } else {
+                    Text(
+                        verbatim: text
+                            ?? PluginManagementMonogramStyle(pluginID: pluginID, displayName: title).glyph
+                    )
+                    .font(.system(size: side * 0.48, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.46)
+                    .padding(.horizontal, side * 0.08)
+                }
             }
         }
         .foregroundStyle(ink(for: tint))
         .frame(width: side, height: side)
         .overlay {
-            shape.strokeBorder(.white.opacity(highlight), lineWidth: 1 / displayScale)
+            shape.strokeBorder(border, lineWidth: 1 / displayScale)
         }
         .shadow(
             color: .black.opacity(dark ? 0.12 : 0.08),
             radius: side * 0.07,
             y: side * 0.035
         )
+    }
+
+    private var kubaiBackground: Color {
+        #if os(macOS)
+        Color(nsColor: .controlBackgroundColor)
+        #elseif os(tvOS)
+        colorScheme == .dark ? Color(.sRGB, red: 0.11, green: 0.12, blue: 0.135) : .white
+        #else
+        Color(uiColor: .secondarySystemBackground)
+        #endif
+    }
+
+    @ViewBuilder
+    private func kubaiIcon(_ name: KubaiIconName, color: Color) -> some View {
+        let size = side * 0.58
+        if !isAnimated || reduceMotion {
+            KubaiIcon(name, progress: 0, isOn: false, size: size, color: color, variant: .color, badge: .custom(color))
+        } else {
+            #if os(tvOS)
+            KubaiIcon(name, isActive: isFocused, isOn: false, size: size, color: color, variant: .color, badge: .custom(color))
+            #else
+            KubaiIcon(name, isOn: false, size: size, color: color, variant: .color, badge: .custom(color))
+            #endif
+        }
     }
 
     private func ink(for tint: PlatformRGBAColor?) -> Color {
@@ -112,10 +148,13 @@ struct PlatformAppearanceIcon: View {
     }
 
     private static func hasSymbol(_ name: String) -> Bool {
+        if name.hasPrefix("kubai:") {
+            return PlatformAppearanceOptions.kubaiIconName(from: name) != nil
+        }
         #if os(macOS)
-        NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
         #else
-        UIImage(systemName: name) != nil
+        return UIImage(systemName: name) != nil
         #endif
     }
 }
@@ -255,7 +294,8 @@ public final class PlatformAppearanceSidebarIcons {
                 customImage: customImage,
                 square: artwork.square,
                 side: side,
-                radius: side * 0.24
+                radius: side * 0.24,
+                isAnimated: false
             )
             .environment(\.colorScheme, request.dark ? .dark : .light)
             if let image = render(icon, scale: displayScale) {
@@ -285,7 +325,8 @@ public final class PlatformAppearanceSidebarIcons {
             customImage: nil,
             square: nil,
             side: side,
-            radius: side * 0.24
+            radius: side * 0.24,
+            isAnimated: false
         )
         return render(fallback, scale: displayScale)?.renderingMode(.original)
             ?? Image(systemName: "textformat")

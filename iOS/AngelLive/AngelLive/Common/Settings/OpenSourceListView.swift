@@ -6,10 +6,12 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 
 struct OpenSourceListView: View {
+    @Environment(\.fullUIWindowContext) private var fullUIWindowContext
     @State private var acknowList: AcknowList? = nil
     @State private var isLoading = true
     @State private var errorMessage: String?
@@ -26,6 +28,11 @@ struct OpenSourceListView: View {
                         .foregroundStyle(AppConstants.Colors.secondaryText)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMsg = errorMessage, fullUIWindowContext != nil {
+                FullUIEmptyStateView(
+                    icon: .triangleAlert, tone: .warning, surface: .page,
+                    title: String(localized: "无法加载开源许可"), message: errorMsg
+                )
             } else if let errorMsg = errorMessage {
                 VStack(spacing: AppConstants.Spacing.lg) {
                     Image(systemName: "exclamationmark.triangle.fill")

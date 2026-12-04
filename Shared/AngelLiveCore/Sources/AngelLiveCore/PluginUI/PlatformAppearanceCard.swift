@@ -162,7 +162,8 @@ public struct PlatformAppearanceCard: View {
                     customImage: logoImage,
                     square: artwork?.square,
                     side: side,
-                    radius: badgeRadius
+                    radius: badgeRadius,
+                    isFocused: isFocused
                 )
             }
 

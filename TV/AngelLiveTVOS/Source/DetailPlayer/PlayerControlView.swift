@@ -10,6 +10,7 @@ import TipKit
 import AVFoundation
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 #if DEBUG
 import os
 #endif
@@ -747,10 +748,12 @@ struct PlayerControlView: View {
                 HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
                     TVFullUIPlayerControlGroup {
                         liveControl(roomInfoViewModel.userPaused ? "播放" : "暂停",
-                                    symbol: roomInfoViewModel.userPaused ? "play.fill" : "pause.fill",
-                                    focus: .playPause, action: toggleFullUIPlayback)
-                        liveControl("刷新", symbol: "arrow.counterclockwise",
-                                    focus: .refresh, action: refreshAction)
+                                    focus: .playPause, action: toggleFullUIPlayback) {
+                            Image(systemName: roomInfoViewModel.userPaused ? "play.fill" : "pause.fill")
+                        }
+                        liveControl("刷新", focus: .refresh, action: refreshAction) {
+                            KubaiLineIcon(.rotateCw, isActive: state == .refresh, size: 24, strokeWidth: 2, color: .white)
+                        }
                     }
                     Spacer(minLength: 0)
                     TVFullUIPlayerControlGroup {
@@ -766,7 +769,9 @@ struct PlayerControlView: View {
                         .focused($state, equals: .playQuality)
                         .accessibilityLabel("清晰度")
                         .accessibilityValue(roomInfoViewModel.fullUIQualityTitle)
-                        liveControl("设置", symbol: "gearshape", focus: .settings, action: openSettingsPanel)
+                        liveControl("设置", focus: .settings, action: openSettingsPanel) {
+                            Image(systemName: "gearshape")
+                        }
                     }
                 }
                 .frame(height: TVFullUIPlayerControlMetrics.groupHeight)
@@ -843,10 +848,10 @@ struct PlayerControlView: View {
         timeline.updateScrub(to: target + delta, url: roomInfoViewModel.currentPlayURL, quality: selection?.quality)
     }
 
-    private func liveControl(_ label: LocalizedStringKey, symbol: String, focus: PlayControlFocusableField,
-                             action: @escaping () -> Void) -> some View {
+    private func liveControl(_ label: LocalizedStringKey, focus: PlayControlFocusableField,
+                             action: @escaping () -> Void, @ViewBuilder icon: () -> some View) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            icon()
                 .font(.system(size: 30, weight: .bold))
                 .frame(width: 40, height: 40)
         }

@@ -2,6 +2,7 @@ import CloudKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 @testable import AngelLiveCore
@@ -9,6 +10,59 @@ import UniformTypeIdentifiers
 @Suite struct PlatformAppearanceTests {
     private let older = Date(timeIntervalSince1970: 10)
     private let newer = Date(timeIntervalSince1970: 20)
+
+    @Test func kubaiPresetIDsResolveToTheirIcons() {
+        let presets = PlatformAppearanceOptions.kubaiSymbols
+        #expect(presets.map(\.id) == [
+            "kubai:tv", "kubai:trophy", "kubai:film", "kubai:gamepad", "kubai:music", "kubai:radio",
+            "kubai:flame", "kubai:compass", "kubai:globe", "kubai:book-open", "kubai:sparkles", "kubai:layers"
+        ])
+        for preset in presets {
+            #expect(PlatformAppearanceOptions.kubaiIconName(from: preset.id) == preset.icon)
+        }
+        #expect(PlatformAppearanceOptions.kubaiIconName(from: "tv") == nil)
+        #expect(PlatformAppearanceOptions.kubaiIconName(from: "kubai:unknown-fixture") == nil)
+    }
+
+    @Test func kubaiLogoPreservesSymbolAndTintThroughNormalizationAndCoding() throws {
+        let logo = PlatformLogoMode.symbol(name: "kubai:tv", tintHex: "#C85A3B")
+        #expect(logo.normalized == logo)
+        let data = try JSONEncoder().encode(logo.normalized)
+        #expect(try JSONDecoder().decode(PlatformLogoMode.self, from: data) == logo)
+    }
+
+    #if !os(tvOS)
+    @Test @MainActor func sidebarRendersDistinctKubaiGlyphsOnTheSameBadge() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PlatformAppearanceStore(directory: directory)
+        let storage = try LiveParsePluginStorage(baseDirectory: directory.appending(path: "plugins"))
+        let icons = PlatformAppearanceSidebarIcons(library: .init(
+            store: store, artwork: PlatformAppearanceArtworkLoader(storage: storage),
+            assets: PlatformAppearanceAssetCache(directory: directory.appending(path: "assets"))
+        ))
+        let platform = Platformdescription(title: "示例", pluginId: "fixture.plugin", bigPic: "", smallPic: "",
+                                           descripiton: "", liveType: "fixture.plugin")
+        await store.ready()
+
+        func pixels(for symbol: String) async throws -> Data {
+            store.updateCard(platform.pluginId) { $0.logoMode = .symbol(name: symbol, tintHex: "#C85A3B") }
+            let request = icons.request(platforms: [platform], catalogRevision: 0, dark: false)
+            await icons.load(request, side: 24, displayScale: 2)
+            let image = icons.image(for: platform, side: 24, displayScale: 2)
+            let renderer = ImageRenderer(content: image)
+            renderer.scale = 2
+            let bitmap = try #require(renderer.cgImage)
+            #expect(bitmap.width == 48 && bitmap.height == 48)
+            return try #require(bitmap.dataProvider?.data) as Data
+        }
+
+        let television = try await pixels(for: "kubai:tv")
+        let film = try await pixels(for: "kubai:film")
+        #expect(television != film)
+        try await store.flush()
+    }
+    #endif
 
     @Test func defaultsAndCustomizedValuesRoundTrip() throws {
         let defaults = PlatformAppearanceSnapshot()

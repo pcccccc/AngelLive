@@ -1,0 +1,492 @@
+import Foundation
+import Observation
+import os
+import Testing
+@testable import AngelLiveCore
+
+@Suite("Plugin update performance contracts", .serialized)
+struct PluginUpdatePerformanceContractTests {
+    @Test("Manifest selection matches runtime resolution across pin, last-good, reload, and disable without executing JS")
+    func manifestSelection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = try LiveParsePluginStorage(baseDirectory: root)
+        let manager = LiveParsePluginManager(storage: storage)
+
+        func write(_ version: String, name: String) throws {
+            let dir = storage.pluginVersionDirectory(pluginId: "fixture.plugin", version: version)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let manifest = LiveParsePluginManifest(
+                pluginId: "fixture.plugin",
+                version: version,
+                apiVersion: 1,
+                displayName: name,
+                liveTypes: ["fixture"],
+                entry: "plugin.js"
+            )
+            try JSONEncoder().encode(manifest).write(to: dir.appendingPathComponent("manifest.json"))
+            try Data("throw new Error('entry must not execute');".utf8).write(to: dir.appendingPathComponent("plugin.js"))
+        }
+
+        try write("1.0.0", name: "First")
+        try write("2.0.0", name: "Second")
+        #expect(try manager.resolveManifest(pluginId: "fixture.plugin").manifest.version == "2.0.0")
+
+        try manager.pin(pluginId: "fixture.plugin", version: "1.0.0")
+        #expect(try manager.resolveManifest(pluginId: "fixture.plugin").manifest.version == "1.0.0")
+
+        try manager.unpin(pluginId: "fixture.plugin")
+        #expect(try manager.resolveManifest(pluginId: "fixture.plugin").manifest.version == "2.0.0")
+
+        // Stale lastGood below the highest installed version must not shadow a newer version, matching resolve().
+        try manager.setLastGoodVersion(pluginId: "fixture.plugin", version: "1.0.0")
+        #expect(try manager.resolveManifest(pluginId: "fixture.plugin").manifest.version == "2.0.0")
+        #expect(try manager.resolve(pluginId: "fixture.plugin").manifest.version == "2.0.0")
+
+        try manager.setLastGoodVersion(pluginId: "fixture.plugin", version: "2.0.0")
+        #expect(try manager.resolveManifest(pluginId: "fixture.plugin").manifest.version == "2.0.0")
+
+        try write("2.0.0", name: "Revised")
+        try manager.reload()
+        #expect(try manager.resolveManifest(pluginId: "fixture.plugin").manifest.displayName == "Revised")
+
+        var state = storage.loadState()
+        state.plugins["fixture.plugin", default: .init()].enabled = false
+        try storage.saveState(state)
+        try manager.reload()
+        #expect {
+            try manager.resolveManifest(pluginId: "fixture.plugin")
+        } throws: { error in
+            if case LiveParsePluginError.pluginNotFound = error { return true }
+            return false
+        }
+    }
+
+    @Test("Incremental availability refresh invalidates only updated runtimes and publishes no empty refresh")
+    @MainActor
+    func incrementalRuntimeRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = try LiveParsePluginStorage(baseDirectory: root)
+        let manager = LiveParsePluginManager(storage: storage)
+        let updatedID = "fixture.plugin.\(UUID().uuidString.lowercased())"
+        let unchangedID = "source-b"
+        for id in [updatedID, unchangedID] {
+            let directory = storage.pluginVersionDirectory(pluginId: id, version: "1.0.0")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let manifest = LiveParsePluginManifest(
+                pluginId: id, version: "1.0.0", apiVersion: 1, displayName: id,
+                liveTypes: [id], entry: "plugin.js"
+            )
+            try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent("manifest.json"))
+            try Data("var LiveParsePlugin = { apiVersion: 1 };".utf8).write(to: directory.appendingPathComponent("plugin.js"))
+        }
+
+        let availability = PluginAvailabilityService(
+            initialInstalledPluginIds: [updatedID, unchangedID], pluginManager: { manager }
+        )
+        let updated = try manager.resolve(pluginId: updatedID).runtime
+        let unchanged = try manager.resolve(pluginId: unchangedID).runtime
+        let revision = availability.catalogRevision
+
+        await availability.refreshAfterPluginUpdates(updatedPluginIds: [])
+        #expect(availability.catalogRevision == revision)
+        #expect(try manager.resolve(pluginId: updatedID).runtime === updated)
+
+        await availability.refreshAfterPluginUpdates(updatedPluginIds: [updatedID, updatedID])
+        #expect(availability.catalogRevision == revision + 1)
+        #expect(try manager.resolve(pluginId: updatedID).runtime !== updated)
+        #expect(try manager.resolve(pluginId: unchangedID).runtime === unchanged)
+    }
+
+    @Test("Download progress is quantized to 2% steps, monotonic, and preserves discrete phases")
+    @MainActor
+    func progress() async {
+        let store = PluginInstallationProgressStore()
+        let id = "fixture.plugin"
+        store.report(.downloading(0.021), for: id)
+        #expect(store.values[id] == .downloading(0.02))
+        await confirmation(expectedCount: 0) { changed in
+            _ = withObservationTracking { store.values[id] } onChange: { changed() }
+            store.report(.downloading(0.039), for: id)
+        }
+        #expect(store.values[id] == .downloading(0.02))
+        store.report(.downloading(0.40), for: id)
+        store.report(.downloading(0.25), for: id)
+        #expect(store.values[id] == .downloading(0.40))
+        store.report(.downloading(0.58), for: id)
+        #expect(store.values[id] == .downloading(0.58))
+        store.report(.downloading(nil), for: id)
+        #expect(store.values[id] == .downloading(nil))
+        store.report(.downloading(1.2), for: id)
+        #expect(store.values[id] == .downloading(1))
+        store.report(.verifyingAndExtracting, for: id)
+        #expect(store.values[id] == .verifyingAndExtracting)
+        store.report(.activating, for: id)
+        #expect(store.values[id] == .activating)
+        store.clear(for: id)
+        #expect(store.values[id] == nil)
+    }
+
+    @Test("Concurrent source refreshes preserve sourceURLs priority even when a secondary source responds first")
+    @MainActor
+    func concurrentSourcePriority() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            OrderedCatalogURLProtocol.reset()
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let sourceA = "https://source-a.example.invalid/index.json"
+        let sourceB = "https://source-b.example.invalid/index.json"
+        let sourceC = "https://source-c.example.invalid/index.json"
+
+        let itemA = LiveParseRemotePluginItem(
+            pluginId: "fixture.plugin",
+            version: "1.0.0",
+            platformName: "Primary Source Name",
+            zipURL: "https://source-a.example.invalid/plugin.zip",
+            sha256: String(repeating: "a", count: 64)
+        )
+        let itemB = LiveParseRemotePluginItem(
+            pluginId: "fixture.plugin",
+            version: "1.0.0",
+            platformName: "Secondary Source Name",
+            zipURL: "https://source-b.example.invalid/plugin.zip",
+            sha256: String(repeating: "b", count: 64)
+        )
+        let dataA = try JSONEncoder().encode(LiveParseRemotePluginIndex(apiVersion: 1, generatedAt: nil, plugins: [itemA]))
+        let dataB = try JSONEncoder().encode(LiveParseRemotePluginIndex(apiVersion: 1, generatedAt: nil, plugins: [itemB]))
+
+        OrderedCatalogURLProtocol.configure(
+            primaryURL: sourceA,
+            primaryData: dataA,
+            secondaryURL: sourceB,
+            secondaryData: dataB,
+            failingURL: sourceC
+        )
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OrderedCatalogURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set([sourceA, sourceB, sourceC], forKey: "AngelLive.PluginSource.URLs")
+        let storage = try LiveParsePluginStorage(baseDirectory: root)
+        let runtime = LiveParsePluginManager(storage: storage, session: session)
+        let manager = PluginSourceManager(pluginManager: runtime, defaults: defaults, syncSourceChanges: false)
+
+        await manager.fetchAllSourceIndexes()
+        #expect(manager.remotePlugins.first?.displayName == "Primary Source Name")
+        #expect(manager.latestRemoteItemsByPluginId["fixture.plugin"]?.platformName == "Primary Source Name")
+        #expect(manager.health(for: sourceA) == .healthy(pluginCount: 1))
+        #expect(manager.health(for: sourceB) == .healthy(pluginCount: 1))
+        #expect(manager.health(for: sourceC).isFailed)
+
+        OrderedCatalogURLProtocol.configure(
+            primaryURL: sourceA,
+            primaryData: dataA,
+            secondaryURL: sourceB,
+            secondaryData: dataB,
+            failingURL: sourceC
+        )
+        await manager.refreshAvailableUpdates()
+        #expect(manager.latestRemoteItemsByPluginId["fixture.plugin"]?.platformName == "Primary Source Name")
+        #expect(manager.health(for: sourceC).isFailed)
+    }
+
+    #if os(macOS)
+    @Test("Silent batch update upgrades non-interactive candidates once and refreshes loaded catalogs without extra index requests")
+    @MainActor
+    func silentBatchUpdateAndCachedRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            CountingFileCatalogURLProtocol.reset()
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CountingFileCatalogURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        let indexURL = "https://source-a.example.invalid/catalog.json"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set([indexURL], forKey: "AngelLive.PluginSource.URLs")
+
+        let storage = try LiveParsePluginStorage(baseDirectory: root.appendingPathComponent("installed"))
+        let runtime = LiveParsePluginManager(storage: storage, session: session)
+        let updater = LiveParsePluginUpdater(storage: storage, session: session)
+        let manager = PluginSourceManager(pluginManager: runtime, defaults: defaults, syncSourceChanges: false)
+
+        func makeArchive(
+            id: String, version: String, domains: [String] = [], declaresLogin: Bool = false
+        ) throws -> LiveParseRemotePluginItem {
+            let staging = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            let flow = domains.isEmpty
+                ? nil
+                : ManifestLoginFlow(loginURL: "https://login.example.invalid", cookieDomains: domains, authSignalCookies: [])
+            let manifest = LiveParsePluginManifest(
+                pluginId: id,
+                version: version,
+                apiVersion: 1,
+                displayName: id,
+                liveTypes: [id],
+                entry: "plugin.js",
+                loginFlow: flow
+            )
+            try JSONEncoder().encode(manifest).write(to: staging.appendingPathComponent("manifest.json"))
+            try Data("var LiveParsePlugin = { apiVersion: 1 };".utf8).write(to: staging.appendingPathComponent("plugin.js"))
+            let zipFile = root.appendingPathComponent("\(id)-\(version).zip")
+            let zip = Process()
+            zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            zip.currentDirectoryURL = staging
+            zip.arguments = ["-q", zipFile.path, "manifest.json", "plugin.js"]
+            try zip.run()
+            zip.waitUntilExit()
+            try #require(zip.terminationStatus == 0)
+            let zipData = try Data(contentsOf: zipFile)
+            let remoteZipURL = "https://source-a.example.invalid/\(id)-\(version).zip"
+            CountingFileCatalogURLProtocol.register(url: remoteZipURL, data: zipData)
+            return LiveParseRemotePluginItem(
+                pluginId: id,
+                version: version,
+                platformName: id,
+                zipURL: remoteZipURL,
+                sha256: updater.sha256Hex(zipData),
+                requiresLogin: declaresLogin
+            )
+        }
+
+        let initialA = try makeArchive(id: "source-a", version: "1.0.0")
+        let initialB = try makeArchive(id: "source-b", version: "1.0.0", domains: ["login.example.invalid"])
+        let initialAuthorized = try makeArchive(id: "fixture.plugin.authorized", version: "1.0.0", domains: ["login.example.invalid"])
+        let initialNewLogin = try makeArchive(id: "fixture.plugin.new-login", version: "1.0.0")
+        let initialTransfer = try makeArchive(id: "fixture.plugin.transfer", version: "1.0.0")
+        for item in [initialA, initialB, initialAuthorized, initialNewLogin] {
+            _ = try await updater.installAndActivate(item: item, manager: runtime, sourceURL: indexURL)
+        }
+        _ = try await updater.installAndActivate(
+            item: initialTransfer, manager: runtime, sourceURL: "https://source-b.example.invalid/catalog.json"
+        )
+
+        let updatedA = try makeArchive(id: "source-a", version: "2.0.0")
+        let updatedB = try makeArchive(
+            id: "source-b", version: "2.0.0", domains: ["login.example.invalid", "other.example.invalid"], declaresLogin: true
+        )
+        let updatedAuthorized = try makeArchive(
+            id: "fixture.plugin.authorized", version: "2.0.0", domains: ["login.example.invalid"], declaresLogin: true
+        )
+        let updatedNewLogin = try makeArchive(
+            id: "fixture.plugin.new-login", version: "2.0.0", domains: ["login.example.invalid"], declaresLogin: true
+        )
+        let updatedTransfer = try makeArchive(id: "fixture.plugin.transfer", version: "2.0.0")
+        let updates = [updatedA, updatedB, updatedAuthorized, updatedNewLogin, updatedTransfer]
+        let indexData = try JSONEncoder().encode(
+            LiveParseRemotePluginIndex(apiVersion: 1, generatedAt: nil, plugins: updates)
+        )
+        CountingFileCatalogURLProtocol.register(url: indexURL, data: indexData)
+
+        let consent = CountingConsentRecorder()
+        manager.consentRequester = consent
+
+        await manager.fetchAllSourceIndexes()
+        for item in updates {
+            #expect(manager.hasUpdate(for: item.pluginId))
+        }
+        #expect(manager.canAttemptSilentUpdate(for: updatedA.pluginId))
+        #expect(manager.canAttemptSilentUpdate(for: updatedB.pluginId))
+        #expect(manager.canAttemptSilentUpdate(for: updatedAuthorized.pluginId))
+        #expect(!manager.canAttemptSilentUpdate(for: updatedNewLogin.pluginId))
+        #expect(!manager.canAttemptSilentUpdate(for: updatedTransfer.pluginId))
+        let requestsBeforeBatch = CountingFileCatalogURLProtocol.requestCount(for: indexURL)
+        #expect(requestsBeforeBatch == 1)
+
+        let updatedCount = await manager.updateAllPlugins(
+            pluginIds: updates.map(\.pluginId),
+            allowInteractiveConsent: false
+        )
+        #expect(updatedCount == 2)
+        #expect(manager.updateBatch.succeededPluginIds == [updatedA.pluginId, updatedAuthorized.pluginId])
+        #expect(consent.count == 0)
+        #expect(manager.installedVersion(for: "source-a") == "2.0.0")
+        #expect(manager.installedVersion(for: "source-b") == "1.0.0")
+        #expect(manager.installedVersion(for: updatedAuthorized.pluginId) == "2.0.0")
+        #expect(manager.updateBatch.outcomes[updatedB.pluginId] == .cancelled)
+        let expandedDomainURL = try #require(updatedB.zipURL)
+        #expect(CountingFileCatalogURLProtocol.requestCount(for: expandedDomainURL) == 1)
+        for item in [updatedNewLogin, updatedTransfer] {
+            #expect(manager.installedVersion(for: item.pluginId) == "1.0.0")
+            let url = try #require(item.zipURL)
+            #expect(CountingFileCatalogURLProtocol.requestCount(for: url) == 0)
+        }
+
+        await manager.refreshCatalogFromLoadedSources()
+        #expect(!manager.hasUpdate(for: "source-a"))
+        #expect(manager.hasUpdate(for: "source-b"))
+        #expect(CountingFileCatalogURLProtocol.requestCount(for: indexURL) == requestsBeforeBatch)
+    }
+    #endif
+}
+
+@MainActor
+private final class CountingConsentRecorder: PluginInstallConsentRequesting {
+    private(set) var count = 0
+    func requestConsent(reason: PluginInstallConsentReason) async -> Bool {
+        count += 1
+        return true
+    }
+}
+
+private final class OrderedCatalogURLProtocol: URLProtocol {
+    private struct State: Sendable {
+        var primaryURL = ""
+        var primaryData = Data()
+        var secondaryURL = ""
+        var secondaryData = Data()
+        var failingURL = ""
+        var secondaryDelivered = false
+        var waitingPrimary: (@Sendable () -> Void)?
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static func configure(
+        primaryURL: String,
+        primaryData: Data,
+        secondaryURL: String,
+        secondaryData: Data,
+        failingURL: String
+    ) {
+        state.withLock {
+            $0 = State(
+                primaryURL: primaryURL,
+                primaryData: primaryData,
+                secondaryURL: secondaryURL,
+                secondaryData: secondaryData,
+                failingURL: failingURL
+            )
+        }
+    }
+
+    static func reset() {
+        state.withLock { $0 = State() }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let urlString = request.url?.absoluteString ?? ""
+        let snapshot = Self.state.withLock { $0 }
+        if urlString == snapshot.failingURL {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        if urlString == snapshot.secondaryURL {
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: snapshot.secondaryData)
+            client?.urlProtocolDidFinishLoading(self)
+            let resumePrimary = Self.state.withLock { current -> (@Sendable () -> Void)? in
+                current.secondaryDelivered = true
+                let callback = current.waitingPrimary
+                current.waitingPrimary = nil
+                return callback
+            }
+            resumePrimary?()
+            return
+        }
+        if urlString == snapshot.primaryURL {
+            guard let url = request.url, let client else { return }
+            let box = PrimaryDeliveryBox(protocolInstance: self, client: client, url: url, data: snapshot.primaryData)
+            let deliver: @Sendable () -> Void = { box.deliver() }
+            let deliverImmediately = Self.state.withLock { current -> Bool in
+                if current.secondaryDelivered { return true }
+                current.waitingPrimary = deliver
+                return false
+            }
+            if deliverImmediately { deliver() }
+            return
+        }
+        client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
+    }
+
+    override func stopLoading() {}
+}
+
+private struct PrimaryDeliveryBox: @unchecked Sendable {
+    let protocolInstance: URLProtocol
+    let client: any URLProtocolClient
+    let url: URL
+    let data: Data
+
+    func deliver() {
+        let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client.urlProtocol(protocolInstance, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(protocolInstance, didLoad: data)
+        client.urlProtocolDidFinishLoading(protocolInstance)
+    }
+}
+
+private final class CountingFileCatalogURLProtocol: URLProtocol {
+    private struct State: Sendable {
+        var payloads: [String: Data] = [:]
+        var counts: [String: Int] = [:]
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static func register(url: String, data: Data) {
+        state.withLock { $0.payloads[url] = data }
+    }
+
+    static func requestCount(for url: String) -> Int {
+        state.withLock { $0.counts[url, default: 0] }
+    }
+
+    static func reset() {
+        state.withLock { $0 = State() }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let urlString = request.url?.absoluteString ?? ""
+        let payload = Self.state.withLock { current -> Data? in
+            current.counts[urlString, default: 0] += 1
+            return current.payloads[urlString]
+        }
+        guard let payload, let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
+            return
+        }
+        let contentType = urlString.hasSuffix(".json") ? "application/json" : "application/zip"
+        let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Type": contentType, "Content-Length": "\(payload.count)"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}

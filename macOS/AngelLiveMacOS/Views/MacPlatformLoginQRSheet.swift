@@ -10,6 +10,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct MacPlatformLoginSheet: View {
     let entry: LoginPlatformEntry
@@ -44,6 +45,7 @@ private struct MacPlatformLoginQRSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usesMacSettingsPresentation) private var usesSettingsPresentation
+    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.scenePhase) private var scenePhase
     @State private var service = PlatformLoginChallengeService()
     @State private var backgroundTimeoutTask: Task<Void, Never>?
@@ -105,7 +107,16 @@ private struct MacPlatformLoginQRSheet: View {
         case .succeeded(let success):
             successContent(success)
         case .failed(let failure):
-            failureContent(failure)
+            if usesFullUI {
+                FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .overlay,
+                                     title: String(localized: "扫码登录失败"), message: failure.message) {
+                    if failure.canRetry {
+                        Button("重试") { service.retry() }.buttonStyle(.borderedProminent)
+                    }
+                }
+            } else {
+                failureContent(failure)
+            }
         @unknown default:
             progressContent("正在准备扫码登录…")
         }

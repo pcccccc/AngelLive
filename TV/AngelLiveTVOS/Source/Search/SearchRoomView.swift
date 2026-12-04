@@ -226,17 +226,12 @@ struct SearchRoomView: View {
             .focusSection()
 
             if !liveViewModel.searchRequest.hasSearched && !liveViewModel.searchRequest.isLoading {
-                ContentUnavailableView {
-                    Label(
-                        platformSearchKind == .keyword ? "搜索主播和直播间" : "解析分享链接",
-                        systemImage: platformSearchKind == .keyword ? "magnifyingglass" : "link"
-                    )
-                } description: {
-                    Text(platformSearchKind == .keyword
-                         ? "输入主播名或直播间关键词"
-                         : "输入当前平台的分享链接或口令")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                FullUIEmptyStateView(
+                    icon: platformSearchKind == .keyword ? .search : .link, tone: .accent, surface: .page,
+                    title: platformSearchKind == .keyword ? "搜索主播和直播间" : "解析分享链接",
+                    message: platformSearchKind == .keyword ? "输入主播名或直播间关键词" : "输入当前平台的分享链接或口令",
+                    triggerKey: platformSearchKind
+                )
             } else {
                 searchResults
             }
@@ -268,8 +263,10 @@ struct SearchRoomView: View {
                   liveViewModel.searchRequest.hasSearched,
                   !liveViewModel.searchRequest.isLoading,
                   liveViewModel.roomList.isEmpty {
-            ContentUnavailableView.search(text: searchText)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            FullUIEmptyStateView(
+                icon: .search, tone: .neutral, surface: .page, title: "暂无搜索结果",
+                message: searchText.isEmpty ? "换个关键词试试" : "没有找到与“\(searchText)”相关的直播间"
+            )
         } else {
             if !liveViewModel.searchRequest.authenticationRequiredPluginIDs.isEmpty {
                 Button("部分平台需要登录") {

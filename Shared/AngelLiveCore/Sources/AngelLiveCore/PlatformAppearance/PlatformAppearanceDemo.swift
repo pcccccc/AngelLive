@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
+import SharedAssets
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -184,7 +185,7 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
                 .environment(session.availability)
                 .defaultAppStorage(session.defaults)
         case .failure:
-            ContentUnavailableView("无法准备外观演示", systemImage: "exclamationmark.triangle")
+            FullUIEmptyStateView(icon: .triangleAlert, tone: .neutral, title: "无法准备外观演示")
         }
     }
 
@@ -207,6 +208,10 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
     }
 
     #if os(iOS)
+    private var searchEmptyState: some View {
+        FullUIEmptyStateView(icon: .search, tone: .neutral, title: "没有搜索结果")
+    }
+
     @available(iOS 26, *)
     private var searchRole: TabRole {
         if #available(iOS 27, *) { return .prominent }
@@ -231,7 +236,7 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
         return TabView(selection: $selection) {
             #if os(iOS)
             Tab("收藏", systemImage: "bookmark.fill", value: TabID.favorites) {
-                ContentUnavailableView("暂无收藏", systemImage: "bookmark")
+                FullUIEmptyStateView(icon: .bookmark, title: "暂无收藏")
             }
             #endif
 
@@ -258,11 +263,11 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
             #if os(iOS)
             if #available(iOS 26, *) {
                 Tab("搜索", systemImage: "magnifyingglass", value: TabID.search, role: searchRole) {
-                    ContentUnavailableView.search
+                    searchEmptyState
                 }
             } else {
                 Tab("搜索", systemImage: "magnifyingglass", value: TabID.search) {
-                    ContentUnavailableView.search
+                    searchEmptyState
                 }
             }
 

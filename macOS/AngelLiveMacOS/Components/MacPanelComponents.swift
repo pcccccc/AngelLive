@@ -1,4 +1,6 @@
 import SwiftUI
+import AngelLiveCore
+import SharedAssets
 
 /// 弹窗与面板标题栏共用的小圆底关闭按钮。
 /// 所有弹窗共用此组件,避免样式各自漂移。
@@ -61,6 +63,23 @@ struct PanelIconTile<Content: View>: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var usesFullUISettingsIconColumn = false
+}
+
+struct MacSettingsIconSlot<Content: View>: View {
+    @Environment(\.usesFullUISettingsIconColumn) private var usesFullUISettingsIconColumn
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if usesFullUISettingsIconColumn {
+            content.frame(width: 28, height: 28)
+        } else {
+            PanelIconTile { content }
+        }
+    }
+}
+
 struct PanelStatusBadge: View {
     let title: String
     let tint: Color
@@ -96,19 +115,44 @@ struct MacFullUIFormControls: ViewModifier {
     }
 }
 
+struct MacSettingsRowIcon: View {
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    let icon: KubaiIconName
+    let symbol: String
+    let color: Color
+    var palette: AngelLiveSettingIconPalette = .systemBlue
+    var legacySize: CGFloat = 16
+
+    var body: some View {
+        if pluginAvailability.hasAvailablePlugins {
+            FullUISettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
+        } else {
+            Image(systemName: symbol)
+                .font(.system(size: legacySize, weight: .semibold))
+                .foregroundStyle(color.gradient)
+        }
+    }
+}
+
 struct MacSettingsSwitchRow: View {
     let title: String
     let subtitle: String
     let symbol: String
     let color: Color
+    var kubaiIcon: KubaiIconName? = nil
+    var palette: AngelLiveSettingIconPalette = .systemBlue
     @Binding var isOn: Bool
 
     var body: some View {
         Toggle(isOn: $isOn) {
             PanelNavigationRow(title: title, subtitle: subtitle, showsChevron: false) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(color.gradient)
+                if let kubaiIcon {
+                    MacSettingsRowIcon(icon: kubaiIcon, symbol: symbol, color: color, palette: palette)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(color.gradient)
+                }
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -186,7 +230,7 @@ struct PanelNavigationRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            PanelIconTile {
+            MacSettingsIconSlot {
                 icon
             }
 
@@ -217,6 +261,7 @@ struct PanelNavigationRow: View {
                     .foregroundStyle(.tertiary)
             }
         }
+        .frame(minHeight: 34)
         .contentShape(Rectangle())
     }
 }

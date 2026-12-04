@@ -1,4 +1,5 @@
 import AppKit
+import SharedAssets
 import SwiftUI
 import AngelLiveCore
 
@@ -91,7 +92,7 @@ struct MacPluginManagementView: View {
                 .frame(
                     minWidth: MacPluginLayout.sidebarMinimumWidth,
                     idealWidth: MacPluginLayout.sidebarIdealWidth,
-                    maxWidth: MacPluginLayout.sidebarMaximumWidth
+                    maxWidth: MacPluginLayout.sidebarIdealWidth
                 )
                 .frame(maxHeight: .infinity)
                 if let selectedItem {
@@ -108,7 +109,8 @@ struct MacPluginManagementView: View {
                     MacPluginEmptyState(
                         title: query.isEmpty ? "选择一个插件" : "没有匹配的插件",
                         message: query.isEmpty ? "在左侧查看插件详情和可用操作。" : "请尝试其他名称或清除搜索。",
-                        systemImage: query.isEmpty ? "puzzlepiece.extension" : "magnifyingglass",
+                        icon: query.isEmpty ? .puzzle : .puzzleSearch,
+                        tone: .neutral, surface: .page,
                         actionTitle: query.isEmpty ? nil : "清除搜索",
                         action: query.isEmpty ? nil : { searchText = "" }
                     )
@@ -228,7 +230,7 @@ struct MacPluginManagementView: View {
             _ = await manager.installPlugins(pluginIds: [item.id], sourceURLs: item.sourceURL.map { [$0] })
             await availability.refresh()
             guard !Task.isCancelled else { return }
-            await manager.refreshAvailableUpdates()
+            await manager.refreshCatalogFromLoadedSources()
         }
     }
 
@@ -242,7 +244,7 @@ struct MacPluginManagementView: View {
             _ = await manager.updateAllPlugins(pluginIds: ids)
             await availability.refresh()
             guard !Task.isCancelled else { return }
-            await manager.refreshAvailableUpdates()
+            await manager.refreshCatalogFromLoadedSources()
         }
     }
 
@@ -288,8 +290,6 @@ struct MacPluginManagementView: View {
     private func reloadCatalog() async {
         guard !manager.isManagementBusy else { return }
         await manager.fetchAllSourceIndexes()
-        guard !Task.isCancelled else { return }
-        await manager.refreshAvailableUpdates()
         guard !Task.isCancelled else { return }
         lastChecked = Date()
     }

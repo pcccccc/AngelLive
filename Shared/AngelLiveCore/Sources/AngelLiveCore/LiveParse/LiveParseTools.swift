@@ -49,8 +49,8 @@ public final class LiveParseTools {
             return LiveParsePlatformInfo(
                 pluginId: platform.pluginId,
                 liveType: liveType,
-                livePlatformName: getLivePlatformName(liveType),
-                description: getLivePlatformDescription(liveType)
+                livePlatformName: platform.displayName,
+                description: normalizedText(platform.platformDescription) ?? "由资源扩展提供"
             )
         }
     }

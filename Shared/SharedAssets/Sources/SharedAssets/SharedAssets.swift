@@ -1,4 +1,5 @@
 import Foundation
+@_exported import KubaiIcons
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)

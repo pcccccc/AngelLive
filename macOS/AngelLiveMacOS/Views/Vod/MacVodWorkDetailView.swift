@@ -24,17 +24,15 @@ struct MacVodWorkDetailView: View {
         ZStack(alignment: .topLeading) {
             Group {
                 if !isSupported {
-                    ContentUnavailableView("点播协议不兼容", systemImage: "film",
-                                           description: Text("当前插件版本未提供受支持的点播能力。"))
+                    FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: "点播协议不兼容",
+                                         message: "当前插件版本未提供受支持的点播能力。")
                 } else if let detail = model.detail {
                     detailContent(detail)
                 } else if let message = model.errorMessage {
-                    ContentUnavailableView {
-                        Label("无法加载作品", systemImage: "film")
-                    } description: {
-                        Text(verbatim: message)
-                    } actions: {
+                    FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page,
+                                         title: String(localized: "无法加载作品"), message: message) {
                         Button("重试", action: onRetry)
+                            .buttonStyle(.borderedProminent)
                     }
                 } else {
                     ProgressView("正在加载作品").fullUIArcLoadingStyle()
@@ -121,7 +119,9 @@ struct MacVodWorkDetailView: View {
                                 }
                                 .buttonStyle(.plain)
                             } else {
-                                Text("暂无可播放内容").foregroundStyle(.secondary)
+                                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay,
+                                                     title: "暂无可播放内容")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             if sources.count > 1 { sourcePicker }
                         }
@@ -129,7 +129,7 @@ struct MacVodWorkDetailView: View {
                     if let warning = model.progressWarning {
                         Text(verbatim: warning).font(.footnote).padding(.horizontal, inset)
                     }
-                    if detail.kind == .series {
+                    if detail.kind == .series, !detail.episodes.isEmpty {
                         MacVodEpisodeList(detail: detail, snapshot: model.progressSnapshot,
                                           selectedEpisodeID: model.progressSnapshot?.lastEpisodeID,
                                           scrolls: false, gridWidth: wide ? size.width - 2 * inset : nil, onSelect: play)

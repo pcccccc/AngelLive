@@ -1,9 +1,20 @@
 import Foundation
+import os
 
 public struct LiveParsePluginStorage: Sendable {
     // All in-process state.json mutations, including manager-less installs,
     // read and replace the file under this lock. Readers see an atomic snapshot.
     private static let stateWriteLock = NSLock()
+    // The lock owns the process-wide revision. Readers sample it before disk I/O.
+    private static let mutationRevision = OSAllocatedUnfairLock(initialState: UInt64(1))
+
+    static var currentMutationRevision: UInt64 {
+        mutationRevision.withLock { $0 }
+    }
+
+    static func bumpMutationRevision() {
+        mutationRevision.withLock { $0 &+= 1 }
+    }
 
     public let baseDirectory: URL
 
@@ -61,6 +72,7 @@ public struct LiveParsePluginStorage: Sendable {
     private func writeState(_ state: LiveParsePluginState) throws {
         try ensureDirectories()
         try JSONEncoder().encode(state).write(to: stateFileURL, options: .atomic)
+        Self.bumpMutationRevision()
     }
 
     private func updateStoredState(_ update: (inout LiveParsePluginState) -> Void) throws -> LiveParsePluginState {

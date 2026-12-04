@@ -150,7 +150,7 @@ struct RoomHeaderSheetVisibility: ViewModifier {
 private extension View {
     func roomPlayerSheetAppearance() -> some View {
         playerSheetSurface()
-            .tint(AppConstants.Colors.accent)
+            .tint(FullUIPlayerDetailChrome.accent)
             .environment(\.usesFullUIPlayerSheets, true)
             .preferredColorScheme(.dark)
     }

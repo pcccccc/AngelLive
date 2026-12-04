@@ -105,7 +105,7 @@ class RoomListViewController: UIViewController {
         self.onLoadMoreStaticRooms = nil
         self.emptyTitle = "暂无直播间"
         self.emptyMessage = "当前分区暂时没有可显示的直播间。"
-        self.emptySymbolName = "rectangle.stack.badge.questionmark"
+        self.emptySymbolName = "tv"
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -410,10 +410,8 @@ class RoomListViewController: UIViewController {
 
         collectionView.isHidden = true
         let emptyView = AnyView(
-            ContentUnavailableView(
-                emptyTitle,
-                systemImage: emptySymbolName,
-                description: Text(emptyMessage)
+            FullUIEmptyStateView(
+                sfSymbol: emptySymbolName, tone: .neutral, surface: .page, title: emptyTitle, message: emptyMessage
             )
         )
         let hostingController = UIHostingController(rootView: AnyView(emptyView.fullUIArcLoadingStyle()))
@@ -467,23 +465,24 @@ class RoomListViewController: UIViewController {
     }
 
     private func platformEmptyContent(isRetrying: Bool) -> some View {
-        ContentUnavailableView {
-            Label("暂无直播", systemImage: "video.slash")
-        } description: {
-            Text("换个分类看看，或稍后再试")
-        } actions: {
+        FullUIEmptyStateView(
+            icon: .tv, tone: .neutral, surface: .page, title: "暂无直播", message: "换个分类看看，或稍后再试"
+        ) {
             Button {
                 guard !isRetrying else { return }
                 self.retryCurrentCategory()
             } label: {
-                if isRetrying {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Text("重试")
+                Group {
+                    if isRetrying {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("重试")
+                    }
                 }
+                .frame(minWidth: 128, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
         }
     }
 

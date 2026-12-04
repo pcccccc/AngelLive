@@ -427,7 +427,7 @@ struct ShortDramaPlaybackDependencies {
                 throw ShortDramaPlaybackError.unsupportedPlugin
             }
             // Resolve the selected installed version; registry metadata may describe a newer candidate.
-            let behavior = try LiveParsePlugins.shared.resolve(pluginId: platform.pluginId).manifest.hostBehavior
+            let behavior = try LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId).manifest.hostBehavior
             guard behavior?.contentKind == "shortDrama", behavior?.episodeSelection == "qualityList" else {
                 throw ShortDramaPlaybackError.unsupportedPlugin
             }

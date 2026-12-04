@@ -10,6 +10,7 @@ import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
 import Kingfisher
+import SharedAssets
 
 struct SettingView: View {
     #if !APPSTORE
@@ -116,6 +117,7 @@ struct SettingView: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { platformAppearanceWidth = $0 }
+        .environment(\.usesFullUISettingsIconColumn, pluginAvailability.hasAvailablePlugins)
         .formStyle(.grouped)
         .navigationTitle("设置")
         .sheet(isPresented: $showAccountManagement) {
@@ -269,9 +271,7 @@ struct SettingView: View {
                 subtitle: "清理图片缓存、插件旧版本及临时文件",
                 showsChevron: false
             ) {
-                Image(systemName: "trash.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.red.gradient)
+                MacSettingsRowIcon(icon: .trash, symbol: "trash.fill", color: .red, palette: .coralRed)
             } trailing: {
                 if isClearingCache {
                     HStack(spacing: 6) {
@@ -333,7 +333,8 @@ struct SettingView: View {
 
     private var vodAutoplayRow: some View {
         MacSettingsSwitchRow(title: "剧集自动连播", subtitle: "进入片尾时提示并自动播放下一集",
-                               symbol: "play.square.stack.fill", color: .blue, isOn: $generalSettingModel.vodAutoplayEnabled)
+                             symbol: "play.square.stack.fill", color: .blue, kubaiIcon: .play, palette: .systemBlue,
+                             isOn: $generalSettingModel.vodAutoplayEnabled)
     }
 
     private func refreshCacheSize() async {
@@ -381,9 +382,8 @@ struct SettingView: View {
                 title: "账号管理",
                 subtitle: "登录、查看与切换平台账号"
             ) {
-                Image(systemName: "person.crop.circle.badge.checkmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.blue.gradient)
+                MacSettingsRowIcon(icon: .userCheck, symbol: "person.crop.circle.badge.checkmark",
+                                   color: .blue, palette: .brandCoralChecked)
             }
         }
         .buttonStyle(.plain)
@@ -397,9 +397,7 @@ struct SettingView: View {
                 title: "插件管理",
                 subtitle: "统一管理订阅源、安装状态和版本更新"
             ) {
-                Image(systemName: "puzzlepiece.extension.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.orange.gradient)
+                MacSettingsRowIcon(icon: .puzzle, symbol: "puzzlepiece.extension.fill", color: .orange, palette: .brandCoral)
             } trailing: {
                 PanelStatusBadge(pluginAvailability.hasAvailablePlugins ? "已启用" : "未启用", tint: .orange)
             }
@@ -409,12 +407,14 @@ struct SettingView: View {
 
     private var homeRecommendationRow: some View {
         MacSettingsSwitchRow(title: "显示推荐首页", subtitle: "关闭后隐藏首页，默认进入收藏。",
-                               symbol: "house.fill", color: .blue, isOn: $showHomeRecommendation)
+                             symbol: "house.fill", color: .blue, kubaiIcon: .home, palette: .systemBlue,
+                             isOn: $showHomeRecommendation)
     }
 
     private var singlePagePlaybackRow: some View {
         MacSettingsSwitchRow(title: "单页模式", subtitle: "在主窗口内播放，关闭后返回浏览页面。",
-                               symbol: "rectangle.on.rectangle", color: .blue, isOn: $singlePagePlayback)
+                             symbol: "rectangle.on.rectangle", color: .blue, kubaiIcon: .appWindow, palette: .systemBlue,
+                             isOn: $singlePagePlayback)
             .help("关闭时使用独立播放窗口；主窗口全屏时仍在原窗口播放。")
     }
 
@@ -426,9 +426,7 @@ struct SettingView: View {
             subtitle: "进入直播间时按可用画质尽量匹配；网络较慢可选省流。",
             showsChevron: false
         ) {
-            Image(systemName: "play.rectangle.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.blue.gradient)
+            MacSettingsRowIcon(icon: .video, symbol: "play.rectangle.fill", color: .blue, palette: .royalBlue)
         } trailing: {
             Picker("默认画质", selection: $playerSettingModel.defaultPlaybackQuality) {
                 ForEach(DefaultPlaybackQuality.allCases, id: \.self) { quality in
@@ -450,9 +448,8 @@ struct SettingView: View {
                 title: "弹幕设置",
                 subtitle: "显示、字体、速度和区域"
             ) {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppConstants.Colors.success.gradient)
+                MacSettingsRowIcon(icon: .messagesSquare, symbol: "bubble.left.and.bubble.right.fill",
+                                   color: AppConstants.Colors.success, palette: .messageGreen)
             }
         }
         .buttonStyle(.plain)
@@ -467,9 +464,7 @@ struct SettingView: View {
                 title: "检查更新",
                 subtitle: updaterViewModel.canCheckForUpdates ? "查看新版本与更新说明" : "当前无法发起更新检查"
             ) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor.gradient)
+                MacSettingsRowIcon(icon: .rotateCw, symbol: "arrow.triangle.2.circlepath", color: .accentColor, palette: .systemBlue)
             } trailing: {
                 if !updaterViewModel.canCheckForUpdates {
                     PanelStatusBadge("不可用")
@@ -489,9 +484,7 @@ struct SettingView: View {
                 title: "开源许可",
                 subtitle: "查看第三方依赖与授权信息"
             ) {
-                Image(systemName: "doc.text.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.blue.gradient)
+                MacSettingsRowIcon(icon: .fileText, symbol: "doc.text.fill", color: .blue, palette: .violet)
             }
         }
         .buttonStyle(.plain)
@@ -505,9 +498,7 @@ struct SettingView: View {
                 title: "赞助商",
                 subtitle: "查看支持 AngelLive 的合作伙伴"
             ) {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.pink.gradient)
+                MacSettingsRowIcon(icon: .heart, symbol: "heart.fill", color: .pink, palette: .brandCoral)
                     .accessibilityHidden(true)
             }
         }
@@ -521,9 +512,7 @@ struct SettingView: View {
                 subtitle: "项目主页、问题反馈与更新记录",
                 showsChevron: false
             ) {
-                Image(systemName: "link")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.purple.gradient)
+                MacSettingsRowIcon(icon: .link, symbol: "link", color: .purple, palette: .skyCyan)
             } trailing: {
                 Image(systemName: "arrow.up.right")
                     .font(.caption.weight(.semibold))
@@ -541,9 +530,7 @@ struct SettingView: View {
                 title: "问题诊断与反馈",
                 subtitle: "记录复现过程并在分享前预览报告"
             ) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.orange.gradient)
+                MacSettingsRowIcon(icon: .activity, symbol: "waveform.path.ecg", color: .orange, palette: .tangerine)
             } trailing: {
                 if supportDiagnosticsService.isRecording {
                     Label("录制中", systemImage: "record.circle.fill")
@@ -628,13 +615,13 @@ struct TranslationSettingView: View {
             Section {
                 Toggle(isOn: $settings.isEnabled) {
                     MacTranslationSettingLabel(
-                        title: "自动翻译房间标题", systemImage: "character.book.closed.fill"
+                        title: "自动翻译房间标题", systemImage: "character.book.closed.fill", icon: .languages, palette: .indigo
                     )
                 }
 
                 Toggle(isOn: $settings.isDanmakuEnabled) {
                     MacTranslationSettingLabel(
-                        title: "自动翻译弹幕", systemImage: "text.bubble.fill"
+                        title: "自动翻译弹幕", systemImage: "text.bubble.fill", icon: .messageCircle, palette: .messageGreen
                     )
                 }
 
@@ -652,11 +639,11 @@ struct TranslationSettingView: View {
             }
 
             LiveSubtitleSettingsSection(usesFullUI: usesFullUI) {
-                MacTranslationSettingLabel(title: "实时字幕", systemImage: "waveform")
+                MacTranslationSettingLabel(title: "实时字幕", systemImage: "waveform", icon: .audioLines, palette: .royalBlue)
             } sourceLanguageLabel: {
-                MacTranslationSettingLabel(title: "系统语音包", systemImage: "globe")
+                MacTranslationSettingLabel(title: "系统语音包", systemImage: "globe", icon: .globe, palette: .systemBlue)
             } resourceLabel: {
-                MacTranslationSettingLabel(title: "字幕识别文件", systemImage: "waveform")
+                MacTranslationSettingLabel(title: "字幕识别文件", systemImage: "waveform", icon: .audioLines, palette: .royalBlue)
             }
 
             Section {
@@ -681,7 +668,7 @@ struct TranslationSettingView: View {
                     }
                     ForEach(nativeLanguagePairs) { pair in
                         HStack {
-                            MacTranslationSettingLabel(title: pair.displayName, systemImage: "globe")
+                            MacTranslationSettingLabel(title: pair.displayName, systemImage: "globe", icon: .globe, palette: .systemBlue)
 
                             Spacer()
 
@@ -828,6 +815,7 @@ struct TranslationSettingView: View {
         }
         .formStyle(.grouped)
         .modifier(MacFullUIFormControls(usesFullUI: usesFullUI))
+        .environment(\.usesFullUISettingsIconColumn, usesFullUI)
         .navigationTitle("翻译与字幕")
         .macSettingsPage("翻译与字幕")
         .onAppear {
@@ -1020,19 +1008,32 @@ struct TranslationSettingView: View {
 }
 
 private struct MacTranslationSettingLabel: View {
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     let title: String
     let systemImage: String
+    let icon: KubaiIconName
+    let palette: AngelLiveSettingIconPalette
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .labelStyle(MacTranslationSettingLabelStyle())
+        Group {
+            if pluginAvailability.hasAvailablePlugins {
+                Label {
+                    Text(title)
+                } icon: {
+                    FullUISettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
+                }
+            } else {
+                Label(title, systemImage: systemImage)
+            }
+        }
+        .labelStyle(MacTranslationSettingLabelStyle())
     }
 }
 
 struct MacTranslationSettingLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 12) {
-            PanelIconTile {
+            MacSettingsIconSlot {
                 configuration.icon
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -1042,12 +1043,17 @@ struct MacTranslationSettingLabelStyle: LabelStyle {
                 .font(.body.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(minHeight: 34)
     }
 }
 
 private struct MacDanmuSettingView: View {
     var usesSettingsLayout = false
     @State private var danmuModel = DanmuSettingModel()
+
+    private var controlLeadingInset: CGFloat {
+        (usesSettingsLayout ? 28 : 34) + AppConstants.Spacing.md
+    }
 
     var body: some View {
         Form {
@@ -1060,6 +1066,8 @@ private struct MacDanmuSettingView: View {
                     title: "显示弹幕",
                     subtitle: "在直播画面上显示滚动弹幕",
                     systemImage: "bubble.left.and.bubble.right.fill",
+                    icon: .messagesSquare,
+                    palette: .messageGreen,
                     tint: .green,
                     usesSettingsLayout: usesSettingsLayout,
                     isOn: $danmuModel.showDanmu
@@ -1069,6 +1077,8 @@ private struct MacDanmuSettingView: View {
                     title: "彩色弹幕",
                     subtitle: "显示弹幕发送者设置的颜色",
                     systemImage: "paintpalette.fill",
+                    icon: .palette,
+                    palette: .violet,
                     tint: .purple,
                     usesSettingsLayout: usesSettingsLayout,
                     isOn: $danmuModel.showColorDanmu
@@ -1082,6 +1092,8 @@ private struct MacDanmuSettingView: View {
                         title: "字体大小",
                         subtitle: "仅影响之后出现的新弹幕",
                         systemImage: "textformat.size",
+                        icon: .type,
+                        palette: .royalBlue,
                         tint: .blue,
                         value: "\(danmuModel.danmuFontSize) pt"
                     )
@@ -1096,7 +1108,7 @@ private struct MacDanmuSettingView: View {
                         }
                     }
                     .tint(AppConstants.Colors.accent)
-                    .padding(.leading, 46)
+                    .padding(.leading, controlLeadingInset)
                     .accessibilityLabel("弹幕字体大小")
                     .accessibilityValue("\(danmuModel.danmuFontSize) 点")
                 }
@@ -1106,6 +1118,8 @@ private struct MacDanmuSettingView: View {
                         title: "透明度",
                         subtitle: "降低透明度可以减少对画面的遮挡",
                         systemImage: "circle.lefthalf.filled",
+                        icon: .sun,
+                        palette: .amberOrange,
                         tint: .orange,
                         value: String(format: "%.0f%%", danmuModel.danmuAlpha * 100)
                     )
@@ -1120,7 +1134,7 @@ private struct MacDanmuSettingView: View {
                         }
                     }
                     .tint(AppConstants.Colors.accent)
-                    .padding(.leading, 46)
+                    .padding(.leading, controlLeadingInset)
                     .accessibilityLabel("弹幕透明度")
                     .accessibilityValue(String(format: "%.0f%%", danmuModel.danmuAlpha * 100))
                 }
@@ -1132,6 +1146,8 @@ private struct MacDanmuSettingView: View {
                         title: "移动速度",
                         subtitle: "控制弹幕从右向左通过画面的时间",
                         systemImage: "speedometer",
+                        icon: .gauge,
+                        palette: .tangerine,
                         tint: .cyan
                     )
 
@@ -1143,7 +1159,7 @@ private struct MacDanmuSettingView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .padding(.leading, 46)
+                    .padding(.leading, controlLeadingInset)
                     .onChange(of: danmuModel.danmuSpeedIndex) { _, newValue in
                         danmuModel.getDanmuSpeed(index: newValue)
                     }
@@ -1154,6 +1170,8 @@ private struct MacDanmuSettingView: View {
                         title: "显示区域",
                         subtitle: "限制弹幕在视频画面中的覆盖范围",
                         systemImage: "rectangle.inset.filled",
+                        icon: .focus,
+                        palette: .indigo,
                         tint: .indigo
                     )
 
@@ -1165,7 +1183,7 @@ private struct MacDanmuSettingView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .padding(.leading, 46)
+                    .padding(.leading, controlLeadingInset)
                 }
 
                 if usesSettingsLayout {
@@ -1174,6 +1192,8 @@ private struct MacDanmuSettingView: View {
                             title: "弹幕避让",
                             subtitle: "避开画面中心区域或出镜人物",
                             systemImage: "person.crop.rectangle",
+                            icon: .scanFace,
+                            palette: .systemBlue,
                             tint: .teal
                         )
 
@@ -1185,7 +1205,7 @@ private struct MacDanmuSettingView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
-                        .padding(.leading, 46)
+                        .padding(.leading, controlLeadingInset)
                     }
                 }
             }
@@ -1199,6 +1219,7 @@ private struct MacDanmuSettingView: View {
             }
         }
         .formStyle(.grouped)
+        .environment(\.usesFullUISettingsIconColumn, usesSettingsLayout)
         .navigationTitle("弹幕设置")
         .macSettingsPage("弹幕设置")
     }
@@ -1293,19 +1314,24 @@ private struct MacDanmakuToggleRow: View {
     let title: String
     let subtitle: String
     let systemImage: String
+    let icon: KubaiIconName
+    let palette: AngelLiveSettingIconPalette
     let tint: Color
     let usesSettingsLayout: Bool
     @Binding var isOn: Bool
 
     var body: some View {
         if usesSettingsLayout {
-            MacSettingsSwitchRow(title: title, subtitle: subtitle, symbol: systemImage, color: tint, isOn: $isOn)
+            MacSettingsSwitchRow(title: title, subtitle: subtitle, symbol: systemImage, color: tint,
+                                 kubaiIcon: icon, palette: palette, isOn: $isOn)
         } else {
             Toggle(isOn: $isOn) {
                 DanmakuSettingDescriptor(
                     title: title,
                     subtitle: subtitle,
                     systemImage: systemImage,
+                    icon: icon,
+                    palette: palette,
                     tint: tint
                 )
             }
@@ -1318,15 +1344,15 @@ private struct DanmakuSettingDescriptor: View {
     let title: String
     let subtitle: String
     let systemImage: String
+    let icon: KubaiIconName
+    let palette: AngelLiveSettingIconPalette
     let tint: Color
     var value: String? = nil
 
     var body: some View {
         HStack(spacing: AppConstants.Spacing.md) {
-            PanelIconTile {
-                Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(tint.gradient)
+            MacSettingsIconSlot {
+                MacSettingsRowIcon(icon: icon, symbol: systemImage, color: tint, palette: palette, legacySize: 15)
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -1351,6 +1377,7 @@ private struct DanmakuSettingDescriptor: View {
                     .background(.quaternary.opacity(0.55), in: Capsule(style: .continuous))
             }
         }
+        .frame(minHeight: 34)
     }
 }
 
@@ -1384,9 +1411,7 @@ struct MacSettingsAppearanceLinks: View {
                 title: "翻译与字幕",
                 subtitle: "翻译标题、弹幕和实时字幕"
             ) {
-                Image(systemName: "character.book.closed.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.indigo.gradient)
+                MacSettingsRowIcon(icon: .languages, symbol: "character.book.closed.fill", color: .indigo, palette: .indigo)
             }
         }
         .buttonStyle(.plain)
@@ -1397,9 +1422,7 @@ struct MacSettingsAppearanceLinks: View {
             showAppearance()
         } label: {
             PanelNavigationRow(title: "配置页外观", subtitle: "调整平台卡片、背景与顺序") {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.teal.gradient)
+                MacSettingsRowIcon(icon: .sparkles, symbol: "slider.horizontal.3", color: .teal, palette: .brandCoral)
             }
         }
         .buttonStyle(.plain)
@@ -1418,9 +1441,7 @@ struct MacSettingsSyncLink: View {
                 title: "同步管理",
                 subtitle: "iCloud 自动同步、手动上传/下载"
             ) {
-                Image(systemName: "icloud.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.cyan.gradient)
+                MacSettingsRowIcon(icon: .cloudSync, symbol: "icloud.fill", color: .cyan, palette: .skyCyan)
             }
         }
         .buttonStyle(.plain)

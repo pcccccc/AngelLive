@@ -42,9 +42,11 @@ struct TVPluginManagementIcon: View {
         .frame(width: width ?? size, height: size)
         .accessibilityHidden(true)
         .task(id: [pluginID, String(revision), String(Double(size)), String(Double(width ?? size)), String(Double(displayScale))]) {
-            image = TVPlatformIconProvider.managementImage(
+            let local = await TVPlatformIconProvider.loadManagementImage(
                 pluginID: pluginID, targetSize: CGSize(width: width ?? size, height: size),
-                displayScale: displayScale, remote: remote)
+                displayScale: displayScale, revision: revision, remote: remote)
+            guard !Task.isCancelled else { return }
+            image = local
             loaded = true
         }
     }

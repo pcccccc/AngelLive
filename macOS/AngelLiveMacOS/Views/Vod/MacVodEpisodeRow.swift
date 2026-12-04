@@ -163,7 +163,7 @@ struct MacVodEpisodeList: View {
                 .padding(.bottom, 16)
             }
             if pageEpisodes.isEmpty {
-                Text("暂无可播放分集").foregroundStyle(.secondary)
+                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无可播放分集")
             } else if scrolls {
                 ScrollViewReader { proxy in
                     ScrollView { rows }

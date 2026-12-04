@@ -9,6 +9,7 @@ import AngelLiveCore
 import AngelLiveDependencies
 import Combine
 import SwiftUI
+import SharedAssets
 import UIKit
 
 struct HomeView: View {
@@ -1899,36 +1900,21 @@ private struct HomeFeedFailureCard: View {
 
 private struct HomeConfigurationGuide: View {
     var body: some View {
-        VStack(spacing: AppConstants.Spacing.lg) {
-            Image(systemName: "square.stack.3d.up.badge.plus")
-                .font(.largeTitle)
-                .foregroundStyle(.tint)
-
-            VStack(spacing: AppConstants.Spacing.xs) {
-                Text("配置你的首页")
-                    .font(.headline)
-                Text("添加内容源后，首页会展示它们提供的焦点内容和直播分区。")
-                    .font(.subheadline)
-                    .foregroundStyle(AppConstants.Colors.secondaryText)
-                    .multilineTextAlignment(.center)
-            }
-
+        FullUIEmptyStateView(
+            icon: .layers, tone: .accent, surface: .card, title: "配置你的首页",
+            message: "添加内容源后，首页会展示它们提供的焦点内容和直播分区。"
+        ) {
             NavigationLink {
                 AdaptivePlatformView()
                     .toolbar(.visible, for: .navigationBar)
             } label: {
                 Text("前往配置")
                     .font(.headline)
-                    .frame(minWidth: 120, minHeight: 44)
+                    .frame(minWidth: 128, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
         }
-        .frame(maxWidth: .infinity)
-        .padding(AppConstants.Spacing.xxl)
-        .background(
-            AppConstants.Colors.secondaryBackground,
-            in: RoundedRectangle(cornerRadius: AppConstants.CornerRadius.xl)
-        )
         .padding(.horizontal, AppConstants.Spacing.xl)
     }
 }
@@ -2041,12 +2027,11 @@ private struct HomeCategoryView: View {
                     .frame(maxWidth: .infinity)
                     .padding(AppConstants.Spacing.xl)
             } else if model.rooms.isEmpty {
-                ContentUnavailableView(
-                    "暂无直播间",
-                    systemImage: "rectangle.stack.badge.questionmark",
-                    description: Text(model.errorMessage ?? "当前分类暂时没有可显示的内容。")
+                FullUIEmptyStateView(
+                    icon: .tv, tone: .neutral, surface: .page, title: String(localized: "暂无直播间"),
+                    message: model.errorMessage ?? String(localized: "当前分类暂时没有可显示的内容。")
                 )
-                .padding(.vertical, 80)
+                .padding(.vertical, 60)
             }
         }
         .refreshable {

@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 import UIKit
@@ -40,6 +41,7 @@ struct UnifiedPlayerControlOverlay: View {
     @State private var showDanmakuIssue = false
     @State private var playbackTimer = TimerManager()
     @State private var fullscreenMenu = FullUIPlaybackMenuState()
+    @State private var refreshTrigger = 0
 
     // 将 bridge.isMaskShow 的值提取到本地 @State 以便 SwiftUI 能可靠追踪变化
     @State private var isMaskVisible: Bool = true
@@ -350,10 +352,9 @@ struct UnifiedPlayerControlOverlay: View {
         let videoCenterOffset = (safeArea.bottom - safeArea.top) / 2
 
         return ZStack(alignment: .leading) {
-            chromeButton(locked ? "lock.fill" : "lock.open", label: locked ? "解锁" : "锁定") {
+            FullUILandscapePlayerLock(isLocked: locked) {
                 bridge.isLocked.wrappedValue.toggle()
             }
-            .fullUIPlayerGlass(in: Circle())
             .offset(y: videoCenterOffset)
 
             if !locked {
@@ -412,6 +413,14 @@ struct UnifiedPlayerControlOverlay: View {
         }
     }
 
+    private var refreshIcon: KubaiLineIcon {
+        if viewModel.isLoading {
+            KubaiLineIcon(.rotateCcw, isActive: !reduceMotion, size: 22, strokeWidth: 2.2, variant: .outline, color: .white)
+        } else {
+            KubaiLineIcon(.rotateCcw, trigger: refreshTrigger, size: 22, strokeWidth: 2.2, variant: .outline, color: .white)
+        }
+    }
+
     private var playbackBottomBar: some View {
         HStack {
             FullUIPlayerGlassGroup {
@@ -419,8 +428,17 @@ struct UnifiedPlayerControlOverlay: View {
                     bridge.togglePlayPause()
                 }
                 .disabled(isCommittingSeek)
-                chromeButton("arrow.counterclockwise", label: "刷新", action: bridge.refreshPlayback)
-                    .disabled(viewModel.isLoading)
+                Button {
+                    refreshTrigger += 1
+                    bridge.refreshPlayback()
+                } label: {
+                    refreshIcon
+                        .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("刷新")
+                .disabled(viewModel.isLoading)
             }
 
             Spacer(minLength: 12)

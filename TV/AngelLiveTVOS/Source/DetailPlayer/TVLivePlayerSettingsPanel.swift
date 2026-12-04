@@ -1,5 +1,6 @@
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 import SwiftUI
 
 struct TVPlaybackSleepTimer: Equatable {
@@ -186,8 +187,12 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
                 row("定时关闭", symbol: "timer", item: .sleepTimer, countdown: sleepTimer) { onOpen(.sleepTimer) }
                 row("视频信息", symbol: "chart.bar.xaxis", item: .statistics, action: onStatistics)
                 row(room.currentRoomIsLiked ? "取消收藏" : "收藏直播间",
-                    symbol: room.currentRoomIsLiked ? "heart.fill" : "heart",
-                    item: .favorite, opensPanel: false, action: onFavorite)
+                    item: .favorite, opensPanel: false, leadingIcon: {
+                        KubaiLineIcon(.heart, isActive: focusedItem == .favorite,
+                                      size: 24, strokeWidth: 2, variant: room.currentRoomIsLiked ? .fill : .outline,
+                                      color: .white)
+                            .frame(width: 30)
+                    }, action: onFavorite)
                     .disabled(room.currentRoomLikeLoading)
             }
         }
@@ -364,11 +369,13 @@ private extension TVSettingsPanelRows {
     func row(
         _ title: LocalizedStringKey, symbol: String? = nil, item: Item, opensPanel: Bool = true,
         countdown: TVPlaybackSleepTimer? = nil, isSelected: Bool = false, value: String? = nil,
+        @ViewBuilder leadingIcon: () -> some View = { EmptyView() },
         action: @escaping () -> Void
     ) -> some View {
         let focused = focus.wrappedValue == item
         return Button(action: action) {
             HStack(spacing: 14) {
+                leadingIcon()
                 if let symbol {
                     Image(systemName: symbol)
                         .frame(width: 30)

@@ -103,13 +103,18 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             download.resume()
+            var lastQuantized = -1.0
             for try await event in events {
                 try Task.checkCancellation()
                 switch event {
                 case .bytes(let received, let expected):
                     guard expected > 0 else { continue }
-                    let fraction = min(1, Double(received) / Double(expected))
-                    await progress(.downloading(fraction))
+                    let fraction = Double(received) / Double(expected)
+                    let quantized = fraction >= 1 ? 1.0 : (max(0, fraction) * 50).rounded(.down) / 50
+                    if quantized > lastQuantized {
+                        lastQuantized = quantized
+                        await progress(.downloading(quantized))
+                    }
                 case .archive(let data):
                     return data
                 }
@@ -355,6 +360,7 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         if record?.lastGoodVersion != manifest.version, record?.pinnedVersion != manifest.version,
            FileManager.default.fileExists(atPath: directory.path), try directoryNumber(at: directory) == expected {
             try FileManager.default.removeItem(at: directory)
+            LiveParsePluginStorage.bumpMutationRevision()
             manager?.evict(pluginId: manifest.pluginId)
         }
         _ = pendingDirectories.withLock { $0.removeValue(forKey: directory) }

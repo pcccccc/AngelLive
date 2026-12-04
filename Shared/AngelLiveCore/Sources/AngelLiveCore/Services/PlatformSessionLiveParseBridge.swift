@@ -32,7 +32,10 @@ public enum PlatformSessionLiveParseBridge {
 
     public static func syncFromPersistedSessionsOnLaunch() async {
         // 基于已安装插件集合驱动：宿主端不再维护平台 enum。
-        let pluginIds = SandboxPluginCatalog.installedPluginIds()
+        await syncPersistedSessions(for: SandboxPluginCatalog.installedPluginIds())
+    }
+
+    public static func syncPersistedSessions(for pluginIds: [String]) async {
         for pluginId in pluginIds {
             await PlatformSessionManager.shared.hydratePersistedSessionToRuntime(pluginId: pluginId)
         }

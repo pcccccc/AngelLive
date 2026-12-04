@@ -1,3 +1,4 @@
+import SharedAssets
 import SwiftUI
 #if !os(tvOS)
 import UniformTypeIdentifiers
@@ -59,14 +60,8 @@ public struct PlaybackTimelineView: View {
                     .buttonStyle(.borderless)
                     .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 10, trailing: 16))
 
-                if log.entries.isEmpty {
-                    ContentUnavailableView(
-                        "暂无播放事件",
-                        systemImage: "waveform.path.ecg",
-                        description: Text("启用开发者模式后播放直播即可记录")
-                    )
-                } else if visibleEntries.isEmpty {
-                    ContentUnavailableView("此会话暂无事件", systemImage: "timeline.selection")
+                if visibleEntries.isEmpty {
+                    emptyState
                 } else {
                     if dynamicTypeSize.isAccessibilitySize {
                         accessibilityOverview
@@ -90,14 +85,8 @@ public struct PlaybackTimelineView: View {
             #else
             VStack(spacing: 0) {
                 controls
-                if log.entries.isEmpty {
-                    ContentUnavailableView(
-                        "暂无播放事件",
-                        systemImage: "waveform.path.ecg",
-                        description: Text("启用开发者模式后播放直播即可记录")
-                    )
-                } else if visibleEntries.isEmpty {
-                    ContentUnavailableView("此会话暂无事件", systemImage: "timeline.selection")
+                if visibleEntries.isEmpty {
+                    emptyState
                 } else {
                     TimelineChart(entries: visibleEntries)
                         .frame(height: chartHeight)
@@ -138,6 +127,26 @@ public struct PlaybackTimelineView: View {
             if case .failure(let error) = result { exportError = error.localizedDescription }
             exportDocument = nil
         }
+        #endif
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        let emptyLog = log.entries.isEmpty
+        let title: LocalizedStringKey = emptyLog ? "暂无播放事件" : "此会话暂无事件"
+        let message: LocalizedStringKey? = emptyLog ? "启用开发者模式后播放直播即可记录" : nil
+        let fullUI = FullUIEmptyStateView(icon: emptyLog ? .activity : .clock, tone: .neutral,
+                                          surface: .overlay, title: title, message: message,
+                                          triggerKey: selectedSessionID)
+        #if os(tvOS)
+        if usesFullUIBackNavigation {
+            fullUI
+        } else {
+            ContentUnavailableView(title, systemImage: emptyLog ? "waveform.path.ecg" : "timeline.selection",
+                                   description: message.map { Text($0) })
+        }
+        #else
+        fullUI
         #endif
     }
 

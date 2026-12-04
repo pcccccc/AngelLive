@@ -66,10 +66,11 @@ public struct PluginHomeFeedRefreshContext: Equatable, Sendable {
         }
     }
 
-    private static func capture(pluginIds: Set<String>) async -> [String: String] {
+    @concurrent
+    nonisolated private static func capture(pluginIds: Set<String>) async -> [String: String] {
         var revisions: [String: String] = [:]
         for pluginId in pluginIds {
-            let version = (try? LiveParsePlugins.shared.resolve(pluginId: pluginId).manifest.version) ?? "unresolved"
+            let version = (try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginId).manifest.version) ?? "unresolved"
             let session = LiveParsePlatformSessionVault.revision(for: pluginId)
             let api = await PlatformAPITokenVault.shared.generationSnapshot(pluginId: pluginId).generation.uuidString
             revisions[pluginId] = opaqueRevision(version: version, sessionRevision: session, apiGeneration: api)
@@ -141,7 +142,7 @@ public final class PluginHomeFeedModel {
                 .filter { PlatformCapability.supports(.homeFeed, for: $0.liveType) }
         }
         contentKindProvider = {
-            try? LiveParsePlugins.shared.resolve(pluginId: $0).manifest.hostBehavior?.contentKind
+            try? LiveParsePlugins.shared.resolveManifest(pluginId: $0).manifest.hostBehavior?.contentKind
         }
     }
 
@@ -151,7 +152,7 @@ public final class PluginHomeFeedModel {
         now: @escaping @MainActor @Sendable () -> Date,
         platformProvider: @escaping @MainActor @Sendable ([String]) -> [LiveParseJSPlatform],
         contentKindProvider: @escaping @MainActor @Sendable (String) -> String? = {
-            try? LiveParsePlugins.shared.resolve(pluginId: $0).manifest.hostBehavior?.contentKind
+            try? LiveParsePlugins.shared.resolveManifest(pluginId: $0).manifest.hostBehavior?.contentKind
         }
     ) {
         self.service = service

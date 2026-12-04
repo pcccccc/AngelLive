@@ -343,7 +343,6 @@ struct TVFullPluginManagementView: View {
     private func reloadCatalog() async {
         guard !pluginSourceManager.isManagementBusy else { return }
         await pluginSourceManager.fetchAllSourceIndexes()
-        await pluginSourceManager.refreshAvailableUpdates()
         hasChecked = !pluginSourceManager.sourceURLs.isEmpty &&
             !pluginSourceManager.sourceHealth.values.contains(where: \.isFailed)
         rebuildShelves()
@@ -352,7 +351,7 @@ struct TVFullPluginManagementView: View {
     private func refreshAfterMutation() async {
         PluginAppGroupSync.syncToAppGroup()
         await pluginAvailability.refresh()
-        await pluginSourceManager.refreshAvailableUpdates()
+        await pluginSourceManager.refreshCatalogFromLoadedSources()
         rebuildShelves()
     }
 

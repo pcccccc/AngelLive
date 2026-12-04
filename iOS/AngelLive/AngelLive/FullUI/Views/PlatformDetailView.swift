@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 
@@ -228,39 +229,33 @@ struct PlatformDetailView: View {
 
     @ViewBuilder
     private func emptyView() -> some View {
-        VStack(spacing: 20) {
-            Image(systemName: "tv.slash")
-                .font(.system(size: 60))
-                .foregroundStyle(.gray.opacity(0.5))
-
-            Text("暂无直播间")
-                .font(.title2)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        FullUIEmptyStateView(
+            icon: .tv, tone: .neutral, surface: .page, title: "暂无直播", message: "换个分类看看，或稍后再试"
+        )
     }
 
     @ViewBuilder
     private func roomEmptyView(mainIndex: Int, subIndex: Int, isRetrying: Bool) -> some View {
-        ContentUnavailableView {
-            Label("暂无直播", systemImage: "video.slash")
-        } description: {
-            Text("换个分类看看，或稍后再试")
-        } actions: {
+        FullUIEmptyStateView(
+            icon: .tv, tone: .neutral, surface: .page, title: "暂无直播", message: "换个分类看看，或稍后再试"
+        ) {
             Button {
                 guard !isRetrying else { return }
                 Task {
                     await viewModel.loadRoomList(mainCategoryIndex: mainIndex, subCategoryIndex: subIndex)
                 }
             } label: {
-                if isRetrying {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Text("重试")
+                Group {
+                    if isRetrying {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("重试")
+                    }
                 }
+                .frame(minWidth: 128, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

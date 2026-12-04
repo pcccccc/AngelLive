@@ -1,6 +1,7 @@
 #if canImport(KSPlayer)
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 import SwiftUI
 
 struct TVVodSelectionPanel: View {
@@ -162,7 +163,7 @@ struct TVVodSelectionPanel: View {
                     }
                 }
             } else {
-                Text("暂无可播放剧集").foregroundStyle(.secondary).padding(20)
+                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无可播放剧集")
             }
         }
     }

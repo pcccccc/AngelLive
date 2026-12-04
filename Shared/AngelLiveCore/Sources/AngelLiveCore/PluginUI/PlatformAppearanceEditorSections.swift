@@ -278,17 +278,24 @@ public struct PlatformAppearanceCardSections: View {
             case .symbol:
                 Picker("选择符号", selection: symbolBinding) {
                     let name = symbolBinding.wrappedValue
-                    if !PlatformAppearanceOptions.symbols.contains(where: { $0.id == name }) {
-                        Label("当前符号", systemImage: name)
-                            .tag(name)
+                    if !PlatformAppearanceOptions.symbols.contains(where: { $0.id == name }),
+                       !PlatformAppearanceOptions.kubaiSymbols.contains(where: { $0.id == name }) {
+                        Text("当前符号").tag(name)
                     }
-                    ForEach(PlatformAppearanceOptions.symbols) { symbol in
-                        Label {
-                            Text(symbol.title)
-                        } icon: {
-                            Image(systemName: symbol.id)
+                    Section("Kubai 图标") {
+                        ForEach(PlatformAppearanceOptions.kubaiSymbols) { item in
+                            Text(item.title).tag(item.id)
                         }
-                        .tag(symbol.id)
+                    }
+                    Section("系统符号") {
+                        ForEach(PlatformAppearanceOptions.symbols) { symbol in
+                            Label {
+                                Text(symbol.title)
+                            } icon: {
+                                Image(systemName: symbol.id)
+                            }
+                            .tag(symbol.id)
+                        }
                     }
                 }
                 tintPicker

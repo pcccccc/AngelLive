@@ -8,9 +8,11 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 struct OpenSourceListView: View {
     var usesSettingsLayout = false
+    @Environment(\.usesFullUI) private var usesFullUI
     @State private var acknowList: AcknowList? = nil
     @State private var isLoading = true
     @State private var errorMessage: String?
@@ -34,7 +36,7 @@ struct OpenSourceListView: View {
                     }
                 )
             } else if let list = acknowList {
-                if usesSettingsLayout {
+                if usesSettingsLayout && usesFullUI {
                     MacSettingsAcknowledgementList(list: list)
                 } else {
                     AcknowListSwiftUIView(acknowList: list)
@@ -173,26 +175,16 @@ private struct MacSettingsLicenseDetail: View {
                         .padding(.vertical, 20)
                 }
             case .unavailable:
-                ContentUnavailableView {
-                    Label("暂无许可正文", systemImage: "doc.text")
-                } description: {
-                    Text(acknowledgement.repository == nil
-                         ? "此组件没有提供许可正文或项目地址。"
-                         : "可在项目仓库中查看此组件的许可信息。")
-                } actions: {
-                    if let repository = acknowledgement.repository {
-                        Link("打开项目仓库", destination: repository)
-                    }
-                }
+                let message: LocalizedStringKey = acknowledgement.repository == nil
+                    ? "此组件没有提供许可正文或项目地址。" : "可在项目仓库中查看此组件的许可信息。"
+                FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page,
+                                     title: "暂无许可正文", message: message) { repositoryLink }
             case .failed(let message):
-                ContentUnavailableView {
-                    Label("无法加载许可", systemImage: "doc.text.magnifyingglass")
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("重试", action: loadLicense)
-                    if let repository = acknowledgement.repository {
-                        Link("打开项目仓库", destination: repository)
+                FullUIEmptyStateView(icon: .fileText, tone: .warning, surface: .page,
+                                     title: String(localized: "无法加载许可"), message: message) {
+                    HStack {
+                        Button("重试", action: loadLicense).buttonStyle(.borderedProminent)
+                        repositoryLink
                     }
                 }
             }
@@ -204,6 +196,12 @@ private struct MacSettingsLicenseDetail: View {
             loadLicense()
         }
         .onDisappear(perform: cancelRequest)
+    }
+
+    @ViewBuilder private var repositoryLink: some View {
+        if let repository = acknowledgement.repository {
+            Link("打开项目仓库", destination: repository)
+        }
     }
 
     private func loadLicense() {

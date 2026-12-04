@@ -100,9 +100,6 @@ final class PluginInstallationCoordinator {
             await manager.fetchAllSourceIndexes()
         }
 
-        if !Task.isCancelled {
-            await manager.refreshAvailableUpdates()
-        }
     }
 
     func retrySource(
@@ -119,7 +116,6 @@ final class PluginInstallationCoordinator {
             context.preparationTitle = nil
         }
         _ = await manager.refreshSource(sourceURL)
-        await manager.refreshAvailableUpdates()
     }
 
     func install(
@@ -157,8 +153,6 @@ final class PluginInstallationCoordinator {
         batchSourceURLs = sourceURLs
         _ = await manager.installPlugins(pluginIds: pluginIds, sourceURLs: sourceURLs)
         await availability.refresh()
-        // Preserve the batch's item outcomes; rebuilding remotePlugins here
-        // would replace failed rows before the user can retry them.
-        await manager.refreshAvailableUpdates()
+        await manager.refreshCatalogFromLoadedSources()
     }
 }

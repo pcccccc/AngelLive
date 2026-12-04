@@ -253,7 +253,7 @@ public final class ShortDramaProgressStore {
             for: rooms,
             platforms: LiveParseJSPlatformManager.platformSnapshot,
             installedPluginIDs: { Set(SandboxPluginCatalog.installedPluginMap().keys) },
-            resolveManifest: { try LiveParsePlugins.shared.resolve(pluginId: $0).manifest }
+            resolveManifest: { try LiveParsePlugins.shared.resolveManifest(pluginId: $0).manifest }
         )
     }
 

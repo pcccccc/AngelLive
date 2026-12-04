@@ -1,5 +1,6 @@
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 nonisolated enum TVPluginLayout {
     static let pageMargin: CGFloat = 96
@@ -712,8 +713,20 @@ struct TVPluginEmptyState: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
+            EmptyStateLabel(title: title, message: message, actionTitle: actionTitle)
+        }
+        .buttonStyle(.card)
+    }
+
+    private struct EmptyStateLabel: View {
+        let title: String
+        let message: String
+        let actionTitle: String
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
             HStack(spacing: 24) {
-                Image(systemName: "puzzlepiece.extension").font(.title2)
+                AngelLiveKubaiBadgeIcon(.puzzle, tone: .accent, size: 42, isActive: isFocused)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(title).font(.headline).lineLimit(1)
                     Text(message).font(.callout).foregroundStyle(.secondary).lineLimit(1)
@@ -724,7 +737,6 @@ struct TVPluginEmptyState: View {
             .padding(24)
             .frame(maxWidth: .infinity, minHeight: TVPluginLayout.discoveryHeight)
         }
-        .buttonStyle(.card)
     }
 }
 

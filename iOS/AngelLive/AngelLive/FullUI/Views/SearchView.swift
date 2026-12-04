@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveDependencies
 import AngelLiveCore
 
@@ -177,11 +178,10 @@ struct SearchView: View {
                 }
                 .onAppear { platformFieldFocused = !searchRequest.hasSearched }
             } else {
-                ErrorView.empty(
+                FullUIEmptyStateView(
+                    icon: .search, tone: .neutral, surface: .page,
                     title: "暂时无法搜索",
-                    message: "当前平台的搜索功能不可用。",
-                    symbolName: "magnifyingglass.circle",
-                    tint: .blue
+                    message: "当前平台的搜索功能不可用。"
                 )
             }
         }
@@ -291,12 +291,12 @@ struct SearchView: View {
 
     @ViewBuilder
     private func searchEmptyState() -> some View {
-        ErrorView.empty(
-            title: "搜索直播间",
-            message: searchEmptyMessage,
-            symbolName: "magnifyingglass.circle",
-            tint: .blue
+        FullUIEmptyStateView(
+            icon: .search, tone: .accent, surface: .page,
+            title: String(localized: "搜索直播间"),
+            message: searchEmptyMessage
         )
+        .verticalOpticalOffset(0)
         .contentShape(Rectangle())
         .onTapGesture {
             hideKeyboard()
@@ -305,12 +305,12 @@ struct SearchView: View {
 
     @ViewBuilder
     private func searchNoResultsState() -> some View {
-        ErrorView.empty(
-            title: "暂无搜索结果",
-            message: searchNoResultsMessage,
-            symbolName: "magnifyingglass.circle.fill",
-            tint: .indigo
+        FullUIEmptyStateView(
+            icon: .search, tone: .neutral, surface: .page,
+            title: String(localized: "暂无搜索结果"),
+            message: searchNoResultsMessage
         )
+        .verticalOpticalOffset(0)
         .contentShape(Rectangle())
         .onTapGesture {
             hideKeyboard()

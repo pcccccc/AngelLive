@@ -4,7 +4,7 @@ import AngelLiveCore
 enum ShortDramaRouting {
     static func isShortDrama(_ room: LiveModel) -> Bool {
         guard let platform = SandboxPluginCatalog.platform(for: room.liveType),
-              let plugin = try? LiveParsePlugins.shared.resolve(pluginId: platform.pluginId) else {
+              let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId) else {
             return false
         }
         let behavior = plugin.manifest.hostBehavior

@@ -488,8 +488,8 @@ public struct VodPlaybackDependencies {
     }
 
     static func live(room: LiveModel) -> Self {
-        if let plugin = VodHostRouting.selectedPlugin(for: room), VodPluginPolicy.isLongVideoSupported(plugin.manifest) {
-            return VodLongVideoSource(room: room, plugin: plugin).dependencies
+        if let manifest = VodHostRouting.selectedManifest(for: room)?.manifest, VodPluginPolicy.isLongVideoSupported(manifest) {
+            return VodLongVideoSource(room: room, manifest: manifest).dependencies
         }
         return Self(
             loadDetail: {

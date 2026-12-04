@@ -23,12 +23,21 @@ final class PluginInstallationProgressStore {
     private(set) var values: [String: PluginInstallationProgress] = [:]
 
     func report(_ progress: PluginInstallationProgress, for pluginId: String) {
+        let next: PluginInstallationProgress
+        if case .downloading(let fraction?) = progress {
+            let steps = max(0, fraction) * 50
+            let nearest = steps.rounded() / 50
+            // A value already quantized by the downloader can round just below its original step.
+            next = .downloading(fraction >= 1 ? 1 : fraction == nearest ? nearest : steps.rounded(.down) / 50)
+        } else {
+            next = progress
+        }
         let previous = values[pluginId]
-        guard previous != progress else { return }
+        guard previous != next else { return }
         if let previousFraction = previous?.fractionCompleted,
-           let nextFraction = progress.fractionCompleted,
+           let nextFraction = next.fractionCompleted,
            nextFraction < previousFraction { return }
-        values[pluginId] = progress
+        values[pluginId] = next
     }
 
     func clear(for pluginId: String) {

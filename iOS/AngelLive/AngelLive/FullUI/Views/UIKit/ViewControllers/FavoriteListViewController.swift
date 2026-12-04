@@ -381,11 +381,10 @@ class FavoriteListViewController: UIViewController {
 
     private func showEmptyView() {
         let emptyView = AnyView(
-            ErrorView.empty(
+            FullUIEmptyStateView(
+                icon: .heart, tone: .accent, surface: .page,
                 title: "暂无收藏",
-                message: "在其他页面添加喜欢的直播间后，会显示在这里。",
-                symbolName: "star.square.on.square",
-                tint: .pink
+                message: "在其他页面添加喜欢的直播间后，会显示在这里。"
             )
         )
         showStateView(emptyView, storeIn: &emptyHostingController)
@@ -393,11 +392,10 @@ class FavoriteListViewController: UIViewController {
 
     private func showSearchEmptyView() {
         let emptyView = AnyView(
-            ErrorView.empty(
+            FullUIEmptyStateView(
+                icon: .user, tone: .neutral, surface: .page,
                 title: "未找到相关主播",
-                message: "换个关键词试试，或者直接搜索房间号和分享链接。",
-                symbolName: "person.crop.circle.badge.questionmark",
-                tint: .blue
+                message: "换个关键词试试，或者直接搜索房间号和分享链接。"
             )
         )
         showStateView(emptyView, storeIn: &emptyHostingController)

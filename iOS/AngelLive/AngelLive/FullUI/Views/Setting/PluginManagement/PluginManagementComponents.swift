@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import UIKit
 import AngelLiveCore
 import Combine
@@ -355,10 +356,10 @@ struct PluginManagementIcon: View {
                 localIcon = cached
                 return
             }
-            let platform = LiveParseJSPlatformManager.availablePlatforms.first { $0.pluginId == pluginID }
-            let image = platform.flatMap {
-                PlatformIconProvider.pluginManagementImage(for: $0.liveType, targetSide: size, displayScale: displayScale)
-            }
+            let image = await PlatformIconProvider.pluginManagementImage(
+                pluginID: pluginID, targetSide: size, displayScale: displayScale
+            )
+            guard !Task.isCancelled else { return }
             let bitmap = image?.cgImage
             let local = LocalIcon(bitmap == nil ? nil : image)
             let cost = bitmap.map { $0.bytesPerRow * $0.height } ?? 0
@@ -404,14 +405,46 @@ extension View {
 }
 
 struct PluginManagementEmptyState: View {
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
     let title: LocalizedStringKey
-    let message: LocalizedStringResource
+    let message: LocalizedStringKey
+    var icon: KubaiIconName?
+    var tone: AngelLiveEmptyIconTone = .accent
     var isLoading = false
     var actionTitle: LocalizedStringKey? = nil
     var action: (() -> Void)? = nil
+
     var body: some View {
+        if pluginAvailability?.hasAvailablePlugins == true {
+            fullUICard.listRowBackground(Color.clear)
+        } else {
+            legacyCard
+        }
+    }
+
+    private var fullUICard: some View {
+        var card = FullUIEmptyStateView(
+            icon: icon ?? .puzzle, tone: tone, surface: icon == nil ? .cardCompact : .card,
+            title: title, message: message, isLoading: isLoading
+        ) {
+            if let actionTitle, let action {
+                Button(action: action) {
+                    Text(actionTitle).frame(minWidth: 128, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(AppConstants.Colors.accent)
+            }
+        }
+        card.usesGroupedCardBackground = true
+        return card
+    }
+
+    private var legacyCard: some View {
         VStack(spacing: PluginManagementLayout.itemSpacing) {
-            if isLoading { ProgressView().accessibilityHidden(true) }
+            if isLoading {
+                ProgressView().accessibilityHidden(true)
+            }
             Text(title).font(.headline).foregroundStyle(PluginManagementLayout.primaryText)
             Text(message).font(.subheadline).foregroundStyle(PluginManagementLayout.secondaryText)
             if let actionTitle, let action {

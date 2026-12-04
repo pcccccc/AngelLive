@@ -100,9 +100,7 @@ struct TVVodWorkDetailView: View {
     }
 
     private func status(_ title: String, message: String, canRetry: Bool) -> some View {
-        VStack(spacing: 22) {
-            Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
-            Text(message).font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: title, message: message) {
             HStack(spacing: 24) {
                 if canRetry {
                     Button("重试") { reload += 1 }.focused($focus, equals: .retry)
@@ -198,7 +196,7 @@ struct TVVodWorkDetailView: View {
                 .scrollClipDisabled()
             }
             if episodes.isEmpty {
-                Text("暂无可播放剧集").foregroundStyle(.secondary)
+                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无可播放剧集")
             }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {

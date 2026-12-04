@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import ImageIO
 import Observation
 import SwiftUI
 import UIKit
@@ -77,12 +78,25 @@ enum TVPlatformIconProvider {
     static func managementImage(
         pluginID: String, targetSize: CGSize, displayScale: CGFloat, remote: LiveParseRemotePluginItem? = nil
     ) -> UIImage? {
-        let names = [
-            "assets/pad_live_card_" + pluginID, "assets/live_card_" + pluginID,
-            "assets/mini_live_card_" + pluginID
-        ] + [remote?.tvosIcon].compactMap { $0 }
-        return managementResourceImage(pluginID: pluginID, names: names,
+        managementResourceImage(pluginID: pluginID, names: managementIconNames(pluginID: pluginID, remote: remote),
             targetSize: targetSize, displayScale: displayScale)
+    }
+
+    static func loadManagementImage(
+        pluginID: String, targetSize: CGSize, displayScale: CGFloat, revision: UInt, remote: LiveParseRemotePluginItem?
+    ) async -> UIImage? {
+        let names = managementIconNames(pluginID: pluginID, remote: remote)
+        let targetPixels = CGSize(width: targetSize.width * displayScale, height: targetSize.height * displayScale)
+        let key = "management|\(revision)|\(targetPixels)|\(names)" as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
+        let bitmap = await managementBitmap(pluginID: pluginID, names: names, targetPixels: targetPixels)
+        guard !Task.isCancelled else { return nil }
+        if let bitmap {
+            let image = UIImage(cgImage: bitmap)
+            imageCache.setObject(image, forKey: key)
+            return image
+        }
+        return managementAssetImage(names: names, targetPixels: targetPixels)
     }
 
     /// Shelf background color sampled from the icon. Cached per plugin and catalog revision.
@@ -96,36 +110,90 @@ enum TVPlatformIconProvider {
     private static func managementResourceImage(
         pluginID: String, names: [String], targetSize: CGSize, displayScale: CGFloat
     ) -> UIImage? {
-        let versions = LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginID)
-            .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
-        func select(_ images: [UIImage]) -> UIImage? {
-            let valid = images.filter { $0.cgImage != nil }
-            let sorted = valid.sorted {
-                let a = $0.cgImage!, b = $1.cgImage!
-                return Double(a.width) * Double(a.height) < Double(b.width) * Double(b.height)
-            }
-            return sorted.first {
-                guard let bitmap = $0.cgImage else { return false }
-                return CGFloat(bitmap.width) >= targetSize.width * displayScale &&
-                    CGFloat(bitmap.height) >= targetSize.height * displayScale
-            } ?? sorted.last
-        }
-        for version in versions {
+        let targetPixels = CGSize(width: targetSize.width * displayScale, height: targetSize.height * displayScale)
+        for version in managementVersions(pluginID: pluginID) {
             let images = names.compactMap { name -> UIImage? in
-                // Resource names remain relative to the installed package.
-                guard !name.hasPrefix("/"), !name.split(separator: "/").contains(".."),
-                      URL(string: name)?.scheme == nil else { return nil }
-                let file = version.appendingPathComponent(name)
-                let url = file.pathExtension.isEmpty ? file.appendingPathExtension("png") : file
+                guard let url = managementResourceURL(name: name, version: version) else { return nil }
                 let key = url.path as NSString
                 if let cached = imageCache.object(forKey: key) { return cached }
                 guard let image = UIImage(contentsOfFile: url.path) else { return nil }
                 imageCache.setObject(image, forKey: key)
                 return image
             }
-            if let image = select(images) { return image }
+            if let image = selectManagementImage(images, targetPixels: targetPixels, bitmap: \.cgImage) { return image }
         }
-        return select(names.compactMap { UIImage(named: $0.replacingOccurrences(of: "assets/", with: "")) })
+        return managementAssetImage(names: names, targetPixels: targetPixels)
+    }
+
+    @concurrent
+    nonisolated private static func managementBitmap(
+        pluginID: String, names: [String], targetPixels: CGSize
+    ) async -> CGImage? {
+        let decodeOptions = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        for version in managementVersions(pluginID: pluginID) {
+            guard !Task.isCancelled else { return nil }
+            let images = names.compactMap { name -> CGImage? in
+                guard let url = managementResourceURL(name: name, version: version),
+                      let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(source, 0, decodeOptions)
+            }
+            if let bitmap = selectManagementImage(images, targetPixels: targetPixels, bitmap: { $0 }) { return bitmap }
+        }
+        return nil
+    }
+
+    private static func managementAssetImage(names: [String], targetPixels: CGSize) -> UIImage? {
+        let images = names.compactMap { UIImage(named: $0.replacingOccurrences(of: "assets/", with: "")) }
+        return selectManagementImage(images, targetPixels: targetPixels, bitmap: \.cgImage)
+    }
+
+    nonisolated private static func managementIconNames(pluginID: String, remote: LiveParseRemotePluginItem?) -> [String] {
+        [
+            "assets/pad_live_card_" + pluginID, "assets/live_card_" + pluginID,
+            "assets/mini_live_card_" + pluginID
+        ] + [remote?.tvosIcon].compactMap { $0 }
+    }
+
+    nonisolated private static func managementVersions(pluginID: String) -> [URL] {
+        LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginID)
+            .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
+    }
+
+    nonisolated private static func managementResourceURL(name: String, version: URL) -> URL? {
+        // Resource names remain relative to the installed package.
+        guard !name.hasPrefix("/"), !name.split(separator: "/").contains(".."),
+              URL(string: name)?.scheme == nil else { return nil }
+        let file = version.appendingPathComponent(name)
+        return file.pathExtension.isEmpty ? file.appendingPathExtension("png") : file
+    }
+
+    nonisolated private static func selectManagementImage<Element>(
+        _ images: [Element], targetPixels: CGSize, bitmap: (Element) -> CGImage?
+    ) -> Element? {
+        var smallestCovering: (element: Element, area: Int)?
+        var largest: (element: Element, area: Int)?
+        for element in images {
+            guard let cgImage = bitmap(element) else { continue }
+            let area = cgImage.width * cgImage.height
+            if let currentLargest = largest {
+                if area >= currentLargest.area {
+                    largest = (element, area)
+                }
+            } else {
+                largest = (element, area)
+            }
+            if CGFloat(cgImage.width) >= targetPixels.width,
+               CGFloat(cgImage.height) >= targetPixels.height {
+                if let currentSmallest = smallestCovering {
+                    if area < currentSmallest.area {
+                        smallestCovering = (element, area)
+                    }
+                } else {
+                    smallestCovering = (element, area)
+                }
+            }
+        }
+        return smallestCovering?.element ?? largest?.element
     }
 
     /// 播放列表平台：用户设置并已缓存到本地的图标。

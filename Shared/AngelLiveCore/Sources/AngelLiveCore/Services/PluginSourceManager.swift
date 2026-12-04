@@ -7,6 +7,7 @@
 
 import Foundation
 import Observation
+import os
 
 /// 单个插件的安装状态
 public enum PluginInstallState: Equatable, Sendable {
@@ -236,6 +237,19 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// A direct index lookup displays one source. Management can display the
     /// ordered union. Refreshing metadata must preserve the displayed scope.
     @ObservationIgnored private var displayedSources: [String] = []
+    @ObservationIgnored private var sourceRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var sourceRefreshURLs: Set<String> = []
+    @ObservationIgnored private var refreshDisplaysAllSources = false
+    @ObservationIgnored private var sourceRefreshTokens: [String: UUID] = [:]
+
+    private struct LocalSnapshot: Sendable {
+        var revision: UInt64 = 0
+        var versions: [String: String?] = [:]
+        var state: LiveParsePluginState?
+    }
+
+    // The lock owns only revision-tagged values. Disk reads run outside it.
+    @ObservationIgnored private let localSnapshot = OSAllocatedUnfairLock(initialState: LocalSnapshot())
 
     /// 是否有插件正在安装
     public var isInstalling: Bool {
@@ -488,6 +502,8 @@ public final class PluginSourceManager: @unchecked Sendable {
         sourcePluginIds.removeValue(forKey: trimmed)
         sourceRemotePlugins.removeValue(forKey: trimmed)
         sourceHealth.removeValue(forKey: trimmed)
+        sourceRefreshTokens.removeValue(forKey: trimmed)
+        sourceRefreshURLs.remove(trimmed)
         displayedSources.removeAll { $0 == trimmed }
         publishCatalogs()
         saveSourceURLs()
@@ -509,7 +525,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         removeSource(trimmed)
 
         guard !sourceURLs.contains(where: { LiveParsePluginStorage.normalizedSourceURL($0) == removedSource }) else { return }
-        let approvals = pluginManager.storage.loadState().plugins
+        let approvals = storedPluginState().plugins
         let coverageKnown = sourceURLs.allSatisfy(hasCachedCatalog)
         let covered = Set(sourceURLs.flatMap { sourcePluginIds[$0] ?? [] })
         for pluginId in installedSandboxPluginIds() {
@@ -573,72 +589,108 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// 从所有订阅源检查可更新版本
     @MainActor
     public func refreshAvailableUpdates() async {
-        guard !sourceURLs.isEmpty else {
-            sourcePluginIds = [:]
-            sourceRemotePlugins = [:]
-            sourceHealth = [:]
-            displayedSources = []
-            publishCatalogs()
-            saveSourcePluginIds()
-            return
-        }
-
-        errorMessage = nil
-        isCheckingUpdates = true
-        defer { isCheckingUpdates = false }
-
-        var pluginIdsBySource = sourcePluginIds.filter { sourceURLs.contains($0.key) }
-
-        for source in sourceURLs {
-            guard let url = URL(string: source) else {
-                sourceHealth[source] = .failed(invalidSourceURLDescription)
-                continue
-            }
-            do {
-                let index = try await fetchIndexWithTimeout(url: url)
-                pluginIdsBySource[source] = Set(index.plugins.map(\.pluginId))
-                updateSourceCatalog(index.plugins, sourceURL: source)
-                sourceHealth[source] = .healthy(pluginCount: index.plugins.count)
-            } catch {
-                // 单个源失败不影响其它源,失败状态记到该源的 health 上(列表行显示并可重试),
-                // 不再写全局 errorMessage,避免一个失效源把整页都罩上红色异常卡片。
-                sourceHealth[source] = .failed(sourceErrorDescription(error))
-            }
-        }
-
-        publishCatalogs()
-        sourcePluginIds = pluginIdsBySource
-        saveSourcePluginIds()
+        await refreshSourceIndexes(displaysAllSources: false)
     }
 
-    // MARK: - 安装插件
+    @MainActor
+    public func refreshCatalogFromLoadedSources() async {
+        if sourceRemotePlugins.isEmpty && !sourceURLs.isEmpty {
+            await refreshAvailableUpdates()
+        } else {
+            publishCatalogs()
+        }
+    }
 
     /// 从所有已添加的订阅源拉取索引并合并到 remotePlugins（不覆盖，按 pluginId 去重）
     @MainActor
     public func fetchAllSourceIndexes() async {
-        isFetchingIndex = true
-        errorMessage = nil
-        defer { isFetchingIndex = false }
+        await refreshSourceIndexes(displaysAllSources: true)
+    }
 
-        for source in sourceURLs {
+    @MainActor
+    private func refreshSourceIndexes(displaysAllSources: Bool) async {
+        if displaysAllSources {
+            refreshDisplaysAllSources = true
+            isFetchingIndex = true
+        } else {
+            isCheckingUpdates = true
+        }
+        if let sourceRefreshTask {
+            // A request started before a source was added cannot cover the new URL.
+            let needsFollowUp = !Set(sourceURLs).isSubset(of: sourceRefreshURLs)
+            await sourceRefreshTask.value
+            if needsFollowUp && !Task.isCancelled {
+                await refreshSourceIndexes(displaysAllSources: displaysAllSources)
+            }
+            return
+        }
+        errorMessage = nil
+        let sources = sourceURLs
+        sourceRefreshURLs = Set(sources)
+        let task = Task {
+            defer {
+                refreshDisplaysAllSources = false
+                sourceRefreshTask = nil
+                sourceRefreshURLs.removeAll()
+                isFetchingIndex = false
+                isCheckingUpdates = false
+            }
+            await fetchSourceIndexSnapshots(sources)
+        }
+        sourceRefreshTask = task
+        await task.value
+    }
+
+    @MainActor
+    private func fetchSourceIndexSnapshots(_ sources: [String]) async {
+        let token = UUID()
+        var requests: [(source: String, url: URL)] = []
+        for source in sources where sourceRefreshURLs.contains(source) && sourceRefreshTokens[source] != token {
+            sourceRefreshTokens[source] = token
             guard let url = URL(string: source) else {
                 sourceHealth[source] = .failed(invalidSourceURLDescription)
                 continue
             }
-            sourceHealth[source] = .checking
-            do {
-                let index = try await fetchIndexWithTimeout(url: url)
+            if refreshDisplaysAllSources { sourceHealth[source] = .checking }
+            requests.append((source, url))
+        }
+        let results = await withTaskGroup(of: (String, Result<LiveParseRemotePluginIndex, Error>).self) { group in
+            for request in requests {
+                group.addTask {
+                    do {
+                        return (request.source, .success(try await self.fetchIndexWithTimeout(url: request.url)))
+                    } catch {
+                        return (request.source, .failure(error))
+                    }
+                }
+            }
+            var results: [String: Result<LiveParseRemotePluginIndex, Error>] = [:]
+            for await (source, result) in group { results[source] = result }
+            return results
+        }
+        let subscribed = Set(sourceURLs)
+        sourcePluginIds = sourcePluginIds.filter { subscribed.contains($0.key) }
+        for source in sources where sourceRefreshTokens[source] == token {
+            sourceRefreshTokens.removeValue(forKey: source)
+            switch results[source] {
+            case .success(let index):
                 sourcePluginIds[source] = Set(index.plugins.map(\.pluginId))
                 updateSourceCatalog(index.plugins, sourceURL: source)
                 sourceHealth[source] = .healthy(pluginCount: index.plugins.count)
-            } catch {
-                // 失败状态记到该源的 health(列表行可重试),不再写全局 errorMessage。
+            case .failure(let error):
                 sourceHealth[source] = .failed(sourceErrorDescription(error))
+            case nil:
+                break
             }
         }
-
+        if sourceURLs.isEmpty && !refreshDisplaysAllSources {
+            sourceRemotePlugins = [:]
+            sourceHealth = [:]
+            displayedSources = []
+        } else if refreshDisplaysAllSources {
+            displayedSources = sourceURLs.filter { if case .healthy = sourceHealth[$0] { true } else { false } }
+        }
         saveSourcePluginIds()
-        displayedSources = sourceURLs.filter { if case .healthy = sourceHealth[$0] { true } else { false } }
         publishCatalogs()
     }
 
@@ -656,8 +708,14 @@ public final class PluginSourceManager: @unchecked Sendable {
         }
 
         sourceHealth[trimmed] = .checking
+        let token = UUID()
+        sourceRefreshTokens[trimmed] = token
+        defer {
+            if sourceRefreshTokens[trimmed] == token { sourceRefreshTokens.removeValue(forKey: trimmed) }
+        }
         do {
             let index = try await fetchIndexWithTimeout(url: url)
+            guard sourceRefreshTokens[trimmed] == token else { return false }
             sourcePluginIds[trimmed] = Set(index.plugins.map(\.pluginId))
             updateSourceCatalog(index.plugins, sourceURL: trimmed)
             saveSourcePluginIds()
@@ -666,6 +724,7 @@ public final class PluginSourceManager: @unchecked Sendable {
             publishCatalogs()
             return true
         } catch {
+            guard sourceRefreshTokens[trimmed] == token else { return false }
             sourceHealth[trimmed] = .failed(sourceErrorDescription(error))
             publishCatalogs()
             return false
@@ -891,11 +950,39 @@ public final class PluginSourceManager: @unchecked Sendable {
     // MARK: - 版本与更新状态
 
     public func installedVersion(for pluginId: String) -> String? {
-        let versions = pluginManager.storage.listInstalledVersions(pluginId: pluginId)
-            .map(\.lastPathComponent)
-            .filter { !$0.isEmpty }
-            .sorted { semverCompare($0, $1) > 0 }
-        return versions.first
+        while true {
+            let revision = LiveParsePluginStorage.currentMutationRevision
+            if let cached = localSnapshot.withLock({ $0.revision == revision ? $0.versions[pluginId] : nil }) {
+                return cached
+            }
+            let version = pluginManager.storage.listInstalledVersions(pluginId: pluginId)
+                .map(\.lastPathComponent)
+                .filter { !$0.isEmpty }
+                .sorted { semverCompare($0, $1) > 0 }
+                .first
+            let isCurrent = localSnapshot.withLock {
+                guard revision == LiveParsePluginStorage.currentMutationRevision else { return false }
+                if $0.revision != revision { $0 = LocalSnapshot(revision: revision) }
+                $0.versions[pluginId] = .some(version)
+                return true
+            }
+            if isCurrent { return version }
+        }
+    }
+
+    private func storedPluginState() -> LiveParsePluginState {
+        while true {
+            let revision = LiveParsePluginStorage.currentMutationRevision
+            if let cached = localSnapshot.withLock({ $0.revision == revision ? $0.state : nil }) { return cached }
+            let state = pluginManager.storage.loadState()
+            let isCurrent = localSnapshot.withLock {
+                guard revision == LiveParsePluginStorage.currentMutationRevision else { return false }
+                if $0.revision != revision { $0 = LocalSnapshot(revision: revision) }
+                $0.state = state
+                return true
+            }
+            if isCurrent { return state }
+        }
     }
 
     public func hasUpdate(for pluginId: String) -> Bool {
@@ -904,6 +991,26 @@ public final class PluginSourceManager: @unchecked Sendable {
             return false
         }
         return semverCompare(remoteVersion, installedVersion) > 0
+    }
+
+    /// Preflight for automatic updates. The verified archive still passes
+    /// through approveUpdate before activation.
+    @MainActor
+    public func canAttemptSilentUpdate(for pluginId: String) -> Bool {
+        guard hasUpdate(for: pluginId),
+              let candidate = latestCandidates[pluginId],
+              let source = candidate.sourceURL, sourceURLs.contains(source),
+              case .healthy = sourceHealth[source] else { return false }
+
+        let approval = storedPluginState().plugins[pluginId]
+        let owner = approval?.sourceURL
+        let sameSource = owner == LiveParsePluginStorage.normalizedSourceURL(source)
+        if owner != nil, !sameSource { return false }
+        if candidate.item.requiresLogin {
+            let active = try? pluginManager.resolveManifest(pluginId: pluginId).manifest
+            return sameSource && active?.requiresLogin == true && approval?.approvedLoginRequired != false
+        }
+        return true
     }
 
     public func latestVersion(for pluginId: String) -> String? {
@@ -945,26 +1052,41 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// activation, last-good, pinned-version retention and rollback behavior.
     @MainActor
     @discardableResult
-    public func updateAllPlugins(pluginIds: [String]) async -> Int {
+    public func updateAllPlugins(pluginIds: [String], allowInteractiveConsent: Bool = true) async -> Int {
         guard !updateBatch.isRunning, !installBatch.isRunning, !isInstalling,
               installTotalCount == 0, updatingPluginIds.isEmpty,
               !isFetchingIndex, !isCheckingUpdates else { return 0 }
-        let candidates = pluginIds.filter { hasUpdate(for: $0) }
+        let candidates = pluginIds.filter {
+            allowInteractiveConsent ? hasUpdate(for: $0) : canAttemptSilentUpdate(for: $0)
+        }
+        guard !candidates.isEmpty else { return 0 }
+        errorMessage = nil
         let items = latestCandidates
         // Reserve the whole queue before the first suspension. Existing
         // automatic/single-update entry points already honor this set.
         let reservedIds = Set(candidates)
-        let progress = installationProgressStore
+        let progress = allowInteractiveConsent ? installationProgressStore : nil
         updatingPluginIds.formUnion(reservedIds)
-        defer { updatingPluginIds.subtract(reservedIds) }
-        return await updateBatch.run(pluginIds: candidates) { [self] id in
+        defer {
+            publishCatalogs()
+            updatingPluginIds.subtract(reservedIds)
+        }
+        return await updateBatch.run(pluginIds: candidates, yieldBetweenUpdates: !allowInteractiveConsent) { [self] id in
             guard let item = items[id], installedVersion(for: id) != nil else {
                 return .failed("插件已移除，请重新检查更新。")
             }
-            defer { progress.clear(for: id) }
-            let report: PluginInstallationProgressHandler = { progress.report($0, for: id) }
+            defer { progress?.clear(for: id) }
+            let report: PluginInstallationProgressHandler?
+            if let progress {
+                report = { progress.report($0, for: id) }
+            } else {
+                report = nil
+            }
             do {
-                try await installUpdate(item, allowInteractiveConsent: true, progress: report)
+                try await installUpdate(
+                    item, allowInteractiveConsent: allowInteractiveConsent,
+                    publishesCatalogImmediately: false, progress: report
+                )
                 return .updated
             } catch PluginInstallConsentError.userDeclined {
                 updateBatch.cancel(id)
@@ -980,6 +1102,7 @@ public final class PluginSourceManager: @unchecked Sendable {
     private func installUpdate(
         _ candidate: RemotePluginDisplayItem,
         allowInteractiveConsent: Bool,
+        publishesCatalogImmediately: Bool = true,
         progress: PluginInstallationProgressHandler? = nil
     ) async throws {
         guard let source = candidate.sourceURL else { throw PluginInstallConsentError.userDeclined }
@@ -992,9 +1115,10 @@ public final class PluginSourceManager: @unchecked Sendable {
         ) { [self] staged in
             await approveUpdate(staged, candidate: candidate, source: source, allowInteractiveConsent: allowInteractiveConsent)
         }
+        _ = installedVersion(for: candidate.id)
         candidate.installState = .installed
         remotePlugins.first(where: { $0.id == candidate.id })?.installState = .installed
-        publishCatalogs()
+        if publishesCatalogImmediately { publishCatalogs() }
     }
 
     @MainActor
@@ -1009,7 +1133,7 @@ public final class PluginSourceManager: @unchecked Sendable {
             return true
         }
         guard isCurrentCandidate() else { return false }
-        let approval = pluginManager.storage.loadState().plugins[candidate.id]
+        let approval = storedPluginState().plugins[candidate.id]
         let owner = approval?.sourceURL
         let sameSource = owner == LiveParsePluginStorage.normalizedSourceURL(source)
         if let owner, !sameSource, sourceURLs.contains(where: { LiveParsePluginStorage.normalizedSourceURL($0) == owner }) {
@@ -1017,7 +1141,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         }
         let reason: PluginInstallConsentReason
         if manifest.requiresLogin {
-            let active = try? pluginManager.resolve(pluginId: candidate.id).manifest
+            let active = try? pluginManager.resolveManifest(pluginId: candidate.id).manifest
             let domains = Set(manifest.hostManagedCredentialDomains)
             let activeDomains = Set(active?.hostManagedCredentialDomains ?? [])
             let approvedDomains = approval?.approvedCredentialDomains.map { Set($0) } ?? activeDomains
@@ -1045,7 +1169,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         // Start from the current snapshots so same-version republishes replace
         // old metadata without changing source priority between equal versions.
         var latest: [String: RemotePluginDisplayItem] = [:]
-        let approvals = pluginManager.storage.loadState().plugins
+        let approvals = storedPluginState().plugins
         let subscribed = Set(sourceURLs.map(LiveParsePluginStorage.normalizedSourceURL))
         let sources = sourceURLs + displayedSources.filter { !sourceURLs.contains($0) }
         for source in sources {
@@ -1117,6 +1241,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         do {
             if FileManager.default.fileExists(atPath: pluginDirectory.path) {
                 try FileManager.default.removeItem(at: pluginDirectory)
+                LiveParsePluginStorage.bumpMutationRevision()
             }
         } catch {
             Logger.warning("Failed to delete plugin files for \(pluginId): \(error.localizedDescription)", category: .plugin)
@@ -1307,6 +1432,7 @@ public final class PluginSourceManager: @unchecked Sendable {
 
     /// 纯网络拉取(不触碰 @Observable 状态),标 nonisolated 让 @MainActor 调用方 await 时
     /// 挂起到后台执行,不阻塞主线程;resume 后状态写回在主线程完成。
+    @concurrent
     nonisolated private func fetchIndexWithTimeout(url: URL) async throws -> LiveParseRemotePluginIndex {
         let timeout = fetchTimeoutSeconds
         let localUpdater = updater

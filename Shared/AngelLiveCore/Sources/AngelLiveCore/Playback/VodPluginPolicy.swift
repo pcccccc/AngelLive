@@ -1,3 +1,5 @@
+import Foundation
+
 public enum VodProtocol {
     public static let currentSchema = 1
     static let entryPoints: Set<String> = ["getVodWorks", "getVodDetail", "getVodPlayback"]
@@ -14,18 +16,21 @@ public enum VodPluginPolicy {
     }
 
     public static func isSupported(pluginId: String) -> Bool {
-        guard let plugin = try? LiveParsePlugins.shared.resolve(pluginId: pluginId) else { return false }
+        guard let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginId) else { return false }
         return isSupported(plugin)
     }
 
-    public static func isSupported(_ plugin: LiveParseLoadedPlugin) -> Bool {
-        status(for: plugin).isSupported
+    public static func isSupported(_ resolved: LiveParseResolvedManifest) -> Bool {
+        status(manifest: resolved.manifest, manifestURL: resolved.manifestURL).isSupported
     }
 
-    static func status(for plugin: LiveParseLoadedPlugin) -> FeatureStatus {
-        let manifest = plugin.manifest
+    public static func isSupported(_ plugin: LiveParseLoadedPlugin) -> Bool {
+        status(manifest: plugin.manifest, manifestURL: plugin.manifestURL).isSupported
+    }
+
+    static func status(manifest: LiveParsePluginManifest, manifestURL: URL?) -> FeatureStatus {
         guard declaresVodContent(manifest), manifest.hostBehavior?.episodeSelection == nil,
               (manifest.hostBehavior?.vodSchema ?? 1) == VodProtocol.currentSchema else { return .unavailable }
-        return PlatformCapability.selectedStatus(.vod, plugin: plugin)
+        return PlatformCapability.selectedStatus(.vod, manifestURL: manifestURL)
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import Observation
 import AngelLiveCore
 import AngelLiveDependencies
@@ -358,25 +359,43 @@ struct DLNADevicePickerSheet: View {
         if coordinator.devices.isEmpty && coordinator.state == .discovering {
             ProgressView("正在搜索局域网设备…")
         } else if case .failed(let message) = coordinator.state {
-            ContentUnavailableView {
-                Label(
-                    coordinator.devices.isEmpty ? "无法发现设备" : "投屏失败",
-                    systemImage: "wifi.exclamationmark"
-                )
-            } description: {
-                Text(message)
-            } actions: {
-                Button(coordinator.devices.isEmpty ? "重新搜索" : "选择其他设备") {
-                    coordinator.recoverFromFailure()
+            let retry = Button(coordinator.devices.isEmpty ? "重新搜索" : "选择其他设备") {
+                coordinator.recoverFromFailure()
+            }
+            if usesFullUI {
+                FullUIEmptyStateView(
+                    icon: .wifiOff, tone: .warning, surface: .overlay,
+                    title: coordinator.devices.isEmpty ? String(localized: "无法发现设备") : String(localized: "投屏失败"),
+                    message: message
+                ) {
+                    retry.buttonStyle(.bordered)
+                }
+            } else {
+                ContentUnavailableView {
+                    Label(coordinator.devices.isEmpty ? "无法发现设备" : "投屏失败", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(message)
+                } actions: {
+                    retry
                 }
             }
         } else if coordinator.devices.isEmpty {
-            ContentUnavailableView {
-                Label("没有找到 DLNA 设备", systemImage: "tv")
-            } description: {
-                Text("请确认手机和电视连接到同一个 Wi‑Fi，并在设置中允许 AngelLive 访问本地网络。")
-            } actions: {
-                Button("重新搜索") { coordinator.discover() }
+            let title: LocalizedStringKey = "没有找到 DLNA 设备"
+            let message: LocalizedStringKey = "请确认手机和电视连接到同一个 Wi‑Fi，并在设置中允许 AngelLive 访问本地网络。"
+            let retry = Button("重新搜索") { coordinator.discover() }
+            if usesFullUI {
+                FullUIEmptyStateView(icon: .cast, tone: .neutral, surface: .overlay, title: title, message: message) {
+                    retry.buttonStyle(.borderedProminent)
+                        .tint(AppConstants.Colors.accent)
+                }
+            } else {
+                ContentUnavailableView {
+                    Label(title, systemImage: "tv")
+                } description: {
+                    Text(message)
+                } actions: {
+                    retry
+                }
             }
         }
     }

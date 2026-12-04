@@ -8,31 +8,59 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 struct OpenSourceListView: View {
     var usesFullUI = false
 
+    var body: some View {
+        if usesFullUI {
+            TVFullUILicenseList()
+                .navigationTitle("开源许可")
+        } else {
+            LegacyLicenseList()
+        }
+    }
+}
+
+private struct TVFullUILicenseList: View {
+    @State private var packages = AcknowParser.defaultPackages()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let packages {
+            if packages.acknowledgements.isEmpty {
+                FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "暂无开源许可") {
+                    Button("返回") { dismiss() }
+                }
+            } else {
+                List(packages.acknowledgements) { acknowledgement in
+                    NavigationLink {
+                        TVLicenseDetail(acknowledgement: acknowledgement)
+                    } label: {
+                        Text(verbatim: acknowledgement.title)
+                    }
+                }
+            }
+        } else {
+            FullUIEmptyStateView(icon: .fileText, tone: .warning, surface: .page, title: "无法读取开源许可") {
+                Button("返回") { dismiss() }
+            }
+        }
+    }
+}
+
+private struct LegacyLicenseList: View {
     @State var acknowList: AcknowList = {
         let url = Bundle.main.url(forResource: "Package", withExtension: "resolved")
         let data = try? Data(contentsOf: url!)
         let acknowList = try? AcknowPackageDecoder().decode(from: data!)
         return acknowList!
     }()
-    
+
     var body: some View {
-        if usesFullUI {
-            List(acknowList.acknowledgements) { acknowledgement in
-                NavigationLink {
-                    TVLicenseDetail(acknowledgement: acknowledgement)
-                } label: {
-                    Text(verbatim: acknowledgement.title)
-                }
-            }
-            .navigationTitle("开源许可")
-        } else {
-            VStack {
-                AcknowListSwiftUIView(acknowList: acknowList)
-            }
+        VStack {
+            AcknowListSwiftUIView(acknowList: acknowList)
         }
     }
 }
@@ -54,10 +82,11 @@ private struct TVLicenseDetail: View {
             if let text = acknowledgement.text ?? licenseText {
                 TVLicenseTextView(text: text)
             } else if repository == nil {
-                Text("此组件未提供许可正文。")
+                FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "此组件未提供许可正文。") {
+                    Button("返回") { dismiss() }
+                }
             } else if loadFailed {
-                VStack {
-                    Text("许可正文加载失败")
+                FullUIEmptyStateView(icon: .fileText, tone: .warning, surface: .page, title: "许可正文加载失败") {
                     Button("重试", action: loadLicense)
                 }
             } else {

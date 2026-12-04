@@ -136,33 +136,6 @@ struct ContentView: View {
                 await appViewModel.pluginAvailability.checkAvailability()
                 updateHomeRecommendationAvailability()
 
-                // 自动检查插件更新
-                if appViewModel.pluginAvailability.hasAvailablePlugins && !appViewModel.pluginSourceManager.sourceURLs.isEmpty {
-                    await appViewModel.pluginSourceManager.refreshAvailableUpdates()
-                    let updatableIds = appViewModel.pluginAvailability.installedPluginIds.filter {
-                        appViewModel.pluginSourceManager.hasUpdate(for: $0)
-                    }
-                    if !updatableIds.isEmpty {
-                        presentUpdateToast(success: true, title: "有 \(updatableIds.count) 个插件需要更新，正在更新...")
-                        var successCount = 0
-                        var hadFailure = false
-                        for id in updatableIds {
-                            if await appViewModel.pluginSourceManager.updatePlugin(pluginId: id, allowInteractiveConsent: false) {
-                                successCount += 1
-                            } else if appViewModel.pluginSourceManager.errorMessage != nil {
-                                hadFailure = true
-                            }
-                        }
-                        await appViewModel.pluginAvailability.refresh()
-                        updateHomeRecommendationAvailability()
-                        if successCount > 0 {
-                            presentUpdateToast(success: true, title: "\(successCount) 个插件已更新完成")
-                        } else if hadFailure {
-                            presentUpdateToast(success: false, title: "插件更新失败")
-                        }
-                    }
-                }
-
                 // 无本地插件时，检查 CloudKit 是否有已保存的插件源
                 if !appViewModel.pluginAvailability.hasAvailablePlugins {
                     await appViewModel.pluginSourceSyncService.checkCloudForSources()
@@ -170,6 +143,37 @@ struct ContentView: View {
                         showPluginSyncPrompt = true
                     }
                 }
+            }
+        }
+        .task(id: appViewModel.pluginAvailability.hasCheckedAvailability, priority: .utility) {
+            let availability = appViewModel.pluginAvailability
+            let manager = appViewModel.pluginSourceManager
+            guard availability.hasCheckedAvailability, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
+
+            // 让首页和收藏先渲染，再检查插件更新。
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
+            await manager.refreshAvailableUpdates()
+            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.isManagementBusy else { return }
+
+            let updatableIds = availability.installedPluginIds.filter { manager.canAttemptSilentUpdate(for: $0) }
+            guard !updatableIds.isEmpty else { return }
+            presentUpdateToast(success: true, title: "有 \(updatableIds.count) 个插件需要更新，正在更新...")
+            let successCount = await manager.updateAllPlugins(
+                pluginIds: updatableIds, allowInteractiveConsent: false
+            )
+            let succeededIds = manager.updateBatch.succeededPluginIds
+            let failedIds = manager.updateBatch.failedPluginIds
+            if failedIds.isEmpty { manager.updateBatch.clearResult() }
+
+            if !succeededIds.isEmpty {
+                await availability.refreshAfterPluginUpdates(updatedPluginIds: succeededIds)
+                updateHomeRecommendationAvailability()
+                if !Task.isCancelled {
+                    presentUpdateToast(success: true, title: "\(successCount) 个插件已更新完成")
+                }
+            } else if !failedIds.isEmpty, !Task.isCancelled {
+                presentUpdateToast(success: false, title: "插件更新失败")
             }
         }
         .alert("检测到云端插件", isPresented: $showPluginSyncPrompt) {

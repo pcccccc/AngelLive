@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 struct PluginDiscoveryShelf: View {
@@ -24,7 +25,7 @@ struct PluginDiscoveryShelf: View {
                 } else if hasSources {
                     PluginManagementEmptyState(title: "来源尚未读取成功", message: "请检查来源状态后重试。")
                 } else {
-                    PluginManagementEmptyState(title: "添加来源，发现更多插件", message: "添加插件来源后，可以选择需要的插件。", actionTitle: "添加来源", action: addSource)
+                    PluginManagementEmptyState(title: "添加来源，发现更多插件", message: "添加插件来源后，可以选择需要的插件。", icon: .puzzle, actionTitle: "添加来源", action: addSource)
                 }
             } else {
                 ScrollView(.horizontal) {

@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 struct PlatformAccountLoginView: View {
@@ -49,13 +50,12 @@ struct PlatformAccountLoginView: View {
                     ProgressView("正在读取登录方式…")
                         .frame(maxWidth: .infinity, minHeight: 140)
                 } else if recoveryPluginIDs != nil, platforms.isEmpty {
-                    ErrorView.empty(
+                    FullUIEmptyStateView(
+                        icon: .user, tone: .neutral, surface: .page,
                         title: "暂无可用登录方式",
                         message: recoveryPluginIDs?.isEmpty == true
                             ? "当前没有已安装且可登录的平台。"
-                            : "目标插件可能已卸载，或没有声明此设备可用的登录方式。",
-                        symbolName: "person.crop.circle.badge.xmark",
-                        tint: .secondary
+                            : "目标插件可能已卸载，或没有声明此设备可用的登录方式。"
                     )
                 } else {
                     ForEach(platforms) { entry in

@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 import Combine
@@ -182,15 +183,13 @@ struct LiveDetailPlayerView: View {
     @State private var scrollToBottomRequest: Bool = false
 
     @State private var isRoomSwitcherPresented = false
+    @State private var roomSwitcherOrientation: UIInterfaceOrientation = .unknown
     @State private var isPortraitRoomSwitcherPresented = false
     @State private var portraitRoomSwitcherExpanded = false
     private static let roomSwitcherDetent = PresentationDetent.fraction(0.58)
     @State private var pendingPortraitRoom: LiveModel?
     @State private var preferredRoomSource: RoomSwitchSource
     private var selectedRoomSource: RoomSwitchSource { category.resolve(preferredRoomSource) }
-    private var roomSourceSelection: Binding<RoomSwitchSource> {
-        Binding(get: { selectedRoomSource }, set: { preferredRoomSource = $0 })
-    }
     @State private var switchingRoom: LiveModel?
     @State private var failedRoomID: String?
     @State private var roomSwitchFailureMessage: String?
@@ -384,23 +383,23 @@ struct LiveDetailPlayerView: View {
 
             // 主播已下播视图
             if !defersEntryError && viewModel.displayState == .streamerOffline {
-                VStack(spacing: 20) {
-                    Image(systemName: "tv.slash")
-                        .font(.system(size: 60))
-                        .foregroundColor(.gray)
-                    Text("主播已下播")
-                        .font(.title2)
-                        .foregroundColor(.white)
-                    Text(viewModel.currentRoom.userName)
-                        .font(.subheadline)
-                        .foregroundColor(.gray)
-                    Button("返回") {
-                        dismiss()
+                FullUIEmptyStateView(
+                    icon: .tvOff, tone: .neutral, surface: .darkMedia,
+                    title: String(localized: "主播已下播"), message: viewModel.currentRoom.userName
+                ) {
+                    Button { dismiss() } label: {
+                        Text("返回")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 24)
+                            .frame(height: 40)
+                            .fullUIPlayerGlass(in: Capsule(), interactive: true)
+                            .frame(minWidth: 108, minHeight: 44)
+                            .contentShape(.rect)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.top, 10)
+                    .buttonStyle(.plain)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.opacity(0.45).ignoresSafeArea())
                 .zIndex(100)
             }
             // 错误视图 - 当播放出错时显示
@@ -493,6 +492,7 @@ struct LiveDetailPlayerView: View {
             reportStartupFailure: reportPortraitRoomStartupFailure,
             showBoundary: showPortraitRoomBoundary
         ))
+        .allowsHitTesting(!isRoomSwitcherPresented && !isPortraitRoomSwitcherPresented)
         .accessibilityHidden(isRoomSwitcherPresented || isPortraitRoomSwitcherPresented)
         .overlay {
             let showsPortraitBackdrop = isPortraitRoomSwitcherPresented
@@ -500,8 +500,7 @@ struct LiveDetailPlayerView: View {
             roomSwitcherOverlay(
                 showsPortraitBackdrop: showsPortraitBackdrop,
                 showsDrawer: !showsPortraitBackdrop && isRoomSwitcherPresented && !showInfoPanel && !usesPortraitRoomSwitcher,
-                availableSize: geometry.size,
-                trailingSafeArea: geometry.safeAreaInsets.trailing
+                geometry: geometry
             )
         }
         .modifier(PlayerBackSwipe(
@@ -570,8 +569,13 @@ struct LiveDetailPlayerView: View {
 
     var body: some View {
         let canvas = GeometryReader { geometry in playerCanvas(in: geometry) }
-        let presentation = canvas.onChange(of: windowContext?.windowScene?.effectiveGeometry.interfaceOrientation) { previous, current in
-            if let previous, let current, previous != .unknown, current != .unknown {
+            .background {
+                RoomSwitcherOrientationReader(orientation: $roomSwitcherOrientation)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        let presentation = canvas.onChange(of: roomSwitcherOrientation) { previous, current in
+            if previous != .unknown, current != .unknown, !(previous.isLandscape && current.isLandscape) {
                 closeFullscreenRoomSwitchers()
             }
         }
@@ -1000,14 +1004,14 @@ struct LiveDetailPlayerView: View {
 
     private var roomSwitcherContent: RoomSwitcherListContent {
         RoomSwitcherListContent(
-            currentRoom: viewModel.currentRoom,
-            favorites: favoriteModel.roomList,
-            history: switcherHistoryRooms ?? historyModel.watchList,
+            player: viewModel,
+            favorites: favoriteModel,
+            history: historyModel,
             category: category,
-            source: selectedRoomSource,
-            switchingRoomID: switchingRoom?.id,
-            failedRoomID: failedRoomID,
-            failureMessage: roomSwitchFailureMessage
+            historySnapshot: $switcherHistoryRooms,
+            switchingRoom: $switchingRoom,
+            failedRoomID: $failedRoomID,
+            failureMessage: $roomSwitchFailureMessage
         )
     }
 
@@ -1026,7 +1030,8 @@ struct LiveDetailPlayerView: View {
         RoomSwitchCandidates.adjacentRoom(
             direction, for: selectedRoomSource, currentRoom: room,
             favorites: favoriteModel.roomList,
-            history: switcherHistoryRooms ?? historyModel.watchList,
+            history: selectedRoomSource == .history
+                ? RoomSwitcherListContent.historyRooms(historyModel.watchList, preserving: switcherHistoryRooms) : [],
             category: category.rooms,
             includesOnDemand: true
         )
@@ -1064,7 +1069,7 @@ struct LiveDetailPlayerView: View {
     private var portraitRoomSwitcherSheet: some View {
         RoomSwitcherPanel(
             content: roomSwitcherContent,
-            selectedSource: roomSourceSelection,
+            selectedSource: $preferredRoomSource,
             isSheet: true,
             onSelect: selectPortraitRoom,
             onDismiss: { isPortraitRoomSwitcherPresented = false }
@@ -1098,7 +1103,7 @@ struct LiveDetailPlayerView: View {
     }
 
     private func roomSwitcherOverlay(
-        showsPortraitBackdrop: Bool, showsDrawer: Bool, availableSize: CGSize, trailingSafeArea: CGFloat
+        showsPortraitBackdrop: Bool, showsDrawer: Bool, geometry: GeometryProxy
     ) -> some View {
         // 保留覆盖层容器，让遮罩和抽屉分别执行插入、移除过渡。
         ZStack(alignment: .trailing) {
@@ -1110,32 +1115,71 @@ struct LiveDetailPlayerView: View {
 
             if showsDrawer {
                 let margin = FullUIPlayerDetailChrome.drawerMargin
+                let availableSize = geometry.size
                 let width = min(roomSwitcherPanelWidth(for: availableSize), max(0, availableSize.width - 2 * margin))
-                let clearance = trailingSafeArea + margin
-                let offscreenX = (layoutDirection == .leftToRight ? 1 : -1) * (width + clearance)
-                roomSwitcherDrawer(width: width, trailingClearance: clearance)
+                let offscreenX = (layoutDirection == .leftToRight ? 1 : -1) * (width + margin)
+                roomSwitcherDrawer(width: width, geometry: geometry)
                     .padding([.vertical, .trailing], margin)
                     .transition(accessibilityReduceMotion ? .opacity : .offset(x: offscreenX).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(.container)
     }
 
-    private func roomSwitcherDrawer(width: CGFloat, trailingClearance: CGFloat) -> some View {
+    private func roomSwitcherDrawer(width: CGFloat, geometry: GeometryProxy) -> some View {
         RoomSwitcherPanel(
             content: roomSwitcherContent,
-            selectedSource: roomSourceSelection,
+            selectedSource: $preferredRoomSource,
+            trailingContentInset: roomSwitcherSensorInset(in: geometry),
             onSelect: selectDrawerRoom,
             onDismiss: dismissRoomSwitcher
         )
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, dismissRoomSwitcher)
         .frame(width: width)
-        .fullUIPlayerDrawerSurface()
+        .fullUIPlayerDrawerSurface(concentricMinimumRadius: roomSwitcherCornerRadius(in: geometry))
         .environment(\.colorScheme, .dark)
         .modifier(RoomSwitcherDrawerSwipe(
-            width: width, trailingClearance: trailingClearance, onDismiss: dismissRoomSwitcher
+            width: width, trailingClearance: FullUIPlayerDetailChrome.drawerMargin, onDismiss: dismissRoomSwitcher
         ))
+    }
+
+    private func roomSwitcherSensorInset(in geometry: GeometryProxy) -> CGFloat {
+        guard let window = windowContext?.window, window.traitCollection.userInterfaceIdiom == .phone else { return 0 }
+        let isLTR = layoutDirection == .leftToRight
+        let sensorOnTrailing: UIInterfaceOrientation = isLTR ? .landscapeLeft : .landscapeRight
+        // Track rotations while open and sample the window directly on the first drawer frame.
+        let observedOrientation = roomSwitcherOrientation
+        let currentOrientation = window.windowScene?.effectiveGeometry.interfaceOrientation ?? observedOrientation
+        guard currentOrientation == sensorOnTrailing else { return 0 }
+        let windowInset = isLTR ? window.safeAreaInsets.right : window.safeAreaInsets.left
+        let existingTrailingInset = FullUIPlayerDetailChrome.drawerMargin + FullUIPlayerDetailChrome.inset
+            + RoomSwitcherPanel.drawerRowPadding
+        let allowedSafeAreaOverlap: CGFloat = 6
+        let contentSafeInset = max(windowInset, geometry.safeAreaInsets.trailing) - allowedSafeAreaOverlap
+        return max(0, contentSafeInset - existingTrailingInset)
+    }
+
+    private func roomSwitcherCornerRadius(in geometry: GeometryProxy) -> CGFloat {
+        let margin = FullUIPlayerDetailChrome.drawerMargin
+        if #available(iOS 27.0, *) {
+            let safe = geometry.safeAreaInsets
+            let left = layoutDirection == .leftToRight ? safe.leading : safe.trailing
+            let viewport = CGRect(x: -left, y: -safe.top,
+                                  width: geometry.size.width + safe.leading + safe.trailing,
+                                  height: geometry.size.height + safe.top + safe.bottom)
+            if let corners = geometry.concentricCornerRadii(in: viewport) {
+                let radius = max(corners.topTrailing, corners.bottomTrailing)
+                if radius > 0 { return max(0, radius - margin) }
+            }
+        }
+        if #available(iOS 26.0, *), let window = windowContext?.window {
+            let corner: UIRectCorner = layoutDirection == .leftToRight ? .topRight : .topLeft
+            let radius = window.effectiveRadius(corner: corner)
+            if radius > 0 { return max(0, radius - margin) }
+        }
+        return 26
     }
 
     private var roomSwitcherDrawerAnimation: Animation {
@@ -1322,6 +1366,54 @@ extension EnvironmentValues {
 }
 
 // MARK: - Room Switcher Presentation
+
+private struct RoomSwitcherOrientationReader: UIViewControllerRepresentable {
+    @Binding var orientation: UIInterfaceOrientation
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.backgroundColor = .clear
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.orientation = $orientation
+    }
+
+    final class Controller: UIViewController {
+        var orientation: Binding<UIInterfaceOrientation>?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            syncOrientation()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            syncOrientation()
+        }
+
+        override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+            super.viewWillTransition(to: size, with: coordinator)
+            syncOrientation()
+            coordinator.animate(alongsideTransition: { [weak self] _ in
+                self?.syncOrientation()
+            }, completion: { [weak self] _ in
+                self?.syncOrientation()
+            })
+        }
+
+        private func syncOrientation() {
+            guard let current = viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation,
+                  current != .unknown, let orientation, orientation.wrappedValue != current else { return }
+            // Publish after layout and drop a sample superseded by another rotation.
+            Task { @MainActor [weak self] in
+                guard let self, viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation == current else { return }
+                self.orientation?.wrappedValue = current
+            }
+        }
+    }
+}
 
 private struct RoomSwitcherPresentationEnvironmentKey: EnvironmentKey {
     static let defaultValue: Binding<Bool> = .constant(false)

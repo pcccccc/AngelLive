@@ -11,6 +11,7 @@ import AngelLiveCore
 import AngelLiveDependencies
 import AppKit
 import Kingfisher
+import SharedAssets
 #if !APPSTORE
 import Sparkle
 #endif
@@ -201,7 +202,8 @@ private struct AppearanceInspectionSettings: View {
                 .macSettingsSheetPresentation()
                 .frame(minWidth: 600, minHeight: 520)
             case .translation:
-                ContentUnavailableView("此设置未载入演示环境", systemImage: "character.book.closed")
+                FullUIEmptyStateView(icon: .languages, tone: .neutral, surface: .overlay,
+                                     title: "此设置未载入演示环境")
                     .macSettingsPage("翻译与字幕")
                     .macSettingsSheetPresentation()
             }
@@ -270,7 +272,7 @@ struct AngelLiveMacOSApp: App {
             case .success(let sandbox):
                 MacVodDemoAppRoot(sandbox: sandbox)
             case .failure:
-                ContentUnavailableView("无法启动点播演示", systemImage: "film")
+                FullUIEmptyStateView(icon: .film, tone: .warning, surface: .page, title: "无法启动点播演示")
             }
         } else {
             productionContent

@@ -295,6 +295,7 @@ public struct CacheMaintenanceService: Sendable {
                 let directory = try storage.validatedPluginVersionDirectory(pluginId: pluginId, version: url.lastPathComponent)
                 guard directory == url else { continue }
                 try fm.removeItem(at: directory)
+                LiveParsePluginStorage.bumpMutationRevision()
                 removed.append(url.lastPathComponent)
             } catch {
                 // 静默忽略单个版本的清理失败(下次启动还会尝试)

@@ -3,19 +3,20 @@ import Foundation
 @MainActor
 public enum VodHostRouting {
     public static func declaresVod(_ room: LiveModel) -> Bool {
-        selectedPlugin(for: room).map { declaresVod($0.manifest) } ?? false
+        selectedManifest(for: room).map { declaresVod($0.manifest) } ?? false
     }
 
     public static func isVod(_ room: LiveModel) -> Bool {
-        selectedPlugin(for: room).map { isVod($0) } ?? false
+        guard let resolved = selectedManifest(for: room) else { return false }
+        return VodPluginPolicy.isSupported(resolved) || VodPluginPolicy.isLongVideoSupported(resolved.manifest)
     }
 
     public static func usesDirectPlayer(_ room: LiveModel) -> Bool {
-        selectedPlugin(for: room).map { usesDirectPlayer($0.manifest) } ?? false
+        selectedManifest(for: room).map { usesDirectPlayer($0.manifest) } ?? false
     }
 
     public static func preferredOrientation(for room: LiveModel) -> HostContentOrientation {
-        preferredOrientation(for: selectedPlugin(for: room)?.manifest)
+        preferredOrientation(for: selectedManifest(for: room)?.manifest)
     }
 
     static func declaresVod(_ manifest: LiveParsePluginManifest) -> Bool {
@@ -43,15 +44,15 @@ public enum VodHostRouting {
         return VodPlaybackModel(room: room)
     }
 
-    static func selectedPlugin(for room: LiveModel) -> LiveParseLoadedPlugin? {
+    static func selectedManifest(for room: LiveModel) -> LiveParseResolvedManifest? {
         #if DEBUG
         if VodDemoWork.isEnabled {
             guard let work = VodDemoWork.matching(room), let sandbox = try? VodDemoSandbox.current.get() else { return nil }
-            return try? sandbox.pluginManager.resolve(pluginId: work.pluginID)
+            return try? sandbox.pluginManager.resolveManifest(pluginId: work.pluginID)
         }
         #endif
         guard let platform = SandboxPluginCatalog.platform(for: room.liveType) else { return nil }
-        return try? LiveParsePlugins.shared.resolve(pluginId: platform.pluginId)
+        return try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId)
     }
 }
 

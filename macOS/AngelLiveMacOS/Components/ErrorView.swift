@@ -8,6 +8,7 @@
 import SwiftUI
 import AngelLiveCore
 import AppKit
+import SharedAssets
 
 enum ErrorViewPresentationStyle {
     case error
@@ -124,11 +125,23 @@ struct ErrorView: View {
 
     var body: some View {
         Group {
-            switch layout {
-            case .fill:
-                fillLayout
-            case .compact(let minHeight):
-                compactLayout(minHeight: minHeight)
+            if usesFullUI, case .empty(let symbol, _) = style,
+               (curlCommand ?? "").isEmpty, (detailMessage ?? "").isEmpty {
+                switch layout {
+                case .fill:
+                    fullUIEmptyState(symbol, surface: .page)
+                        .background(AppConstants.Colors.primaryBackground)
+                case .compact(let minHeight):
+                    fullUIEmptyState(symbol, surface: .overlay)
+                        .frame(minHeight: minHeight)
+                }
+            } else {
+                switch layout {
+                case .fill:
+                    fillLayout
+                case .compact(let minHeight):
+                    compactLayout(minHeight: minHeight)
+                }
             }
         }
         .alert("已复制", isPresented: $showCopiedAlert) {
@@ -158,6 +171,24 @@ struct ErrorView: View {
                 }
             }
             .frame(minWidth: 600, idealWidth: 640, minHeight: 520, idealHeight: 560)
+        }
+    }
+
+    private func fullUIEmptyState(_ symbol: String, surface: FullUIEmptySurface) -> some View {
+        FullUIEmptyStateView(sfSymbol: symbol, tone: fullUIEmptyTone(for: symbol),
+                             surface: surface, title: title, message: message) {
+            if hasVisibleActions {
+                HStack(spacing: 10) { actionButtons }
+                    .controlSize(.regular)
+            }
+        }
+    }
+
+    private func fullUIEmptyTone(for symbol: String) -> AngelLiveEmptyIconTone {
+        switch symbol {
+        case "star", "sparkles", "magnifyingglass.circle", "link": .accent
+        case _ where symbol.contains("exclamationmark"): .warning
+        default: .neutral
         }
     }
 
@@ -197,7 +228,14 @@ struct ErrorView: View {
     private var heroCard: some View {
         VStack(spacing: 18) {
             VStack(spacing: 12) {
-                iconView
+                if usesFullUI {
+                    AngelLiveKubaiBadgeIcon(
+                        isErrorStyle ? .triangleAlert : AngelLiveKubaiBadgeIcon.mapSFSymbol(style.symbolName),
+                        tone: isErrorStyle ? .warning : fullUIEmptyTone(for: style.symbolName), size: 52
+                    )
+                } else {
+                    iconView
+                }
 
                 VStack(spacing: 10) {
                     Text(title)

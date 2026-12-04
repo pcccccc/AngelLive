@@ -53,6 +53,7 @@ struct MacShortDramaPlayerView: View {
     @State private var pointerOverControls = false
     @State private var bottomControlsFrame = CGRect.null
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.dismiss) private var dismiss
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
@@ -365,7 +366,19 @@ struct MacShortDramaPlayerView: View {
     }
 
     @ViewBuilder private var statusContent: some View {
-        if let error = model.errorMessage {
+        if usesFullUI, let error = model.errorMessage {
+            let failure = FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
+                                               title: String(localized: "播放失败"), message: error) {
+                Button("重试", action: retry).buttonStyle(.borderedProminent)
+            }
+            ViewThatFits(in: .vertical) {
+                failure.fixedSize(horizontal: false, vertical: true)
+                failure
+            }
+            .frame(maxWidth: 480)
+            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
+            .padding(.vertical, MacPlayerChrome.inset + MacPlayerChrome.controlSize)
+        } else if let error = model.errorMessage {
             VStack(spacing: 16) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 32))
                 Text(error).font(.body).multilineTextAlignment(.center)
@@ -382,7 +395,14 @@ struct MacShortDramaPlayerView: View {
             }
             .foregroundStyle(.white)
         } else if model.episodes.isEmpty {
-            ContentUnavailableView("暂无可播放剧集", systemImage: "film", description: Text("可返回选择其他剧目。"))
+            if usesFullUI {
+                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay,
+                                     title: "暂无可播放剧集", message: "可返回选择其他剧目。")
+                    .environment(\.colorScheme, .dark)
+                    .allowsHitTesting(false)
+            } else {
+                ContentUnavailableView("暂无可播放剧集", systemImage: "film", description: Text("可返回选择其他剧目。"))
+            }
         } else if !isPlaying {
             MacPlayerCenterPlayButton(title: model.hasFinished ? "重播本集" : "继续播放", action: togglePlayback)
         }

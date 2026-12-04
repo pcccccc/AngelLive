@@ -21,6 +21,7 @@ public final class PluginUpdateBatch {
     public var completedCount: Int { outcomes.count }
     public var remainingCount: Int { isRunning ? pluginIds.count - outcomes.count : 0 }
     public var successCount: Int { outcomes.values.filter { $0 == .updated }.count }
+    public var succeededPluginIds: [String] { pluginIds.filter { outcomes[$0] == .updated } }
     public var failedPluginIds: [String] {
         pluginIds.filter { if case .failed = outcomes[$0] { true } else { false } }
     }
@@ -53,6 +54,7 @@ public final class PluginUpdateBatch {
     @discardableResult
     func run(
         pluginIds: [String],
+        yieldBetweenUpdates: Bool = false,
         update: @escaping @MainActor (String) async -> Outcome
     ) async -> Int {
         guard !isRunning, !pluginIds.isEmpty else { return 0 }
@@ -70,6 +72,7 @@ public final class PluginUpdateBatch {
             currentPluginId = id
             let outcome = await operation.run { await update(id) }
             outcomes[id] = outcome
+            if yieldBetweenUpdates { await Task.yield() }
             if operation.shouldStopQueue || (outcome == .cancelled && !operation.wasCancelledIndividually) { break }
         }
         for id in self.pluginIds where outcomes[id] == nil {

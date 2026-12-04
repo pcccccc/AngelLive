@@ -8,6 +8,7 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 struct FavoriteMainView: View {
     
@@ -187,21 +188,17 @@ struct FavoriteMainView: View {
     // Keep real controls mounted while an empty collection refreshes. The system
     // sidebar can then reclaim focus on Menu instead of exiting a focusless tab.
     private var emptyFavorites: some View {
-        ContentUnavailableView {
-            Label(
-                appViewModel.favoriteViewModel.cloudReturnError ? "收藏同步失败" : "暂无收藏",
-                systemImage: appViewModel.favoriteViewModel.cloudReturnError ? "icloud.slash" : "star"
-            )
-        } description: {
-            if appViewModel.favoriteViewModel.cloudReturnError {
-                Text(appViewModel.favoriteViewModel.cloudKitStateString)
-            } else {
-                Text("观看直播时添加收藏，即可在这里快速找到。")
-            }
-            if appViewModel.favoriteViewModel.isLoading {
+        let favorites = appViewModel.favoriteViewModel
+        return FullUIEmptyStateView(
+            icon: favorites.cloudReturnError ? .cloud : .star,
+            tone: favorites.cloudReturnError ? .warning : .accent,
+            surface: .page,
+            title: favorites.cloudReturnError ? "收藏同步失败" : "暂无收藏",
+            message: favorites.cloudReturnError ? "\(favorites.cloudKitStateString)" : "观看直播时添加收藏，即可在这里快速找到。"
+        ) {
+            if favorites.isLoading {
                 ProgressView("正在读取收藏…")
             }
-        } actions: {
             HStack(spacing: 30) {
                 Button {
                     appViewModel.selection = 1

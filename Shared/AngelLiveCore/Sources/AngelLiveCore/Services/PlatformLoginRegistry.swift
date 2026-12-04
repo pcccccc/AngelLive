@@ -208,7 +208,7 @@ public actor PlatformLoginRegistry {
         // resolve，才能与实际调用遵循完全一致的 enabled / pinned / last-good /
         // sandbox-vs-built-in 选择语义。否则 UI 可能展示新版能力，却调用到旧版脚本。
         return bestByPluginId.keys.compactMap { pluginId in
-            try? pluginManager.resolve(pluginId: pluginId).manifest
+            try? pluginManager.resolveManifest(pluginId: pluginId).manifest
         }
     }
 

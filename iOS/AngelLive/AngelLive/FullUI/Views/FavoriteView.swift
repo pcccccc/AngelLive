@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 import UIKit
@@ -173,48 +174,35 @@ struct FavoriteCloudUnavailableView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Image(systemName: "icloud.slash")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-
-                Text("云同步暂不可用")
-                    .font(.title3.bold())
-
-                Text(explanation)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
-                Text(hasLocalFavorites
-                     ? "这台设备上的收藏仍可正常浏览和使用。"
-                     : "这台设备还没有收藏。你仍可以浏览直播并添加收藏，内容会保存在本地。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
-                if needsSignIn {
-                    Button("查看登录方法") { showsSignInInstructions = true }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-
-                    Button("已登录，重新检查", action: onRetry)
-                        .frame(minHeight: 44)
-                        .disabled(isRefreshing)
-                } else {
-                    Button("重新检查同步", action: onRetry)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(isRefreshing)
-                }
+        let localStatus = hasLocalFavorites
+            ? String(localized: "这台设备上的收藏仍可正常浏览和使用。")
+            : String(localized: "这台设备还没有收藏。你仍可以浏览直播并添加收藏，内容会保存在本地。")
+        FullUIEmptyStateView(
+            icon: needsSignIn ? .userCheck : .triangleAlert, tone: needsSignIn ? .accent : .warning, surface: .page,
+            title: String(localized: "云同步暂不可用"), message: explanation
+        ) {
+            Text(localStatus)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 360)
+            Button {
+                if needsSignIn { showsSignInInstructions = true } else { onRetry() }
+            } label: {
+                Text(needsSignIn ? "查看登录方法" : "重新检查同步")
+                    .frame(minWidth: 128, minHeight: 44)
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 460)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 40)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(AppConstants.Colors.accent)
+            .disabled(!needsSignIn && isRefreshing)
+            if needsSignIn {
+                Button("已登录，重新检查", action: onRetry)
+                    .frame(minHeight: 44)
+                    .disabled(isRefreshing)
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
         .background(AppConstants.Colors.primaryBackground)
         .alert("登录 iCloud", isPresented: $showsSignInInstructions) {
             Button("知道了", role: .cancel) { }

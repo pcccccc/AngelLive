@@ -1,12 +1,12 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
     name: "SharedAssets",
     platforms: [
-        .iOS(.v15),
-        .macOS(.v12),
-        .tvOS(.v15)
+        .iOS(.v17),
+        .macOS(.v15),
+        .tvOS(.v17)
     ],
     products: [
         .library(
@@ -14,10 +14,15 @@ let package = Package(
             targets: ["SharedAssets"]
         )
     ],
+    dependencies: [
+        .package(url: "https://github.com/kubai087/kubai-icons-swift", from: "0.21.0")
+    ],
     targets: [
         .target(
             name: "SharedAssets",
-            dependencies: [],
+            dependencies: [
+                .product(name: "KubaiIcons", package: "kubai-icons-swift")
+            ],
             resources: [
                 .process("Resources")
             ]

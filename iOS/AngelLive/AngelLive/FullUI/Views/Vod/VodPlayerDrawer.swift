@@ -44,7 +44,7 @@ struct VodPlayerDrawer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            FullUIPlayerDrawerHeader(title: kind.title, closeLabel: "关闭抽屉", onClose: onClose) { EmptyView() }
+            FullUIPlayerDrawerHeader(title: kind.title, closeLabel: "关闭抽屉", onClose: onClose)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     switch kind {
@@ -54,7 +54,8 @@ struct VodPlayerDrawer: View {
                     }
                 }
                 .padding(.horizontal, FullUIPlayerDetailChrome.inset)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 18)
             }
         }
         .fullUIPlayerDrawerSurface()
@@ -98,7 +99,9 @@ struct VodPlayerDrawer: View {
                 if episode.id == model.selectedEpisodeID { onClose() } else { onEpisode(episode.id) }
             }
         }
-        if episodes.isEmpty { ContentUnavailableView("暂无分集", systemImage: "film") }
+        if episodes.isEmpty {
+            FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无分集")
+        }
     }
 
     private var tracks: some View {

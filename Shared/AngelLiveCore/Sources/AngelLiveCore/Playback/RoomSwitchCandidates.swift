@@ -84,7 +84,7 @@ public enum RoomSwitchCandidates {
         includesOnDemand: Bool,
         isOnDemand: (LiveType) -> Bool = { liveType in
             let plugin = SandboxPluginCatalog.platform(for: liveType)
-                .flatMap { try? LiveParsePlugins.shared.resolve(pluginId: $0.pluginId) }
+                .flatMap { try? LiveParsePlugins.shared.resolveManifest(pluginId: $0.pluginId) }
             return plugin.map { PlatformHostBehavior.declaresOnDemand($0.manifest) } ?? false
         }
     ) -> [LiveModel] {

@@ -28,16 +28,16 @@ final class VodLongVideoSource {
     private var defaultMovieSourceID: String?
     private var initialPlaybackTicket: (episodeID: String, expiresAt: ContinuousClock.Instant)?
 
-    init(room: LiveModel, plugin: LiveParseLoadedPlugin,
+    init(room: LiveModel, manifest: LiveParsePluginManifest,
          now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          pluginManager: LiveParsePluginManager = LiveParsePlugins.shared,
          loadContext: @escaping @MainActor () async throws -> [String: String] = { [:] }) {
-        let platform = LiveParseJSPlatform(pluginId: plugin.manifest.pluginId, liveTypes: [room.liveType])
+        let platform = LiveParseJSPlatform(pluginId: manifest.pluginId, liveTypes: [room.liveType])
         self.room = room
         self.platform = platform
         self.now = now
         refresher = Refresher(platform: platform, manager: pluginManager)
-        qualityList = plugin.manifest.hostBehavior?.episodeSelection == "qualityList"
+        qualityList = manifest.hostBehavior?.episodeSelection == "qualityList"
         loadArguments = {
             let context = try await loadContext()
             try Task.checkCancellation()

@@ -338,42 +338,48 @@ struct ContentView: View {
             platformViewModel.refreshPlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
             updateHomeRecommendationAvailability()
 
-            // 自动检查插件更新（非阻塞，在 UI 就绪后后台运行）
-            if pluginAvailability.hasAvailablePlugins && !pluginSourceManager.sourceURLs.isEmpty {
-                await pluginSourceManager.refreshAvailableUpdates()
-                let updatableIds = pluginAvailability.installedPluginIds.filter {
-                    pluginSourceManager.hasUpdate(for: $0)
-                }
-                if !updatableIds.isEmpty {
-                    toastManager.show(
-                        icon: "arrow.triangle.2.circlepath",
-                        message: "有 \(updatableIds.count) 个插件需要更新，正在更新..."
-                    )
-                    var successCount = 0
-                    for id in updatableIds {
-                        if await pluginSourceManager.updatePlugin(pluginId: id, allowInteractiveConsent: false) {
-                            successCount += 1
-                        }
-                    }
-                    await pluginAvailability.refresh()
-                    platformViewModel.refreshPlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
-                    updateHomeRecommendationAvailability()
-                    if successCount > 0 {
-                        toastManager.show(
-                            icon: "checkmark.circle.fill",
-                            message: "\(successCount) 个插件已更新完成",
-                            type: .success
-                        )
-                    }
-                }
-            }
-
             // 无本地插件时，检查 CloudKit 是否有已保存的插件源
             if !pluginAvailability.hasAvailablePlugins {
                 await pluginSourceSyncService.checkCloudForSources()
                 if pluginSourceSyncService.hasSyncedSources {
                     showPluginSyncPrompt = true
                 }
+            }
+        }
+        .task(id: pluginAvailability.hasCheckedAvailability, priority: .utility) {
+            let availability = pluginAvailability
+            let manager = pluginSourceManager
+            guard availability.hasCheckedAvailability, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
+
+            // 让首页和收藏先渲染，再检查插件更新。
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
+            await manager.refreshAvailableUpdates()
+            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.isManagementBusy else { return }
+
+            let updatableIds = availability.installedPluginIds.filter { manager.canAttemptSilentUpdate(for: $0) }
+            guard !updatableIds.isEmpty else { return }
+            toastManager.show(
+                icon: "arrow.triangle.2.circlepath",
+                message: "有 \(updatableIds.count) 个插件需要更新，正在更新..."
+            )
+            let successCount = await manager.updateAllPlugins(
+                pluginIds: updatableIds, allowInteractiveConsent: false
+            )
+            let succeededIds = manager.updateBatch.succeededPluginIds
+            let failedIds = manager.updateBatch.failedPluginIds
+            if failedIds.isEmpty { manager.updateBatch.clearResult() }
+
+            if !succeededIds.isEmpty {
+                await availability.refreshAfterPluginUpdates(updatedPluginIds: succeededIds)
+                platformViewModel.refreshPlatforms(installedPluginIds: availability.installedPluginIds)
+                updateHomeRecommendationAvailability()
+                guard !Task.isCancelled else { return }
+                toastManager.show(
+                    icon: "checkmark.circle.fill",
+                    message: "\(successCount) 个插件已更新完成",
+                    type: .success
+                )
             }
         }
         .alert("检测到云端插件", isPresented: $showPluginSyncPrompt) {

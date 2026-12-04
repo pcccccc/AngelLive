@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 import Kingfisher
@@ -23,6 +24,7 @@ struct SettingView: View {
 
     var body: some View {
         @Bindable var setting = generalSetting
+        let isFullUI = pluginAvailability.hasAvailablePlugins
         NavigationStack {
             List {
                 // 账号设置
@@ -37,14 +39,10 @@ struct SettingView: View {
                                     supportDiagnosticsService.recordAction(.openedAccountManagement)
                                 }
                         } label: {
-                            HStack {
-                                Image(systemName: "person.crop.circle.badge.checkmark")
-                                    .font(.title3)
-                                    .foregroundStyle(AppConstants.Colors.link.gradient)
-                                    .frame(width: 24, height: 24)
-                                    .frame(width: 32)
+                            HStack(spacing: isFullUI ? 12 : nil) {
+                                FullUISettingRowKubaiIcon(.userCheck, palette: .brandCoralChecked, size: 22, frameWidth: 28)
 
-                                Text("平台账号登录")
+                                settingRowTitle("平台账号登录", isFullUI: isFullUI)
 
                                 Spacer()
 
@@ -69,13 +67,10 @@ struct SettingView: View {
                                     supportDiagnosticsService.recordAction(.openedPluginManagement)
                                 }
                         } label: {
-                            HStack {
-                                Image(systemName: "puzzlepiece.extension.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(Color.orange.gradient)
-                                    .frame(width: 32)
+                            HStack(spacing: isFullUI ? 12 : nil) {
+                                FullUISettingRowKubaiIcon(.puzzle, palette: .brandCoral, size: 22, frameWidth: 28)
 
-                                Text("插件管理")
+                                settingRowTitle("插件管理", isFullUI: isFullUI)
 
                                 Spacer()
 
@@ -97,12 +92,12 @@ struct SettingView: View {
                         HistoryListView(catalogRevision: pluginAvailability.catalogRevision)
                             .fullUITabBarHidden()
                     } label: {
-                        HStack {
-                            Image(systemName: "clock.fill")
-                                .font(.title3)
-                                .foregroundStyle(AppConstants.Colors.warning.gradient)
-                                .frame(width: 32)
-                            Text("历史记录")
+                        HStack(spacing: isFullUI ? 12 : nil) {
+                            settingRowIcon(
+                                .history, palette: .amberOrange, isFullUI: isFullUI,
+                                legacySymbol: "clock.fill", legacyStyle: AppConstants.Colors.warning.gradient
+                            )
+                            settingRowTitle("历史记录", isFullUI: isFullUI)
                         }
                     }
                 } header: {
@@ -111,13 +106,15 @@ struct SettingView: View {
 
                 // 开发者
                 Section {
-                    HStack {
-                        Image(systemName: "hammer.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.red.gradient)
-                            .frame(width: 32)
+                    HStack(spacing: isFullUI ? 12 : nil) {
+                        settingRowIcon(
+                            .wrench, palette: .steelBlue, isFullUI: isFullUI,
+                            legacySymbol: "hammer.fill", legacyStyle: Color.red.gradient
+                        )
 
-                        Toggle("开发者模式", isOn: $setting.developerModeEnabled)
+                        Toggle(isOn: $setting.developerModeEnabled) {
+                            settingRowTitle("开发者模式", isFullUI: isFullUI)
+                        }
                     }
                 } header: {
                     Text("开发者")
@@ -132,13 +129,13 @@ struct SettingView: View {
                     Button {
                         showClearCacheConfirm = true
                     } label: {
-                        HStack {
-                            Image(systemName: "trash.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.red.gradient)
-                                .frame(width: 32)
+                        HStack(spacing: isFullUI ? 12 : nil) {
+                            settingRowIcon(
+                                .trash, palette: .coralRed, isFullUI: isFullUI,
+                                legacySymbol: "trash.fill", legacyStyle: Color.red.gradient
+                            )
 
-                            Text("清除缓存")
+                            settingRowTitle("清除缓存", isFullUI: isFullUI)
                                 .foregroundStyle(AppConstants.Colors.primaryText)
 
                             Spacer()
@@ -174,13 +171,13 @@ struct SettingView: View {
                             SupportDiagnosticsView()
                                 .fullUITabBarHidden()
                         } label: {
-                            HStack {
-                                Image(systemName: "waveform.path.ecg")
-                                    .font(.title3)
-                                    .foregroundStyle(Color.orange.gradient)
-                                    .frame(width: 32)
+                            HStack(spacing: isFullUI ? 12 : nil) {
+                                settingRowIcon(
+                                    .activity, palette: .tangerine, isFullUI: isFullUI,
+                                    legacySymbol: "waveform.path.ecg", legacyStyle: Color.orange.gradient
+                                )
 
-                                Text("问题诊断与反馈")
+                                settingRowTitle("问题诊断与反馈", isFullUI: isFullUI)
 
                                 Spacer()
 
@@ -203,12 +200,12 @@ struct SettingView: View {
                         OpenSourceListView()
                             .fullUITabBarHidden()
                     } label: {
-                        HStack {
-                            Image(systemName: "doc.text.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.purple.gradient)
-                                .frame(width: 32)
-                            Text("开源许可")
+                        HStack(spacing: isFullUI ? 12 : nil) {
+                            settingRowIcon(
+                                .fileText, palette: .violet, isFullUI: isFullUI,
+                                legacySymbol: "doc.text.fill", legacyStyle: Color.purple.gradient
+                            )
+                            settingRowTitle("开源许可", isFullUI: isFullUI)
                         }
                     }
 
@@ -217,13 +214,9 @@ struct SettingView: View {
                             SponsorAcknowledgementsView()
                                 .fullUITabBarHidden()
                         } label: {
-                            HStack {
-                                Image(systemName: "heart.circle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(Color.pink.gradient)
-                                    .frame(width: 32)
-                                    .accessibilityHidden(true)
-                                Text("赞助商")
+                            HStack(spacing: isFullUI ? 12 : nil) {
+                                FullUISettingRowKubaiIcon(.heart, palette: .brandCoral, size: 22, frameWidth: 28)
+                                settingRowTitle("赞助商", isFullUI: isFullUI)
                             }
                         }
                     }
@@ -232,12 +225,12 @@ struct SettingView: View {
                         AboutUSView()
                             .fullUITabBarHidden()
                     } label: {
-                        HStack {
-                            Image(systemName: "info.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.indigo.gradient)
-                                .frame(width: 32)
-                            Text("关于")
+                        HStack(spacing: isFullUI ? 12 : nil) {
+                            settingRowIcon(
+                                .info, palette: .royalBlue, isFullUI: isFullUI,
+                                legacySymbol: "info.circle.fill", legacyStyle: Color.indigo.gradient
+                            )
+                            settingRowTitle("关于", isFullUI: isFullUI)
                         }
                     }
                 } header: {
@@ -258,6 +251,7 @@ struct SettingView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
             .listStyle(.insetGrouped)
+            .transformEnvironment(\.defaultMinListRowHeight) { if isFullUI { $0 = 44 } }
             .fullUITabBarVisibilityRoot()
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
@@ -314,6 +308,31 @@ struct SettingView: View {
             ImageCache.default.clearMemoryCache()
         }
     )
+}
+
+@ViewBuilder
+private func settingRowTitle(_ title: LocalizedStringKey, isFullUI: Bool) -> some View {
+    if isFullUI {
+        Text(title).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+    } else {
+        Text(title)
+    }
+}
+
+@ViewBuilder
+private func settingRowIcon(
+    _ icon: KubaiIconName, palette: AngelLiveSettingIconPalette, isFullUI: Bool,
+    legacySymbol: String, legacyStyle: some ShapeStyle, legacySize: CGFloat? = nil
+) -> some View {
+    if isFullUI {
+        FullUISettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
+    } else {
+        Image(systemName: legacySymbol)
+            .font(.title3)
+            .foregroundStyle(legacyStyle)
+            .frame(width: legacySize, height: legacySize)
+            .frame(width: 32)
+    }
 }
 
 // MARK: - Room title translation
@@ -388,6 +407,8 @@ struct TranslationSettingView: View {
                 Toggle(isOn: $settings.isEnabled) {
                     TranslationSettingLabel(
                         title: "自动翻译房间标题",
+                        icon: .languages,
+                        palette: .indigo,
                         systemImage: "character.book.closed.fill",
                         tint: .indigo
                     )
@@ -397,6 +418,8 @@ struct TranslationSettingView: View {
                 Toggle(isOn: $settings.isDanmakuEnabled) {
                     TranslationSettingLabel(
                         title: "自动翻译弹幕",
+                        icon: .messageSquare,
+                        palette: .messageGreen,
                         systemImage: "text.bubble.fill",
                         tint: .green
                     )
@@ -411,6 +434,8 @@ struct TranslationSettingView: View {
                 } label: {
                     TranslationSettingLabel(
                         title: "翻译成",
+                        icon: .globe,
+                        palette: .royalBlue,
                         systemImage: "globe",
                         tint: .blue
                     )
@@ -427,18 +452,24 @@ struct TranslationSettingView: View {
             LiveSubtitleSettingsSection(usesFullUI: true) {
                 TranslationSettingLabel(
                     title: "实时字幕",
+                    icon: .audioLines,
+                    palette: .tangerine,
                     systemImage: "waveform",
                     tint: .orange
                 )
             } sourceLanguageLabel: {
                 TranslationSettingLabel(
                     title: "系统语音包",
+                    icon: .globe,
+                    palette: .royalBlue,
                     systemImage: "globe",
                     tint: .blue
                 )
             } resourceLabel: {
                 TranslationSettingLabel(
                     title: "字幕识别文件",
+                    icon: .fileText,
+                    palette: .amberOrange,
                     systemImage: "waveform",
                     tint: .orange
                 )
@@ -453,6 +484,8 @@ struct TranslationSettingView: View {
                 } label: {
                     TranslationSettingLabel(
                         title: "翻译方式",
+                        icon: .cpu,
+                        palette: .violet,
                         systemImage: "cpu",
                         tint: .purple
                     )
@@ -807,19 +840,31 @@ struct TranslationSettingView: View {
 }
 
 private struct TranslationSettingLabel: View {
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
     @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
     let title: String
+    let icon: KubaiIconName
+    let palette: AngelLiveSettingIconPalette
     let systemImage: String
     let tint: Color
 
     var body: some View {
+        let isFullUI = pluginAvailability?.hasAvailablePlugins == true
         HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle((usesPlayerSheets ? Color.secondary : tint).gradient)
-                .frame(width: 30, height: 30)
+            if isFullUI {
+                FullUISettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.title3)
+                    .foregroundStyle((usesPlayerSheets ? Color.secondary : tint).gradient)
+                    .frame(width: 30, height: 30)
+            }
 
-            Text(title)
+            if isFullUI {
+                Text(title).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+            } else {
+                Text(title)
+            }
         }
     }
 }
@@ -869,48 +914,41 @@ struct IOSSettingsSections: View {
         Section {
             if hasPlatforms {
                 NavigationLink(value: IOSSettingsRoute.appearance) {
-                    HStack {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.title3)
-                            .foregroundStyle(Color.teal.gradient)
-                            .frame(width: 24, height: 24)
-                            .frame(width: 32)
-                        Text("配置页外观")
+                    HStack(spacing: hasPlatforms ? 12 : nil) {
+                        FullUISettingRowKubaiIcon(.sparkles, palette: .brandCoral, size: 22, frameWidth: 28)
+                        settingRowTitle("配置页外观", isFullUI: hasPlatforms)
                     }
                 }
                 .accessibilityIdentifier("settings.platformAppearance")
             }
 
             NavigationLink(value: IOSSettingsRoute.general) {
-                HStack {
-                    Image(systemName: "gearshape.fill")
-                        .font(.title3)
-                        .foregroundStyle(Color.gray.gradient)
-                        .frame(width: 24, height: 24)
-                        .frame(width: 32)
-                    Text("通用设置")
+                HStack(spacing: hasPlatforms ? 12 : nil) {
+                    settingRowIcon(
+                        .sliders, palette: .systemBlue, isFullUI: hasPlatforms,
+                        legacySymbol: "gearshape.fill", legacyStyle: Color.gray.gradient, legacySize: 24
+                    )
+                    settingRowTitle("通用设置", isFullUI: hasPlatforms)
                 }
             }
 
             NavigationLink(value: IOSSettingsRoute.danmaku) {
-                HStack {
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                        .font(.title3)
-                        .foregroundStyle(AppConstants.Colors.success.gradient)
-                        .frame(width: 24, height: 24)
-                        .frame(width: 32)
-                    Text("弹幕设置")
+                HStack(spacing: hasPlatforms ? 12 : nil) {
+                    settingRowIcon(
+                        .messageSquare, palette: .messageGreen, isFullUI: hasPlatforms,
+                        legacySymbol: "bubble.left.and.bubble.right.fill", legacyStyle: AppConstants.Colors.success.gradient, legacySize: 24
+                    )
+                    settingRowTitle("弹幕设置", isFullUI: hasPlatforms)
                 }
             }
 
             NavigationLink(value: IOSSettingsRoute.translation) {
-                HStack {
-                    Image(systemName: "character.book.closed.fill")
-                        .font(.title3)
-                        .foregroundStyle(Color.indigo.gradient)
-                        .frame(width: 24, height: 24)
-                        .frame(width: 32)
-                    Text("翻译与字幕")
+                HStack(spacing: hasPlatforms ? 12 : nil) {
+                    settingRowIcon(
+                        .languages, palette: .indigo, isFullUI: hasPlatforms,
+                        legacySymbol: "character.book.closed.fill", legacyStyle: Color.indigo.gradient, legacySize: 24
+                    )
+                    settingRowTitle("翻译与字幕", isFullUI: hasPlatforms)
                 }
             }
         } header: {
@@ -921,13 +959,10 @@ struct IOSSettingsSections: View {
         if hasPlatforms {
             Section {
                 NavigationLink(value: IOSSettingsRoute.sync) {
-                    HStack {
-                        Image(systemName: "icloud.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.cyan.gradient)
-                            .frame(width: 32)
+                    HStack(spacing: hasPlatforms ? 12 : nil) {
+                        FullUISettingRowKubaiIcon(.cloudSync, palette: .skyCyan, size: 22, frameWidth: 28)
 
-                        Text("数据同步")
+                        settingRowTitle("数据同步", isFullUI: hasPlatforms)
                     }
                 }
             } header: {

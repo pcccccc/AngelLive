@@ -28,9 +28,9 @@ public struct VodDemoSandbox {
 
         let manager = LiveParsePlugins.makeFixtureManager(storage: storage)
         let installedIDs = Array(SandboxPluginCatalog.installedPluginMap(storage: storage).keys)
-        let supported = try manager.resolve(pluginId: pluginID)
-        let unsupported = try manager.resolve(pluginId: unsupportedPluginID)
-        let longVideo = try manager.resolve(pluginId: longVideoPluginID)
+        let supported = try manager.resolveManifest(pluginId: pluginID)
+        let unsupported = try manager.resolveManifest(pluginId: unsupportedPluginID)
+        let longVideo = try manager.resolveManifest(pluginId: longVideoPluginID)
         guard Set(installedIDs) == [pluginID, unsupportedPluginID, longVideoPluginID],
               VodPluginPolicy.isSupported(supported),
               VodPluginPolicy.declaresVodContent(unsupported.manifest),

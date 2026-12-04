@@ -83,9 +83,9 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
     public func makeModel(progressStore: VodProgressStore) -> VodPlaybackModel {
         if self == .longVideo,
            let sandbox = try? VodDemoSandbox.current.get(),
-           let plugin = try? sandbox.pluginManager.resolve(pluginId: pluginID),
-           VodPluginPolicy.isLongVideoSupported(plugin.manifest) {
-            let source = VodLongVideoSource(room: room, plugin: plugin, pluginManager: sandbox.pluginManager) {
+           let manifest = try? sandbox.pluginManager.resolveManifest(pluginId: pluginID).manifest,
+           VodPluginPolicy.isLongVideoSupported(manifest) {
+            let source = VodLongVideoSource(room: room, manifest: manifest, pluginManager: sandbox.pluginManager) {
                 let media = try await VodDemoMedia.shared.prepare()
                 return ["sampleURL": media.directory.appendingPathComponent("sample.mp4").absoluteString]
             }

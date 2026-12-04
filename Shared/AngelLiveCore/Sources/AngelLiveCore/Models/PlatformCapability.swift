@@ -200,8 +200,8 @@ public enum PlatformCapability {
 
     private static func vodStatus(for liveType: LiveType) -> FeatureStatus {
         SandboxPluginCatalog.platform(for: liveType)
-            .flatMap { try? LiveParsePlugins.shared.resolve(pluginId: $0.pluginId) }
-            .map { VodPluginPolicy.status(for: $0) }
+            .flatMap { try? LiveParsePlugins.shared.resolveManifest(pluginId: $0.pluginId) }
+            .map { VodPluginPolicy.status(manifest: $0.manifest, manifestURL: $0.manifestURL) }
             ?? .unavailable
     }
 
@@ -251,16 +251,16 @@ public enum PlatformCapability {
 
     /// Explicit capabilities of the same version used by the runtime.
     public static func selectedVersionSupports(_ feature: PlatformFeature, pluginId: String) -> Bool {
-        guard let plugin = try? LiveParsePlugins.shared.resolve(pluginId: pluginId) else { return false }
-        return selectedStatus(feature, plugin: plugin).isSupported
+        guard let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginId) else { return false }
+        return selectedStatus(feature, manifestURL: plugin.manifestURL).isSupported
     }
 
-    static func selectedStatus(_ feature: PlatformFeature, plugin: LiveParseLoadedPlugin) -> FeatureStatus {
-        selectedCapabilities(plugin)?[feature] ?? .unavailable
+    static func selectedStatus(_ feature: PlatformFeature, manifestURL: URL?) -> FeatureStatus {
+        selectedCapabilities(manifestURL: manifestURL)?[feature] ?? .unavailable
     }
 
-    private static func selectedCapabilities(_ plugin: LiveParseLoadedPlugin) -> [PlatformFeature: FeatureStatus]? {
-        guard let manifestURL = plugin.manifestURL,
+    private static func selectedCapabilities(manifestURL: URL?) -> [PlatformFeature: FeatureStatus]? {
+        guard let manifestURL,
               let data = try? Data(contentsOf: manifestURL) else { return nil }
         return parseCapabilities(from: data)
     }
@@ -268,8 +268,8 @@ public enum PlatformCapability {
     /// Explicit manifest declarations only; older script-inferred capabilities
     /// are intentionally absent from descriptive management UI.
     public static func declaredFeatures(forPluginId pluginId: String) -> [PlatformFeature]? {
-        guard let plugin = try? LiveParsePlugins.shared.resolve(pluginId: pluginId),
-              let capabilities = selectedCapabilities(plugin) else { return nil }
+        guard let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginId),
+              let capabilities = selectedCapabilities(manifestURL: plugin.manifestURL) else { return nil }
         return PlatformFeature.allCases.filter { capabilities[$0]?.isSupported == true }
     }
 

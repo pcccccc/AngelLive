@@ -40,6 +40,7 @@ public final class PluginAvailabilityService: @unchecked Sendable {
 
     @ObservationIgnored private let pluginManager: @Sendable () -> LiveParsePluginManager
     @ObservationIgnored private var updateHostPolicy: (@MainActor (Bool) -> Void)?
+    @ObservationIgnored private var activeChecks = 0
 
     public convenience init() {
         self.init(initialInstalledPluginIds: [])
@@ -93,28 +94,49 @@ public final class PluginAvailabilityService: @unchecked Sendable {
     /// 检测 sandbox 目录下是否有任何已安装的插件
     @MainActor
     public func checkAvailability() async {
+        activeChecks += 1
         isChecking = true
         defer {
-            isChecking = false
+            activeChecks -= 1
+            isChecking = activeChecks > 0
             hasCheckedAvailability = true
             catalogRevision &+= 1
         }
 
-        // 仅认定“可被正确解析的沙盒插件 manifest”，不把空目录/损坏目录算作可用插件。
-        let manager = pluginManager()
-        let pluginMap = SandboxPluginCatalog.installedPluginMap(storage: manager.storage)
+        var snapshot: AvailabilitySnapshot
+        repeat {
+            snapshot = await Self.readAvailability(pluginManager: pluginManager)
+        } while snapshot.revision != LiveParsePluginStorage.currentMutationRevision
+
         // Publish authorization policy before publishing a mode/catalog change.
-        updateHostPolicy?(!pluginMap.isEmpty)
-        installedPluginIds = pluginMap.keys.sorted()
+        updateHostPolicy?(!snapshot.ids.isEmpty)
+        installedPluginIds = snapshot.ids
+        installedLoginMetadata = snapshot.loginMetadata
+        hasAvailablePlugins = !installedPluginIds.isEmpty
+    }
+
+    private struct AvailabilitySnapshot: Sendable {
+        let revision: UInt64
+        let ids: [String]
+        let loginMetadata: [String: (version: String, requiresLogin: Bool)]
+    }
+
+    @concurrent
+    nonisolated private static func readAvailability(
+        pluginManager: @Sendable () -> LiveParsePluginManager
+    ) async -> AvailabilitySnapshot {
+        let revision = LiveParsePluginStorage.currentMutationRevision
+        let manager = pluginManager()
+        let ids = SandboxPluginCatalog.installedPluginMap(storage: manager.storage).keys.sorted()
         // Keep Shell/Full UI availability driven strictly by sandbox presence,
         // but derive login metadata from the same effective version that will
         // execute (enabled, pinned, last-good, sandbox/built-in precedence).
-        installedLoginMetadata = pluginMap.keys.reduce(into: [:]) { result, id in
-            if let manifest = try? manager.resolve(pluginId: id).manifest {
+        let loginMetadata = ids.reduce(into: [String: (version: String, requiresLogin: Bool)]()) { result, id in
+            if let manifest = try? manager.resolveManifest(pluginId: id).manifest {
                 result[id] = (manifest.version, manifest.requiresLogin)
             }
         }
-        hasAvailablePlugins = !installedPluginIds.isEmpty
+        return AvailabilitySnapshot(revision: revision, ids: ids, loginMetadata: loginMetadata)
     }
 
     /// 检查某个 pluginId 的插件是否已安装
@@ -138,8 +160,22 @@ public final class PluginAvailabilityService: @unchecked Sendable {
         // 重新加载插件管理器
         try? LiveParsePlugins.shared.reload()
         PlatformCapability.invalidateCache()
-        await checkAvailability()
         // 插件安装/更新后，立即把持久化会话同步进插件运行时。
         await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch()
+        await checkAvailability()
+    }
+
+    @MainActor
+    public func refreshAfterPluginUpdates(updatedPluginIds: [String]) async {
+        guard !updatedPluginIds.isEmpty else { return }
+        let ids = Set(updatedPluginIds)
+        let manager = pluginManager()
+        for id in ids {
+            manager.evict(pluginId: id)
+        }
+        PlatformCapability.invalidateCache()
+        LiveParsePluginStorage.bumpMutationRevision()
+        await PlatformSessionLiveParseBridge.syncPersistedSessions(for: ids.sorted())
+        await checkAvailability()
     }
 }

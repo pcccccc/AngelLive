@@ -54,17 +54,21 @@ struct VodWorkDetailView: View {
         let sourceQuery = sourceQuery
         return ZStack(alignment: .top) {
             if !VodRouting.isVod(room) {
-                ContentUnavailableView("点播协议不兼容", systemImage: "film",
-                                       description: Text("当前插件版本未提供受支持的点播能力。"))
+                FullUIEmptyStateView(
+                    icon: .film, tone: .neutral, surface: .page, title: "点播协议不兼容",
+                    message: "当前插件版本未提供受支持的点播能力。"
+                )
             } else if let detail = model.detail {
                 detailContent(detail, geometry: geometry)
             } else if let error = model.errorMessage {
-                ContentUnavailableView {
-                    Label("无法加载作品", systemImage: "film")
-                } description: {
-                    Text(verbatim: error)
-                } actions: {
-                    Button("重试") { reload += 1 }
+                FullUIEmptyStateView(
+                    icon: .film, tone: .neutral, surface: .page, title: String(localized: "无法加载作品"), message: error
+                ) {
+                    Button { reload += 1 } label: {
+                        Text("重试").frame(minWidth: 128, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                 }
             } else {
                 ProgressView("正在加载作品")
@@ -207,7 +211,7 @@ struct VodWorkDetailView: View {
                         episodeGroup = 0
                     } : nil
                 if model.seasonEpisodes.isEmpty {
-                    ContentUnavailableView("暂无可播放内容", systemImage: "film")
+                    FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .card, title: "暂无可播放内容")
                 }
                 VodEpisodePage(episodes: model.seasonEpisodes, preferredID: model.progressSnapshot?.lastEpisodeID,
                                selection: $episodeGroup, gridWidth: gridWidth, seasonPicker: seasonPicker) { episode in

@@ -79,6 +79,27 @@ struct LiveParsePluginRuntimeLease: Sendable {
     fileprivate let runtimeLeaseToken: LiveParsePluginRuntimeLeaseToken
 }
 
+public struct LiveParseResolvedManifest: Sendable {
+    public let manifest: LiveParsePluginManifest
+    public let rootDirectory: URL
+    public let location: LiveParseLoadedPlugin.Location
+    public let manifestURL: URL?
+
+    fileprivate init(_ plugin: LiveParseLoadedPlugin) {
+        manifest = plugin.manifest
+        rootDirectory = plugin.rootDirectory
+        location = plugin.location
+        manifestURL = plugin.manifestURL
+    }
+
+    fileprivate init(manifest: LiveParsePluginManifest, rootDirectory: URL, location: LiveParseLoadedPlugin.Location, manifestURL: URL?) {
+        self.manifest = manifest
+        self.rootDirectory = rootDirectory
+        self.location = location
+        self.manifestURL = manifestURL
+    }
+}
+
 public final class LiveParsePluginManager: @unchecked Sendable {
     public typealias LogHandler = JSRuntime.LogHandler
 
@@ -91,6 +112,8 @@ public final class LiveParsePluginManager: @unchecked Sendable {
     private let logHandler: LogHandler?
     private let lock = NSLock()
     private var loadedPlugins: [String: LiveParseLoadedPlugin] = [:]
+    // Metadata shares the runtime selection lock and contains no JS objects.
+    private var resolvedManifests: [String: (stateRevision: UInt, storageRevision: UInt64, value: LiveParseResolvedManifest)] = [:]
     private var state: LiveParsePluginState
     private var stateRevision: UInt = 0
 
@@ -120,6 +143,8 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         stateRevision &+= 1
         let retired = Array(loadedPlugins.values)
         loadedPlugins.removeAll()
+        resolvedManifests.removeAll()
+        LiveParsePluginStorage.bumpMutationRevision()
         lock.unlock()
         retired.forEach { $0.runtime.invalidateOwnedResources() }
     }
@@ -128,6 +153,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         let retired = try lock.withLock { () -> [LiveParseLoadedPlugin] in
             state = try storage.setPinnedVersion(pluginId: pluginId, version: version)
             stateRevision &+= 1
+            resolvedManifests.removeValue(forKey: pluginId)
             return loadedPlugins.removeValue(forKey: pluginId).map { [$0] } ?? []
         }
         retired.forEach { $0.runtime.invalidateOwnedResources() }
@@ -137,6 +163,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         let retired = try lock.withLock { () -> [LiveParseLoadedPlugin] in
             state = try storage.setPinnedVersion(pluginId: pluginId, version: nil)
             stateRevision &+= 1
+            resolvedManifests.removeValue(forKey: pluginId)
             return loadedPlugins.removeValue(forKey: pluginId).map { [$0] } ?? []
         }
         retired.forEach { $0.runtime.invalidateOwnedResources() }
@@ -155,13 +182,17 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                 approvedLoginRequired: approvedLoginRequired, approvedCredentialDomains: approvedCredentialDomains
             )
             stateRevision &+= 1
+            resolvedManifests.removeValue(forKey: pluginId)
             return loadedPlugins.removeValue(forKey: pluginId)
         }
         retired?.runtime.invalidateOwnedResources()
     }
 
     public func evict(pluginId: String) {
-        let retired = lock.withLock { loadedPlugins.removeValue(forKey: pluginId) }
+        let retired = lock.withLock {
+            resolvedManifests.removeValue(forKey: pluginId)
+            return loadedPlugins.removeValue(forKey: pluginId)
+        }
         retired?.runtime.invalidateOwnedResources()
     }
 
@@ -170,6 +201,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
     private func evict(pluginId: String, ifRuntime runtime: JSRuntime) {
         let retired = lock.withLock { () -> LiveParseLoadedPlugin? in
             guard loadedPlugins[pluginId]?.runtime === runtime else { return nil }
+            resolvedManifests.removeValue(forKey: pluginId)
             return loadedPlugins.removeValue(forKey: pluginId)
         }
         retired?.runtime.invalidateOwnedResources()
@@ -180,6 +212,49 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         for plugin in plugins {
             await plugin.runtime.invalidateHTTPFailureCache()
         }
+    }
+
+    public func resolveManifest(pluginId: String) throws -> LiveParseResolvedManifest {
+        while true {
+            lock.lock()
+            let revision = stateRevision
+            let storageRevision = LiveParsePluginStorage.currentMutationRevision
+            if let existing = loadedPlugins[pluginId] {
+                lock.unlock()
+                return LiveParseResolvedManifest(existing)
+            }
+            if let cached = resolvedManifests[pluginId],
+               cached.stateRevision == revision, cached.storageRevision == storageRevision {
+                lock.unlock()
+                return cached.value
+            }
+            let record = state.plugins[pluginId]
+            lock.unlock()
+
+            let result = Result {
+                let candidate = try selectEnabledCandidate(pluginId: pluginId, record: record)
+                return LiveParseResolvedManifest(
+                    manifest: candidate.manifest, rootDirectory: candidate.rootDirectory,
+                    location: candidate.location, manifestURL: candidate.manifestURL
+                )
+            }
+            let selected = try lock.withLock { () -> LiveParseResolvedManifest? in
+                if let winner = loadedPlugins[pluginId] { return LiveParseResolvedManifest(winner) }
+                guard revision == stateRevision,
+                      storageRevision == LiveParsePluginStorage.currentMutationRevision else { return nil }
+                let manifest = try result.get()
+                resolvedManifests[pluginId] = (revision, storageRevision, manifest)
+                return manifest
+            }
+            if let selected { return selected }
+        }
+    }
+
+    private func selectEnabledCandidate(pluginId: String, record: LiveParsePluginState.PluginRecord?) throws -> Candidate {
+        if record?.enabled == false {
+            throw LiveParsePluginError.pluginNotFound("\(pluginId) (disabled)")
+        }
+        return try selectBestCandidate(pluginId: pluginId, pinnedVersion: record?.pinnedVersion, lastGood: record?.lastGoodVersion)
     }
 
     public func resolve(pluginId: String) throws -> LiveParseLoadedPlugin {
@@ -193,15 +268,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
             snapshot = (state.plugins[pluginId], stateRevision)
             lock.unlock()
 
-            if snapshot.record?.enabled == false {
-                throw LiveParsePluginError.pluginNotFound("\(pluginId) (disabled)")
-            }
-
-            let selected = try selectBestCandidate(
-                pluginId: pluginId,
-                pinnedVersion: snapshot.record?.pinnedVersion,
-                lastGood: snapshot.record?.lastGoodVersion
-            )
+            let selected = try selectEnabledCandidate(pluginId: pluginId, record: snapshot.record)
             let plugin = LiveParseLoadedPlugin(
                 manifest: selected.manifest,
                 rootDirectory: selected.rootDirectory,

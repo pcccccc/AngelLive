@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import SharedAssets
 import SwiftUI
 import AngelLiveCore
 
@@ -10,7 +11,6 @@ nonisolated enum MacPluginLayout {
     static let sheetIdealHeight: CGFloat = 640
     static let sidebarMinimumWidth: CGFloat = 220
     static let sidebarIdealWidth: CGFloat = 250
-    static let sidebarMaximumWidth: CGFloat = 280
     static let pageInset: CGFloat = 30
     static let columnInset: CGFloat = 18
     static let sectionSpacing: CGFloat = 24
@@ -290,16 +290,30 @@ struct MacPluginSidebar: View {
     let uninstall: (String) -> Void
     let login: (String) -> Void
 
+    private var hasNoSearchMatches: Bool {
+        !query.isEmpty && installed.isEmpty && discovered.isEmpty
+    }
+
+    private var noMatchesLabel: some View {
+        Text("无匹配项")
+            .font(.footnote)
+            .foregroundStyle(.tertiary)
+            .padding(.vertical, 4)
+    }
+
     var body: some View {
         List(selection: $selection) {
                 Section {
-                    if installed.isEmpty {
+                    if hasNoSearchMatches {
+                        noMatchesLabel
+                    } else if installed.isEmpty {
                         MacPluginEmptyState(
                             title: query.isEmpty ? "暂无已安装插件" : "没有匹配的已安装插件",
                             message: query.isEmpty ? "从发现中选择需要的插件进行安装。" : "请尝试其他名称或清除搜索。",
                             systemImage: query.isEmpty ? "puzzlepiece.extension" : "magnifyingglass",
+                            surface: .cardCompact,
                             actionTitle: query.isEmpty ? nil : "清除搜索",
-                            action: query.isEmpty ? nil : clearSearch
+                            action: clearSearch
                         )
                     }
                     ForEach(installed) { item in
@@ -314,13 +328,16 @@ struct MacPluginSidebar: View {
                         .tag(item.id)
                     }
                 } header: {
-                    MacPluginSectionHeading(title: "已安装", count: installedCount)
+                    MacPluginSectionHeading(title: "已安装", count: query.isEmpty ? installedCount : installed.count)
                 }
                 Section {
-                    if discovered.isEmpty {
+                    if hasNoSearchMatches {
+                        noMatchesLabel
+                    } else if discovered.isEmpty {
                         MacPluginEmptyState(
                             title: discoveryEmptyTitle, message: discoveryEmptyMessage,
                             systemImage: manager.sourceHealth.values.contains { $0.isFailed } ? "exclamationmark.triangle" : "magnifyingglass",
+                            surface: .cardCompact,
                             actionTitle: !query.isEmpty ? "清除搜索" : manager.sourceURLs.isEmpty ? "添加来源" : "重新读取",
                             action: !query.isEmpty ? clearSearch : manager.sourceURLs.isEmpty ? addSource : retrySources,
                             actionDisabled: !canOperate,
@@ -1004,11 +1021,11 @@ struct MacPluginIcon: View {
         guard !Task.isCancelled else { return }
         image = nil
         isLoading = true
-        if let platform = LiveParseJSPlatformManager.availablePlatforms.first(where: { $0.pluginId == pluginID }),
-           let local = MacPlatformIconProvider.pluginManagementImage(
-               for: platform.liveType, targetSide: size, displayScale: displayScale
-           ),
-           let bitmap = local.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+        let local = await MacPlatformIconProvider.pluginManagementBitmap(
+            pluginID: pluginID, targetSide: size, displayScale: displayScale
+        )
+        guard !Task.isCancelled else { return }
+        if let bitmap = local {
             image = bitmap
             isLoading = false
             return
@@ -1048,21 +1065,28 @@ private struct MacPluginLoadingIcon: View {
 struct MacPluginEmptyState: View {
     let title: LocalizedStringKey
     let message: LocalizedStringKey
-    let systemImage: String
+    var systemImage = "puzzlepiece.extension"
+    var icon: KubaiIconName? = nil
+    var tone: AngelLiveEmptyIconTone? = nil
+    var surface: FullUIEmptySurface = .overlay
     var actionTitle: LocalizedStringKey? = nil
     var action: (() -> Void)? = nil
     var actionDisabled = false
     var isFailure = false
     var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: systemImage)
-                .foregroundStyle(isFailure ? Color.red : Color.primary)
-        } description: { Text(message) } actions: {
+        FullUIEmptyStateView(icon: icon ?? AngelLiveKubaiBadgeIcon.mapSFSymbol(systemImage),
+                             tone: tone ?? (isFailure ? .warning : .neutral),
+                             surface: surface, title: title, message: message) {
             if let actionTitle, let action {
-                Button(actionTitle, action: action).foregroundStyle(isFailure ? Color.red : Color.accentColor).disabled(actionDisabled)
+                let button = Button(actionTitle, action: action).disabled(actionDisabled)
+                if isFailure {
+                    button.buttonStyle(.borderedProminent).tint(.red)
+                } else {
+                    button.buttonStyle(.bordered).tint(AppConstants.Colors.accent)
+                }
             }
         }
-        .padding(MacPluginLayout.columnInset)
+        .padding(surface == .cardCompact ? 0 : MacPluginLayout.columnInset)
     }
 }
 

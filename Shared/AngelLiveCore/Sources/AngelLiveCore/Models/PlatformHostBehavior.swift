@@ -42,7 +42,7 @@ public enum PlatformHostBehavior {
 
     public static func declaredOrientation(for liveType: LiveType) -> HostContentOrientation? {
         guard let platform = SandboxPluginCatalog.platform(for: liveType) else { return nil }
-        if let selected = try? LiveParsePlugins.shared.resolve(pluginId: platform.pluginId) {
+        if let selected = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId) {
             return selected.manifest.hostBehavior?.declaredOrientation
         }
         return platform.hostBehavior?.declaredOrientation
@@ -59,7 +59,7 @@ public enum PlatformHostBehavior {
     public static func isPlayableRoom(_ room: LiveModel, includesOnDemand: Bool) -> Bool {
         let platform = SandboxPluginCatalog.platform(for: room.liveType)
         let manifest = includesOnDemand
-            ? platform.flatMap { try? LiveParsePlugins.shared.resolve(pluginId: $0.pluginId).manifest }
+            ? platform.flatMap { try? LiveParsePlugins.shared.resolveManifest(pluginId: $0.pluginId).manifest }
             : nil
         return isPlayableRoom(room, manifest: manifest, playableLiveStates: platform?.hostBehavior?.playableLiveStates)
     }

@@ -1,5 +1,6 @@
 import AngelLiveCore
 import Kingfisher
+import SharedAssets
 import SwiftUI
 
 struct MacRoomSwitcherPanel: View {
@@ -73,17 +74,24 @@ struct MacRoomSwitcherPanel: View {
         GeometryReader { geometry in
             let coverWidth = min(104, max(0, geometry.size.width - 16) * 0.28)
             let candidates = rooms
+            let pages = activeSource == .category ? category : nil
+            let showsPagination = pages.map { $0.isLoading || $0.hasMore || $0.error != nil } ?? false
             ScrollView {
-                LazyVStack(spacing: 8) {
-                    if candidates.isEmpty { emptyState }
-                    ForEach(candidates) { room in
-                        candidateRow(room, coverWidth: coverWidth)
+                if candidates.isEmpty && !showsPagination {
+                    emptyState
+                        .frame(maxWidth: .infinity, minHeight: 170)
+                        .containerRelativeFrame(.vertical)
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(candidates) { room in
+                            candidateRow(room, coverWidth: coverWidth)
+                        }
+                        if showsPagination, let pages {
+                            pagination(for: pages)
+                        }
                     }
-                    if activeSource == .category, let category {
-                        pagination(for: category)
-                    }
+                    .padding(.vertical, 8)
                 }
-                .padding(.vertical, 8)
             }
             .id(activeSource)
         }
@@ -98,25 +106,23 @@ struct MacRoomSwitcherPanel: View {
     }
 
     private var emptyState: some View {
-        let message: String
-        let symbol: String
+        let message: LocalizedStringKey
+        let icon: KubaiIconName
         switch activeSource {
         case .favorite:
             message = "收藏中没有正在直播的房间"
-            symbol = "star.fill"
+            icon = .star
         case .history:
             message = "还没有直播观看记录"
-            symbol = "clock.arrow.circlepath"
+            icon = .clock
         case .category:
             message = "此分区没有可切换的直播间"
-            symbol = "square.grid.2x2.fill"
+            icon = .grid
         }
-        return ContentUnavailableView(
-            "暂无可切换直播间",
-            systemImage: symbol,
-            description: Text(message)
+        return FullUIEmptyStateView(
+            icon: icon, tone: .neutral, surface: .overlay,
+            title: "暂无可切换直播间", message: message, triggerKey: activeSource
         )
-        .frame(maxWidth: .infinity, minHeight: 150)
     }
 
     @ViewBuilder

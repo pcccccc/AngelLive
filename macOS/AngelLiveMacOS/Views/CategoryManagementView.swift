@@ -10,10 +10,12 @@ import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
 import Kingfisher
+import SharedAssets
 
 /// 分类筛选面板:左侧竖排一级分类,右侧二级分类网格。
 /// 两栏均为纵向滚动,鼠标滚轮原生可用,无需横向滚轮补丁。
 struct CategoryManagementView: View {
+    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(PlatformDetailViewModel.self) private var viewModel
     /// 面板内正在浏览的一级分类(未提交),提交发生在点击二级分类时。
     @State private var browsingMainIndex = 0
@@ -58,8 +60,12 @@ struct CategoryManagementView: View {
     @ViewBuilder
     private var subCategoryGrid: some View {
         if currentSubCategories.isEmpty {
-            ContentUnavailableView("该分类下暂无子分类", systemImage: "square.grid.2x2")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if usesFullUI {
+                FullUIEmptyStateView(icon: .grid, tone: .neutral, surface: .overlay, title: "该分类下暂无子分类")
+            } else {
+                ContentUnavailableView("该分类下暂无子分类", systemImage: "square.grid.2x2")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } else {
             ScrollView {
                 LazyVGrid(columns: gridColumns, spacing: 12) {

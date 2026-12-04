@@ -8,6 +8,7 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 enum HistoryFocusField: Hashable {
     case clearButton
@@ -316,22 +317,11 @@ struct TVFullUIHistoryListView: View {
     }
 
     private var emptyState: some View {
-        VStack {
-            Spacer()
-            VStack(spacing: 20) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 60))
-                    .foregroundStyle(.secondary)
-                Text("暂无\(selectedKind.rawValue)观看记录")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("history.empty.\(selectedKind == .live ? "live" : "drama")")
-                Text("观看\(selectedKind.rawValue)后将自动记录在这里")
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer()
-        }
+        FullUIEmptyStateView(
+            icon: .clock, tone: .neutral, surface: .page, title: "暂无\(selectedKind.rawValue)观看记录",
+            message: "开始观看后，最近打开的内容会保留在这里", triggerKey: selectedKind
+        )
+        .accessibilityIdentifier("history.empty.\(selectedKind == .live ? "live" : "drama")")
     }
 
     private var historyGrid: some View {

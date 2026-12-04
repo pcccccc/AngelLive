@@ -359,34 +359,49 @@ struct ListMainView: View {
         return roomPhase == .empty ? .emptyContent : .mainContent(0)
     }
 
-    private var emptyStateView: some View {
-        let isRetrying = liveViewModel.isLoading
-        return VStack(spacing: 28) {
-            Image(systemName: "video.slash")
-                .font(.system(size: 64))
-            Text("暂无直播")
-                .font(.title2.bold())
-            Text("换个分类看看，或稍后再试")
-                .foregroundStyle(.secondary)
-            Button {
-                guard !isRetrying else { return }
-                liveViewModel.dismissedRoomFailure = false
-                Task { await liveViewModel.refreshDisplayedRooms() }
-            } label: {
-                if isRetrying {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Label("重试", systemImage: "arrow.clockwise")
-                }
+    @ViewBuilder private var emptyStateView: some View {
+        if appViewModel.pluginAvailability.hasAvailablePlugins {
+            FullUIEmptyStateView(
+                icon: .videoOff, tone: .neutral, surface: .page, title: "暂无直播",
+                message: "当前分类暂时没有正在开播的房间"
+            ) {
+                emptyRetryButton
+                    .focused($focusState, equals: .emptyContent)
+                    .onMoveCommand { handleMoveCommand($0) }
             }
-            .accessibilityLabel(isRetrying ? "正在加载" : "重试")
+        } else {
+            VStack(spacing: 28) {
+                Image(systemName: "video.slash")
+                    .font(.system(size: 64))
+                Text("暂无直播")
+                    .font(.title2.bold())
+                Text("换个分类看看，或稍后再试")
+                    .foregroundStyle(.secondary)
+                emptyRetryButton
+            }
+            .padding()
+            .focused($focusState, equals: .emptyContent)
+            .onMoveCommand { direction in
+                handleMoveCommand(direction)
+            }
         }
-        .padding()
-        .focused($focusState, equals: .emptyContent)
-        .onMoveCommand { direction in
-            handleMoveCommand(direction)
+    }
+
+    private var emptyRetryButton: some View {
+        let isRetrying = liveViewModel.isLoading
+        return Button {
+            guard !isRetrying else { return }
+            liveViewModel.dismissedRoomFailure = false
+            Task { await liveViewModel.refreshDisplayedRooms() }
+        } label: {
+            if isRetrying {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Label("重试", systemImage: "arrow.clockwise")
+            }
         }
+        .accessibilityLabel(isRetrying ? "正在加载" : "重试")
     }
 
     private var roomListView: some View {

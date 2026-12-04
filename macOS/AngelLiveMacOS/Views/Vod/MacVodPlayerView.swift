@@ -505,12 +505,18 @@ struct MacVodPlayerView: View {
     @ViewBuilder
     private var status: some View {
         if let errorMessage {
-            VStack(spacing: 12) {
-                Text(verbatim: errorMessage).multilineTextAlignment(.center)
+            let failure = FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
+                                               title: String(localized: "播放失败"), message: errorMessage) {
                 Button("重试", action: retry).buttonStyle(.borderedProminent)
             }
-            .padding(inset)
+            ViewThatFits(in: .vertical) {
+                failure.fixedSize(horizontal: false, vertical: true)
+                failure
+            }
+            .environment(\.colorScheme, .dark)
+            .frame(maxWidth: 480)
             .macPlayerGlass(in: .rect(cornerRadius: 16))
+            .padding(.vertical, inset + controlHeight)
             .transition(.identity)
         } else if isLoading {
             ProgressView("正在准备播放").fullUIArcLoadingStyle()

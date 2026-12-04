@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct LiveParseJSPlatform: Hashable, Codable, Sendable {
     public let pluginId: String
@@ -51,17 +52,28 @@ public struct LiveParseJSPlatformInfo: Codable, Sendable {
 }
 
 public enum LiveParseJSPlatformManager {
-    private struct ManifestCandidate {
+    private struct ManifestCandidate: Sendable {
         let platform: LiveParseJSPlatform
         let version: String
         let sourcePriority: Int
     }
 
-    private struct PlatformRegistry {
+    private struct PlatformRegistry: Sendable {
         let platforms: [LiveParseJSPlatform]
         let byLiveType: [LiveType: LiveParseJSPlatform]
         let byPluginId: [String: LiveParseJSPlatform]
     }
+
+    private struct RegistryKey: Equatable, Sendable {
+        let pluginsRootPath: String
+        let bundlePath: String
+        let revision: UInt64
+        let playlists: [PlaylistInstance]
+    }
+
+    // Locks own only in-memory snapshots. Manifest enumeration runs outside them.
+    private static let builtInCandidates = OSAllocatedUnfairLock(initialState: [String: [ManifestCandidate]]())
+    private static let registryCache = OSAllocatedUnfairLock(initialState: Optional<(RegistryKey, PlatformRegistry)>.none)
 
     /// 按产品展示顺序返回可用平台（由插件 manifest 动态发现，不再写死平台枚举列表）。
     public static var availablePlatforms: [LiveParseJSPlatform] {
@@ -98,9 +110,8 @@ public enum LiveParseJSPlatformManager {
         registry().byPluginId[platform.pluginId] != nil
     }
 
-    /// 兼容旧调用：当前映射实时扫描，无需手动刷新。
     public static func reloadPlatformRegistry() {
-        // no-op
+        LiveParsePluginStorage.bumpMutationRevision()
     }
 
     /// 把外部传入的 siteId 解析成 LiveType：
@@ -522,18 +533,34 @@ public enum LiveParseJSPlatformManager {
     }
 
     private static func registry() -> PlatformRegistry {
-        buildRegistry()
+        let manager = LiveParsePlugins.shared
+        let root = manager.storage.pluginsRootDirectory
+        let bundle = manager.bundle
+        while true {
+            let key = RegistryKey(
+                pluginsRootPath: root.standardizedFileURL.path, bundlePath: bundle.bundlePath,
+                revision: LiveParsePluginStorage.currentMutationRevision, playlists: PlaylistInstanceStore.shared.all()
+            )
+            if let cached = registryCache.withLock({ $0 }), cached.0 == key { return cached.1 }
+            let registry = buildRegistry(pluginsRoot: root, bundle: bundle, playlists: key.playlists)
+            guard key.playlists == PlaylistInstanceStore.shared.all() else { continue }
+            let isCurrent = registryCache.withLock {
+                guard key.revision == LiveParsePluginStorage.currentMutationRevision else { return false }
+                $0 = (key, registry)
+                return true
+            }
+            if isCurrent { return registry }
+        }
     }
 
-    private static func buildRegistry() -> PlatformRegistry {
+    private static func buildRegistry(pluginsRoot: URL, bundle: Bundle, playlists: [PlaylistInstance]) -> PlatformRegistry {
         var candidatesByPluginId: [String: ManifestCandidate] = [:]
 
-        for manifestURL in discoverBuiltInManifestURLs() {
-            guard let candidate = makeCandidate(from: manifestURL, sourcePriority: 1) else { continue }
+        for candidate in cachedBuiltInCandidates(bundle: bundle) {
             mergeCandidate(candidate, into: &candidatesByPluginId)
         }
 
-        for manifestURL in discoverSandboxManifestURLs() {
+        for manifestURL in discoverSandboxManifestURLs(pluginsRoot: pluginsRoot) {
             guard let candidate = makeCandidate(from: manifestURL, sourcePriority: 2) else { continue }
             mergeCandidate(candidate, into: &candidatesByPluginId)
         }
@@ -542,7 +569,7 @@ public enum LiveParseJSPlatformManager {
             .map(\.platform)
             .sorted(by: sortPlatform)
         // 播放列表平台排在插件平台之后，按添加顺序。
-        let platforms = pluginPlatforms + PlaylistInstanceStore.shared.all().map(\.platform)
+        let platforms = pluginPlatforms + playlists.map(\.platform)
 
         var byPluginId: [String: LiveParseJSPlatform] = [:]
         var byLiveType: [LiveType: LiveParseJSPlatform] = [:]
@@ -555,6 +582,19 @@ public enum LiveParseJSPlatformManager {
         }
 
         return PlatformRegistry(platforms: platforms, byLiveType: byLiveType, byPluginId: byPluginId)
+    }
+
+    private static func cachedBuiltInCandidates(bundle: Bundle) -> [ManifestCandidate] {
+        let path = bundle.bundlePath
+        if let cached = builtInCandidates.withLock({ $0[path] }) { return cached }
+        let candidates = discoverBuiltInManifestURLs(bundle: bundle).compactMap {
+            makeCandidate(from: $0, sourcePriority: 1)
+        }
+        return builtInCandidates.withLock {
+            if let cached = $0[path] { return cached }
+            $0[path] = candidates
+            return candidates
+        }
     }
 
     private static func makeCandidate(from manifestURL: URL, sourcePriority: Int) -> ManifestCandidate? {
@@ -634,9 +674,7 @@ public enum LiveParseJSPlatformManager {
         )
     }
 
-    private static func discoverSandboxManifestURLs() -> [URL] {
-        let storage = LiveParsePlugins.shared.storage
-        let pluginsRoot = storage.pluginsRootDirectory
+    private static func discoverSandboxManifestURLs(pluginsRoot: URL) -> [URL] {
         guard FileManager.default.fileExists(atPath: pluginsRoot.path),
               let pluginDirs = try? FileManager.default.contentsOfDirectory(
                 at: pluginsRoot,
@@ -667,8 +705,8 @@ public enum LiveParseJSPlatformManager {
         return result
     }
 
-    private static func discoverBuiltInManifestURLs() -> [URL] {
-        guard let resourceURL = LiveParsePlugins.shared.bundle.resourceURL else {
+    private static func discoverBuiltInManifestURLs(bundle: Bundle) -> [URL] {
+        guard let resourceURL = bundle.resourceURL else {
             return []
         }
 

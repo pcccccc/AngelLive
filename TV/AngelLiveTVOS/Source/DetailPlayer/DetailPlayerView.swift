@@ -171,20 +171,31 @@ struct DetailPlayerView: View {
     private var playerContent: some View {
         if roomInfoViewModel.displayState == .streamerOffline {
             // 主播已下播页面
-            VStack(spacing: 30) {
-                Image(systemName: "tv.slash")
-                    .font(.system(size: 80))
-                    .foregroundColor(.gray)
-                Text("主播已下播")
-                    .font(.title)
-                    .foregroundColor(.white)
-                Text(roomInfoViewModel.currentRoom.userName.orDash)
-                    .font(.headline)
-                    .foregroundColor(.gray)
-                Button("返回") {
-                    endPlay()
+            Group {
+                if usesFullUI {
+                    FullUIEmptyStateView(
+                        icon: .tvOff, tone: .neutral, surface: .darkMedia, title: "主播已下播",
+                        message: roomInfoViewModel.currentRoom.userName.orDash
+                    ) {
+                        Button("返回", action: endPlay)
+                    }
+                } else {
+                    VStack(spacing: 30) {
+                        Image(systemName: "tv.slash")
+                            .font(.system(size: 80))
+                            .foregroundColor(.gray)
+                        Text("主播已下播")
+                            .font(.title)
+                            .foregroundColor(.white)
+                        Text(roomInfoViewModel.currentRoom.userName.orDash)
+                            .font(.headline)
+                            .foregroundColor(.gray)
+                        Button("返回") {
+                            endPlay()
+                        }
+                        .padding(.top, 20)
+                    }
                 }
-                .padding(.top, 20)
             }
             .frame(width: usesFullUI ? nil : 1920, height: usesFullUI ? nil : 1080)
             .frame(maxWidth: usesFullUI ? .infinity : nil, maxHeight: usesFullUI ? .infinity : nil)

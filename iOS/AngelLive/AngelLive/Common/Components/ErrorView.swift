@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 enum ErrorViewPresentationStyle {
@@ -81,7 +82,8 @@ struct ErrorView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let usesWideLayout = fullUIWindowContext != nil
+            let isFullUI = fullUIWindowContext != nil
+            let usesWideLayout = isFullUI
                 ? horizontalSizeClass == .regular
                 : UIDevice.current.userInterfaceIdiom == .pad
             let isPadLandscape = usesWideLayout && geometry.size.width > geometry.size.height
@@ -90,7 +92,13 @@ struct ErrorView: View {
                 // 使用系统背景色，确保与应用主题一致
                 Color(UIColor.systemBackground).ignoresSafeArea()
 
-                if isPadLandscape {
+                if isFullUI, case .empty(let symbolName, _) = style,
+                   !hasVisibleActions, (qrCodeURL ?? "").isEmpty {
+                    FullUIEmptyStateView(
+                        sfSymbol: symbolName, tone: fullUIEmptyTone(for: symbolName), surface: .page,
+                        title: title, message: message
+                    )
+                } else if isPadLandscape {
                     padLandscapeLayout
                         .padding(40)
                 } else {
@@ -327,7 +335,31 @@ private extension ErrorView {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
+    func fullUIEmptyTone(for symbolName: String) -> AngelLiveEmptyIconTone {
+        switch symbolName {
+        case "heart", "heart.fill", "person.crop.circle.badge.checkmark", "magnifyingglass.circle": .accent
+        case "exclamationmark.triangle", "exclamationmark.triangle.fill", "exclamationmark.circle",
+             "wifi.exclamationmark", "wifi.slash": .warning
+        default: .neutral
+        }
+    }
+
+    @ViewBuilder
     var iconView: some View {
+        if fullUIWindowContext != nil {
+            switch style {
+            case .error:
+                AngelLiveKubaiBadgeIcon(.triangleAlert, tone: .warning, size: 56)
+            case .empty(let symbolName, _):
+                AngelLiveKubaiBadgeIcon(sfSymbol: symbolName, tone: fullUIEmptyTone(for: symbolName), size: 52)
+            }
+        } else {
+            legacyIcon
+        }
+    }
+
+    @ViewBuilder
+    var legacyIcon: some View {
         switch style {
         case .error:
             iconSymbol(

@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+@MainActor @Observable
+final class PlayerDrawerInteraction {
+    fileprivate(set) var blocksButtonActivation = false
+    @ObservationIgnored var excludedWindowRect: CGRect = .zero
+}
+
 struct RoomSwitcherDrawerSwipe: ViewModifier {
     let width: CGFloat
     let trailingClearance: CGFloat
@@ -11,8 +17,7 @@ struct RoomSwitcherDrawerSwipe: ViewModifier {
     @State private var offset: CGFloat = 0
     @State private var dragOrigin: CGFloat?
     @State private var settlement: Settlement?
-    @State private var rejectedLegacyDrag = false
-    @GestureState private var legacyDragActive = false
+    @State private var interaction = PlayerDrawerInteraction()
 
     private var direction: CGFloat { layoutDirection == .leftToRight ? 1 : -1 }
     private var travel: CGFloat { width + trailingClearance }
@@ -22,55 +27,26 @@ struct RoomSwitcherDrawerSwipe: ViewModifier {
             draggable(content)
                 .offset(x: direction * clamped(settlement?.offset(at: timeline.date) ?? offset))
                 .onChange(of: settlement?.hasFinished(at: timeline.date) == true) { _, finished in
-                    if finished { finishSettlement() }
+                    if finished { finishSettlement(at: timeline.date) }
                 }
         }
     }
 
-    @ViewBuilder
     private func draggable(_ content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.gesture(DrawerPan(
-                shouldBegin: { canBegin(x: $0.x, y: $0.y) },
-                onBegan: { beginDrag(translation: $0 * direction) },
-                onChanged: { updateDrag(translation: $0 * direction) },
-                onEnded: { endDrag(translation: $0 * direction, velocity: $1 * direction) },
-                onCancelled: cancelDrag
-            ))
-        } else {
-            content
-                .simultaneousGesture(legacyDrag)
-                .onChange(of: legacyDragActive) { _, active in
-                    if !active {
-                        rejectedLegacyDrag = false
-                        cancelDrag()
-                    }
-                }
-        }
-    }
-
-    private var legacyDrag: some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .updating($legacyDragActive) { _, active, _ in active = true }
-            .onChanged { value in
-                let x = value.translation.width
-                guard !rejectedLegacyDrag else { return }
-                if dragOrigin != nil {
-                    updateDrag(translation: x * direction)
-                } else if canBegin(x: x, y: value.translation.height) {
-                    beginDrag(translation: x * direction)
-                } else {
-                    rejectedLegacyDrag = true
-                }
+        content
+            .environment(interaction)
+            .allowsHitTesting(!interaction.blocksButtonActivation)
+            .background {
+                DrawerPan(
+                    interaction: interaction,
+                    onBegan: { beginDrag(translation: $0 * direction) },
+                    onChanged: { updateDrag(translation: $0 * direction) },
+                    onEnded: { endDrag(translation: $0 * direction, velocity: $1 * direction) },
+                    onCancelled: cancelDrag
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .onEnded { value in
-                endDrag(translation: value.translation.width * direction, velocity: value.velocity.width * direction)
-                rejectedLegacyDrag = false
-            }
-    }
-
-    private func canBegin(x: CGFloat, y: CGFloat) -> Bool {
-        abs(x) > abs(y) * 1.25 && (x * direction > 0 || settlement != nil)
     }
 
     private func beginDrag(translation: CGFloat) {
@@ -116,8 +92,8 @@ struct RoomSwitcherDrawerSwipe: ViewModifier {
         }
     }
 
-    private func finishSettlement() {
-        guard let settlement, settlement.hasFinished(at: .now) else { return }
+    private func finishSettlement(at date: Date) {
+        guard let settlement, settlement.hasFinished(at: date) else { return }
         offset = settlement.target
         self.settlement = nil
         if offset > 0 { onDismiss() }
@@ -159,59 +135,134 @@ struct RoomSwitcherDrawerSwipe: ViewModifier {
     }
 }
 
-@available(iOS 18.0, *)
-private struct DrawerPan: UIGestureRecognizerRepresentable {
-    let shouldBegin: (CGPoint) -> Bool
+// Use the same cancellable UIKit pan on every supported OS. A simultaneous
+// SwiftUI drag also lets a row button finish tracking on iOS 17.
+private struct DrawerPan: UIViewRepresentable {
+    let interaction: PlayerDrawerInteraction
     let onBegan: (CGFloat) -> Void
     let onChanged: (CGFloat) -> Void
     let onEnded: (CGFloat, CGFloat) -> Void
     let onCancelled: () -> Void
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator(shouldBegin: shouldBegin)
+    func makeUIView(context: Context) -> Anchor {
+        Anchor(configuration: self)
     }
 
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = context.coordinator
-        return pan
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Anchor, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
     }
 
-    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        context.coordinator.shouldBegin = shouldBegin
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.configuration = self
+        view.attach()
     }
 
-    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        let window = recognizer.view?.window
-        let translation = recognizer.translation(in: window).x
-        switch recognizer.state {
-        case .began: onBegan(translation)
-        case .changed: onChanged(translation)
-        case .ended: onEnded(translation, recognizer.velocity(in: window).x)
-        case .cancelled: onCancelled()
-        default: break
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) {
+        view.detach()
+    }
+
+    final class Anchor: UIView, UIGestureRecognizerDelegate {
+        var configuration: DrawerPan
+        // The player's presentation guard allows this recognizer on its host.
+        private let pan = PlayerPagePanGestureRecognizer()
+
+        init(configuration: DrawerPan) {
+            self.configuration = configuration
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            pan.delegate = self
+            pan.addTarget(self, action: #selector(handlePan))
         }
-    }
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var shouldBegin: (CGPoint) -> Bool
+        required init?(coder: NSCoder) { nil }
 
-        init(shouldBegin: @escaping (CGPoint) -> Bool) {
-            self.shouldBegin = shouldBegin
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { detach() } else { attach() }
         }
 
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-            return shouldBegin(pan.translation(in: pan.view?.window))
+        func attach() {
+            guard window != nil else { return }
+            var responder = next
+            while let current = responder {
+                if var controller = current as? UIViewController {
+                    while let parent = controller.parent { controller = parent }
+                    if let host = controller.viewIfLoaded, isDescendant(of: host) {
+                        if pan.view !== host { host.addGestureRecognizer(pan) }
+                        return
+                    }
+                }
+                responder = current.next
+            }
+        }
+
+        func detach() {
+            pan.view?.removeGestureRecognizer(pan)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let window, touch.view?.window === window else { return false }
+            let location = touch.location(in: window)
+            guard convert(bounds, to: window).contains(location) else { return false }
+            let excluded = configuration.interaction.excludedWindowRect
+            if !excluded.isEmpty, excluded.insetBy(dx: -4, dy: -4).contains(location) { return false }
+            var hitView = touch.view
+            while let view = hitView {
+                if view is UIControl { return false }
+                if view === pan.view { break }
+                hitView = view.superview
+            }
+            return true
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            let travel = pan.travel
+            return abs(travel.x) > abs(travel.y) * 1.25
         }
 
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy other: UIGestureRecognizer
         ) -> Bool {
-            // Let the scroll view pan proceed once the drawer pan rejects the vertical direction.
-            (other.view as? UIScrollView)?.panGestureRecognizer === other
+            other is UITapGestureRecognizer || (other.view as? UIScrollView)?.panGestureRecognizer === other
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            // A button can begin tracking pressure before there is enough motion
+            // to choose an axis. The scroll pan and discrete taps still wait.
+            !(other is UITapGestureRecognizer) && !(other is UIPanGestureRecognizer)
+        }
+
+        @objc private func handlePan() {
+            let translation = pan.travel.x
+            switch pan.state {
+            case .began:
+                configuration.interaction.blocksButtonActivation = true
+                configuration.onBegan(translation)
+            case .changed: configuration.onChanged(translation)
+            case .ended:
+                configuration.onEnded(translation, pan.velocity(in: window).x)
+                finishButtonTracking()
+            case .cancelled:
+                configuration.onCancelled()
+                finishButtonTracking()
+            default: break
+            }
+        }
+
+        private func finishButtonTracking() {
+            // SwiftUI can deliver a simultaneous button's release in this same
+            // UIKit event. Re-enable activation after that event has finished.
+            Task { @MainActor in
+                guard pan.state != .began, pan.state != .changed else { return }
+                configuration.interaction.blocksButtonActivation = false
+            }
         }
     }
 }

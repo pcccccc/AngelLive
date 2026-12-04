@@ -7,6 +7,7 @@
 //  内容统一从这里走。
 //
 
+import SharedAssets
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -18,6 +19,7 @@ import AppKit
 public struct PluginConsoleView: View {
     @Bindable private var service: PluginConsoleService
     private let onClose: (() -> Void)?
+    private let usesFullUIEmptyState: Bool
 
     @State private var searchText = ""
     @State private var selectedStatus: ConsoleStatusFilter = .all
@@ -30,10 +32,12 @@ public struct PluginConsoleView: View {
     ///     这种情况下视图不显示关闭按钮。
     public init(
         service: PluginConsoleService = .shared,
+        usesFullUIEmptyState: Bool = false,
         onClose: (() -> Void)? = nil
     ) {
         self.service = service
         self.onClose = onClose
+        self.usesFullUIEmptyState = usesFullUIEmptyState
     }
 
     public var body: some View {
@@ -44,9 +48,20 @@ public struct PluginConsoleView: View {
                 filterChipsRow
             }
             if service.entries.isEmpty {
-                emptyState
+                if usesFullUIEmptyState {
+                    FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .overlay,
+                                         title: "暂无插件调用记录", message: "插件运行时日志将在此显示")
+                } else {
+                    emptyState
+                }
             } else if filteredEntries.isEmpty {
-                noMatchState
+                if usesFullUIEmptyState {
+                    FullUIEmptyStateView(icon: .search, tone: .neutral, surface: .overlay, title: "没有匹配的记录") {
+                        clearFilterButton
+                    }
+                } else {
+                    noMatchState
+                }
             } else {
                 entryList
             }
@@ -259,15 +274,19 @@ public struct PluginConsoleView: View {
             Text("没有匹配的记录")
                 .font(.system(.subheadline, design: .rounded))
                 .foregroundStyle(.secondary)
-            Button("清除筛选") {
-                searchText = ""
-                selectedStatus = .all
-                selectedTag = nil
-            }
-            .font(.caption)
+            clearFilterButton
             Spacer()
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var clearFilterButton: some View {
+        Button("清除筛选") {
+            searchText = ""
+            selectedStatus = .all
+            selectedTag = nil
+        }
+        .font(.caption)
     }
 
     private var entryList: some View {

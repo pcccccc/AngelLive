@@ -1,4 +1,5 @@
 import AppKit
+import SharedAssets
 import SwiftUI
 import AngelLiveCore
 
@@ -17,7 +18,8 @@ struct MacPluginSourcesView: View {
             Text("来源").font(.headline)
             if let localError { MacPluginFailureCard(title: "操作未完成", message: localError) }
             if manager.sourceURLs.isEmpty && playlists.isEmpty {
-                MacPluginEmptyState(title: "还没有来源", message: "关闭此气泡后，点加号添加插件来源或播放列表。", systemImage: "link")
+                MacPluginEmptyState(title: "还没有来源", message: "关闭此气泡后，点加号添加插件来源或播放列表。",
+                                    icon: .link, tone: .accent)
                     .frame(height: 180)
             } else {
                 ScrollView {
