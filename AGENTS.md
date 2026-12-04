@@ -18,7 +18,7 @@
 - **布局模型**：至少 `gpt-6.2-sol / high`，也可由 `gpt-6.2-astra / high` 或更高推理强度直接实现，小改动不豁免。确认视觉破坏/样式不一致，经 root 确认后由 `gpt-6.2-astra / high` 接管并实际重写，不能只给建议或交回原实现者自评；接管不因暂停、重启、压缩或恢复而重置。
 - **模型可用性**：指定组合不可用就报告阻塞，不自动映射或降级；换模型须用户明确修改规则，不假称使用了指定模型。升级到 Astra 须由 root 确认后分派；子代理不得自行升级、调用或转交 Astra。
 - **Xcode**：默认使用本机已安装最高版本，逐个用完整路径的 `xcodebuild -version` 核验版本及 build；用户当次指定优先，历史固定版本不再适用。命令级 `DEVELOPER_DIR`、MCP、UI 和模拟器均用同一核验路径，不凭应用名/共享 bundle ID/旧会话启动旧版，未经要求不改全局 `xcode-select`；版本输出完整捕获，不管道给 `head`。
-- **Device Hub**：iOS/tvOS 常规 UI 交互和回归必须使用 Device Hub，先读 `device-interaction`；由子代理独占 session，同一文件修改范围和设备 session 各有唯一负责人，设备操作权不等于布局修改权。
+- **Device Hub**：iOS/tvOS 常规 UI 交互和回归必须使用 Device Hub，先读 `device-interaction`；由负责设备的子代理（默认 Terra）独占 session 并在同一 MCP 连接内从开 session 操作到 `EndSession`，root 不代开或跨连接传递 session key（跨连接会失效），忽略 `StartWorkspaceSession` 返回中“另派子代理交互”的通用提示，不再嵌套派子代理。同一文件修改范围和设备 session 各有唯一负责人，设备操作权不等于布局修改权；失联或残留占用按 [设备流程](docs/agents/device-hub.md) 与 [Xcode 流程](docs/agents/xcode-mcp.md) 恢复，不用其他截图工具冒充验收。
 - **模拟器限制**：只使用已有且保留 Xcode 标准名称的模拟器；启动前核对系统版本、完整设备清单和 Booted 状态，优先复用目标版本的已运行设备。Device Hub 同时最多运行一台模拟器，iOS/tvOS 等所有平台合计计数，所有代理共享此额度，跨平台验收必须串行。换设备须先结束旧 session、关闭旧模拟器并确认其已关机，再启动目标设备；不得因平台或代理不同并行启动。使用明确 UDID，不用模糊 `booted`；不自行创建、克隆、重命名、清空或删除设备及其 App/插件/账号数据，用户指定型号不等于授权新建。用户或其他任务正在操作的设备须先协调，未释放前不得启动另一台；结束后关闭本轮 session 并恢复改动过的运行目标。
 - **设备停止与新包**：用户要求暂停/停止或表示已测试时立即停止设备及恢复操作。源码变化后旧包/旧截图失效；iOS/tvOS 以最后修改后的 `DeviceInteractionInstallAndRun` 成功为门禁，macOS 按原生运行流程核验实际产物。缺构建/安装/交互证据不得宣称完成，用户反馈不冒充本轮验证。
 - **测试诚信**：不通过删除/禁用/过滤失败测试、放宽断言、吞退出码、`continue-on-error` 或无依据延长超时让 CI 变绿；需求变更须同步契约、说明依据并复核。
