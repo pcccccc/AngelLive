@@ -767,9 +767,20 @@ public final class PluginSourceManager: @unchecked Sendable {
     @MainActor
     public func installPlugin(_ displayItem: RemotePluginDisplayItem) async -> Bool {
         guard !isManagementBusy, installedVersion(for: displayItem.id) == nil else { return false }
+        let candidate: RemotePluginDisplayItem
+        if displayItem.sourceURL == nil, let owner = uniqueSubscribedOwner(for: displayItem.id),
+           sourceURLs.contains(where: { source in
+               guard LiveParsePluginStorage.normalizedSourceURL(source) == owner,
+                     case .healthy = sourceHealth[source] else { return false }
+               return sourceRemotePlugins[source]?.contains { $0.item == displayItem.item } == true
+           }) {
+            candidate = RemotePluginDisplayItem(item: displayItem.item, sourceURL: owner, archive: displayItem.archive)
+        } else {
+            candidate = displayItem
+        }
         defer { publishCatalogs() }
         return await Self.runInstallBatch(
-            installBatch, candidates: [displayItem], updater: updater, pluginManager: pluginManager,
+            installBatch, candidates: [candidate], updater: updater, pluginManager: pluginManager,
             consentRequester: consentRequester, individualInstall: true, progress: installationProgressStore
         ) == 1
     }
@@ -993,6 +1004,46 @@ public final class PluginSourceManager: @unchecked Sendable {
         return semverCompare(remoteVersion, installedVersion) > 0
     }
 
+    /// Cached declarations still identify a publisher when its latest refresh failed.
+    @MainActor
+    private func uniqueSubscribedOwner(for pluginId: String) -> String? {
+        let sources = sourceURLs.filter { sourcePluginIds[$0]?.contains(pluginId) == true }
+        let owners = Set(sources.map(LiveParsePluginStorage.normalizedSourceURL))
+        return owners.count == 1 ? owners.first : nil
+    }
+
+    /// Agreement on the current archive grants no authority over a later release.
+    @MainActor
+    private func catalogsAgree(on item: LiveParseRemotePluginItem) -> Bool {
+        let digest = item.sha256
+        guard digest.utf8.count == 64, digest.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return false }
+        let expected = digest.lowercased()
+        let sources = sourceURLs.filter { sourcePluginIds[$0]?.contains(item.pluginId) == true }
+        guard !sources.isEmpty else { return false }
+        return sources.allSatisfy { source in
+            guard case .healthy = sourceHealth[source], let entries = sourceRemotePlugins[source] else { return false }
+            var foundVersion = false
+            for entry in entries where entry.id == item.pluginId {
+                if semverCompare(entry.item.version, item.version) < 0 { continue }
+                guard entry.item.version == item.version, entry.item.sha256.lowercased() == expected else {
+                    return false
+                }
+                foundVersion = true
+            }
+            return foundVersion
+        }
+    }
+
+    @MainActor
+    private func previouslyAuthorizedLoginManifest(
+        pluginId: String, approval: LiveParsePluginState.PluginRecord?
+    ) -> LiveParsePluginManifest? {
+        guard approval?.approvedLoginRequired != false,
+              let manifest = try? pluginManager.manifestForUpdate(pluginId: pluginId, record: approval),
+              manifest.requiresLogin else { return nil }
+        return manifest
+    }
+
     /// Preflight for automatic updates. The verified archive still passes
     /// through approveUpdate before activation.
     @MainActor
@@ -1003,12 +1054,11 @@ public final class PluginSourceManager: @unchecked Sendable {
               case .healthy = sourceHealth[source] else { return false }
 
         let approval = storedPluginState().plugins[pluginId]
-        let owner = approval?.sourceURL
-        let sameSource = owner == LiveParsePluginStorage.normalizedSourceURL(source)
-        if owner != nil, !sameSource { return false }
+        guard automaticAuthorization(for: candidate.item, source: source, owner: approval?.sourceURL) != nil else {
+            return false
+        }
         if candidate.item.requiresLogin {
-            let active = try? pluginManager.resolveManifest(pluginId: pluginId).manifest
-            return sameSource && active?.requiresLogin == true && approval?.approvedLoginRequired != false
+            return previouslyAuthorizedLoginManifest(pluginId: pluginId, approval: approval) != nil
         }
         return true
     }
@@ -1109,11 +1159,15 @@ public final class PluginSourceManager: @unchecked Sendable {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let manifest = try await updater.install(item: candidate.item, stagingDirectory: directory, progress: progress)
+        guard let decision = updateAuthorization(manifest, candidate: candidate, source: source) else {
+            throw PluginInstallConsentError.userDeclined
+        }
         try await updater.activateStaged(
             manifest: manifest, directory: directory, manager: pluginManager,
-            sourceURL: source, replacingExisting: true, progress: progress
+            sourceURL: decision.bindsPublisher ? source : nil, replacingExisting: true, progress: progress
         ) { [self] staged in
-            await approveUpdate(staged, candidate: candidate, source: source, allowInteractiveConsent: allowInteractiveConsent)
+            await approveUpdate(decision, manifest: staged, candidate: candidate, source: source,
+                                allowInteractiveConsent: allowInteractiveConsent)
         }
         _ = installedVersion(for: candidate.id)
         candidate.installState = .installed
@@ -1121,42 +1175,71 @@ public final class PluginSourceManager: @unchecked Sendable {
         if publishesCatalogImmediately { publishCatalogs() }
     }
 
-    @MainActor
-    private func approveUpdate(
-        _ manifest: LiveParsePluginManifest, candidate: RemotePluginDisplayItem,
-        source: String, allowInteractiveConsent: Bool
-    ) async -> Bool {
-        func isCurrentCandidate() -> Bool {
-            guard let current = latestCandidates[candidate.id], current.sourceURL == source,
-                  current.item == candidate.item, sourceURLs.contains(source),
-                  case .healthy = sourceHealth[source], hasUpdate(for: candidate.id) else { return false }
-            return true
+    private enum UpdateAuthorization: Equatable {
+        case publisher, archiveOnly
+        case confirm(PluginInstallConsentReason, bindsPublisher: Bool)
+
+        var bindsPublisher: Bool {
+            switch self {
+            case .publisher: true
+            case .archiveOnly: false
+            case .confirm(_, let bindsPublisher): bindsPublisher
+            }
         }
-        guard isCurrentCandidate() else { return false }
+    }
+
+    @MainActor
+    private func automaticAuthorization(
+        for item: LiveParseRemotePluginItem, source: String, owner: String?
+    ) -> UpdateAuthorization? {
+        if let owner = owner ?? uniqueSubscribedOwner(for: item.pluginId) {
+            return owner == LiveParsePluginStorage.normalizedSourceURL(source) ? .publisher : nil
+        }
+        return catalogsAgree(on: item) ? .archiveOnly : nil
+    }
+
+    @MainActor
+    private func updateAuthorization(
+        _ manifest: LiveParsePluginManifest, candidate: RemotePluginDisplayItem,
+        source: String
+    ) -> UpdateAuthorization? {
+        guard let current = latestCandidates[candidate.id], current.sourceURL == source,
+              current.item == candidate.item, sourceURLs.contains(source),
+              case .healthy = sourceHealth[source], hasUpdate(for: candidate.id) else { return nil }
         let approval = storedPluginState().plugins[candidate.id]
         let owner = approval?.sourceURL
         let sameSource = owner == LiveParsePluginStorage.normalizedSourceURL(source)
         if let owner, !sameSource, sourceURLs.contains(where: { LiveParsePluginStorage.normalizedSourceURL($0) == owner }) {
-            return false
+            return nil
         }
-        let reason: PluginInstallConsentReason
+        guard let automatic = automaticAuthorization(for: candidate.item, source: source, owner: owner) else {
+            return .confirm(.addingSubscriptionSource(url: source), bindsPublisher: true)
+        }
         if manifest.requiresLogin {
-            let active = try? pluginManager.resolveManifest(pluginId: candidate.id).manifest
-            let domains = Set(manifest.hostManagedCredentialDomains)
-            let activeDomains = Set(active?.hostManagedCredentialDomains ?? [])
-            let approvedDomains = approval?.approvedCredentialDomains.map { Set($0) } ?? activeDomains
-            if sameSource, active?.requiresLogin == true, approval?.approvedLoginRequired != false,
-               domains.isSubset(of: activeDomains), domains.isSubset(of: approvedDomains) {
-                return true
+            if let active = previouslyAuthorizedLoginManifest(pluginId: candidate.id, approval: approval) {
+                let activeDomains = active.hostManagedCredentialDomains
+                let approvedDomains = approval?.approvedCredentialDomains ?? activeDomains
+                if manifest.hostManagedCredentialDomains.allSatisfy({
+                    ManifestLoginFlow.matchesWebDomain($0, allowedDomains: activeDomains)
+                        && ManifestLoginFlow.matchesWebDomain($0, allowedDomains: approvedDomains)
+                }) { return automatic }
             }
-            reason = .installingLoginPlugin(pluginId: candidate.id, displayName: candidate.displayName)
-        } else {
-            guard owner != nil, !sameSource else { return true }
-            reason = .addingSubscriptionSource(url: source)
+            return .confirm(.installingLoginPlugin(pluginId: candidate.id, displayName: candidate.displayName),
+                            bindsPublisher: automatic.bindsPublisher)
         }
+        return automatic
+    }
+
+    @MainActor
+    private func approveUpdate(
+        _ decision: UpdateAuthorization, manifest: LiveParsePluginManifest,
+        candidate: RemotePluginDisplayItem, source: String, allowInteractiveConsent: Bool
+    ) async -> Bool {
+        guard updateAuthorization(manifest, candidate: candidate, source: source) == decision else { return false }
+        guard case .confirm(let reason, _) = decision else { return true }
         guard allowInteractiveConsent, let consentRequester else { return false }
         let approved = await consentRequester.requestConsent(reason: reason)
-        return approved && isCurrentCandidate()
+        return approved && updateAuthorization(manifest, candidate: candidate, source: source) == decision
     }
 
     private func publishCatalogs() {

@@ -250,6 +250,15 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         }
     }
 
+    /// Disabled plugins retain their installation and permission history. Reading
+    /// their manifest for an update must neither enable nor execute the plugin.
+    func manifestForUpdate(pluginId: String, record: LiveParsePluginState.PluginRecord?) throws -> LiveParsePluginManifest {
+        if record?.enabled == false {
+            return try selectBestCandidate(pluginId: pluginId, pinnedVersion: record?.pinnedVersion, lastGood: record?.lastGoodVersion).manifest
+        }
+        return try resolveManifest(pluginId: pluginId).manifest
+    }
+
     private func selectEnabledCandidate(pluginId: String, record: LiveParsePluginState.PluginRecord?) throws -> Candidate {
         if record?.enabled == false {
             throw LiveParsePluginError.pluginNotFound("\(pluginId) (disabled)")
