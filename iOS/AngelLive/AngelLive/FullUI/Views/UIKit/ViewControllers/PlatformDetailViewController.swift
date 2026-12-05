@@ -48,6 +48,14 @@ class PlatformDetailViewController: UIViewController {
         return container
     }()
 
+    private lazy var contentPopBlocker = NavigationPopGestureBlocker(blocksEdge: false) { [weak self] touchedView in
+        guard let self else { return false }
+        let main = mainCategorySegmentedView
+        let sub = mainListContainerView.validListDict[main.selectedIndex] as? SubCategoryViewController
+        return main.hasEarlierCategoryContent(from: touchedView)
+            || sub?.hasEarlierCategoryContent(from: touchedView) == true
+    }
+
     // MARK: - Initialization
 
     init(
@@ -75,6 +83,15 @@ class PlatformDetailViewController: UIViewController {
         super.viewDidLoad()
         setupUI()
         loadCategories()
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        guard let navigationController, navigationController.viewControllers.count > 1 else { return }
+        mainCategorySegmentedView.coordinateCategoryPans(in: navigationController)
+        if #available(iOS 26.0, *) {
+            contentPopBlocker.attach(to: view, in: navigationController)
+        }
     }
 
     // MARK: - Setup
@@ -295,6 +312,10 @@ extension PlatformDetailViewController: JXSegmentedViewDelegate {
 // MARK: - JXSegmentedListContainerViewDataSource
 
 extension PlatformDetailViewController: JXSegmentedListContainerViewDataSource {
+    func scrollViewClass(in listContainerView: JXSegmentedListContainerView) -> AnyClass {
+        CategoryPagingScrollView.self
+    }
+
     func numberOfLists(in listContainerView: JXSegmentedListContainerView) -> Int {
         return viewModel.categories.count
     }

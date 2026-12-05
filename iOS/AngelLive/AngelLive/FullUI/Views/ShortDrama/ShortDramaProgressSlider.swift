@@ -148,14 +148,8 @@ final class ShortDramaAccessibleSlider: UIControl {
     private var value = 0.0
     private var showsCompactTrack = false
     private let thumb = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
-    private var suspendedNavigationGestures: [SuspendedGesture] = []
     private weak var suspendedPresentation: UIViewController?
     private var wasModalInPresentation = false
-
-    private struct SuspendedGesture {
-        weak var recognizer: UIGestureRecognizer?
-        let wasEnabled: Bool
-    }
 
     private var trackThickness: CGFloat {
         if isEditing { return 6 }
@@ -242,7 +236,7 @@ final class ShortDramaAccessibleSlider: UIControl {
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         guard isEnabled else { return false }
 
-        suspendNavigationGestures()
+        suspendModalDismissal()
         isEditing = true
         setNeedsLayout()
         onEditingChanged?(true)
@@ -356,7 +350,8 @@ final class ShortDramaAccessibleSlider: UIControl {
     private func finishEditing(committing: Bool) {
         guard isEditing else { return }
         isEditing = false
-        restoreNavigationGestures()
+        suspendedPresentation?.isModalInPresentation = wasModalInPresentation
+        suspendedPresentation = nil
         onEditingChanged?(false)
 
         if committing {
@@ -370,7 +365,7 @@ final class ShortDramaAccessibleSlider: UIControl {
         min(max(value, minimumValue), maximumValue)
     }
 
-    private func suspendNavigationGestures() {
+    private func suspendModalDismissal() {
         var responder: UIResponder? = self
         while let current = responder {
             if let controller = current as? UIViewController {
@@ -381,30 +376,9 @@ final class ShortDramaAccessibleSlider: UIControl {
                     wasModalInPresentation = presentation.isModalInPresentation
                     presentation.isModalInPresentation = true
                 }
-                var gestures: [UIGestureRecognizer] = []
-                if let navigation = controller.navigationController {
-                    if let edgePop = navigation.interactivePopGestureRecognizer { gestures.append(edgePop) }
-                    if #available(iOS 26.0, *), let contentPop = navigation.interactiveContentPopGestureRecognizer {
-                        gestures.append(contentPop)
-                    }
-                }
-                // A horizontal scrub must not become an interactive page return.
-                // Restore each recognizer's original setting when this touch ends.
-                suspendedNavigationGestures = gestures.map {
-                    SuspendedGesture(recognizer: $0, wasEnabled: $0.isEnabled)
-                }
-                gestures.forEach { $0.isEnabled = false }
                 return
             }
             responder = current.next
         }
-    }
-
-    private func restoreNavigationGestures() {
-        let suspended = suspendedNavigationGestures
-        suspendedNavigationGestures = []
-        suspended.forEach { $0.recognizer?.isEnabled = $0.wasEnabled }
-        suspendedPresentation?.isModalInPresentation = wasModalInPresentation
-        suspendedPresentation = nil
     }
 }

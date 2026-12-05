@@ -56,6 +56,13 @@ final class PlayerPagePanGestureRecognizer: UIPanGestureRecognizer {
 struct PlayerPagePan: ViewModifier {
     typealias Route = (Direction, CGPoint, UIWindow, PlayerPanAction?) -> PlayerPanAction?
 
+    struct ExcludedBounds: PreferenceKey {
+        static var defaultValue: Anchor<CGRect>? { nil }
+        static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+            value = nextValue() ?? value
+        }
+    }
+
     enum Direction {
         case back, forward, vertical
 
@@ -78,20 +85,23 @@ struct PlayerPagePan: ViewModifier {
     @Environment(\.playerBackIsSettling) private var backIsSettling
 
     func body(content: Content) -> some View {
-        content.background {
-            PlayerPagePanAnchor(
-                enabled: route != nil || backAction != nil,
-                routesAdditionalSwipes: route != nil,
-                layoutDirection: layoutDirection,
-                verticalRatio: verticalRatio,
-                route: { direction, start, window in
-                    if backIsSettling && direction != .back { return nil }
-                    if let route {
-                        return route(direction, start, window, backAction)
+        content.backgroundPreferenceValue(ExcludedBounds.self) { excluded in
+            GeometryReader { geometry in
+                PlayerPagePanAnchor(
+                    enabled: route != nil || backAction != nil,
+                    routesAdditionalSwipes: route != nil,
+                    layoutDirection: layoutDirection,
+                    verticalRatio: verticalRatio,
+                    excludedBounds: excluded.map { geometry[$0] },
+                    route: { direction, start, window in
+                        if backIsSettling && direction != .back { return nil }
+                        if let route {
+                            return route(direction, start, window, backAction)
+                        }
+                        return direction == .back ? backAction : nil
                     }
-                    return direction == .back ? backAction : nil
-                }
-            )
+                )
+            }
             .ignoresSafeArea(.container)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -112,6 +122,7 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
     let routesAdditionalSwipes: Bool
     let layoutDirection: LayoutDirection
     let verticalRatio: CGFloat
+    let excludedBounds: CGRect?
     let route: (PlayerPagePan.Direction, CGPoint, UIWindow) -> PlayerPanAction?
 
     func makeUIView(context: Context) -> Anchor {
@@ -198,7 +209,9 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard configuration.enabled, window != nil, bounds.contains(touch.location(in: self)) else { return false }
+            let point = touch.location(in: self)
+            guard configuration.enabled, window != nil, bounds.contains(point),
+                  configuration.excludedBounds?.contains(point) != true else { return false }
             if hasPresentedOverlay {
                 #if DEBUG
                 PlayerPagePan.trace("excluded presented overlay")
@@ -244,10 +257,23 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy other: UIGestureRecognizer
         ) -> Bool {
-            guard configuration.enabled, other is UIPanGestureRecognizer,
-                  !(other is PlayerPagePanGestureRecognizer), let host = pan.view, let view = other.view
+            guard configuration.enabled, let host = pan.view, let view = other.view
             else { return false }
 
+            // A cover has its own controller hierarchy. Identify the competing
+            // stack through its recognizer, even when the player has no navigationController.
+            var responder: UIResponder? = view
+            while let current = responder {
+                if let navigation = current as? UINavigationController {
+                    if other === navigation.interactivePopGestureRecognizer { return true }
+                    if #available(iOS 26.0, *), other === navigation.interactiveContentPopGestureRecognizer {
+                        return true
+                    }
+                }
+                responder = current.next
+            }
+
+            guard other is UIPanGestureRecognizer, !(other is PlayerPagePanGestureRecognizer) else { return false }
             // Zoom may install its dismissal pan above the content host. Let the player's
             // direction router decide first, only inside this presentation's own container.
             if host.isDescendant(of: view) {

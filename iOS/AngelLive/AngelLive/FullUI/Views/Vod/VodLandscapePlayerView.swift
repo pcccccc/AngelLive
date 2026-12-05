@@ -80,7 +80,7 @@ struct VodLandscapePlayerView: View {
                 geometry: geometry, window: windowContext?.window, direction: layoutDirection
             )
             let canShowPlayer = !requiresLandscape || geometry.size.width > geometry.size.height
-            let page = ZStack {
+            ZStack {
                 Color.black
                 surface(bottomInset: layout.insets.bottom)
                     .padding(.trailing, drawer == nil ? 0 : drawerWidth(in: geometry) + geometry.safeAreaInsets.trailing + 12)
@@ -94,29 +94,13 @@ struct VodLandscapePlayerView: View {
             .ignoresSafeArea(.container)
             .defersSystemGestures(on: isLocked && layout.defersSystemGestures ? .all : [])
             .modifier(FullUIPlayerStatusBar(isLandscapeFullscreen: true))
-
-            if isRoomDestination {
-                page
-                    .modifier(PlayerPagePan(route: roomBackSwipe))
-                    .modifier(PlayerBackSwipe(
-                        enabled: !isLocked && drawer == nil && seek == nil && !boosted && !isLeaving && scenePhase == .active,
-                        width: geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing,
-                        exitsFullscreen: false, revealsRoomList: !isPushed, onReturn: exit
-                    ))
-            } else {
-                page
-            }
+            .modifier(PlayerPagePan())
+            .modifier(PlayerBackSwipe(
+                enabled: !isLocked && drawer == nil && seek == nil && !boosted && !isLeaving && scenePhase == .active,
+                width: geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing,
+                exitsFullscreen: false, revealsRoomList: isRoomDestination && !isPushed, onReturn: exit
+            ))
         }
-    }
-
-    private func roomBackSwipe(
-        _ direction: PlayerPagePan.Direction, _ start: CGPoint, _ window: UIWindow, _ back: PlayerPanAction?
-    ) -> PlayerPanAction? {
-        guard direction == .back else { return nil }
-        // A seekable movie owns horizontal drags on the picture. Its leading edge stays available for Back.
-        let leadingDistance = layoutDirection == .leftToRight
-            ? start.x - window.bounds.minX : window.bounds.maxX - start.x
-        return !canSeek || leadingDistance <= 44 ? back : nil
     }
 
     private var playbackLifecycle: some View {
@@ -540,7 +524,6 @@ struct VodDirectPlayerView: View {
             }
         )
         .navigationBarBackButtonHidden()
-        .interactivePopGestureEnabled(false, edgeOnly: true)
         .interactiveDismissDisabled()
         .onChange(of: windowContext?.hostViewController, initial: true) { _, _ in requestOrientation() }
         .onChange(of: scenePhase) { _, phase in

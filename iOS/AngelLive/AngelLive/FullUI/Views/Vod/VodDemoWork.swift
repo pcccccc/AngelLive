@@ -62,15 +62,17 @@ private struct VodDemoRoot: View {
             .navigationDestination(for: VodDemoWork.self) { work in
                 if VodRouting.usesDirectPlayer(work.room) {
                     DetailPlayerView(viewModel: RoomInfoViewModel(room: work.room))
+                        .playerHandlesNavigationBack()
                         .environment(\.fullUIRoomPlayerPushed, true)
                 } else {
                     VodWorkDetailView(room: work.room, presentsOverSource: false)
                         .environment(\.fullUIRoomPlayerPushed, true)
-                        .environment(\.roomPlayerSwipeAction, RoomPlayerSwipeAction(id: work) {
-                            if path.last == work { path.removeLast() }
+                        .environment(\.roomPlayerSwipeAction, RoomPlayerSwipeAction(id: work) { transaction in
+                            guard path.last == work else { return }
+                            withTransaction(transaction) { _ = path.removeLast() }
                         })
                         .fullUIWindowContext()
-                        .interactivePopGestureEnabled(false, edgeOnly: true)
+                        .playerHandlesNavigationBack()
                         .interactiveDismissDisabled()
                 }
             }

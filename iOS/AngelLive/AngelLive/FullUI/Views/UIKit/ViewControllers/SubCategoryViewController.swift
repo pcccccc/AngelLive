@@ -97,6 +97,15 @@ class SubCategoryViewController: UIViewController {
         updateSubCategories()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        subCategorySegmentedView.coordinateCategoryPans(in: navigationController)
+    }
+
+    func hasEarlierCategoryContent(from touchedView: UIView?) -> Bool {
+        subCategorySegmentedView.hasEarlierCategoryContent(from: touchedView)
+    }
+
     // MARK: - Setup
 
     private func setupUI() {
@@ -241,6 +250,10 @@ extension SubCategoryViewController: JXSegmentedViewDelegate {
 // MARK: - JXSegmentedListContainerViewDataSource
 
 extension SubCategoryViewController: JXSegmentedListContainerViewDataSource {
+    func scrollViewClass(in listContainerView: JXSegmentedListContainerView) -> AnyClass {
+        CategoryPagingScrollView.self
+    }
+
     func numberOfLists(in listContainerView: JXSegmentedListContainerView) -> Int {
         return getCurrentSubCategories().count
     }

@@ -12,7 +12,7 @@ import AngelLiveDependencies
 /// 平台详情页面包装器
 /// 负责管理导航状态和命名空间，解决 PiP 模式下导航状态丢失的问题
 struct PlatformDetailViewControllerWrapper: View {
-    @Environment(PlatformDetailViewModel.self) var viewModel
+    let platform: Platformdescription
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.presentToast) private var presentToast
@@ -26,7 +26,6 @@ struct PlatformDetailViewControllerWrapper: View {
     @Namespace private var roomTransitionNamespace
 
     var body: some View {
-        let platform = viewModel.platform
         let searchKinds = PlatformRoomSearchView.availableSearchKinds(for: platform, pluginAvailability: pluginAvailability)
         playerPresentation
             .toolbar {
@@ -63,7 +62,7 @@ struct PlatformDetailViewControllerWrapper: View {
 
     private var baseView: some View {
         PlatformDetailViewControllerRepresentable(
-            viewModel: viewModel,
+            platform: platform,
             navigationState: navigationState,
             namespace: roomTransitionNamespace,
             favoriteModel: favoriteModel,
@@ -91,7 +90,7 @@ struct PlatformDetailViewControllerWrapper: View {
 
 /// UIKit 控制器的 UIViewControllerRepresentable 包装
 private struct PlatformDetailViewControllerRepresentable: UIViewControllerRepresentable {
-    let viewModel: PlatformDetailViewModel
+    let platform: Platformdescription
     let navigationState: LiveRoomNavigationState
     let namespace: Namespace.ID
     let favoriteModel: AppFavoriteModel
@@ -100,7 +99,7 @@ private struct PlatformDetailViewControllerRepresentable: UIViewControllerRepres
 
     func makeUIViewController(context: Context) -> PlatformDetailViewController {
         let vc = PlatformDetailViewController(
-            viewModel: viewModel,
+            viewModel: PlatformDetailViewModel(platform: platform),
             navigationState: navigationState,
             namespace: namespace,
             favoriteModel: favoriteModel,

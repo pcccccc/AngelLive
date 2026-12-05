@@ -51,7 +51,6 @@ struct DetailPlayerView: View {
             } else if !opensShortDramaHistory && VodRouting.declaresVod(room) {
                 let detail = VodWorkDetailView(room: room, presentsOverSource: presentsOverRoomList)
                     .id(room.id)
-                    .interactivePopGestureEnabled(false, edgeOnly: true)
                     .interactiveDismissDisabled()
                 if presentsOverRoomList {
                     detail.presentationBackground(.clear)
@@ -61,7 +60,6 @@ struct DetailPlayerView: View {
             } else if opensShortDramaHistory || ShortDramaRouting.isShortDrama(room) {
                 let player = ShortDramaPlayerView(room: room, presentsOverSource: presentsOverRoomList)
                     .id(room.id)
-                    .interactivePopGestureEnabled(false, edgeOnly: true)
                 if presentsOverRoomList {
                     player.presentationBackground(.clear)
                 } else {
@@ -613,7 +611,6 @@ struct LiveDetailPlayerView: View {
         .environment(\.verticalLiveControlsVisible, $verticalLiveControlsVisible)
         .environment(\.verticalLiveControlPopupPresented, $verticalLiveControlPopupPresented)
         .navigationBarBackButtonHidden()
-        .interactivePopGestureEnabled(false, edgeOnly: true)
 
         let observedPlayback = presentation.onChange(of: viewModel.currentRoom.id) { _, _ in
             let orientation = PlatformHostBehavior.declaredOrientation(for: viewModel.currentRoom)

@@ -50,22 +50,14 @@ final class LiveRoomNavigationState {
         )
     }
 
-    fileprivate func binding(for animation: RoomEntryAnimation) -> Binding<RoomPlayerRoute?> {
-        let presented = route?.animation == animation ? route : nil
-        return Binding(get: { presented }, set: { selection in
-            if selection == nil, let route = presented {
-                self.finish(route)
-            }
-        })
+    fileprivate func presentation(for animation: RoomEntryAnimation) -> RoomPlayerPresentation<RoomPlayerRoute> {
+        presentation(for: route?.animation == animation ? route : nil)
     }
 
-    fileprivate func finish(_ completed: RoomPlayerRoute) {
-        guard route?.id == completed.id else { return }
-        route = nil
-    }
-
-    fileprivate func swipeAction(for route: RoomPlayerRoute) -> RoomPlayerSwipeAction {
-        RoomPlayerSwipeAction(id: route.id) { self.finish(route) }
+    fileprivate func presentation(for item: RoomPlayerRoute?) -> RoomPlayerPresentation<RoomPlayerRoute> {
+        RoomPlayerPresentation(id: item?.id, current: { self.route }) { transaction in
+            withTransaction(transaction) { self.route = nil }
+        }
     }
 }
 
@@ -120,11 +112,12 @@ extension View {
         @ViewBuilder destination: @escaping (RoomPlayerRoute) -> Destination
     ) -> some View {
         roomPlayerReturnSource(navigationState.returnSource)
-            .navigationDestination(item: navigationState.binding(for: .push)) { route in
+            .navigationDestination(item: navigationState.presentation(for: .push).item) { route in
                 destination(route)
+                    .playerHandlesNavigationBack()
                     .environment(\.fullUIRoomPlayerPushed, true)
                     .environment(\.fullUIRoomPlayerReturnPreview, route.returnPreview)
-                    .environment(\.roomPlayerSwipeAction, navigationState.swipeAction(for: route))
+                    .environment(\.roomPlayerSwipeAction, navigationState.presentation(for: route).swipeAction)
             }
     }
 
@@ -132,10 +125,12 @@ extension View {
         _ navigationState: LiveRoomNavigationState,
         @ViewBuilder destination: @escaping (RoomPlayerRoute) -> Destination
     ) -> some View {
-        fullScreenCover(item: navigationState.binding(for: .zoom)) { route in
+        fullScreenCover(item: navigationState.presentation(for: .zoom).item) { route in
             destination(route)
+                .presentationBackgroundInteraction(.disabled)
+                .environment(\.fullUIRoomPlayerPushed, false)
                 .environment(\.fullUIRoomPlayerReturnPreview, route.returnPreview)
-                .environment(\.roomPlayerSwipeAction, navigationState.swipeAction(for: route))
+                .environment(\.roomPlayerSwipeAction, navigationState.presentation(for: route).swipeAction)
         }
     }
 }
@@ -160,19 +155,8 @@ private struct LiveRoomNavigationStateKey: EnvironmentKey {
     static let defaultValue: LiveRoomNavigationState? = nil
 }
 
-nonisolated struct RoomPlayerSwipeAction: Equatable {
-    let id: AnyHashable
-    let perform: @MainActor () -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
-
-    @MainActor func callAsFunction() { perform() }
-}
-
 extension EnvironmentValues {
     @Entry var roomPlayerSwipeAction: RoomPlayerSwipeAction?
-    // UIKit takes an escaping completion. Project the stored closure from the equatable entry.
-    var finishRoomPlayerSwipe: (@MainActor () -> Void)? { roomPlayerSwipeAction?.perform }
     @Entry var fullUIRoomPlayerPushed = false
     @Entry var fullUIRoomPlayerReturnPreview: RoomPlayerReturnPreview?
 

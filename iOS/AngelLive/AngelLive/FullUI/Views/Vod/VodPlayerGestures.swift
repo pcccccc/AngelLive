@@ -17,6 +17,7 @@ struct VodPlayerGestures: View {
     let onAdjustment: (Adjustment) -> Void
 
     @Environment(\.fullUIWindowContext) private var windowContext
+    @Environment(\.playerBackAction) private var backAction
     @State private var systemVolume = MPVolumeView()
     @State private var volumeObserver = VolumeButtonObserver()
     @State private var drag: Drag?
@@ -126,7 +127,9 @@ struct VodPlayerGestures: View {
                     let x = abs(value.translation.width)
                     let y = abs(value.translation.height)
                     if x > y * 1.2, allowsSeek {
-                        drag = .seek
+                        // A drag that starts toward Back belongs to the page. The timeline seeks in both directions.
+                        let travel = CGPoint(x: value.translation.width, y: value.translation.height)
+                        drag = (backAction?.component(of: travel) ?? 0) > 0 ? .ignored : .seek
                     } else if y > x * 1.2, allowsAdjustments, size.height > 0 {
                         if value.startLocation.x < size.width / 2, let screen = windowContext?.window?.windowScene?.screen {
                             drag = .brightness(screen.brightness)

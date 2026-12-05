@@ -763,8 +763,7 @@ private struct PlatformDetailTabContainer: View {
 
     var body: some View {
         NavigationStack {
-            PlatformDetailViewControllerWrapper()
-                .environment(PlatformDetailViewModel(platform: platform))
+            PlatformDetailViewControllerWrapper(platform: platform)
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationTitle(platform.title)
                 .fullUITabBarVisibilityRoot()

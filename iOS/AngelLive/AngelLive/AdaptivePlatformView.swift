@@ -45,8 +45,7 @@ struct AdaptivePlatformView: View {
     }
 
     private func platformDestination(_ platform: Platformdescription) -> some View {
-        PlatformDetailViewControllerWrapper()
-            .environment(PlatformDetailViewModel(platform: platform))
+        PlatformDetailViewControllerWrapper(platform: platform)
             .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(platform.title)
             .fullUITabBarHidden()

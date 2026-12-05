@@ -150,6 +150,13 @@ class RoomListViewController: UIViewController {
         loadData()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if !usesStaticRooms {
+            collectionView.preferCategoryNavigationGestures(in: navigationController)
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
