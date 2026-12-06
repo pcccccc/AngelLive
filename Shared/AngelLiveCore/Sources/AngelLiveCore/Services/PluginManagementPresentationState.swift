@@ -14,11 +14,38 @@ public enum PluginManagementSummaryState: Equatable, Sendable {
         isChecking: Bool,
         isVerifiedCurrent: Bool
     ) -> Self {
+        resolve(
+            isRunning: isRunning, hasTaskFailures: hasFailures, updateCount: updateCount,
+            isChecking: isChecking, hasSourceFailures: false, isVerifiedCurrent: isVerifiedCurrent
+        )
+    }
+
+    public static func resolve(
+        isRunning: Bool,
+        hasTaskFailures: Bool,
+        updateCount: Int,
+        isChecking: Bool,
+        hasSourceFailures: Bool,
+        isVerifiedCurrent: Bool
+    ) -> Self {
         if isRunning { return .running }
-        if hasFailures { return .failed }
+        if hasTaskFailures { return .failed }
         if updateCount > 0 { return .updates(updateCount) }
         if isChecking { return .checking }
+        if hasSourceFailures { return .failed }
         return isVerifiedCurrent ? .current : .unchecked
+    }
+
+    /// Uses the update IDs that the status card's Retry action actually submits.
+    public func showsInstalledHeaderUpdateAll(
+        searchIsEmpty: Bool,
+        isChecking: Bool,
+        updateIDs: [String],
+        retryUpdateIDs: [String]
+    ) -> Bool {
+        guard searchIsEmpty, self != .running, !isChecking, !updateIDs.isEmpty else { return false }
+        if self == .updates(updateIDs.count) { return false }
+        return self != .failed || !Set(updateIDs).isSubset(of: retryUpdateIDs)
     }
 }
 

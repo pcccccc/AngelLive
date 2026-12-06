@@ -215,11 +215,14 @@ struct PluginManagementSectionHeading: View {
     var actionTitle: LocalizedStringKey? = nil
     var actionDisabled = false
     var action: (() -> Void)? = nil
+    var actionIdentifier = "plugins.installAll"
+    var actionAccessibilityLabel: String? = nil
     var includesSectionSpacing = false
     private var hasAccessory: Bool { subtitle != nil || subtitleCount != nil || (actionTitle != nil && action != nil) }
     private var accessory: some View {
         PluginManagementHeadingAccessory(subtitle: subtitle, subtitleCount: subtitleCount,
-                                          actionTitle: actionTitle, disabled: actionDisabled, action: action)
+                                          actionTitle: actionTitle, disabled: actionDisabled, action: action,
+                                          actionIdentifier: actionIdentifier, actionAccessibilityLabel: actionAccessibilityLabel)
     }
     var body: some View {
         let metrics = PluginManagementTextMetrics(text: title, style: .sectionTitle, locale: locale, dynamicTypeSize: dynamicTypeSize)
@@ -257,17 +260,28 @@ private struct PluginManagementHeadingAccessory: View {
     let actionTitle: LocalizedStringKey?
     let disabled: Bool
     let action: (() -> Void)?
+    let actionIdentifier: String
+    let actionAccessibilityLabel: String?
     var body: some View {
         Group {
             if let actionTitle, let action {
-                Button(action: action) {
+                let button = Button(action: action) {
                     Text(actionTitle)
-                        .frame(minHeight: PluginManagementLayout.minimumTarget, alignment: .bottom)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .frame(minWidth: PluginManagementLayout.minimumTarget,
+                               minHeight: PluginManagementLayout.minimumTarget, alignment: .bottomTrailing)
                         .contentShape(Rectangle())
                 }.disabled(disabled)
-                    .accessibilityIdentifier("plugins.installAll")
+                    .accessibilityIdentifier(actionIdentifier)
+                if let actionAccessibilityLabel {
+                    button.accessibilityLabel(Text(actionAccessibilityLabel))
+                } else {
+                    button
+                }
             } else if let subtitleCount {
                 Text("\(subtitleCount) 个").foregroundStyle(PluginManagementLayout.secondaryText)
+                    .monospacedDigit()
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.4), value: subtitleCount)
             } else if let subtitle {

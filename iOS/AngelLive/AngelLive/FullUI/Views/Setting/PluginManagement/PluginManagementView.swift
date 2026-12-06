@@ -67,15 +67,31 @@ struct PluginManagementView: View {
         let searchIsEmpty = availability.hasAvailablePlugins ? searchQuery.isEmpty : searchText.isEmpty
         let searching = availability.hasAvailablePlugins && !searchIsEmpty
         let loadingDiscovery = installation.isPreparing || manager.isFetchingIndex
+        let pendingUninstallID = manager.pendingUninstallPluginId
+        let updates = installedInventory.filter {
+            $0.pluginID != pendingUninstallID && !hiddenInstalledIDs.contains($0.pluginID) &&
+                $0.row.action.updateVersion != nil
+        }
+        let updateIDs = updates.map(\.pluginID)
+        let statusCard = PluginManagementStatusCard(
+            manager: manager, installedItems: installedInventory, updates: updates, scopeSourceURLs: context.sourceURLs,
+            isPreparing: installation.isPreparing, preparationTitle: context.preparationTitle,
+            preparationError: context.errorMessage, lastChecked: lastChecked,
+            canOperate: canOperate, canStop: operationTask != nil,
+            update: { update($0) }, retryInstall: retryInstall, check: check,
+            retryPreparation: retryPreparation, stop: stop
+        )
+        let showsHeaderUpdateAll = statusCard.state.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: searchIsEmpty, isChecking: statusCard.isChecking,
+            updateIDs: updateIDs, retryUpdateIDs: statusCard.retryUpdateIDs
+        )
+        let sourceRowFailureCount = manager.sourceURLs.filter { manager.health(for: $0).isFailed }.count
+        let sourceRowCount: LocalizedStringKey = sourceRowFailureCount > 0
+            ? "\(sourceRowFailureCount) 个异常"
+            : "\(manager.sourceURLs.count + playlistCount)"
         List {
             Section {
-                PluginManagementStatusCard(
-                    manager: manager, installedItems: installedInventory, hiddenInstalledIDs: hiddenInstalledIDs,
-                    isPreparing: installation.isPreparing, preparationTitle: context.preparationTitle,
-                    preparationError: context.errorMessage, lastChecked: lastChecked, canStop: operationTask != nil,
-                    update: { update($0) }, retryInstall: retryInstall, check: check,
-                    retryPreparation: retryPreparation, stop: stop
-                )
+                statusCard
             }.listRowInsets(PluginManagementLayout.zeroInsets)
             if let urls = context.sourceURLs {
                 PluginInstallationScopeNotice(sourceURLs: urls, showAll: showAllSources, retry: retrySource)
@@ -83,7 +99,8 @@ struct PluginManagementView: View {
             if !searching || !installedItems.isEmpty {
                 PluginInstalledSection(
                     items: installedItems, highlightedIDs: highlightedIDs, searchIsEmpty: searchIsEmpty,
-                    canOperate: canOperate,
+                    canOperate: canOperate, updateAllCount: showsHeaderUpdateAll ? updateIDs.count : nil,
+                    updateAll: showsHeaderUpdateAll ? { update(updateIDs) } : nil,
                     open: { detail = $0 }, action: { perform($0, buttonID: $1) },
                     uninstall: stageUninstall, login: { if canOperate { loginPluginID = $0 } }
                 )
@@ -123,9 +140,21 @@ struct PluginManagementView: View {
                             symbol: "link",
                             color: availability.hasAvailablePlugins ? Color(.sRGB, red: 0.055, green: 0.647, blue: 0.914) : .gray
                         )
-                        Text("来源").foregroundStyle(.primary)
+                        Text("来源").foregroundStyle(.primary).lineLimit(1)
                         Spacer()
-                        Text("\(manager.sourceURLs.count + playlistCount)").foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            if sourceRowFailureCount > 0 {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(sourceRowCount)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                                .lineLimit(1)
+                        }
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     }.frame(minHeight: PluginManagementLayout.minimumTarget).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("plugins.sources")

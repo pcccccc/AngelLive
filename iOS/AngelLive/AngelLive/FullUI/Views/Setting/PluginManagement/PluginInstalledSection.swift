@@ -8,6 +8,8 @@ struct PluginInstalledSection: View {
     let highlightedIDs: Set<String>
     let searchIsEmpty: Bool
     let canOperate: Bool
+    let updateAllCount: Int?
+    let updateAll: (() -> Void)?
     let open: (ManagedPluginItem) -> Void
     let action: (ManagedPluginItem, UUID?) -> Void
     let uninstall: (String, UninstallOrigin) -> Void
@@ -32,7 +34,16 @@ struct PluginInstalledSection: View {
                     .alignmentGuide(.listRowSeparatorTrailing) { $0.width + separatorInset }
             }
         } header: {
-            PluginManagementSectionHeading(title: "已安装", subtitleCount: items.count, includesSectionSpacing: true)
+            if let count = updateAllCount, let updateAll {
+                PluginManagementSectionHeading(
+                    title: "已安装", actionTitle: "全部更新 (\(count))", actionDisabled: !canOperate,
+                    action: updateAll, actionIdentifier: "plugins.updateAll",
+                    actionAccessibilityLabel: String(localized: "全部更新，共 \(count) 个插件"),
+                    includesSectionSpacing: true
+                )
+            } else {
+                PluginManagementSectionHeading(title: "已安装", subtitleCount: items.count, includesSectionSpacing: true)
+            }
         }
         .listRowInsets(PluginManagementLayout.zeroInsets)
     }

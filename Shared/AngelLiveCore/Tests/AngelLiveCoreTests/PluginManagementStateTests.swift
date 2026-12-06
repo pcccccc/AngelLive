@@ -181,6 +181,62 @@ struct PluginManagementPresentationStateTests {
         #expect(resolve(false, false, 0, false, false) == .unchecked)
     }
 
+    @Test("source failures leave known updates and in-progress checks visible")
+    func summaryWithSourceFailures() {
+        func resolve(running: Bool = false, taskFailed: Bool = false, updates: Int = 0, checking: Bool = false) -> PluginManagementSummaryState {
+            .resolve(isRunning: running, hasTaskFailures: taskFailed, updateCount: updates,
+                     isChecking: checking, hasSourceFailures: true, isVerifiedCurrent: false)
+        }
+        #expect(resolve(updates: 1) == .updates(1))
+        #expect(resolve(updates: 2, checking: true) == .updates(2))
+        #expect(resolve(checking: true) == .checking)
+        #expect(resolve() == .failed)
+        #expect(resolve(taskFailed: true, updates: 1, checking: true) == .failed)
+        #expect(resolve(running: true, taskFailed: true, updates: 1, checking: true) == .running)
+    }
+
+    @Test("installed header offers a single update when the summary retries another operation")
+    func installedHeaderOffersSingleUpdate() {
+        let updateIDs = ["fixture.plugin"]
+        #expect(PluginManagementSummaryState.failed.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: false, updateIDs: updateIDs, retryUpdateIDs: []
+        ))
+        #expect(!PluginManagementSummaryState.updates(1).showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: false, updateIDs: updateIDs, retryUpdateIDs: []
+        ))
+    }
+
+    @Test("only retry coverage of all pending updates suppresses the header action")
+    func installedHeaderChecksRetryCoverage() {
+        let updateIDs = ["fixture.plugin", "fixture.plugin-b"]
+        let failed = PluginManagementSummaryState.failed
+        #expect(failed.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: false, updateIDs: updateIDs, retryUpdateIDs: ["fixture.plugin"]
+        ))
+        #expect(!failed.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: false, updateIDs: updateIDs,
+            retryUpdateIDs: ["fixture.plugin-b", "fixture.plugin-c", "fixture.plugin"]
+        ))
+    }
+
+    @Test("installed header hides the action while searching, running, checking or without pending updates")
+    func installedHeaderHidesUnavailableAction() {
+        let updateIDs = ["fixture.plugin"]
+        let failed = PluginManagementSummaryState.failed
+        #expect(!failed.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: false, isChecking: false, updateIDs: updateIDs, retryUpdateIDs: []
+        ))
+        #expect(!PluginManagementSummaryState.running.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: false, updateIDs: updateIDs, retryUpdateIDs: []
+        ))
+        #expect(!failed.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: true, updateIDs: updateIDs, retryUpdateIDs: []
+        ))
+        #expect(!failed.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: false, updateIDs: [], retryUpdateIDs: []
+        ))
+    }
+
     @Test("row prioritizes waiting, progress, failure, success and catalog action")
     func row() {
         func resolve(_ action: RemotePluginCatalogActionState, _ waiting: Bool = false, _ success: Bool = false) -> PluginManagementRowPhase {

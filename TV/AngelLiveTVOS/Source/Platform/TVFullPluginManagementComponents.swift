@@ -44,14 +44,22 @@ nonisolated enum TVPluginLayout {
 }
 
 enum TVPluginStatus {
+    static func sourceFailures(manager: PluginSourceManager) -> [String] {
+        manager.sourceURLs.filter { manager.health(for: $0).isFailed }
+    }
+
+    static func hasTaskFailures(manager: PluginSourceManager) -> Bool {
+        manager.errorMessage != nil || !manager.updateBatch.failedPluginIds.isEmpty ||
+            !manager.installBatch.failedPluginIds.isEmpty
+    }
+
     static func resolve(manager: PluginSourceManager, ids: [String], hasChecked: Bool) -> PluginManagementSummaryState {
         PluginManagementSummaryState.resolve(
             isRunning: manager.activeInstallationCount > 0,
-            hasFailures: !manager.updateBatch.failedPluginIds.isEmpty ||
-                !manager.installBatch.failedPluginIds.isEmpty ||
-                manager.sourceHealth.values.contains(where: \.isFailed),
+            hasTaskFailures: hasTaskFailures(manager: manager),
             updateCount: ids.filter { manager.hasUpdate(for: $0) }.count,
             isChecking: manager.isFetchingIndex || manager.isCheckingUpdates,
+            hasSourceFailures: !sourceFailures(manager: manager).isEmpty,
             isVerifiedCurrent: hasChecked)
     }
 
@@ -107,24 +115,41 @@ struct TVPluginManagementHeader: View {
     let hasChecked: Bool
     let focus: FocusState<TVFullPluginFocus?>.Binding
     let summaryAction: () -> Void
+    let updateSummaryAll: () -> Void
     let check: () -> Void
     let sources: () -> Void
 
     var body: some View {
+        let state = TVPluginStatus.resolve(manager: manager, ids: ids, hasChecked: hasChecked)
+        let updates = ids.filter { manager.hasUpdate(for: $0) }
+        let sourceFailures = TVPluginStatus.sourceFailures(manager: manager)
+        let showsUpdateAll = state.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: true, isChecking: manager.isFetchingIndex || manager.isCheckingUpdates,
+            updateIDs: updates, retryUpdateIDs: manager.updateBatch.failedPluginIds
+        )
         VStack(alignment: .leading, spacing: TVPluginLayout.titleSpacing) {
             Text("插件").font(.largeTitle.bold())
                 .padding(.leading, -TVPluginLayout.titleInkInset)
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: TVPluginLayout.cardSpacing) {
-                TVPluginSummaryCard(manager: manager, ids: ids, hasChecked: hasChecked, action: summaryAction)
+                TVPluginSummaryCard(manager: manager, ids: ids, state: state, updates: updates,
+                    sourceFailureCount: sourceFailures.count, action: summaryAction)
                     .focused(focus, equals: .summary)
                     .frame(maxWidth: .infinity)
                 VStack(spacing: TVPluginLayout.actionSpacing) {
-                    TVFullOperationRow(title: manager.isFetchingIndex ? "检查中" : "检查更新",
-                        symbol: "arrow.clockwise", disabled: manager.isManagementBusy, action: check)
+                    TVFullOperationRow(
+                        title: showsUpdateAll ? "全部更新" : (manager.isFetchingIndex ? "检查中" : "检查更新"),
+                        symbol: showsUpdateAll ? "arrow.down.circle" : "arrow.clockwise",
+                        trailing: showsUpdateAll ? String(updates.count) : nil,
+                        disabled: manager.isManagementBusy,
+                        action: showsUpdateAll ? updateSummaryAll : check
+                    )
                         .focused(focus, equals: .check)
                     TVFullOperationRow(title: "来源", symbol: "link",
-                        trailing: String(manager.sourceURLs.count + PlaylistInstanceStore.shared.all().count),
+                        trailing: sourceFailures.isEmpty
+                            ? String(manager.sourceURLs.count + PlaylistInstanceStore.shared.all().count)
+                            : "\(sourceFailures.count) 个异常",
+                        trailingColor: sourceFailures.isEmpty ? .secondary : .orange,
                         action: sources)
                         .focused(focus, equals: .sources)
                 }
@@ -138,10 +163,10 @@ struct TVPluginManagementHeader: View {
 private struct TVPluginSummaryCard: View {
     let manager: PluginSourceManager
     let ids: [String]
-    let hasChecked: Bool
+    let state: PluginManagementSummaryState
+    let updates: [String]
+    let sourceFailureCount: Int
     let action: () -> Void
-    private var state: PluginManagementSummaryState { TVPluginStatus.resolve(manager: manager, ids: ids, hasChecked: hasChecked) }
-    private var updates: [String] { ids.filter { manager.hasUpdate(for: $0) } }
 
     var body: some View {
         Button(action: action) {
@@ -158,9 +183,9 @@ private struct TVPluginSummaryCard: View {
                         .foregroundStyle(color).frame(width: 76)
                 }
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(title).font(.title3.bold()).lineLimit(1)
-                    Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(title).font(.title3.bold()).monospacedDigit().lineLimit(1)
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                    Text(hint).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -176,7 +201,9 @@ private struct TVPluginSummaryCard: View {
         case .running:
             let count = manager.activeInstallationCount
             return manager.updateBatch.isRunning ? "正在更新 \(count) 个插件" : "正在安装 \(count) 个插件"
-        case .failed: return "部分操作未完成"
+        case .failed:
+            if TVPluginStatus.hasTaskFailures(manager: manager) { return "部分操作未完成" }
+            return sourceFailureCount == manager.sourceURLs.count ? "来源未能检查" : "部分来源未能检查"
         case .updates(let count): return "\(count) 个更新可用"
         case .checking: return "正在检查更新"
         case .current: return "全部最新"
@@ -201,7 +228,8 @@ private struct TVPluginSummaryCard: View {
         switch state {
         case .running: "全部停止"
         case .failed: "按下重试"
-        case .updates: "按下全部更新"
+        case .updates:
+            sourceFailureCount > 0 ? "按下全部更新 · \(sourceFailureCount) 个来源未能检查" : "按下全部更新"
         case .checking: "请稍候"
         case .current, .unchecked: "按下检查更新"
         }

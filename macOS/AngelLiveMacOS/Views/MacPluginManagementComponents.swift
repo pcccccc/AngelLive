@@ -70,12 +70,15 @@ struct MacPluginManagementHeader: View {
     let searchFocusRequest: Int
     @Binding var showSources: Bool
     @Binding var showAddSource: Bool
-    let canAdd: Bool
+    let canOperate: Bool
+    let state: PluginManagementSummaryState
+    let sourceFailureCount: Int
     let lastChecked: Date?
     let preparationError: String?
     let installedIDs: [String]
+    let retryUpdateIDs: [String]
     let update: () -> Void
-    let retry: () -> Void
+    let retry: ([String]) -> Void
     let check: () -> Void
     let stop: () -> Void
     let reloadCatalog: () async -> Void
@@ -85,8 +88,9 @@ struct MacPluginManagementHeader: View {
         MacPluginHeaderLayout(layoutDirection: layoutDirection) {
             Text("插件").font(.headline).fixedSize()
             MacPluginActivity(
-                installedIDs: installedIDs, lastChecked: lastChecked,
-                preparationError: preparationError,
+                state: state, installedIDs: installedIDs, lastChecked: lastChecked,
+                preparationError: preparationError, sourceFailureCount: sourceFailureCount,
+                canOperate: canOperate, retryUpdateIDs: retryUpdateIDs,
                 update: update, retry: retry, check: check, stop: stop
             )
             HStack(spacing: MacPluginLayout.headerGap) {
@@ -97,9 +101,17 @@ struct MacPluginManagementHeader: View {
                     showSources.toggle()
                 } label: {
                     Image(systemName: "link").frame(width: 24, height: MacPluginLayout.toolbarControlHeight)
+                        .overlay(alignment: .topTrailing) {
+                            if sourceFailureCount > 0 {
+                                Circle().fill(.orange).frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                 }
-                .buttonStyle(.borderless).help("来源").accessibilityLabel("来源")
-                .disabled(!canAdd)
+                .buttonStyle(.borderless)
+                .help(sourceFailureCount > 0 ? "来源（\(sourceFailureCount) 个异常）" : "来源")
+                .accessibilityLabel("来源")
+                .disabled(!canOperate)
                 .popover(isPresented: $showSources, arrowEdge: .bottom) {
                     MacPluginSourcesView(reloadCatalog: reloadCatalog, commitPending: commitPending)
                         .frame(width: 360)
@@ -112,7 +124,7 @@ struct MacPluginManagementHeader: View {
                     Image(systemName: "plus").frame(width: 24, height: MacPluginLayout.toolbarControlHeight)
                 }
                 .buttonStyle(.borderless).help("添加来源").accessibilityLabel("添加来源")
-                .disabled(!canAdd)
+                .disabled(!canOperate)
                 .popover(isPresented: $showAddSource, arrowEdge: .bottom) {
                     MacPluginAddSourceView(reloadCatalog: reloadCatalog)
                         .frame(width: 350)
@@ -173,39 +185,30 @@ private struct MacPluginHeaderLayout: Layout {
 
 struct MacPluginActivity: View {
     @Environment(PluginSourceManager.self) private var manager
+    let state: PluginManagementSummaryState
     let installedIDs: [String]
     let lastChecked: Date?
     let preparationError: String?
+    let sourceFailureCount: Int
+    let canOperate: Bool
+    let retryUpdateIDs: [String]
     let update: () -> Void
-    let retry: () -> Void
+    let retry: ([String]) -> Void
     let check: () -> Void
     let stop: () -> Void
 
-    private var updateCount: Int { installedIDs.filter { manager.hasUpdate(for: $0) }.count }
-    private var hasFailures: Bool {
-        preparationError != nil || manager.errorMessage != nil ||
-        !manager.updateBatch.failedPluginIds.isEmpty || !manager.installBatch.failedPluginIds.isEmpty ||
-        manager.sourceHealth.values.contains { $0.isFailed }
-    }
-    private var state: PluginManagementSummaryState {
-        .resolve(
-            isRunning: manager.activeInstallationCount > 0,
-            hasFailures: hasFailures, updateCount: updateCount,
-            isChecking: manager.isFetchingIndex || manager.isCheckingUpdates,
-            isVerifiedCurrent: !installedIDs.isEmpty && !manager.sourceURLs.isEmpty &&
-                manager.sourceURLs.allSatisfy { if case .healthy = manager.health(for: $0) { true } else { false } } &&
-                installedIDs.allSatisfy { manager.latestVersion(for: $0) != nil }
-        )
-    }
     private var title: LocalizedStringResource {
         switch state {
-        case .running: "正在安装 \(manager.activeInstallationCount) 个插件"
+        case .running:
+            manager.updateBatch.isRunning ? "正在更新 \(manager.activeInstallationCount) 个插件" :
+                "正在安装 \(manager.activeInstallationCount) 个插件"
         case .failed:
             if preparationError != nil { "准备安装失败" }
             else if !manager.installBatch.failedPluginIds.isEmpty { "\(manager.installBatch.failedPluginIds.count) 个安装失败" }
             else if !manager.updateBatch.failedPluginIds.isEmpty { "\(manager.updateBatch.failedPluginIds.count) 个更新失败" }
             else if manager.errorMessage != nil { "操作未完成" }
-            else { "来源读取失败" }
+            else if !manager.sourceURLs.isEmpty && sourceFailureCount == manager.sourceURLs.count { "来源未能检查" }
+            else { "部分来源未能检查" }
         case .updates(let count): "\(count) 个更新"
         case .checking: "正在检查更新"
         case .current: "全部最新"
@@ -213,6 +216,9 @@ struct MacPluginActivity: View {
         }
     }
     private var subtitle: String {
+        if case .updates = state, sourceFailureCount > 0 {
+            return "\(sourceFailureCount) 个来源未能检查"
+        }
         let cancelled = manager.installBatch.cancelledCount
         if !manager.installBatch.isRunning, state != .running, state != .failed, cancelled > 0 {
             return "\(cancelled) 个安装已取消"
@@ -220,7 +226,14 @@ struct MacPluginActivity: View {
         return switch state {
         case .current: lastChecked.map { $0.formatted(date: .omitted, time: .shortened) } ?? ""
         case .checking: "\(manager.sourceURLs.count) 个来源"
-        case .failed: SupportDiagnosticSanitizer.text(preparationError ?? manager.errorMessage ?? "可以重试")
+        case .failed:
+            if preparationError == nil, manager.errorMessage == nil,
+               manager.installBatch.failedPluginIds.isEmpty, manager.updateBatch.failedPluginIds.isEmpty,
+               sourceFailureCount > 0 {
+                "\(sourceFailureCount) 个来源异常，可以重试"
+            } else {
+                SupportDiagnosticSanitizer.text(preparationError ?? manager.errorMessage ?? "可以重试")
+            }
         default: ""
         }
     }
@@ -240,7 +253,7 @@ struct MacPluginActivity: View {
                 .frame(width: 16)
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(title).font(.callout).lineLimit(1).layoutPriority(1)
+                Text(title).font(.callout).lineLimit(1).monospacedDigit().layoutPriority(1)
                 if !subtitle.isEmpty {
                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).monospacedDigit()
@@ -250,10 +263,14 @@ struct MacPluginActivity: View {
             Group {
                 switch state {
                 case .running: Button("全部停止", action: stop)
-                case .failed: Button("重试", action: retry).foregroundStyle(.red).disabled(manager.isManagementBusy)
-                case .updates: Button("全部更新", action: update).disabled(manager.isManagementBusy)
+                case .failed:
+                    Button("重试") { retry(retryUpdateIDs) }
+                        .foregroundStyle(.red).disabled(!canOperate)
+                case .updates:
+                    Button("全部更新", action: update)
+                        .disabled(!canOperate).accessibilityIdentifier("plugins.updateAll")
                 case .checking: EmptyView()
-                default: Button("检查更新", action: check).disabled(manager.sourceURLs.isEmpty || manager.isManagementBusy)
+                default: Button("检查更新", action: check).disabled(manager.sourceURLs.isEmpty || !canOperate)
                 }
             }
             .buttonStyle(.borderless).font(.callout)
@@ -282,6 +299,9 @@ struct MacPluginSidebar: View {
     let query: String
     let discoverySourceLabels: [String: String]
     let canOperate: Bool
+    let hasSourceFailures: Bool
+    let updateCount: Int
+    let updateAll: (() -> Void)?
     let recentSuccessIDs: Set<String>
     let clearSearch: () -> Void
     let addSource: () -> Void
@@ -328,7 +348,10 @@ struct MacPluginSidebar: View {
                         .tag(item.id)
                     }
                 } header: {
-                    MacPluginSectionHeading(title: "已安装", count: query.isEmpty ? installedCount : installed.count)
+                    MacPluginSectionHeading(
+                        title: "已安装", count: query.isEmpty ? installedCount : installed.count,
+                        updateCount: updateCount, updateAll: updateAll, canOperate: canOperate
+                    )
                 }
                 Section {
                     if hasNoSearchMatches {
@@ -336,12 +359,12 @@ struct MacPluginSidebar: View {
                     } else if discovered.isEmpty {
                         MacPluginEmptyState(
                             title: discoveryEmptyTitle, message: discoveryEmptyMessage,
-                            systemImage: manager.sourceHealth.values.contains { $0.isFailed } ? "exclamationmark.triangle" : "magnifyingglass",
+                            systemImage: hasSourceFailures ? "exclamationmark.triangle" : "magnifyingglass",
                             surface: .cardCompact,
                             actionTitle: !query.isEmpty ? "清除搜索" : manager.sourceURLs.isEmpty ? "添加来源" : "重新读取",
                             action: !query.isEmpty ? clearSearch : manager.sourceURLs.isEmpty ? addSource : retrySources,
                             actionDisabled: !canOperate,
-                            isFailure: query.isEmpty && manager.sourceHealth.values.contains { $0.isFailed }
+                            isFailure: query.isEmpty && hasSourceFailures
                         )
                     }
                     ForEach(discovered) { item in
@@ -369,13 +392,13 @@ struct MacPluginSidebar: View {
 
     private var discoveryEmptyTitle: LocalizedStringKey {
         if !query.isEmpty { return "没有匹配的可安装插件" }
-        if manager.sourceHealth.values.contains(where: { $0.isFailed }) { return "来源读取失败" }
+        if hasSourceFailures { return "来源读取失败" }
         return manager.sourceURLs.isEmpty ? "还没有来源" : "暂无可安装插件"
     }
 
     private var discoveryEmptyMessage: LocalizedStringKey {
         if !query.isEmpty { return "请尝试其他名称或清除搜索。" }
-        if manager.sourceHealth.values.contains(where: { $0.isFailed }) { return "在来源气泡中查看原因并重试。" }
+        if hasSourceFailures { return "在来源气泡中查看原因并重试。" }
         return manager.sourceURLs.isEmpty ? "添加来源后，选择需要安装的插件。" : "当前来源中的插件均已安装。"
     }
 }
@@ -383,11 +406,23 @@ struct MacPluginSidebar: View {
 struct MacPluginSectionHeading: View {
     let title: LocalizedStringKey
     let count: Int
+    var updateCount = 0
+    var updateAll: (() -> Void)? = nil
+    var canOperate = true
+
     var body: some View {
         HStack {
             Text(title)
             Spacer()
-            Text(count, format: .number).monospacedDigit()
+            if let updateAll {
+                Button("全部更新 (\(updateCount))", action: updateAll)
+                    .buttonStyle(.borderless)
+                    .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    .monospacedDigit().disabled(!canOperate)
+                    .accessibilityIdentifier("plugins.updateAll")
+            } else {
+                Text(count, format: .number).monospacedDigit()
+            }
         }
         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         .textCase(nil)

@@ -56,7 +56,8 @@ struct TVFullPluginManagementView: View {
             VStack(alignment: .leading, spacing: TVPluginLayout.sectionSpacing) {
                 TVPluginManagementHeader(manager: pluginSourceManager, ids: installedIDs,
                     hasChecked: hasChecked, focus: $focusedAction,
-                    summaryAction: performSummaryAction, check: checkUpdates, sources: openSources)
+                    summaryAction: performSummaryAction, updateSummaryAll: updateSummaryAll,
+                    check: checkUpdates, sources: openSources)
                 TVPluginShelf(title: "已安装", ids: installedIDs, installed: true,
                     completingIDs: completingIDs, manager: pluginSourceManager, availability: pluginAvailability,
                     focus: $focusedAction, open: openPlugin, action: performPluginAction,
@@ -278,10 +279,14 @@ struct TVFullPluginManagementView: View {
             } else {
                 checkUpdates()
             }
-        case .updates: updatePlugins(installedIDs.filter { pluginSourceManager.hasUpdate(for: $0) })
+        case .updates: updateSummaryAll()
         case .unchecked, .current: checkUpdates()
         case .checking: break
         }
+    }
+
+    private func updateSummaryAll() {
+        updatePlugins(installedIDs.filter { pluginSourceManager.hasUpdate(for: $0) })
     }
 
     private func stopOperation() {
@@ -344,7 +349,7 @@ struct TVFullPluginManagementView: View {
         guard !pluginSourceManager.isManagementBusy else { return }
         await pluginSourceManager.fetchAllSourceIndexes()
         hasChecked = !pluginSourceManager.sourceURLs.isEmpty &&
-            !pluginSourceManager.sourceHealth.values.contains(where: \.isFailed)
+            TVPluginStatus.sourceFailures(manager: pluginSourceManager).isEmpty
         rebuildShelves()
     }
 

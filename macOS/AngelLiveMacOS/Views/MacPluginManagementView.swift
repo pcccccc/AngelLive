@@ -61,19 +61,41 @@ struct MacPluginManagementView: View {
     private var selectedItem: MacManagedPlugin? { visibleItems.first { $0.id == selection } }
     private var updates: [String] { installedIDs.filter { manager.hasUpdate(for: $0) } }
     private var canOperate: Bool { operationTask == nil && !manager.isManagementBusy && !consent.isPresenting }
+    private var retryUpdateIDs: [String] {
+        guard pendingPreparationIDs.isEmpty, manager.installBatch.failedPluginIds.isEmpty else { return [] }
+        return manager.updateBatch.failedPluginIds
+    }
     private var successfulIDs: Set<String> {
         Set(manager.updateBatch.outcomes.compactMap { $0.value == .updated ? $0.key : nil })
             .union(manager.installBatch.outcomes.compactMap { $0.value == .installed ? $0.key : nil })
     }
 
     var body: some View {
+        let updates = self.updates
+        let retryUpdateIDs = self.retryUpdateIDs
+        let sourceFailures = manager.sourceURLs.filter { manager.health(for: $0).isFailed }
+        let isChecking = manager.isFetchingIndex || manager.isCheckingUpdates
+        let hasTaskFailures = preparationError != nil || manager.errorMessage != nil ||
+            !manager.updateBatch.failedPluginIds.isEmpty || !manager.installBatch.failedPluginIds.isEmpty
+        let state = PluginManagementSummaryState.resolve(
+            isRunning: manager.activeInstallationCount > 0,
+            hasTaskFailures: hasTaskFailures, updateCount: updates.count,
+            isChecking: isChecking, hasSourceFailures: !sourceFailures.isEmpty,
+            isVerifiedCurrent: !installedIDs.isEmpty && !manager.sourceURLs.isEmpty &&
+                manager.sourceURLs.allSatisfy { if case .healthy = manager.health(for: $0) { true } else { false } } &&
+                installedIDs.allSatisfy { manager.latestVersion(for: $0) != nil }
+        )
+        let showsHeaderUpdateAll = state.showsInstalledHeaderUpdateAll(
+            searchIsEmpty: query.isEmpty, isChecking: isChecking,
+            updateIDs: updates, retryUpdateIDs: retryUpdateIDs
+        )
         VStack(spacing: 0) {
             MacPluginManagementHeader(
                 searchText: $searchText, searchFocusRequest: searchFocusRequest,
                 showSources: $showSources, showAddSource: $showAddSource,
-                canAdd: canOperate,
+                canOperate: canOperate, state: state, sourceFailureCount: sourceFailures.count,
                 lastChecked: lastChecked, preparationError: preparationError,
-                installedIDs: installedIDs, update: { update(updates) },
+                installedIDs: installedIDs, retryUpdateIDs: retryUpdateIDs, update: { update(updates) },
                 retry: retry, check: check, stop: stop,
                 reloadCatalog: reloadCatalog, commitPending: commitPending
             )
@@ -83,6 +105,8 @@ struct MacPluginManagementView: View {
                     installedCount: installedIDs.count, query: query,
                     discoverySourceLabels: discoverySourceLabels,
                     canOperate: canOperate,
+                    hasSourceFailures: !sourceFailures.isEmpty,
+                    updateCount: updates.count, updateAll: showsHeaderUpdateAll ? { update(updates) } : nil,
                     recentSuccessIDs: recentSuccessIDs,
                     clearSearch: { searchText = "" }, addSource: { showAddSource = true },
                     retrySources: check,
@@ -248,7 +272,7 @@ struct MacPluginManagementView: View {
         }
     }
 
-    private func retry() {
+    private func retry(_ updateIDs: [String]) {
         if !pendingPreparationIDs.isEmpty || !manager.installBatch.failedPluginIds.isEmpty {
             let ids = pendingPreparationIDs.isEmpty ? manager.installBatch.failedPluginIds : pendingPreparationIDs
             guard canOperate, commitPending() else { return }
@@ -266,8 +290,8 @@ struct MacPluginManagementView: View {
                 _ = await manager.installPlugins(pluginIds: ids)
                 await availability.refresh()
             }
-        } else if !manager.updateBatch.failedPluginIds.isEmpty {
-            update(manager.updateBatch.failedPluginIds)
+        } else if !updateIDs.isEmpty {
+            update(updateIDs)
         } else { check() }
     }
 
