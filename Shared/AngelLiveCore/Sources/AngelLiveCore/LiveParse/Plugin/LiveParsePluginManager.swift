@@ -107,6 +107,17 @@ public final class LiveParsePluginManager: @unchecked Sendable {
     public let bundle: Bundle
     public let session: URLSession
     let apiTokenVault: PlatformAPITokenVault
+    private let injectedSessionManager: PlatformSessionManager?
+    var hostSessionManager: PlatformSessionManager? {
+        injectedSessionManager ?? (self === LiveParsePlugins.shared ? .shared : nil)
+    }
+
+    private var slidingCookieRotation: JSRuntime.SlidingCookieRotation? {
+        guard let manager = hostSessionManager else { return nil }
+        return { await manager.persistSlidingCookieRotation(
+            pluginId: $0, expectedRevision: $1, updates: $2, removals: $3
+        ) }
+    }
     var deviceAuth: PlatformDeviceAuthCoordinator { apiTokenVault.deviceAuth }
 
     private let logHandler: LogHandler?
@@ -125,11 +136,16 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         self.init(storage: storage, bundle: bundle, session: session, logHandler: logHandler, apiTokenVault: .shared)
     }
 
-    init(storage: LiveParsePluginStorage, bundle: Bundle? = nil, session: URLSession = .shared, logHandler: LogHandler? = nil, apiTokenVault: PlatformAPITokenVault) {
+    init(
+        storage: LiveParsePluginStorage, bundle: Bundle? = nil, session: URLSession = .shared,
+        logHandler: LogHandler? = nil, apiTokenVault: PlatformAPITokenVault = .shared,
+        sessionManager: PlatformSessionManager? = nil
+    ) {
         self.storage = storage
         self.bundle = bundle ?? .main
         self.session = session
         self.apiTokenVault = apiTokenVault
+        self.injectedSessionManager = sessionManager
         self.logHandler = logHandler
         self.state = storage.loadState()
     }
@@ -286,8 +302,11 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                     pluginId: selected.manifest.pluginId,
                     session: session,
                     nativeStream: selected.manifest.nativeStream,
+                    loginTransactionStore: .shared,
                     credentialDomains: selected.manifest.hostManagedCredentialDomains,
-                    logHandler: logHandler
+                    platformSessionOverride: nil,
+                    logHandler: logHandler,
+                    onSlidingCookieRotation: slidingCookieRotation
                 ),
                 manifestURL: selected.manifestURL
             )
@@ -314,7 +333,9 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         try await plugin.load()
     }
 
-    func runtimeLease(pluginId: String) throws -> LiveParsePluginRuntimeLease {
+    func runtimeLease(
+        pluginId: String, loginTransactionStore: LoginTransactionStore = .shared
+    ) throws -> LiveParsePluginRuntimeLease {
         let selected = try resolve(pluginId: pluginId)
         let plugin = LiveParseLoadedPlugin(
             manifest: selected.manifest,
@@ -324,9 +345,12 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                 pluginId: selected.manifest.pluginId,
                 session: session,
                 nativeStream: selected.manifest.nativeStream,
-                loginTransactionStore: .shared,
+                loginTransactionStore: loginTransactionStore,
                 credentialDomains: selected.manifest.hostManagedCredentialDomains,
-                logHandler: logHandler
+                platformSessionOverride: loginTransactionStore === LoginTransactionStore.shared
+                    ? nil : .init(cookie: "", uid: nil, updatedAt: .now),
+                logHandler: logHandler,
+                isolatesRenewalCredentials: loginTransactionStore !== LoginTransactionStore.shared
             )
         )
         return LiveParsePluginRuntimeLease(
@@ -343,6 +367,70 @@ public final class LiveParsePluginManager: @unchecked Sendable {
         )
     }
 
+    func cookieSessionManager(for pluginId: String, function: String) -> PlatformSessionManager? {
+        guard let manager = hostSessionManager, !Self.isCredentialManagementFunction(function),
+              let manifest = try? resolveManifest(pluginId: pluginId).manifest,
+              !Self.usesTokenCredentials(manifest) else { return nil }
+        if let hooks = manifest.loginChallenge?.functions,
+           [hooks.create, hooks.poll, hooks.cancel, hooks.submitVerification, hooks.resendVerification, hooks.push]
+            .contains(function) { return nil }
+        return manager
+    }
+
+    static func usesTokenCredentials(_ manifest: LiveParsePluginManifest) -> Bool {
+        manifest.auth?.credentialKinds?.contains {
+            ["token", "client_credentials", "oauth_device_code"].contains($0)
+        } == true
+    }
+
+    private static func isCredentialManagementFunction(_ function: String) -> Bool {
+        switch function.lowercased() {
+        case "setcookie", "clearcookie", "setcredential", "clearcredential", "validatecredential",
+             "getcredentialstatus", "refreshcredential", "startdevicelogin", "polldevicelogin",
+             "canceldevicelogin", "refreshdevicecredential", "resetdeviceauth",
+             "createloginchallenge", "pollloginchallenge", "cancelloginchallenge",
+             "submitloginchallengeverification", "resendloginchallengeverification", "onloginchallengepush":
+            return true
+        default:
+            return false
+        }
+    }
+
+    enum CredentialRefreshResult: Sendable {
+        case notImplemented, expired, unsupported, completed(uid: String?)
+    }
+
+    func callOptionalRefreshCredential(
+        using lease: LiveParsePluginRuntimeLease, transactionId: String
+    ) async throws -> CredentialRefreshResult {
+        #if os(iOS)
+        let platform = LoginChallengeHostPlatform.iOS
+        #elseif os(tvOS)
+        let platform = LoginChallengeHostPlatform.tvOS
+        #else
+        let platform = LoginChallengeHostPlatform.macOS
+        #endif
+        do {
+            let result = try await performCall(
+                pluginId: lease.pluginId, function: "refreshCredential",
+                payload: ["transactionId": transactionId, "platform": platform.rawValue],
+                sensitive: true, sensitiveConsolePolicy: .omitted, hostManagesCredentialVault: true,
+                isolatedPlatformSession: nil, runtimeLease: lease
+            ) as? [String: Any]
+            switch (result?["state"] as? String)?.lowercased() {
+            case "expired": return .expired
+            case "unsupported": return .unsupported
+            default:
+                let uid = (result?["uid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .completed(uid: uid.flatMap { !$0.isEmpty && $0.count <= 256 ? $0 : nil })
+            }
+        } catch LiveParsePluginError.invalidReturnValue(let message) where message.contains("Missing function") {
+            return .notImplemented
+        } catch LiveParsePluginError.standardized(let error) where error.code == .authRequired {
+            return .expired
+        }
+    }
+
     public func call(
         pluginId: String,
         function: String,
@@ -356,6 +444,10 @@ public final class LiveParsePluginManager: @unchecked Sendable {
            try await apiTokenVault.record(pluginId: pluginId)?.deviceCredential != nil {
             deviceSnapshot = try await deviceAuth.ensure(pluginId: pluginId, manager: self)
         } else { deviceSnapshot = nil }
+
+        let cookieManager = cookieSessionManager(for: pluginId, function: function)
+        await cookieManager?.ensureHydratedToRuntime(pluginId: pluginId)
+        let before = cookieManager == nil ? nil : LiveParsePlatformSessionVault.session(for: pluginId)
         do {
             return try await performCall(
             pluginId: pluginId,
@@ -368,6 +460,19 @@ public final class LiveParsePluginManager: @unchecked Sendable {
             runtimeLease: nil
         )
         } catch {
+            if let cookieManager, let before, !before.cookie.isEmpty,
+               case let LiveParsePluginError.standardized(value) = error, value.code == .authRequired,
+               await cookieManager.renewSessionIfNeeded(
+                   pluginId: pluginId, rejectedVaultRevision: before.revision,
+                   pluginManager: self, postMetadataNotification: true
+               ) {
+                try Task.checkCancellation()
+                return try await performCall(
+                    pluginId: pluginId, function: function, payload: payload, sensitive: sensitive,
+                    sensitiveConsolePolicy: .omitted, hostManagesCredentialVault: hostManagesCredentialVault,
+                    isolatedPlatformSession: nil, runtimeLease: nil
+                )
+            }
             guard let deviceSnapshot, let credential = deviceSnapshot.record?.deviceCredential,
                   case let LiveParsePluginError.standardized(value) = error, value.code == .authRequired else { throw error }
             if PlatformDeviceAuthCoordinator.isReauth(error) {
@@ -421,6 +526,11 @@ public final class LiveParsePluginManager: @unchecked Sendable {
             return ["ok": true, "managedByHost": true, "hasCookie": false]
         }
 
+        if runtimeLease == nil, isolatedPlatformSession == nil,
+           LiveParsePlatformSessionVault.session(for: pluginId) == nil {
+            await hostSessionManager?.ensureHydratedToRuntime(pluginId: pluginId)
+            try Task.checkCancellation()
+        }
         var payload = payload
         let selectedPlugin = try runtimeLease?.plugin ?? resolve(pluginId: pluginId)
         let isVodEntryPoint = VodProtocol.entryPoints.contains(function)
@@ -428,7 +538,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
             throw VodCatalogError.unsupportedPlugin
         }
         let requiresCacheRuntimeGate = runtimeLease == nil && isolatedPlatformSession == nil
-        let tokenPlugin = selectedPlugin.manifest.auth?.credentialKinds?.contains(where: { ["token", "client_credentials", "oauth_device_code"].contains($0) }) == true
+        let tokenPlugin = Self.usesTokenCredentials(selectedPlugin.manifest)
         let tokenFeatureEnabled = await apiTokenVault.isEnabled
         let tokenEnabled = tokenPlugin && (isolatedPlatformSession != nil || tokenFeatureEnabled)
         var tokenSnapshot: PlatformAPITokenVault.Snapshot?
@@ -529,7 +639,9 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                         loginTransactionStore: .shared,
                         credentialDomains: selected.manifest.hostManagedCredentialDomains,
                         platformSessionOverride: isolatedPlatformSession,
-                        logHandler: logHandler
+                        logHandler: logHandler,
+                        // Validation may read its isolated candidate for plugin-side signing.
+                        isolatesRenewalCredentials: false
                     )
                 )
             } else {
@@ -555,7 +667,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                 let result = try await plugin.runtime.callPluginFunction(
                     name: function,
                     payload: payload,
-                    checkSynchronousException: tokenEnabled,
+                    checkSynchronousException: tokenEnabled || plugin.runtime.isolatesRenewalCredentials,
                     consoleContext: consoleInvocationContext
                 )
                 try Task.checkCancellation()
@@ -572,7 +684,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                    !isCurrentRuntime(selected.runtime, pluginId: pluginId) {
                     throw CancellationError()
                 }
-                if sensitivePluginCall && !tokenEnabled {
+                if sensitivePluginCall && !tokenEnabled && !plugin.runtime.isolatesRenewalCredentials {
                     await plugin.runtime.endSensitiveLoggingSuppression()
                 }
 
@@ -648,7 +760,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                         // future calls resolve a fresh runtime.
                         await plugin.runtime.abandonInFlightOperations()
                         evict(pluginId: pluginId, ifRuntime: plugin.runtime)
-                    } else if !tokenEnabled {
+                    } else if !tokenEnabled && !plugin.runtime.isolatesRenewalCredentials {
                         await plugin.runtime.endSensitiveLoggingSuppression()
                     }
                 }
@@ -996,7 +1108,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
 
     private static func isSensitivePluginFunction(_ function: String) -> Bool {
         switch function.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "setcredential", "clearcredential", "validatecredential", "getcredentialstatus",
+        case "setcredential", "clearcredential", "validatecredential", "getcredentialstatus", "refreshcredential",
              "startdevicelogin", "polldevicelogin", "canceldevicelogin", "refreshdevicecredential", "resetdeviceauth",
              // Playback retrieval can obtain keys before the host decodes the
              // response. Suppress plugin/HTTP logs for the entire invocation.

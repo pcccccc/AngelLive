@@ -304,20 +304,18 @@ struct PlatformLoginWebSheet: View {
     private func pollCookieOnce(entry: LoginPlatformEntry, attemptID: UUID) {
         guard loginLifecycle.acceptsCallback(for: attemptID),
               !isSavingCookie, let currentWebView else { return }
-        guard let loginFlow = entry.loginFlow else { return }
+        guard let loginFlow = entry.loginFlow, !loginFlow.cookieDomains.isEmpty else { return }
 
         currentWebView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
             Task { @MainActor in
                 guard loginLifecycle.acceptsCallback(for: attemptID), !isSavingCookie else { return }
-                let filteredCookies = cookies.filter { cookie in
-                    ManifestLoginFlow.matchesWebDomain(cookie.domain, allowedDomains: loginFlow.cookieDomains)
-                }
+                let filteredCookies = PlatformCookieSanitizer.activeCookies(from: cookies, allowedDomains: loginFlow.cookieDomains)
 
-                let cookieString = makeCookieString(from: filteredCookies)
+                let cookieString = PlatformCookieSanitizer.makeCookieString(from: filteredCookies)
                 guard !cookieString.isEmpty else { return }
-                guard containsAuthenticatedCookie(in: filteredCookies, loginFlow: loginFlow) else { return }
+                guard PlatformCookieSanitizer.containsAuthenticatedCookie(in: filteredCookies, loginFlow: loginFlow) else { return }
 
-                let signature = makeCookieSignature(from: filteredCookies)
+                let signature = PlatformCookieSanitizer.makeCookieSignature(from: filteredCookies)
                 guard signature != lastSavedCookieSignature else { return }
                 await saveCookie(cookieString, entry: entry, cookies: filteredCookies, signature: signature, attemptID: attemptID)
             }
@@ -336,7 +334,7 @@ struct PlatformLoginWebSheet: View {
         errorMessage = nil
         statusText = "检测到登录状态，正在保存..."
 
-        let uid = entry.loginFlow.flatMap { extractUID(from: cookies, loginFlow: $0) }
+        let uid = entry.loginFlow.flatMap { PlatformCookieSanitizer.extractUID(from: cookies, loginFlow: $0) }
         let shouldValidate = entry.auth?.supportsValidation ?? false
 
         let result = await PlatformSessionManager.shared.loginWithCookie(
@@ -380,40 +378,7 @@ struct PlatformLoginWebSheet: View {
         isSavingCookie = false
     }
 
-    // MARK: - Cookie 工具
 
-    private func containsAuthenticatedCookie(in cookies: [HTTPCookie], loginFlow: ManifestLoginFlow) -> Bool {
-        let names = Set(cookies.map(\.name))
-        return loginFlow.authSignalCookies.contains { names.contains($0) }
-    }
-
-    private func makeCookieSignature(from cookies: [HTTPCookie]) -> String {
-        cookies
-            .sorted(by: { $0.name < $1.name })
-            .map { "\($0.name)=\($0.value)" }
-            .joined(separator: ";")
-    }
-
-    private func makeCookieString(from cookies: [HTTPCookie]) -> String {
-        var deduplicated = [String: String]()
-        for cookie in cookies {
-            deduplicated[cookie.name] = cookie.value
-        }
-        return deduplicated
-            .sorted(by: { $0.key < $1.key })
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: "; ")
-    }
-
-    private func extractUID(from cookies: [HTTPCookie], loginFlow: ManifestLoginFlow) -> String? {
-        let uidNames = loginFlow.uidCookieNames ?? []
-        for name in uidNames {
-            if let value = cookies.first(where: { $0.name == name })?.value, !value.isEmpty {
-                return value
-            }
-        }
-        return nil
-    }
 
     // MARK: - Actions
 

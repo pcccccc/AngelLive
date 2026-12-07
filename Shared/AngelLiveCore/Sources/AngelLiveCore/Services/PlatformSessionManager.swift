@@ -164,7 +164,10 @@ public extension ManifestLoginFlow {
 }
 
 public actor PlatformSessionManager {
-    public static let shared = PlatformSessionManager()
+    public static let shared = PlatformSessionManager(
+        defaults: .standard, secretBacking: KeychainStore(service: "com.angellive.session"),
+        managesWebLoginData: true
+    )
 
     /// The manifest plugin ID is the profile identity. Keep the namespace and
     /// derivation stable so the same plugin reopens its data store after updates.
@@ -223,14 +226,35 @@ public actor PlatformSessionManager {
         let previousVaultSession: LiveParsePlatformSession?
     }
 
-    private let store = SessionStore()
-    private let metadataRevisions = PlatformSessionMetadataRevisionStore()
+    private let store: SessionStore
+    private let metadataRevisions: PlatformSessionMetadataRevisionStore
+    private let now: @Sendable () -> Date
+    private let managesWebLoginData: Bool
+    private var renewalInFlightTasks: [String: Task<Bool, Never>] = [:]
+    private struct RenewalCooldown {
+        let cookieDigest: SHA256.Digest
+        let retryAfter: Date
+    }
+    private var renewalCooldowns: [String: RenewalCooldown] = [:]
+    // Only durable authentication commits can satisfy a rejected credential.
+    private var lastCommittedAuthRevisions: [String: String] = [:]
     private var loginAttemptGenerations: [String: UInt] = [:]
     private var activeLoginAttempts: [String: LoginAttemptToken] = [:]
     private var credentialOperationOwners: Set<String> = []
     private var credentialOperationWaiters: [String: [CredentialOperationWaiter]] = [:]
 
-    private init() {}
+    init(
+        defaults: UserDefaults,
+        secretBacking: any SessionSecretBacking,
+        metadataRevisions: PlatformSessionMetadataRevisionStore? = nil,
+        now: @escaping @Sendable () -> Date = { Date() },
+        managesWebLoginData: Bool = false
+    ) {
+        self.store = SessionStore(defaults: defaults, secretBacking: secretBacking)
+        self.metadataRevisions = metadataRevisions ?? PlatformSessionMetadataRevisionStore(defaults: defaults)
+        self.now = now
+        self.managesWebLoginData = managesWebLoginData
+    }
 
     public func getSession(pluginId: String) -> PlatformSession? {
         store.loadSession(for: pluginId)
@@ -256,23 +280,69 @@ public actor PlatformSessionManager {
             return
         }
         defer { releaseCredentialOperation(for: pluginKey) }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, activeLoginAttempts[pluginKey] == nil else { return }
 
-        if let session = store.loadSession(for: pluginId) {
-            LiveParsePlatformSessionVault.update(
-                platformId: pluginId,
-                cookie: session.cookie ?? "",
-                uid: session.uid
-            )
-            PlatformSessionLiveParseBridge.syncSessionToLiveParse(
-                session,
-                expectedVaultRevision: LiveParsePlatformSessionVault.revision(for: pluginId)
-            )
+        let previous = LiveParsePlatformSessionVault.session(for: pluginId)
+        let current = publishPersistedSessionToVault(pluginId: pluginId)
+        let revision = LiveParsePlatformSessionVault.revision(for: pluginId)
+        guard let previous, previous.revision != revision else { return }
+        if let current {
+            PlatformSessionLiveParseBridge.syncSessionToLiveParse(current, expectedVaultRevision: revision)
         } else {
-            LiveParsePlatformSessionVault.clear(platformId: pluginId)
-            PlatformSessionLiveParseBridge.clearForPlatform(
-                pluginId: pluginId,
-                expectedVaultRevision: LiveParsePlatformSessionVault.revision(for: pluginId)
+            PlatformSessionLiveParseBridge.clearForPlatform(pluginId: pluginId, expectedVaultRevision: revision)
+        }
+    }
+
+    public func ensureHydratedToRuntime(pluginId: String) async {
+        guard LiveParsePlatformSessionVault.session(for: pluginId) == nil else { return }
+        let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
+        do {
+            try await acquireCredentialOperation(for: pluginKey, timeout: .seconds(10))
+        } catch {
+            return
+        }
+        defer { releaseCredentialOperation(for: pluginKey) }
+        guard !Task.isCancelled, activeLoginAttempts[pluginKey] == nil,
+              LiveParsePlatformSessionVault.session(for: pluginId) == nil else { return }
+        publishPersistedSessionToVault(pluginId: pluginId)
+    }
+
+    @discardableResult
+    private func publishPersistedSessionToVault(pluginId: String) -> PlatformSession? {
+        let session = store.loadSession(for: pluginId)
+        if let session {
+            LiveParsePlatformSessionVault.update(platformId: pluginId, cookie: session.cookie ?? "", uid: session.uid)
+        } else {
+            let previous = LiveParsePlatformSessionVault.session(for: pluginId)
+            if previous?.cookie != "" || previous?.uid != nil {
+                LiveParsePlatformSessionVault.clear(platformId: pluginId)
+            }
+        }
+        return session
+    }
+
+    func persistSlidingCookieRotation(
+        pluginId: String, expectedRevision: String, updates: [String: String], removals: Set<String>
+    ) {
+        let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
+        guard !Task.isCancelled, activeLoginAttempts[pluginKey] == nil,
+              store.loadSession(for: pluginId)?.state == .authenticated,
+              let previous = LiveParsePlatformSessionVault.session(for: pluginId),
+              let rotated = LiveParsePlatformSessionVault.applySlidingCookieRotation(
+                  platformId: pluginId, expectedRevision: expectedRevision, updates: updates, removals: removals
+              ) else { return }
+        do {
+            try store.updateSensitiveCookie(for: pluginId, cookie: rotated.cookie)
+            // Keep any active renewal cooldown attached to the same ticket lineage.
+            if let cooldown = renewalCooldowns[pluginKey],
+               cooldown.cookieDigest == SHA256.hash(data: Data(previous.cookie.utf8)) {
+                renewalCooldowns[pluginKey] = RenewalCooldown(
+                    cookieDigest: SHA256.hash(data: Data(rotated.cookie.utf8)), retryAfter: cooldown.retryAfter
+                )
+            }
+        } catch {
+            LiveParsePlatformSessionVault.restore(
+                platformId: pluginId, session: previous, replacingRevision: rotated.revision
             )
         }
     }
@@ -601,20 +671,28 @@ public actor PlatformSessionManager {
             updatedAt: Date()
         )
         try store.saveSession(session)
+        let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
+        renewalCooldowns.removeValue(forKey: pluginKey)
         metadataRevisions.recordMutation(pluginId: pluginId)
         LiveParsePlatformSessionVault.update(
             platformId: pluginId,
             cookie: session.cookie ?? "",
             uid: session.uid
         )
+        let revision = LiveParsePlatformSessionVault.revision(for: pluginId)
+        lastCommittedAuthRevisions[pluginKey] = session.state == .authenticated ? revision : nil
         PlatformSessionLiveParseBridge.syncSessionToLiveParse(
             session,
-            expectedVaultRevision: LiveParsePlatformSessionVault.revision(for: pluginId)
+            expectedVaultRevision: revision
         )
         NotificationCenter.default.post(name: .platformSessionMetadataDidChange, object: pluginId)
     }
 
     public func clearSession(pluginId: String) async {
+        let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
+        renewalCooldowns.removeValue(forKey: pluginKey)
+        lastCommittedAuthRevisions.removeValue(forKey: pluginKey)
+        renewalInFlightTasks[pluginKey]?.cancel()
         invalidateLoginAttempts(pluginId: pluginId)
         store.clearSession(for: pluginId)
         metadataRevisions.recordMutation(pluginId: pluginId)
@@ -625,7 +703,7 @@ public actor PlatformSessionManager {
         )
         NotificationCenter.default.post(name: .platformSessionMetadataDidChange, object: pluginId)
         #if os(iOS) || os(macOS)
-        await Self.clearWebLoginData(pluginId: pluginId)
+        if managesWebLoginData { await Self.clearWebLoginData(pluginId: pluginId) }
         #endif
         let snapshot = pluginId
         Task { @MainActor in
@@ -797,7 +875,187 @@ public actor PlatformSessionManager {
         }
     }
 
+    public func renewSessionIfNeeded(pluginId: String, rejectedVaultRevision: String? = nil) async -> Bool {
+        await renewSessionIfNeeded(
+            pluginId: pluginId, rejectedVaultRevision: rejectedVaultRevision,
+            pluginManager: LiveParsePlugins.shared, postMetadataNotification: true
+        )
+    }
+
+    func renewSessionIfNeeded(
+        pluginId: String, rejectedVaultRevision: String?, pluginManager: LiveParsePluginManager,
+        postMetadataNotification: Bool
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
+        if let task = renewalInFlightTasks[pluginKey] {
+            return await task.value
+        }
+        let task = Task {
+            do {
+                try await acquireCredentialOperation(for: pluginKey, timeout: .seconds(30))
+            } catch {
+                return false
+            }
+            defer { releaseCredentialOperation(for: pluginKey) }
+            return await renewSessionLocked(
+                pluginId: pluginId, rejectedVaultRevision: rejectedVaultRevision,
+                pluginManager: pluginManager, postMetadataNotification: postMetadataNotification
+            )
+        }
+        renewalInFlightTasks[pluginKey] = task
+        defer { renewalInFlightTasks.removeValue(forKey: pluginKey) }
+        return await task.value
+    }
+
+    private func renewSessionLocked(
+        pluginId: String, rejectedVaultRevision: String?, pluginManager: LiveParsePluginManager,
+        postMetadataNotification: Bool
+    ) async -> Bool {
+        let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
+        guard !Task.isCancelled, activeLoginAttempts[pluginKey] == nil,
+              let session = store.loadSession(for: pluginId),
+              let original = session.cookie?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !original.isEmpty else { return false }
+        if let rejectedVaultRevision, let current = LiveParsePlatformSessionVault.session(for: pluginId),
+           current.revision != rejectedVaultRevision, current.cookie == original,
+           lastCommittedAuthRevisions[pluginKey] == current.revision,
+           session.state == .authenticated { return true }
+
+        let digest = SHA256.hash(data: Data(original.utf8))
+        let attemptedAt = now()
+        if let cooldown = renewalCooldowns[pluginKey],
+           cooldown.cookieDigest == digest, cooldown.retryAfter > attemptedAt { return false }
+        renewalCooldowns[pluginKey] = RenewalCooldown(cookieDigest: digest, retryAfter: attemptedAt.addingTimeInterval(300))
+        let originalMetadataRevision = metadataRevisions.revision(pluginId: pluginId)
+
+        do {
+            let manifest = try pluginManager.resolveManifest(pluginId: pluginId).manifest
+            let domains = manifest.hostManagedCredentialDomains
+            guard !domains.isEmpty, !LiveParsePluginManager.usesTokenCredentials(manifest) else { return false }
+            let renewalStore = LoginTransactionStore()
+            let lease = try pluginManager.runtimeLease(pluginId: pluginId, loginTransactionStore: renewalStore)
+            let owner = lease.pluginId
+            let transactionId = try await renewalStore.begin(pluginId: owner)
+            let candidate: (cookie: String, mutated: Bool, absorbedCookieNames: Set<String>)
+            let proposedUID: String?
+            do {
+                (candidate, proposedUID) = try await Self.makeRenewalCandidate(
+                    manifest: manifest, pluginManager: pluginManager, lease: lease,
+                    store: renewalStore, transactionId: transactionId, originalCookie: original
+                )
+            } catch {
+                try? await renewalStore.discard(pluginId: owner, transactionId: transactionId)
+                return false
+            }
+            guard candidate.mutated, !candidate.cookie.isEmpty, candidate.cookie != original else { return false }
+
+            let uid = Self.sanitizedRenewalUID(proposedUID, original: original, candidate: candidate.cookie) ?? session.uid
+            if manifest.auth?.supportsValidation != false {
+                guard case .valid = await validateCookie(
+                    pluginId: pluginId, cookie: candidate.cookie, uid: uid, useIsolatedCredential: true,
+                    runtimeLease: lease, requireExplicitValid: true, pluginManager: pluginManager, timeout: .seconds(15)
+                ) else { return false }
+            } else {
+                guard let signals = manifest.loginFlow?.authSignalCookies,
+                      !candidate.absorbedCookieNames.isDisjoint(with: signals) else { return false }
+            }
+
+            guard !Task.isCancelled, activeLoginAttempts[pluginKey] == nil,
+                  metadataRevisions.revision(pluginId: pluginId) == originalMetadataRevision,
+                  store.loadSession(for: pluginId)?.cookie?.trimmingCharacters(in: .whitespacesAndNewlines) == original
+            else { return false }
+
+            let renewed = PlatformSession(
+                pluginId: session.pluginId, liveType: session.liveType, cookie: candidate.cookie,
+                csrf: session.csrf, refreshToken: session.refreshToken, uid: uid,
+                expireAt: session.expireAt, source: session.source, state: .authenticated, updatedAt: now()
+            )
+            try store.saveSession(renewed)
+            metadataRevisions.recordMutation(pluginId: pluginId)
+            LiveParsePlatformSessionVault.update(platformId: pluginId, cookie: candidate.cookie, uid: uid)
+            lastCommittedAuthRevisions[pluginKey] = LiveParsePlatformSessionVault.revision(for: pluginId)
+            pluginManager.evict(pluginId: pluginId)
+            renewalCooldowns[pluginKey] = RenewalCooldown(
+                cookieDigest: SHA256.hash(data: Data(candidate.cookie.utf8)),
+                retryAfter: now().addingTimeInterval(60)
+            )
+            if session.state != .authenticated || postMetadataNotification {
+                NotificationCenter.default.post(name: .platformSessionMetadataDidChange, object: pluginId)
+            }
+            if pluginManager === LiveParsePlugins.shared, PlatformCredentialSyncService.iCloudSyncSettingEnabled {
+                Task { _ = await PlatformCredentialSyncService.shared.syncAllToICloud() }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func makeRenewalCandidate(
+        manifest: LiveParsePluginManifest, pluginManager: LiveParsePluginManager,
+        lease: LiveParsePluginRuntimeLease, store: LoginTransactionStore,
+        transactionId: String, originalCookie: String
+    ) async throws -> ((cookie: String, mutated: Bool, absorbedCookieNames: Set<String>), String?) {
+        let owner = lease.pluginId
+        let domains = lease.credentialDomains
+        try await store.seedPersistedSessionHeader(
+            pluginId: owner, transactionId: transactionId, cookieHeader: originalCookie, domains: domains
+        )
+        let refresh = try await withThrowingTaskGroup(of: LiveParsePluginManager.CredentialRefreshResult.self) { group in
+            group.addTask { try await pluginManager.callOptionalRefreshCredential(using: lease, transactionId: transactionId) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(15))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? .expired
+        }
+        let needsProbe: Bool
+        var uid: String?
+        switch refresh {
+        case .expired: throw LoginTransactionError.expired
+        case .notImplemented, .unsupported: needsProbe = true
+        case .completed(let refreshedUID):
+            uid = refreshedUID
+            needsProbe = try await !store.hasRenewalResponseCookies(pluginId: owner, transactionId: transactionId)
+        }
+        if needsProbe, let flow = manifest.loginFlow, let url = URL(string: flow.loginURL),
+           isAllowedManagedCredentialTransport(url),
+           isManifestManagedCredentialDestination(url, credentialDomains: domains) {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpCookieStorage = nil
+            configuration.httpShouldSetCookies = false
+            configuration.urlCache = nil
+            configuration.timeoutIntervalForResource = 15
+            configuration.protocolClasses = pluginManager.session.configuration.protocolClasses
+            let session = URLSession(configuration: configuration)
+            defer { session.invalidateAndCancel() }
+            try await JSRuntime.performSilentSSORedirectProbe(
+                url: url, userAgent: flow.userAgent, session: session, pluginId: owner,
+                transactionId: transactionId, store: store, credentialDomains: domains
+            )
+        }
+        let candidate = try await store.promoteRenewal(
+            pluginId: owner, transactionId: transactionId, preferredDomains: domains
+        )
+        return (candidate, uid)
+    }
+
+    private static func sanitizedRenewalUID(_ uid: String?, original: String, candidate: String) -> String? {
+        guard let uid else { return nil }
+        let values = Array(LiveParsePlatformSessionVault.cookieValues(in: original).values)
+            + Array(LiveParsePlatformSessionVault.cookieValues(in: candidate).values)
+        return values.contains { !$0.isEmpty && (uid.contains($0) || $0.contains(uid)) } ? nil : uid
+    }
+
     public func validateSession(pluginId: String) async -> PlatformSessionValidationResult {
+        await validateSession(pluginId: pluginId, pluginManager: LiveParsePlugins.shared)
+    }
+
+    func validateSession(
+        pluginId: String, pluginManager: LiveParsePluginManager
+    ) async -> PlatformSessionValidationResult {
         let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
         do {
             try await acquireCredentialOperation(for: pluginKey, timeout: .seconds(30))
@@ -826,15 +1084,22 @@ public actor PlatformSessionManager {
             return .invalid(reason: "Cookie 为空")
         }
 
-        let result = await validateCookie(
+        var result = await validateCookie(
             pluginId: pluginId,
             cookie: cookie,
             uid: session.uid,
             useIsolatedCredential: false,
             runtimeLease: nil,
             requireExplicitValid: false,
+            pluginManager: pluginManager,
             timeout: .seconds(30)
         )
+        if case .expired = result, await renewSessionLocked(
+            pluginId: pluginId, rejectedVaultRevision: nil,
+            pluginManager: pluginManager, postMetadataNotification: true
+        ) {
+            result = .valid
+        }
         let summary = Self.credentialDescription(for: result)
         let consoleStatus: PluginConsoleEntryStatus
         switch result {
@@ -894,6 +1159,10 @@ public actor PlatformSessionManager {
     /// 与 `validateSession` 的区别：后者把插件返回值归一化成 valid/expired/invalid/networkError，丢掉 userName。
     /// UI 需要展示昵称时用这个。
     public func fetchCredentialStatus(pluginId: String) async -> CredentialStatus? {
+        await fetchCredentialStatus(pluginId: pluginId, pluginManager: LiveParsePlugins.shared)
+    }
+
+    func fetchCredentialStatus(pluginId: String, pluginManager: LiveParsePluginManager) async -> CredentialStatus? {
         let pluginKey = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
         do {
             try await acquireCredentialOperation(for: pluginKey, timeout: .seconds(5))
@@ -909,10 +1178,23 @@ public actor PlatformSessionManager {
 
         LiveParsePlatformSessionVault.update(platformId: pluginId, cookie: cookie, uid: session.uid)
 
-        return await withTaskGroup(of: CredentialStatus?.self) { group in
+        let status = await Self.fetchCredentialStatusFromPlugin(pluginId: pluginId, pluginManager: pluginManager)
+        if status?.state.lowercased() == "expired", await renewSessionLocked(
+            pluginId: pluginId, rejectedVaultRevision: nil,
+            pluginManager: pluginManager, postMetadataNotification: true
+        ) {
+            return await Self.fetchCredentialStatusFromPlugin(pluginId: pluginId, pluginManager: pluginManager)
+        }
+        return status
+    }
+
+    private static func fetchCredentialStatusFromPlugin(
+        pluginId: String, pluginManager: LiveParsePluginManager
+    ) async -> CredentialStatus? {
+        await withTaskGroup(of: CredentialStatus?.self) { group in
             group.addTask {
-                await Self.fetchCredentialStatusFromPlugin(
-                    pluginId: pluginId
+                try? await pluginManager.callDecodable(
+                    pluginId: pluginId, function: "validateCredential", payload: ["credentialAvailable": true]
                 )
             }
             group.addTask {
@@ -925,17 +1207,6 @@ public actor PlatformSessionManager {
         }
     }
 
-    private static func fetchCredentialStatusFromPlugin(pluginId: String) async -> CredentialStatus? {
-        // The plugin may ask Host.http to use the host-managed credential, but
-        // credential bytes never cross the Swift/JavaScriptCore boundary.
-        let payload: [String: Any] = ["credentialAvailable": true]
-        return try? await LiveParsePlugins.shared.callDecodable(
-            pluginId: pluginId,
-            function: "validateCredential",
-            payload: payload
-        )
-    }
-
     // MARK: - 插件驱动的凭证校验
 
     private func validateCookie(
@@ -944,7 +1215,8 @@ public actor PlatformSessionManager {
         uid: String?,
         useIsolatedCredential: Bool,
         runtimeLease: LiveParsePluginRuntimeLease?,
-        requireExplicitValid: Bool
+        requireExplicitValid: Bool,
+        pluginManager: LiveParsePluginManager = LiveParsePlugins.shared
     ) async -> PlatformSessionValidationResult {
         // Validation receives only a capability hint. For an isolated QR
         // candidate, `cookie` is supplied to JSRuntime as native-only state and
@@ -954,7 +1226,7 @@ public actor PlatformSessionManager {
         do {
             let status: CredentialStatus
             if useIsolatedCredential {
-                status = try await LiveParsePlugins.shared.callDecodableUsingIsolatedCredential(
+                status = try await pluginManager.callDecodableUsingIsolatedCredential(
                     pluginId: pluginId,
                     function: "validateCredential",
                     payload: payload,
@@ -971,7 +1243,7 @@ public actor PlatformSessionManager {
                     cookie: cookie,
                     uid: uid
                 )
-                status = try await LiveParsePlugins.shared.callDecodable(
+                status = try await pluginManager.callDecodable(
                     pluginId: pluginId,
                     function: "validateCredential",
                     payload: payload
@@ -1025,6 +1297,7 @@ public actor PlatformSessionManager {
         useIsolatedCredential: Bool,
         runtimeLease: LiveParsePluginRuntimeLease?,
         requireExplicitValid: Bool,
+        pluginManager: LiveParsePluginManager = LiveParsePlugins.shared,
         timeout: Duration
     ) async -> PlatformSessionValidationResult {
         await withTaskGroup(of: PlatformSessionValidationResult.self) { group in
@@ -1035,7 +1308,8 @@ public actor PlatformSessionManager {
                     uid: uid,
                     useIsolatedCredential: useIsolatedCredential,
                     runtimeLease: runtimeLease,
-                    requireExplicitValid: requireExplicitValid
+                    requireExplicitValid: requireExplicitValid,
+                    pluginManager: pluginManager
                 )
             }
             group.addTask {
@@ -1263,10 +1537,13 @@ extension PlatformSessionManager {
     }
 }
 
+protocol SessionSecretBacking: Sendable {
+    func read(account: String) -> Data?
+    func write(_ data: Data, account: String) throws
+    func delete(account: String)
+}
+
 private final class SessionStore {
-    private enum Constants {
-        static let keychainService = "com.angellive.session"
-    }
 
     private struct SessionMetadata: Codable {
         let uid: String?
@@ -1283,10 +1560,23 @@ private final class SessionStore {
         let refreshToken: String?
     }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private let keychain = KeychainStore(service: Constants.keychainService)
+    private let keychain: any SessionSecretBacking
+
+    init(defaults: UserDefaults, secretBacking: any SessionSecretBacking) {
+        self.defaults = defaults
+        self.keychain = secretBacking
+    }
+
+    func updateSensitiveCookie(for pluginId: String, cookie: String) throws {
+        guard let previous = loadSensitivePayload(for: pluginId) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let replacement = SessionSensitivePayload(cookie: cookie, csrf: previous.csrf, refreshToken: previous.refreshToken)
+        try keychain.write(encoder.encode(replacement), account: keychainAccount(for: pluginId))
+    }
 
     func loadSession(for pluginId: String) -> PlatformSession? {
         migrateLegacyIfNeeded(for: pluginId)
@@ -1446,7 +1736,7 @@ private enum KeychainStoreError: Error {
     case unexpectedStatus(OSStatus)
 }
 
-private struct KeychainStore {
+private struct KeychainStore: SessionSecretBacking {
     let service: String
 
     func write(_ data: Data, account: String) throws {

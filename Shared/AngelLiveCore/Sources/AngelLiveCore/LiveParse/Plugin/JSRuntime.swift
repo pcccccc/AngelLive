@@ -48,7 +48,7 @@ private actor LoginTransactionRedirectState {
     }
 }
 
-private func isAllowedManagedCredentialTransport(_ url: URL?) -> Bool {
+func isAllowedManagedCredentialTransport(_ url: URL?) -> Bool {
     guard let url else { return false }
     if url.scheme?.lowercased() == "https" { return true }
     guard url.scheme?.lowercased() == "http" else { return false }
@@ -56,7 +56,7 @@ private func isAllowedManagedCredentialTransport(_ url: URL?) -> Bool {
     return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-private func isManifestManagedCredentialDestination(
+func isManifestManagedCredentialDestination(
     _ url: URL?,
     credentialDomains: [String]
 ) -> Bool {
@@ -82,6 +82,7 @@ private final class LoginTransactionRedirectDelegate: NSObject, URLSessionTaskDe
     private let pluginHeaderNames: Set<String>
     private let credentialDomains: [String]
     private let originalURL: URL?
+    private let restrictToCredentialDomains: Bool
 
     init(
         pluginId: String,
@@ -91,7 +92,8 @@ private final class LoginTransactionRedirectDelegate: NSObject, URLSessionTaskDe
         explicitCookieHeader: String?,
         pluginHeaderNames: Set<String>,
         credentialDomains: [String],
-        originalURL: URL?
+        originalURL: URL?,
+        restrictToCredentialDomains: Bool
     ) {
         self.pluginId = pluginId
         self.transactionId = transactionId
@@ -101,6 +103,7 @@ private final class LoginTransactionRedirectDelegate: NSObject, URLSessionTaskDe
         self.pluginHeaderNames = pluginHeaderNames
         self.credentialDomains = credentialDomains
         self.originalURL = originalURL
+        self.restrictToCredentialDomains = restrictToCredentialDomains
     }
 
     func urlSession(
@@ -115,6 +118,11 @@ private final class LoginTransactionRedirectDelegate: NSObject, URLSessionTaskDe
             return
         }
 
+        if restrictToCredentialDomains,
+           !isManifestManagedCredentialDestination(request.url, credentialDomains: credentialDomains) {
+            completionHandler(nil)
+            return
+        }
         let setCookies = LoginTransactionStore.setCookieHeaders(from: response)
         guard let responseURL = response.url else {
             completionHandler(nil)
@@ -237,22 +245,66 @@ private final class LoginTransactionRedirectDelegate: NSObject, URLSessionTaskDe
     }
 }
 
+private actor ManagedCredentialCookieState {
+    private var values: [String: String]
+    private var updates: [String: String] = [:]
+    private var removals: Set<String> = []
+    private let credentialDomains: [String]
+
+    init(header: String?, credentialDomains: [String]) {
+        values = LiveParsePlatformSessionVault.cookieValues(in: header ?? "")
+        self.credentialDomains = credentialDomains
+    }
+
+    func absorb(_ response: HTTPURLResponse) {
+        guard let url = response.url,
+              isManifestManagedCredentialDestination(url, credentialDomains: credentialDomains) else { return }
+        let mutations = LoginTransactionStore.validatedResponseCookieMutations(
+            setCookieHeaders: LoginTransactionStore.setCookieHeaders(from: response),
+            responseURL: url, allowedDomains: credentialDomains
+        )
+        for name in mutations.removals {
+            values.removeValue(forKey: name)
+            updates.removeValue(forKey: name)
+            removals.insert(name)
+        }
+        for (name, value) in mutations.updates {
+            values[name] = value
+            updates[name] = value
+            removals.remove(name)
+        }
+    }
+
+    func header(for url: URL?) -> String? {
+        guard isManifestManagedCredentialDestination(url, credentialDomains: credentialDomains),
+              !values.isEmpty else { return nil }
+        return LiveParsePlatformSessionVault.cookieHeader(from: values)
+    }
+
+    func mutations() -> (updates: [String: String], removals: Set<String>) {
+        (updates, removals)
+    }
+}
+
 private final class ManagedCredentialRequestDelegate: NSObject, URLSessionTaskDelegate, URLSessionDataDelegate {
     private let originalURL: URL?
     private let pluginHeaderNames: Set<String>
     private let rejectsCrossOriginRedirects: Bool
     private let followRedirects: Bool
+    private let cookieState: ManagedCredentialCookieState?
 
     init(
         originalURL: URL?,
         pluginHeaderNames: Set<String>,
         rejectsCrossOriginRedirects: Bool,
-        followRedirects: Bool = true
+        followRedirects: Bool,
+        cookieState: ManagedCredentialCookieState?
     ) {
         self.originalURL = originalURL
         self.pluginHeaderNames = pluginHeaderNames
         self.rejectsCrossOriginRedirects = rejectsCrossOriginRedirects
         self.followRedirects = followRedirects
+        self.cookieState = cookieState
     }
 
     func urlSession(
@@ -295,7 +347,17 @@ private final class ManagedCredentialRequestDelegate: NSObject, URLSessionTaskDe
         // header names and cross-origin stripping removed them above.
         redirectedRequest.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         redirectedRequest.setValue("no-cache", forHTTPHeaderField: "Pragma")
-        completionHandler(redirectedRequest)
+        if let cookieState {
+            let proposed = redirectedRequest
+            Task {
+                await cookieState.absorb(response)
+                var next = proposed
+                next.setValue(await cookieState.header(for: next.url), forHTTPHeaderField: "Cookie")
+                completionHandler(next)
+            }
+        } else {
+            completionHandler(redirectedRequest)
+        }
     }
 
     func urlSession(
@@ -703,6 +765,10 @@ public final class JSRuntime: @unchecked Sendable {
     /// 消费；JSValue 永不跨队列。
     private var exceptionSnapshotsByCallID: [String: LiveParseJSExceptionSnapshot] = [:]
 
+    typealias SlidingCookieRotation = @Sendable (String, String, [String: String], Set<String>) async -> Void
+    private let onSlidingCookieRotation: SlidingCookieRotation?
+    let isolatesRenewalCredentials: Bool
+
     public convenience init(
         pluginId: String,
         session: URLSession = .shared,
@@ -731,6 +797,8 @@ public final class JSRuntime: @unchecked Sendable {
         platformSessionOverride: LiveParsePlatformSession?,
         logHandler: LogHandler?,
         console: PluginConsoleService = .shared,
+        onSlidingCookieRotation: SlidingCookieRotation? = nil,
+        isolatesRenewalCredentials: Bool = false,
         mediaTransformVersionProvider: @escaping @Sendable () -> Int = {
             LiveParseHostPlaybackCapabilities.mediaTransformVersion
         },
@@ -748,6 +816,8 @@ public final class JSRuntime: @unchecked Sendable {
         self.loginTransactionStore = loginTransactionStore
         self.credentialDomains = credentialDomains
         self.platformSessionOverride = platformSessionOverride
+        self.onSlidingCookieRotation = onSlidingCookieRotation
+        self.isolatesRenewalCredentials = isolatesRenewalCredentials
 
         var createdContext: JSContext?
         queue.sync {
@@ -1258,6 +1328,7 @@ private extension JSRuntime {
             get: function () { return dualStream(); }
           });
           Host.capabilities.loginTransaction = true;
+          Host.capabilities.credentialRefresh = true;
           Host.capabilities.loginChallengeProtocol = \(PlatformLoginChallengeProtocol.currentVersion);
           Host.capabilities.loginChallengePush = true;
           Host.capabilities.loginChallengeBootstrap = \(LoginChallengeWebViewBootstrapRunner.isSupported);
@@ -1448,12 +1519,16 @@ private extension JSRuntime {
             let optionsData = optionsJSON.data(using: .utf8) ?? Data()
             let options = (try? JSONSerialization.jsonObject(with: optionsData) as? [String: Any]) ?? [:]
 
+            let requestSession = self.platformSessionOverride
+                ?? LiveParsePlatformSessionVault.session(for: self.pluginId)
+                ?? .init(cookie: "", uid: nil, updatedAt: .distantPast, revision: "anonymous")
             guard let envelope = Self.makeHostHTTPRequestEnvelope(
                 options: options,
                 pluginId: self.pluginId,
                 credentialDomains: self.credentialDomains,
-                sessionOverride: self.platformSessionOverride
-            ) else {
+                sessionOverride: requestSession
+            ), !self.isolatesRenewalCredentials || envelope.authMode != .loginTransaction
+                || isManifestManagedCredentialDestination(envelope.url, credentialDomains: self.credentialDomains) else {
                 reject.call(withArguments: ["Invalid url"]) // already on JS thread
                 return
             }
@@ -1484,7 +1559,7 @@ private extension JSRuntime {
                 requestHeaders = Self.removeProtectedHeaders(requestHeaders)
                 if let cookieHeader = LiveParsePlatformSessionVault.mergedCookieHeader(
                     for: envelope.platformId,
-                    sessionOverride: self.platformSessionOverride
+                    sessionOverride: requestSession
                 ) {
                     requestHeaders["Cookie"] = cookieHeader
                 }
@@ -1501,7 +1576,7 @@ private extension JSRuntime {
                     guard let value = LiveParsePlatformSessionVault.cookieValue(
                         named: rule.cookieName,
                         for: envelope.platformId,
-                        sessionOverride: self.platformSessionOverride
+                        sessionOverride: requestSession
                     ),
                           !value.isEmpty else { continue }
                     let injectedValue = (rule.prefix ?? "") + value
@@ -1598,6 +1673,7 @@ private extension JSRuntime {
                 let pluginId = self.pluginId
                 let store = self.loginTransactionStore
                 let credentialDomains = self.credentialDomains
+                let restrictToCredentialDomains = self.isolatesRenewalCredentials
                 let requestTask = Task { [weak self] in
                     do {
                         var transactionRequest = finalRequest
@@ -1662,7 +1738,8 @@ private extension JSRuntime {
                             followRedirects: deviceAuthSession ? false : envelope.followRedirects,
                             explicitCookieHeader: redirectCookieHeader,
                             pluginHeaderNames: pluginHeaderNames,
-                            credentialDomains: credentialDomains
+                            credentialDomains: credentialDomains,
+                            restrictToCredentialDomains: restrictToCredentialDomains
                         )
                         self?.queue.async { [weak self] in
                             self?.finishHostHTTPRequest(callbackID: callbackID, result: .success(snapshot))
@@ -1679,6 +1756,8 @@ private extension JSRuntime {
                 return
             }
 
+            let credentialDomains = self.credentialDomains
+            let onRotation = self.platformSessionOverride == nil ? self.onSlidingCookieRotation : nil
             let requestTask = Task { [weak self] in
                 do {
                     let snapshot = try await coordinator.execute(
@@ -1687,14 +1766,29 @@ private extension JSRuntime {
                         failureTTL: apiTokenSession || envelope.singleFlightKey == nil ? 0 : envelope.failureCacheTTL,
                         bypassCache: apiTokenSession || envelope.bypassSingleFlightCache
                     ) {
-                        try await Self.performHostHTTPRequest(
+                        let cookieState = envelope.authMode == .platformCookie
+                            ? ManagedCredentialCookieState(
+                                header: finalRequest.value(forHTTPHeaderField: "Cookie"),
+                                credentialDomains: credentialDomains
+                            ) : nil
+                        let snapshot = try await Self.performHostHTTPRequest(
                             session: session,
                             request: finalRequest,
                             protectsManagedCredential: protectsManagedCredential,
                             pluginHeaderNames: pluginHeaderNames,
                             rejectsCrossOriginRedirects: rejectsCrossOriginRedirects,
-                            followRedirects: deviceAuthSession ? false : apiTokenSession ? envelope.followRedirects : true
+                            followRedirects: deviceAuthSession ? false : (apiTokenSession || cookieState != nil) ? envelope.followRedirects : true,
+                            cookieState: cookieState
                         )
+                        try Task.checkCancellation()
+                        if let cookieState, let onRotation, envelope.sessionRevision != "anonymous" {
+                            let mutations = await cookieState.mutations()
+                            if !mutations.updates.isEmpty || !mutations.removals.isEmpty {
+                                await onRotation(envelope.platformId, envelope.sessionRevision,
+                                                 mutations.updates, mutations.removals)
+                            }
+                        }
+                        return snapshot
                     }
                     self?.queue.async { [weak self] in
                         self?.finishHostHTTPRequest(callbackID: callbackID, result: .success(snapshot))
@@ -1780,7 +1874,7 @@ private extension JSRuntime {
     }
 
     /// 通用 cookie 值注入规则：从 cookie 取值注入到 header、query 或 JSON body
-    private struct CookieInjectRule {
+    private struct CookieInjectRule: Sendable {
         enum Target: String { case header, query, body }
         let cookieName: String
         let target: Target
@@ -1794,7 +1888,7 @@ private extension JSRuntime {
         let prefix: String?
     }
 
-    private struct HostHTTPRequestEnvelope {
+    private struct HostHTTPRequestEnvelope: Sendable {
         let url: URL
         let urlString: String
         let method: String
@@ -2052,7 +2146,8 @@ private extension JSRuntime {
         protectsManagedCredential: Bool,
         pluginHeaderNames: Set<String>,
         rejectsCrossOriginRedirects: Bool,
-        followRedirects: Bool = true
+        followRedirects: Bool,
+        cookieState: ManagedCredentialCookieState?
     ) async throws -> PluginHTTPFlightSnapshot {
         do {
             let data: Data
@@ -2062,7 +2157,8 @@ private extension JSRuntime {
                     originalURL: request.url,
                     pluginHeaderNames: pluginHeaderNames,
                     rejectsCrossOriginRedirects: rejectsCrossOriginRedirects,
-                    followRedirects: followRedirects
+                    followRedirects: followRedirects,
+                    cookieState: cookieState
                 )
                 (data, response) = try await session.data(for: request, delegate: delegate)
             } else {
@@ -2076,6 +2172,7 @@ private extension JSRuntime {
                     message: "Host HTTP response was not HTTP"
                 )
             }
+            await cookieState?.absorb(http)
             var headers = http.allHeaderFields.reduce(into: [String: String]()) { result, item in
                 if let key = item.key as? String {
                     result[key] = String(describing: item.value)
@@ -2105,7 +2202,7 @@ private extension JSRuntime {
         }
     }
 
-    private static func performLoginTransactionHTTPRequest(
+    static func performLoginTransactionHTTPRequest(
         session: URLSession,
         request: URLRequest,
         pluginId: String,
@@ -2114,7 +2211,8 @@ private extension JSRuntime {
         followRedirects: Bool,
         explicitCookieHeader: String?,
         pluginHeaderNames: Set<String>,
-        credentialDomains: [String]
+        credentialDomains: [String],
+        restrictToCredentialDomains: Bool
     ) async throws -> PluginHTTPFlightSnapshot {
         do {
             try Task.checkCancellation()
@@ -2126,7 +2224,8 @@ private extension JSRuntime {
                 explicitCookieHeader: explicitCookieHeader,
                 pluginHeaderNames: pluginHeaderNames,
                 credentialDomains: credentialDomains,
-                originalURL: request.url
+                originalURL: request.url,
+                restrictToCredentialDomains: restrictToCredentialDomains
             )
             let (data, response) = try await session.data(for: request, delegate: redirectDelegate)
             guard let http = response as? HTTPURLResponse else {
@@ -2676,7 +2775,8 @@ private extension JSRuntime {
         // validation runtimes read their candidate override, never the
         // concurrently committed vault value.
         let getCookieHeaderBlock: @convention(block) (String) -> String = {
-            [pluginId, platformSessionOverride] requestedPlatformId in
+            [pluginId, platformSessionOverride, isolatesRenewalCredentials] requestedPlatformId in
+            guard !isolatesRenewalCredentials else { return "" }
             let owner = LiveParsePlatformSessionVault.canonicalPlatformId(pluginId)
             let requested = requestedPlatformId.trimmingCharacters(in: .whitespacesAndNewlines)
             let target = requested.isEmpty
@@ -2928,5 +3028,31 @@ private extension JSRuntime {
         }
         let jsonData = try JSONSerialization.data(withJSONObject: object)
         return String(data: jsonData, encoding: .utf8) ?? "{}"
+    }
+}
+
+extension JSRuntime {
+    static func performSilentSSORedirectProbe(
+        url: URL, userAgent: String?, session: URLSession, pluginId: String,
+        transactionId: String, store: LoginTransactionStore,
+        credentialDomains: [String], timeout: TimeInterval = 15
+    ) async throws {
+        guard isAllowedManagedCredentialTransport(url),
+              isManifestManagedCredentialDestination(url, credentialDomains: credentialDomains) else {
+            throw LoginTransactionError.invalidCookieScope
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpShouldHandleCookies = false
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(try await store.cookieHeaderForNativeRouting(
+            pluginId: pluginId, transactionId: transactionId, for: url
+        ), forHTTPHeaderField: "Cookie")
+        _ = try await performLoginTransactionHTTPRequest(
+            session: session, request: request, pluginId: pluginId, transactionId: transactionId,
+            store: store, followRedirects: true, explicitCookieHeader: nil,
+            pluginHeaderNames: [], credentialDomains: credentialDomains, restrictToCredentialDomains: true
+        )
     }
 }

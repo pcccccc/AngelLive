@@ -46,12 +46,16 @@ public actor LoginTransactionStore {
     private struct StoredCookie {
         let cookie: HTTPCookie
         let hostOnly: Bool
+        var isPersistedBaseline = false
+        var isResponseCookie = false
     }
 
     private struct Transaction {
         let pluginId: String
         let expiresAt: ContinuousClock.Instant
         var cookies: [CookieKey: StoredCookie]
+        var renewalDomains: [String] = []
+        var removedBaseline = false
     }
 
     private let hardTimeout: Duration
@@ -234,36 +238,127 @@ public actor LoginTransactionStore {
         responseURL: URL
     ) throws {
         var transaction = try activeTransaction(pluginId: pluginId, transactionId: transactionId)
-        guard let responseHost = responseURL.host.map(Self.normalizedDomain),
-              !responseHost.isEmpty else {
-            throw LoginTransactionError.invalidCookieScope
-        }
-
-        for header in setCookieHeaders.flatMap(Self.splitCombinedSetCookieHeader) {
-            let cookies = HTTPCookie.cookies(
-                withResponseHeaderFields: ["Set-Cookie": header],
-                for: responseURL
-            )
-            let hostOnly = !Self.hasDomainAttribute(header)
-            for cookie in cookies {
-                guard Self.cookie(
-                    cookie,
-                    fromHeader: header,
-                    responseURL: responseURL,
-                    responseHost: responseHost,
-                    isHostOnly: hostOnly
-                ) else {
-                    continue
+        for stored in try Self.validatedResponseCookies(
+            setCookieHeaders: setCookieHeaders, responseURL: responseURL,
+            allowedDomains: transaction.renewalDomains
+        ) {
+            let cookie = stored.cookie
+            let key = Self.key(for: cookie)
+            let expired = Self.isExpired(cookie)
+            if !transaction.renewalDomains.isEmpty {
+                let baseline = transaction.cookies.filter {
+                    $0.value.isPersistedBaseline && $0.key.name == cookie.name
                 }
-                let key = Self.key(for: cookie)
-                if Self.isExpired(cookie) {
-                    transaction.cookies.removeValue(forKey: key)
-                } else {
-                    transaction.cookies[key] = StoredCookie(cookie: cookie, hostOnly: hostOnly)
-                }
+                for key in baseline.keys { transaction.cookies.removeValue(forKey: key) }
+                transaction.removedBaseline = transaction.removedBaseline || (expired && !baseline.isEmpty)
+            }
+            if expired {
+                transaction.cookies.removeValue(forKey: key)
+            } else {
+                transaction.cookies[key] = stored
             }
         }
         transactions[transactionId] = transaction
+    }
+
+    func seedPersistedSessionHeader(
+        pluginId: String, transactionId: String, cookieHeader: String, domains: [String]
+    ) throws {
+        var transaction = try activeTransaction(pluginId: pluginId, transactionId: transactionId)
+        let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]"]
+        let validDomains = Set(domains.map(Self.normalizedDomain).filter {
+            loopbackHosts.contains($0) || (Self.isValidCookieDomain($0) && Self.isAllowedSeedDomain($0))
+        })
+        guard !validDomains.isEmpty else { throw LoginTransactionError.invalidCookieScope }
+        transaction.renewalDomains = validDomains.sorted()
+        for domain in validDomains where !validDomains.contains(where: { domain.hasSuffix(".\($0)") }) {
+            for (name, value) in LiveParsePlatformSessionVault.cookieValues(in: cookieHeader) {
+                guard let cookie = HTTPCookie(properties: [
+                    .name: name, .value: value, .domain: domain, .path: "/",
+                    .secure: loopbackHosts.contains(domain) ? "FALSE" : "TRUE"
+                ]) else { continue }
+                transaction.cookies[Self.key(for: cookie)] = StoredCookie(
+                    cookie: cookie, hostOnly: loopbackHosts.contains(domain), isPersistedBaseline: true
+                )
+            }
+        }
+        transactions[transactionId] = transaction
+    }
+
+    func hasRenewalResponseCookies(pluginId: String, transactionId: String) throws -> Bool {
+        let transaction = try activeTransaction(pluginId: pluginId, transactionId: transactionId)
+        return transaction.cookies.values.contains { $0.isResponseCookie && !Self.isExpired($0.cookie) }
+    }
+
+    func promoteRenewal(
+        pluginId: String, transactionId: String, preferredDomains: [String] = []
+    ) throws -> (cookie: String, mutated: Bool, absorbedCookieNames: Set<String>) {
+        var transaction = try activeTransaction(pluginId: pluginId, transactionId: transactionId)
+        removeExpiredCookies(from: &transaction)
+        let domains = preferredDomains.map(Self.normalizedDomain).filter { !$0.isEmpty }
+        let cookies = transaction.cookies.values.filter {
+            domains.isEmpty || Self.domain(Self.normalizedDomain($0.cookie.domain), overlaps: domains)
+        }
+        let groups = Dictionary(grouping: cookies, by: { $0.cookie.name })
+        let winners = groups.values.compactMap { group in
+            let replacements = group.filter { !$0.isPersistedBaseline }
+            return PlatformCookieSanitizer.preferred(in: replacements.isEmpty ? group : replacements, cookie: \.cookie)
+        }
+        let values = Dictionary(uniqueKeysWithValues: winners.map { ($0.cookie.name, $0.cookie.value) })
+        let absorbed = Set(winners.filter { $0.isResponseCookie && !$0.cookie.value.isEmpty }.map { $0.cookie.name })
+        destroy(transactionId: transactionId)
+        return (
+            LiveParsePlatformSessionVault.cookieHeader(from: values),
+            transaction.removedBaseline || cookies.contains { $0.isResponseCookie },
+            absorbed
+        )
+    }
+
+    static func validatedResponseCookieMutations(
+        setCookieHeaders: [String], responseURL: URL, allowedDomains: [String]
+    ) -> (updates: [String: String], removals: Set<String>) {
+        let cookies = (try? validatedResponseCookies(
+            setCookieHeaders: setCookieHeaders, responseURL: responseURL,
+            allowedDomains: allowedDomains.map(normalizedDomain)
+        )) ?? []
+        var updates: [String: String] = [:]
+        var removals: Set<String> = []
+        for stored in cookies {
+            let cookie = stored.cookie
+            if isExpired(cookie) {
+                updates.removeValue(forKey: cookie.name)
+                removals.insert(cookie.name)
+            } else {
+                removals.remove(cookie.name)
+                updates[cookie.name] = cookie.value
+            }
+        }
+        return (updates, removals)
+    }
+
+    private static func validatedResponseCookies(
+        setCookieHeaders: [String], responseURL: URL, allowedDomains: [String]
+    ) throws -> [StoredCookie] {
+        guard let responseHost = responseURL.host.map(normalizedDomain), !responseHost.isEmpty else {
+            throw LoginTransactionError.invalidCookieScope
+        }
+        return setCookieHeaders.flatMap(splitCombinedSetCookieHeader).flatMap { header in
+            let hostOnly = !hasDomainAttribute(header)
+            return HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: responseURL)
+                .compactMap { candidate -> StoredCookie? in
+                    guard cookie(candidate, fromHeader: header, responseURL: responseURL,
+                                 responseHost: responseHost, isHostOnly: hostOnly),
+                          allowedDomains.isEmpty || domain(normalizedDomain(candidate.domain), overlaps: allowedDomains)
+                    else { return nil }
+                    return StoredCookie(cookie: candidate, hostOnly: hostOnly, isResponseCookie: true)
+                }
+        }
+    }
+
+    private static func domain(_ candidate: String, overlaps allowedDomains: [String]) -> Bool {
+        allowedDomains.contains {
+            candidate == $0 || candidate.hasSuffix(".\($0)") || $0.hasSuffix(".\(candidate)")
+        }
     }
 
     /// Imports cookies harvested from a transaction-scoped native WebView.

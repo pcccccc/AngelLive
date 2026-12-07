@@ -70,16 +70,19 @@ enum LiveParsePlatformSessionVault {
 
     /// 恢复一次临时凭据校验前的精确运行时快照。nil 表示此前没有覆盖值，
     /// 需要移除临时条目而不是留下空 Cookie tombstone。
-    static func restore(platformId: String, session: LiveParsePlatformSession?) {
+    static func restore(
+        platformId: String, session: LiveParsePlatformSession?, replacingRevision: String? = nil
+    ) {
         let normalizedId = canonicalPlatformId(platformId)
         guard !normalizedId.isEmpty else { return }
         lock.lock()
+        defer { lock.unlock() }
+        if let replacingRevision, sessions[normalizedId]?.revision != replacingRevision { return }
         if let session {
             sessions[normalizedId] = session
         } else {
             sessions.removeValue(forKey: normalizedId)
         }
-        lock.unlock()
     }
 
     static func cookieValue(named name: String, for platformId: String) -> String? {
@@ -126,6 +129,37 @@ enum LiveParsePlatformSessionVault {
             return "anonymous"
         }
         return revision
+    }
+
+    static func applySlidingCookieRotation(
+        platformId: String,
+        expectedRevision: String,
+        updates: [String: String],
+        removals: Set<String>
+    ) -> LiveParsePlatformSession? {
+        let normalizedId = canonicalPlatformId(platformId)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = sessions[normalizedId], !current.cookie.isEmpty,
+              current.revision == expectedRevision else { return nil }
+
+        var values = cookieValues(in: current.cookie)
+        let original = values
+        for name in removals { values.removeValue(forKey: name) }
+        values.merge(updates) { _, new in new }
+        guard !values.isEmpty, values != original else { return nil }
+
+        let rotated = LiveParsePlatformSession(cookie: cookieHeader(from: values), uid: current.uid, updatedAt: .now)
+        sessions[normalizedId] = rotated
+        return rotated
+    }
+
+    static func cookieValues(in header: String) -> [String: String] {
+        Dictionary(parseCookiePairs(header), uniquingKeysWith: { _, new in new })
+    }
+
+    static func cookieHeader(from values: [String: String]) -> String {
+        values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
     }
 
     private static func parseCookiePairs(_ cookie: String) -> [(String, String)] {

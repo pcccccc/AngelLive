@@ -190,17 +190,14 @@ public enum LiveParseJSPlatformManager {
         roomId: String,
         userId: String?,
         context: [String: Any],
-        pluginManager: LiveParsePluginManager
+        pluginManager: LiveParsePluginManager,
+        sessionManager: PlatformSessionManager? = nil
     ) async throws -> [LiveQualityModel] {
-        try await callWithFallback(
+        try await getPlaybackWithCredentialRenewal(
             platform: platform,
-            function: "getPlayback",
-            fallback: "getPlayArgs",
-            payload: mergePayload(context, [
-                "roomId": roomId,
-                "userId": userId
-            ]),
-            pluginManager: pluginManager
+            payload: mergePayload(context, ["roomId": roomId, "userId": userId]),
+            pluginManager: pluginManager,
+            sessionManager: sessionManager
         )
     }
 
@@ -213,14 +210,50 @@ public enum LiveParseJSPlatformManager {
         quality: [String: Any],
         context: [String: Any] = [:]
     ) async throws -> [LiveQualityModel] {
-        try await callWithFallback(
+        try await getPlayArgsWithQuality(
+            platform: platform, roomId: roomId, userId: userId, quality: quality,
+            context: context, pluginManager: LiveParsePlugins.shared
+        )
+    }
+
+    static func getPlayArgsWithQuality(
+        platform: LiveParseJSPlatform, roomId: String, userId: String?,
+        quality: [String: Any], context: [String: Any] = [:],
+        pluginManager: LiveParsePluginManager, sessionManager: PlatformSessionManager? = nil
+    ) async throws -> [LiveQualityModel] {
+        try await getPlaybackWithCredentialRenewal(
             platform: platform,
-            function: "getPlayback",
-            fallback: "getPlayArgs",
-            payload: mergePayload(mergePayload(context, quality), [
-                "roomId": roomId,
-                "userId": userId
-            ])
+            payload: mergePayload(mergePayload(context, quality), ["roomId": roomId, "userId": userId]),
+            pluginManager: pluginManager,
+            sessionManager: sessionManager
+        )
+    }
+
+    private static func getPlaybackWithCredentialRenewal(
+        platform: LiveParseJSPlatform, payload: [String: Any],
+        pluginManager: LiveParsePluginManager, sessionManager: PlatformSessionManager?
+    ) async throws -> [LiveQualityModel] {
+        let linkedSession = pluginManager.cookieSessionManager(for: platform.pluginId, function: "getPlayback")
+        let manager = linkedSession.map { sessionManager ?? $0 }
+        await manager?.ensureHydratedToRuntime(pluginId: platform.pluginId)
+        let revision = LiveParsePlatformSessionVault.revision(for: platform.pluginId)
+        let initial: [LiveQualityModel] = try await callWithFallback(
+            platform: platform, function: "getPlayback", fallback: "getPlayArgs",
+            payload: payload, pluginManager: pluginManager
+        )
+        guard let manager, revision != "anonymous",
+              LiveParsePlatformSessionVault.session(for: platform.pluginId)?.cookie.isEmpty == false,
+              initial.contains(where: { line in
+                  line.qualitys.contains { $0.playbackHints?.authLimit?.requiresLogin == true }
+              }),
+              await manager.renewSessionIfNeeded(
+                  pluginId: platform.pluginId, rejectedVaultRevision: revision,
+                  pluginManager: pluginManager, postMetadataNotification: false
+              ) else { return initial }
+        try Task.checkCancellation()
+        return try await callWithFallback(
+            platform: platform, function: "getPlayback", fallback: "getPlayArgs",
+            payload: payload, pluginManager: pluginManager
         )
     }
 
