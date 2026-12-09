@@ -6,6 +6,27 @@
         <description>Angel Live macOS 应用更新</description>
         <language>zh-cn</language>
         <item>
+            <title>Angel Live 2.4.0 Beta 3 (Build 35)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta3</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>35</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>优化插件目录缓存、启动更新及插件管理中的全部更新入口。</li>
+                    <li>改进登录会话续期和插件安装、授权过程的可靠性。</li>
+                    <li>优化直播播放首帧、弹幕会话与图片缓存。</li>
+                    <li>改进设置同步和点播分集进度处理。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Wed, 09 Dec 2026 07:31:57 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0-beta3/Angel.Live.2.4.0.Beta3.Universal.Build35.dmg"
+                       sparkle:edSignature="OYd7zyuCXXY3TAhHPmvL2zDC+XP5OWuzJ361IQPKCfN9BSIElfsgoEyxFyvTKeOSBKA5Ti+HJ6l6mCg/nInCDg=="
+                       length="90783203"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Angel Live 2.4.0 Beta 2 (Build 34)</title>
             <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta2</link>
             <sparkle:channel>beta</sparkle:channel>
