@@ -62,7 +62,7 @@ struct FavoriteView: View {
                 }
             }
         }
-        .roomPlayerZoomCover(navigationState) { route in
+        .roomPlayerZoomCover(navigationState, namespace: roomTransitionNamespace) { route in
             playerDestination(route)
         }
     }
@@ -126,7 +126,7 @@ struct FavoriteView: View {
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route, entryRoomSource: .favorite)
-            .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
+            .roomEntryTransition(route.animation)
             .fullUITabBarHidden()
     }
 

@@ -95,13 +95,8 @@ struct PlayerGestureView: View {
     /// 硬件音量键触发后自动隐藏 HUD 的延迟任务
     @State private var hideIndicatorWorkItem: DispatchWorkItem?
 
-    /// 音量滑块（系统音量控制）
-    private let volumeView: MPVolumeView = {
-        let view = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
-        view.isHidden = false
-        view.alpha = 0.01
-        return view
-    }()
+    @State private var hostedVolumeControl = ProcessInfo.processInfo.isiOSAppOnMac
+        ? nil : HostedPlayerVolumeControl()
 
     /// 检测是否为横屏
     private var isLandscape: Bool {
@@ -211,10 +206,7 @@ struct PlayerGestureView: View {
                         .transition(.opacity)
                 }
 
-                // 隐藏的音量控制视图
-                VolumeViewWrapper(volumeView: volumeView)
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
+                systemVolumeView
             }
         }
         .onChange(of: dragIsActive) { _, active in
@@ -238,6 +230,7 @@ struct PlayerGestureView: View {
             resetGestureState()
         }
         .onAppear {
+            guard hostedVolumeControl != nil else { return }
             // 监听硬件音量键，按下时复用滑动调节的同款 HUD
             volumeObserver.onChange = { newVolume in
                 handleHardwareVolumeChange(newVolume)
@@ -249,6 +242,17 @@ struct PlayerGestureView: View {
             if onHorizontalSwipe != nil || blocksCanvasDismissal {
                 resetGestureState()
             }
+        }
+    }
+
+    @ViewBuilder
+    private var systemVolumeView: some View {
+        if let hostedVolumeControl {
+            HostedPlayerVolumeView(control: hostedVolumeControl)
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -391,11 +395,12 @@ struct PlayerGestureView: View {
 
     /// 处理拖动手势变化
     private func handleDragChanged(value: DragGesture.Value, in size: CGSize, locksVerticalAxis: Bool = false) {
-        let startX = value.startLocation.x
+        let adjustsBrightness = value.startLocation.x < size.width / 2
         let translation = value.translation
 
         // 判断是否为垂直滑动（垂直位移大于水平位移）
         guard locksVerticalAxis || abs(translation.height) > abs(translation.width) else { return }
+        guard adjustsBrightness || hostedVolumeControl != nil else { return }
 
         isDragging = true
 
@@ -405,7 +410,7 @@ struct PlayerGestureView: View {
 
         // 确定调节类型
         if adjustType == .none {
-            if startX < size.width / 2 {
+            if adjustsBrightness {
                 // 左半边 - 亮度
                 guard let screen = gestureScreen else { return }
                 adjustType = .brightness
@@ -524,7 +529,8 @@ struct PlayerGestureView: View {
     /// 设置系统音量
     private func setSystemVolume(_ volume: CGFloat) {
         // 使用 MPVolumeView 的 slider 来设置音量
-        if let slider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+        let volumeView = hostedVolumeControl?.view
+        if let slider = volumeView?.subviews.first(where: { $0 is UISlider }) as? UISlider {
             DispatchQueue.main.async {
                 slider.value = Float(volume)
             }
@@ -685,6 +691,31 @@ struct VolumeViewWrapper: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+
+@MainActor
+private final class HostedPlayerVolumeControl {
+    weak var view: MPVolumeView?
+}
+
+private struct HostedPlayerVolumeView: UIViewRepresentable {
+    let control: HostedPlayerVolumeControl
+
+    func makeCoordinator() -> HostedPlayerVolumeControl { control }
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: .zero)
+        context.coordinator.view = view
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: MPVolumeView, coordinator: HostedPlayerVolumeControl) {
+        if coordinator.view === uiView {
+            coordinator.view = nil
+        }
+    }
 }
 
 // MARK: - 硬件音量键监听

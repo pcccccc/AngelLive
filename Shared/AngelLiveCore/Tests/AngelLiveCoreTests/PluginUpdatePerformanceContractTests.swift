@@ -199,6 +199,65 @@ struct PluginUpdatePerformanceContractTests {
         #expect(manager.health(for: sourceC).isFailed)
     }
 
+    enum IndexRequestTermination: CaseIterable {
+        case deadline
+        case callerCancellation
+    }
+
+    @Test("An index deadline and caller cancellation stop the underlying request", arguments: IndexRequestTermination.allCases)
+    @MainActor
+    func indexRequestTermination(_ termination: IndexRequestTermination) async throws {
+        let fixtureID = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(fixtureID)
+        let url = try #require(URL(string: "https://stalled-source.example.invalid/\(fixtureID).json"))
+        let defaults = try #require(UserDefaults(suiteName: fixtureID))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StalledIndexURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        StalledIndexURLProtocol.observe(url)
+        defer {
+            session.invalidateAndCancel()
+            StalledIndexURLProtocol.removeObservation(for: url)
+            defaults.removePersistentDomain(forName: fixtureID)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let storage = try LiveParsePluginStorage(baseDirectory: root)
+        let runtime = LiveParsePluginManager(storage: storage, session: session)
+        let timeout: Duration = termination == .deadline ? .milliseconds(250) : .seconds(30)
+        let manager = PluginSourceManager(
+            pluginManager: runtime, defaults: defaults, syncSourceChanges: false, indexFetchTimeout: timeout
+        )
+        let fetch = Task { await manager.fetchIndex(from: url.absoluteString) }
+        defer { fetch.cancel() }
+
+        let started = try await waitForIndexRequest { StalledIndexURLProtocol.didObserve(.started, for: url) }
+        try #require(started, "URLSession must start the request before either cancellation route is checked")
+        if termination == .callerCancellation { fetch.cancel() }
+
+        let stopped = try await waitForIndexRequest {
+            StalledIndexURLProtocol.didObserve(.stopped, for: url) && !manager.isFetchingIndex
+        }
+        try #require(stopped, "The request must stop and the index fetch must settle before session teardown")
+        await fetch.value
+        #expect(manager.remotePlugins.isEmpty)
+        if termination == .deadline {
+            let message = try #require(manager.errorMessage)
+            #expect(message.contains("超时"))
+        } else {
+            #expect(manager.errorMessage?.contains("超时") != true)
+        }
+    }
+
+    @MainActor
+    private func waitForIndexRequest(_ condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     #if os(macOS)
     @Test("Silent batch update upgrades non-interactive candidates once and refreshes loaded catalogs without extra index requests")
     @MainActor
@@ -335,6 +394,39 @@ struct PluginUpdatePerformanceContractTests {
         #expect(CountingFileCatalogURLProtocol.requestCount(for: indexURL) == requestsBeforeBatch)
     }
     #endif
+}
+
+private final class StalledIndexURLProtocol: URLProtocol {
+    enum Event: Hashable, Sendable { case started, stopped }
+
+    // URLSession invokes the callbacks off the main actor. The lock owns the complete event log.
+    private static let events = OSAllocatedUnfairLock(initialState: [URL: Set<Event>]())
+
+    static func observe(_ url: URL) {
+        events.withLock { $0[url] = [] }
+    }
+
+    static func removeObservation(for url: URL) {
+        events.withLock { $0[url] = nil }
+    }
+
+    static func didObserve(_ event: Event, for url: URL) -> Bool {
+        events.withLock { $0[url]?.contains(event) == true }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "stalled-source.example.invalid"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() { record(.started) }
+    override func stopLoading() { record(.stopped) }
+
+    private func record(_ event: Event) {
+        guard let url = request.url else { return }
+        _ = Self.events.withLock { $0[url]?.insert(event) }
+    }
 }
 
 @MainActor

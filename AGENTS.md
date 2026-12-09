@@ -47,10 +47,10 @@ AngelLive 是 iOS/macOS/tvOS 直播聚合应用，插件提供平台能力，宿
 | `macOS/AngelLiveMacOS/` | macOS 宿主、窗口和菜单 |
 | `TV/AngelLiveTVOS/` | tvOS 宿主、焦点、遥控器、Top Shelf |
 | `Shared/AngelLiveCore/` | 插件运行时/管理、能力、模型、缓存/状态/业务规则、播放恢复、弹幕、投屏模型、收藏、同步、首页数据、开发者控制台 |
-| `Shared/AngelLiveDependencies/` | 播放器及第三方适配：KSPlayer/VLCKit、DLNA、Bugsnag 等 |
+| `Shared/AngelLiveDependencies/` | 播放器及第三方适配：KSPlayer、DLNA、Bugsnag 等 |
 | `Shared/SharedAssets/` | 跨端颜色、图片和资源访问 |
 
-依赖只允许宿主 → Dependencies/Core/Assets，Dependencies → Core；Core 不反向依赖宿主或 Dependencies。可复用协议/解析/缓存/状态机/业务放 Core，第三方播放器适配放 Dependencies，导航/窗口/焦点/UIKit/AppKit 桥接留宿主。默认 KSPlayer，只有明确要求时在首次解析前用 `USE_VLC=1` 切到 VLCKit，两者互斥。
+依赖只允许宿主 → Dependencies/Core/Assets，Dependencies → Core；Core 不反向依赖宿主或 Dependencies。可复用协议/解析/缓存/状态机/业务放 Core，第三方播放器适配放 Dependencies，导航/窗口/焦点/UIKit/AppKit 桥接留宿主。官方仓库使用 LGPL 版 KSPlayer，fork 使用作者的 GPL 版。播放器依赖变更需分别验证两套来源。
 
 播放故障先区分插件解析、播放地址、播放器 session、恢复状态机、前后台生命周期和 UI 控制层，不把所有失败归因于播放器。
 

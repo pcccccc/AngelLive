@@ -112,7 +112,7 @@ struct VideoControllerView: View {
         autoHideTask = Task {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             if !Task.isCancelled && !isPopupOpen {
-                model.config.isMaskShow = false
+                model.config.mask(show: false)
             }
         }
     }

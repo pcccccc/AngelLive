@@ -44,19 +44,6 @@ public enum KSVideoPlayerViewBuilder {
     }
 
     @ViewBuilder
-    static func contentModeButton(config: KSVideoPlayer.Coordinator) -> some View {
-        Button {
-            config.isScaleAspectFill.toggle()
-        } label: {
-            Image(systemName: config.isScaleAspectFill ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward")
-                .frame(width: 30, height: 30)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .ksBorderlessButton()
-    }
-
-    @ViewBuilder
     static func subtitleButton(config: KSVideoPlayer.Coordinator) -> some View {
         MenuView(selection: Binding {
             config.playerLayer?.subtitleModel.selectedSubtitleInfo?.subtitleID

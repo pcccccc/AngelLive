@@ -24,7 +24,12 @@ enum RoomPlayerPresentationTests {
         swipeAndSystemWritebackReleaseTheRoomOnce(afterPreview: false)
         staleDestinationsCannotDismissTheNextRoom()
         inactivePresentationCannotClaimTheRoom()
-        print("Passed 4 room player presentation cases")
+        detachingTheHostReleasesTheCover()
+        oldCallbacksCannotReleaseAnotherCover()
+        roomChangesInvalidateTheOriginalZoomSource()
+        completedPreviewCommitsBeforeSystemWriteback()
+        onlyTheCurrentCompletedSwipeCanCommitAPreview()
+        print("Passed 9 room player presentation cases")
     }
 
     private static func swipeAndSystemWritebackReleaseTheRoomOnce(afterPreview: Bool) {
@@ -60,5 +65,94 @@ enum RoomPlayerPresentationTests {
         precondition(inactive.item.wrappedValue == nil && inactive.swipeAction == nil)
         inactive.item.wrappedValue = nil
         precondition(source.room != nil && source.disabledAnimations.isEmpty)
+    }
+
+    private static func completedPreviewCommitsBeforeSystemWriteback() {
+        let source = Source()
+        let system = source.presentation(id: source.room?.id)
+        var completedPreviews = 0
+        var swipe = system
+        swipe.finishPreview = {
+            completedPreviews += 1
+            system.item.wrappedValue = nil
+        }
+        swipe.swipeAction?(afterPreview: true)
+        swipe.swipeAction?(afterPreview: true)
+        precondition(completedPreviews == 1 && source.disabledAnimations == [false])
+        precondition(source.room == nil)
+    }
+
+    private static func onlyTheCurrentCompletedSwipeCanCommitAPreview() {
+        let source = Source()
+        var room = source.presentation(id: source.room?.id)
+        var completedPreviews = 0
+        room.finishPreview = { completedPreviews += 1 }
+
+        var systemTransaction = Transaction()
+        systemTransaction.disablesAnimations = true
+        room.item.transaction(systemTransaction).wrappedValue = nil
+        precondition(source.disabledAnimations == [true] && completedPreviews == 0)
+
+        source.room = Room()
+        room.swipeAction?(afterPreview: true)
+        precondition(source.room != nil && completedPreviews == 0)
+        var next = source.presentation(id: source.room?.id)
+        next.finishPreview = { completedPreviews += 1 }
+        next.swipeAction?(afterPreview: false)
+        precondition(source.room == nil && completedPreviews == 0)
+    }
+
+    private static func detachingTheHostReleasesTheCover() {
+        var lifecycle = RoomPlayerCoverLifecycle()
+        let host = UUID()
+        let room = UUID()
+        precondition(lifecycle.beginDismissal(room) == nil)
+        lifecycle.attach(host)
+        let dismissal = lifecycle.beginDismissal(room)
+        precondition(dismissal != nil)
+        lifecycle.attach(host)
+        precondition(lifecycle.dismissing == dismissal)
+        precondition(lifecycle.beginDismissal(UUID()) == nil)
+        precondition(lifecycle.detach(host))
+        precondition(lifecycle.hostID == nil && lifecycle.dismissing == nil)
+    }
+
+    private static func oldCallbacksCannotReleaseAnotherCover() {
+        var lifecycle = RoomPlayerCoverLifecycle()
+        let oldHost = UUID()
+        let newHost = UUID()
+
+        lifecycle.attach(oldHost)
+        guard let previous = lifecycle.beginDismissal(UUID()) else { preconditionFailure() }
+        precondition(lifecycle.detach(oldHost))
+
+        lifecycle.attach(newHost)
+        guard let current = lifecycle.beginDismissal(UUID()) else { preconditionFailure() }
+        lifecycle.finish(previous)
+        precondition(!lifecycle.detach(oldHost))
+        precondition(lifecycle.dismissing == current)
+
+        lifecycle.finish(current)
+        guard let next = lifecycle.beginDismissal(UUID()) else { preconditionFailure() }
+        lifecycle.finish(current)
+        precondition(lifecycle.dismissing == next)
+    }
+
+    private static func roomChangesInvalidateTheOriginalZoomSource() {
+        let zoomTarget = RoomPlayerZoomTarget()
+        let originalRoom = "source-a"
+        var room: String? = originalRoom
+        zoomTarget.liveRoomID = { room }
+        precondition(zoomTarget.matchesOpenedRoom(originalRoom))
+
+        room = "source-b"
+        precondition(!zoomTarget.matchesOpenedRoom(originalRoom))
+        room = originalRoom
+        zoomTarget.onDemandRoomID = "source-b"
+        precondition(!zoomTarget.matchesOpenedRoom(originalRoom))
+
+        zoomTarget.onDemandRoomID = nil
+        room = nil
+        precondition(!zoomTarget.matchesOpenedRoom(originalRoom))
     }
 }

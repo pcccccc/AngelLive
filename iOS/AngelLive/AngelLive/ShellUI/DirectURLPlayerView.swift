@@ -24,23 +24,12 @@ struct DirectURLPlayerView: View {
     @StateObject private var playerModel: KSVideoPlayerModel
     @StateObject private var playbackSession: KSPlayerPlaybackSession
 
-    // VLC 播放器
-    @StateObject private var vlcPlaybackController = VLCPlaybackController()
-    @State private var vlcState: VLCPlaybackBridgeState = .buffering
-    @State private var hasVLCStartedPlayback = false
-
     // 控制层状态
     @State private var isMaskShow = true
     @State private var isLocked = false
     @State private var showDLNAPicker = false
-    @State private var isPlaying = false
     @State private var playbackMachine = PlaybackStatusMachine()
     @State private var playbackStatus: PlaybackStatus = .loading
-
-    private var useKSPlayer: Bool {
-        let kernel = PlayerKernelSupport.resolvedKernel(for: PlayerSettingModel().playerKernel)
-        return kernel == .ksplayer && PlayerKernelSupport.isKSPlayerAvailable
-    }
 
     private var isLandscape: Bool {
         horizontalSizeClass == .compact && verticalSizeClass == .compact ||
@@ -93,7 +82,7 @@ struct DirectURLPlayerView: View {
             playerSurface
 
             // 缓冲指示器
-            if shouldShowBuffering {
+            if playbackStatus.isLoading {
                 ProgressView()
                     .scaleEffect(1.5)
                     .tint(.white)
@@ -165,41 +154,31 @@ struct DirectURLPlayerView: View {
             }
         }
         .onChange(of: playerCoordinator.state) {
-            guard useKSPlayer else { return }
             playbackSession.attach(playerLayer: playerCoordinator.playerLayer)
             transition(.engineStateChanged(
                 mapKSPlayerEngineState(playerCoordinator.state),
                 isPlaying: playerCoordinator.playerLayer?.player.isPlaying == true
             ))
-            isPlaying = playbackStatus.isPlaying
         }
         // 后台自动 PiP
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            if useKSPlayer {
-                if PlayerSettingModel().enableAutoPiPOnBackground,
-                   playbackSession.owns(.pictureInPicture) {
-                    #if canImport(KSPlayer)
-                    if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer,
-                       !playerLayer.isPictureInPictureActive {
-                        playerLayer.pipStart()
-                    }
-                    #endif
+            if PlayerSettingModel().enableAutoPiPOnBackground,
+               playbackSession.owns(.pictureInPicture) {
+                #if canImport(KSPlayer)
+                if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer,
+                   !playerLayer.isPictureInPictureActive {
+                    playerLayer.pipStart()
                 }
-            } else {
-                vlcPlaybackController.enterBackground()
+                #endif
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if useKSPlayer {
-                #if canImport(KSPlayer)
-                if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer,
-                   playerLayer.isPictureInPictureActive {
-                    playerLayer.pipStop(restoreUserInterface: true)
-                }
-                #endif
-            } else {
-                vlcPlaybackController.becomeActive()
+            #if canImport(KSPlayer)
+            if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer,
+               playerLayer.isPictureInPictureActive {
+                playerLayer.pipStop(restoreUserInterface: true)
             }
+            #endif
         }
     }
 
@@ -207,56 +186,15 @@ struct DirectURLPlayerView: View {
 
     @ViewBuilder
     private var playerSurface: some View {
-        if useKSPlayer {
-            #if canImport(KSPlayer)
-            KSCorePlayerView(
-                config: playerCoordinator,
-                url: url,
-                options: playerModel.options,
-                title: .constant(title),
-                subtitleDataSource: nil
-            )
-            #else
-            vlcPlayerSurface
-            #endif
-        } else {
-            vlcPlayerSurface
-        }
-    }
-
-    private var vlcPlayerSurface: some View {
-        VLCVideoPlayerView(
+        #if canImport(KSPlayer)
+        KSCorePlayerView(
+            config: playerCoordinator,
             url: url,
             options: playerModel.options,
-            controller: vlcPlaybackController
-        ) { state in
-            vlcState = state
-            switch state {
-            case .playing:
-                isPlaying = true
-                hasVLCStartedPlayback = true
-            case .paused, .stopped, .error:
-                isPlaying = false
-            case .buffering:
-                break
-            }
-        }
-        .onAppear {
-            vlcPlaybackController.activateSession()
-        }
-        .onDisappear {
-            vlcPlaybackController.deactivateSession()
-            vlcPlaybackController.stop()
-            hasVLCStartedPlayback = false
-            vlcState = .stopped
-        }
-    }
-
-    private var shouldShowBuffering: Bool {
-        if useKSPlayer {
-            return playbackStatus.isLoading
-        }
-        return vlcState.isBuffering && !hasVLCStartedPlayback
+            title: .constant(title),
+            subtitleDataSource: nil
+        )
+        #endif
     }
 
     private var dlnaCastResource: DLNAMediaResource? {
@@ -270,52 +208,33 @@ struct DirectURLPlayerView: View {
     // MARK: - Control Bridge
 
     private var controlBridge: PlayerControlBridge {
-        if useKSPlayer {
-            return PlayerControlBridge(
-                isPlaying: canPauseKSPlayback,
-                isBuffering: playbackStatus == .buffering,
-                supportsPictureInPicture: playerCoordinator.playerLayer is KSComplexPlayerLayer,
-                togglePlayPause: {
-                    guard playbackSession.activate() else { return }
-                    if canPauseKSPlayback {
-                        playerCoordinator.playerLayer?.pause()
-                    } else {
-                        playerCoordinator.playerLayer?.play()
-                    }
-                },
-                refreshPlayback: {
-                    guard playbackSession.activate() else { return }
-                    refreshPlayback()
-                },
-                togglePictureInPicture: {
-                    guard playbackSession.activate() else { return }
-                    #if canImport(KSPlayer)
-                    if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer {
-                        if playerLayer.isPictureInPictureActive {
-                            playerLayer.pipStop(restoreUserInterface: true)
-                        } else {
-                            playerLayer.pipStart()
-                        }
-                    }
-                    #endif
-                },
-                isMaskShow: $isMaskShow,
-                isLocked: $isLocked
-            )
-        }
-
-        return PlayerControlBridge(
-            isPlaying: isPlaying,
-            isBuffering: vlcState.isBuffering,
-            supportsPictureInPicture: vlcPlaybackController.isPictureInPictureSupported,
+        PlayerControlBridge(
+            isPlaying: canPauseKSPlayback,
+            isBuffering: playbackStatus == .buffering,
+            supportsPictureInPicture: playerCoordinator.playerLayer is KSComplexPlayerLayer,
             togglePlayPause: {
-                vlcPlaybackController.togglePlayPause()
+                guard playbackSession.activate() else { return }
+                if canPauseKSPlayback {
+                    playerCoordinator.playerLayer?.pause()
+                } else {
+                    playerCoordinator.playerLayer?.play()
+                }
             },
             refreshPlayback: {
+                guard playbackSession.activate() else { return }
                 refreshPlayback()
             },
             togglePictureInPicture: {
-                vlcPlaybackController.togglePictureInPicture()
+                guard playbackSession.activate() else { return }
+                #if canImport(KSPlayer)
+                if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer {
+                    if playerLayer.isPictureInPictureActive {
+                        playerLayer.pipStop(restoreUserInterface: true)
+                    } else {
+                        playerLayer.pipStart()
+                    }
+                }
+                #endif
             },
             isMaskShow: $isMaskShow,
             isLocked: $isLocked
@@ -335,22 +254,12 @@ struct DirectURLPlayerView: View {
 
     private func refreshPlayback() {
         // 重新设置 URL 触发播放器重载
-        if useKSPlayer {
-            transition(.loadRequested)
-            if let layer = playerCoordinator.playerLayer {
-                layer.reset()
-                layer.prepareToPlay()
-            } else {
-                playerModel.url = url
-            }
+        transition(.loadRequested)
+        if let layer = playerCoordinator.playerLayer {
+            layer.reset()
+            layer.prepareToPlay()
         } else {
-            // VLC: 停止后重新激活
-            vlcPlaybackController.stop()
-            hasVLCStartedPlayback = false
-            vlcState = .buffering
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                vlcPlaybackController.activateSession()
-            }
+            playerModel.url = url
         }
     }
 }

@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import AngelLiveDependencies
 
-#if canImport(KSPlayer)
 import KSPlayer
 import KSPlayerUI
 
@@ -47,7 +46,3 @@ struct MacFullUIVideoPlayer: NSViewRepresentable, @MainActor Equatable {
         return self
     }
 }
-#else
-// Keep the dependencies package's existing VLC adapter and lifecycle unchanged.
-typealias MacFullUIVideoPlayer = KSVideoPlayer
-#endif

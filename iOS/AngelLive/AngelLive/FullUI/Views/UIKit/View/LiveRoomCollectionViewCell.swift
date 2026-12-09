@@ -30,13 +30,6 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
         backgroundColor = .clear
     }
 
-    func configure(with room: LiveModel, favoriteModel: AppFavoriteModel, liveCheckMode: LiveCheckMode = .local, showsCoverBadge: Bool = false) {
-        var roomCard = LiveRoomCard(room: room, liveCheckMode: liveCheckMode, showsCoverBadge: showsCoverBadge)
-        roomCard.hasNavigationStack = false
-        // 每个 hosting controller 都是独立的 SwiftUI 根，必须显式注入宿主模型。
-        applyRootView(AnyView(roomCard.environment(favoriteModel)), interactive: true)
-    }
-
     /// 仅复用房间卡片外观，点击统一交给 UICollectionViewDelegate。
     func configureForSelection(
         with room: LiveModel,

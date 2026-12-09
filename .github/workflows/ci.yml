@@ -28,6 +28,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Check maintainer player package locks
+        if: github.repository == 'pcccccc/AngelLive'
+        run: python3 scripts/prepare_fork_package_locks.py --check-maintainer
+
       # This cache is intentionally limited to the public Core dependency graph.
       # Never cache a checkout or repository cache containing private FFmpegKit sources.
       - name: Cache public Swift package repositories
@@ -57,17 +61,23 @@ jobs:
 
   dependency-tests:
     name: Package tests (AngelLiveDependencies)
-    # Secrets are unavailable to fork pull requests. Do not use pull_request_target
-    # to build untrusted code with a private-repository access token.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # The maintainer checkout uses a private dependency. Forks use the public pins.
+    if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: xcode-27
     timeout-minutes: 45
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare public player package locks
+        if: github.repository != 'pcccccc/AngelLive'
+        run: python3 scripts/prepare_fork_package_locks.py
 
       - name: Configure FFmpegKit access token
+        if: github.repository == 'pcccccc/AngelLive'
         env:
           FFMPEGKIT_TOKEN: ${{ secrets.FFMPEGKIT_TOKEN }}
         run: |
@@ -124,8 +134,8 @@ jobs:
 
   platform-builds:
     name: Build (${{ matrix.name }})
-    # All host builds resolve private FFmpegKit and therefore only run for trusted refs.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Keep the private token away from fork pull requests targeting the maintainer repo.
+    if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
@@ -147,17 +157,26 @@ jobs:
           - name: tvOS
             scheme: AngelLiveTVOS
             destination: generic/platform=tvOS Simulator
+            fork_destination: generic/platform=tvOS
             derived_data: tvos
           - name: tvOS SimpleLive
             scheme: AngelLiveTVOS-SimpleLive
             destination: generic/platform=tvOS Simulator
+            fork_destination: generic/platform=tvOS
             derived_data: tvos-simple-live
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare public player package locks
+        if: github.repository != 'pcccccc/AngelLive'
+        run: python3 scripts/prepare_fork_package_locks.py
 
       - name: Configure FFmpegKit access token
+        if: github.repository == 'pcccccc/AngelLive'
         env:
           FFMPEGKIT_TOKEN: ${{ secrets.FFMPEGKIT_TOKEN }}
         run: |
@@ -207,22 +226,29 @@ jobs:
           exit 1
 
       - name: Build ${{ matrix.scheme }}
+        env:
+          BUILD_DESTINATION: ${{ github.repository != 'pcccccc/AngelLive' && matrix.fork_destination || matrix.destination }}
+          USE_PRIVATE_FFMPEG: ${{ github.repository == 'pcccccc/AngelLive' }}
         run: |
           # The committed Package.resolved pins plugin revisions. Skip Xcode's
           # first-use trust prompt so clean CI runners remain non-interactive.
           # System SCM + netrc avoids an Xcode credential deadlock when a
           # private package also exposes local binary targets.
+          package_authorization=()
+          if [[ "$USE_PRIVATE_FFMPEG" == true ]]; then
+            package_authorization=(-packageAuthorizationProvider netrc)
+          fi
           xcodebuild \
             -workspace AngelLive.xcworkspace \
             -scheme "${{ matrix.scheme }}" \
             -configuration Debug \
-            -destination "${{ matrix.destination }}" \
+            -destination "$BUILD_DESTINATION" \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/SourcePackages" \
             -derivedDataPath "${{ runner.temp }}/DerivedData/${{ matrix.derived_data }}" \
             -onlyUsePackageVersionsFromResolvedFile \
             -skipPackagePluginValidation \
             -scmProvider system \
-            -packageAuthorizationProvider netrc \
+            "${package_authorization[@]}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \

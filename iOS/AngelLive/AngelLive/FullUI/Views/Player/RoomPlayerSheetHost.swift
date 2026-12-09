@@ -59,9 +59,11 @@ private extension EnvironmentValues {
 
 struct RoomPlayerSheetHost: ViewModifier {
     let viewModel: RoomInfoViewModel
+    private var environment = RoomPlayerEnvironment()
     @State private var sheets = RoomPlayerSheets()
 
     func body(content: Content) -> some View {
+        let models = environment.models
         content
             .environment(\.roomPlayerSheets, sheets)
             .coordinateSpace(name: "RoomPlayerPresenter")
@@ -72,7 +74,7 @@ struct RoomPlayerSheetHost: ViewModifier {
             .sheet(item: Binding(get: { sheets.presented }, set: { value in
                 if value == nil, let current = sheets.presented { sheets.dismiss(current.id) }
             }), onDismiss: sheets.didDismiss) { request in
-                request.content()
+                models.inject(into: request.content())
                     .roomPlayerSheetAppearance()
                     .playerSheetDetents(initial: request.initialDetent, selection: request.detentSelection)
                     .onGeometryChange(for: CGFloat.self) {
@@ -92,9 +94,10 @@ private struct RoomPlayerSheetSource<Trigger: View, Item: Identifiable, Destinat
     @Binding var item: Item?
     let onDismiss: () -> Void
     @ViewBuilder let destination: (Item) -> Destination
-    @ViewBuilder let standalone: () -> Standalone
+    @ViewBuilder let standalone: (RoomPlayerEnvironment.Models) -> Standalone
     @Environment(\.roomPlayerSheets) private var sheets
     @State private var requestID: UUID?
+    private var environment = RoomPlayerEnvironment()
 
     var body: some View {
         if let sheets {
@@ -114,7 +117,7 @@ private struct RoomPlayerSheetSource<Trigger: View, Item: Identifiable, Destinat
                 }))
             }
         } else {
-            standalone()
+            standalone(environment.models)
         }
     }
 }
@@ -161,9 +164,9 @@ extension View {
         item: Binding<Item?>, onDismiss: @escaping () -> Void = {},
         @ViewBuilder content: @escaping (Item) -> Destination
     ) -> some View {
-        RoomPlayerSheetSource(trigger: self, item: item, onDismiss: onDismiss, destination: content) {
+        RoomPlayerSheetSource(trigger: self, item: item, onDismiss: onDismiss, destination: content) { environment in
             self.sheet(item: item, onDismiss: onDismiss) { item in
-                content(item).roomPlayerSheetAppearance().playerSheetDetents(initial: .large)
+                environment.inject(into: content(item)).roomPlayerSheetAppearance().playerSheetDetents(initial: .large)
             }
         }
     }
@@ -178,9 +181,9 @@ extension View {
             set: { isPresented.wrappedValue = $0 != nil }
         )
         return RoomPlayerSheetSource(trigger: self, initialDetent: initialDetent, detentSelection: selection,
-                                     item: item, onDismiss: onDismiss, destination: { _ in content() }) {
+                                     item: item, onDismiss: onDismiss, destination: { _ in content() }) { environment in
             self.sheet(isPresented: isPresented, onDismiss: onDismiss) {
-                content().roomPlayerSheetAppearance()
+                environment.inject(into: content()).roomPlayerSheetAppearance()
                     .playerSheetDetents(initial: initialDetent, selection: selection)
             }
         }

@@ -61,12 +61,7 @@ struct AngelLiveApp: App {
                 }
                 .tint(SharedAssets.Colors.appAccent)
             case .history(let context):
-                NavigationStack {
-                    HistoryListView(progressStore: context.progress)
-                }
-                .environment(context.history)
-                .environment(context.favorite)
-                .installToast(position: .top)
+                HistoryInspectionRoot(context: context)
             #if canImport(KSPlayer)
             case .vodDemo(let sandbox):
                 VodDemoAppRoot(sandbox: sandbox)
@@ -81,6 +76,21 @@ struct AngelLiveApp: App {
 }
 
 #if DEBUG
+private struct HistoryInspectionRoot: View {
+    let context: UITestHistoryContext
+    @State private var pluginAvailability = PluginAvailabilityService()
+
+    var body: some View {
+        NavigationStack {
+            HistoryListView(progressStore: context.progress)
+        }
+        .environment(context.history)
+        .environment(context.favorite)
+        .environment(pluginAvailability)
+        .installToast(position: .top)
+    }
+}
+
 private struct AppearanceInspectionSettings: View {
     let gridWidth: CGFloat
 

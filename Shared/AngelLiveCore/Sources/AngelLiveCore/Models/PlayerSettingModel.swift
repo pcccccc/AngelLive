@@ -52,14 +52,8 @@ public enum VideoScaleMode: Int, CaseIterable, Sendable {
 /// 播放器内核
 public enum PlayerKernel: Int, CaseIterable, Sendable {
     case ksplayer = 0
-    case vlc4 = 1
 
-    public var title: String {
-        switch self {
-        case .ksplayer: return "KSPlayer"
-        case .vlc4: return "VLC 4.0"
-        }
-    }
+    public var title: String { "KSPlayer" }
 }
 
 @Observable

@@ -108,7 +108,7 @@ public struct KSVideoPlayerView: View {
                     case .right:
                         model.config.skip(interval: 15)
                     default:
-                        model.config.isMaskShow = true
+                        model.config.mask(show: true)
                     }
                 } pressAction: { direction in
                     if !model.config.isMaskShow {
@@ -162,14 +162,15 @@ public struct KSVideoPlayerView: View {
             // iOS: 要放在最上面的view。这样才不会被controllerView盖住
             .onHover { hovering in
                 #if os(macOS)
-                model.config.isMaskShow = hovering
+                if model.config.isMaskShow != hovering {
+                    model.config.mask(show: hovering)
+                }
                 #else
                 // iPad 接鼠标:hover 只负责"唤出"控制层,隐藏交给自动隐藏定时器。
                 // 若像 macOS 那样用 leave 事件强制置 false,指针在视频层与控制子层之间穿梭时
                 // 会反复触发 enter/leave → isMaskShow 快速 true/false 翻转 → 控制层闪烁。
-                // 已 show 时再置 true 会被 isMaskShow 的 didSet(oldValue 判等)拦掉,不会重复触发。
-                if hovering {
-                    model.config.isMaskShow = true
+                if hovering, !model.config.isMaskShow {
+                    model.config.mask(show: true)
                 }
                 #endif
             }
@@ -239,7 +240,7 @@ public struct KSVideoPlayerView: View {
         if model.showVideoSetting {
             model.showVideoSetting = false
         } else if !isVerticalLiveMode {
-            model.config.isMaskShow.toggle()
+            model.config.mask(show: !model.config.isMaskShow)
         }
     }
 

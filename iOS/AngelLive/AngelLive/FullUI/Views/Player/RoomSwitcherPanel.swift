@@ -403,6 +403,7 @@ struct RoomActionDock: View {
                 usesDetailPill: true,
                 onJumpToLatestChat: onJumpToLatestChat
             )
+            .tint(.primary)
             .padding(.leading, -6)
             .padding(.trailing, -6)
         }

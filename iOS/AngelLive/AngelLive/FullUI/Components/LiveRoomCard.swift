@@ -63,7 +63,7 @@ struct LiveRoomCard: View {
     }
 
     private var resolvedTransitionSourceID: String {
-        transitionSourceID ?? room.roomId
+        transitionSourceID ?? room.id
     }
 
     /// 是否使用外部导航（外部状态存在时使用外部导航）
@@ -186,14 +186,14 @@ struct LiveRoomCard: View {
             } else {
                 tappable
                     .roomPlayerPushDestination(localNavigationState, destination: localPlayer)
-                    .roomPlayerZoomCover(localNavigationState, destination: localPlayer)
+                    .roomPlayerZoomCover(localNavigationState, namespace: namespace, destination: localPlayer)
             }
         }
     }
 
     private func localPlayer(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route)
-            .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: namespace)
+            .roomEntryTransition(route.animation)
             .fullUITabBarHidden()
     }
 
@@ -252,7 +252,12 @@ struct LiveRoomCard: View {
 //                }
                 .cornerRadius(AppConstants.CornerRadius.lg)
                 .clipped()
-                .modifier(MatchedTransitionSourceModifier(id: resolvedTransitionSourceID, namespace: namespace))
+                .background {
+                    if #available(iOS 18.0, *) {
+                        RoomPlayerZoomSource(id: resolvedTransitionSourceID, namespace: namespace)
+                            .accessibilityHidden(true)
+                    }
+                }
 
             // 主播信息
             HStack(alignment: presentation == .home ? .top : .center, spacing: 8) {

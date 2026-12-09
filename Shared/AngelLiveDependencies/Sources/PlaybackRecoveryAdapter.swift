@@ -10,10 +10,6 @@
 //    与内核绑定,进不了 Core。本文件就是这层,放在三端都 import 的 AngelLiveDependencies 里,
 //    于是三端 VM 不再各写一份,只需 conform 一个协议 + 传一份平台 config。
 //
-//  KSPlayer / VLC 双内核:本包在 USE_VLC=1 时用 KSPlayerFallback 的 shim 类型(无 bytesRead 等),
-//  所以凡是读 KSPlayer 私有字段的代码都用 `#if canImport(KSPlayer)` 收口,VLC 模式走降级实现。
-//
-
 import Foundation
 import AngelLiveCore
 
@@ -304,7 +300,7 @@ public enum PlaybackRecoveryFactory {
     }
 }
 
-// MARK: - 采样 / 状态映射(内核绑定,VLC 模式降级)
+// MARK: - 采样 / 状态映射
 
 public extension PlaybackRecoveryHost {
 
@@ -325,7 +321,7 @@ public extension PlaybackRecoveryHost {
 
     /// 协调器 1Hz 采样源。
     /// KSAVPlayer 返回 nil(bytesRead 仅 segment 边界跳变会误判,且出错有清晰 .failed 走 fallback),
-    /// 与旧 watchdog 的 KSAV 豁免一致。VLC 内核(无 KSPlayer)同样返回 nil。
+    /// 与旧 watchdog 的 KSAV 豁免一致。
     func currentPlaybackSample() -> PlaybackSample? {
         #if canImport(KSPlayer)
         guard let player = watchedPlayerLayer?.player else { return nil }
@@ -343,9 +339,8 @@ public extension PlaybackRecoveryHost {
     }
 }
 
-/// `KSPlayerState`(真实内核 8 case)→ 协调器抽象状态。VLC fallback 的状态集不同,单独映射。
+/// 将 KSPlayer 的状态映射到恢复协调器的状态。
 public func mapKSPlayerEngineState(_ state: KSPlayerState) -> PlaybackEngineState {
-    #if canImport(KSPlayer)
     switch state {
     case .initialized: return .initialized
     case .preparing: return .preparing
@@ -357,16 +352,4 @@ public func mapKSPlayerEngineState(_ state: KSPlayerState) -> PlaybackEngineStat
     case .error: return .error
     @unknown default: return .initialized
     }
-    #else
-    // KSPlayerFallback.KSPlayerStateBase:initialized/buffering/readyToPlay/paused/playedToTheEnd/error/stopped
-    switch state {
-    case .initialized: return .initialized
-    case .readyToPlay: return .readyToPlay
-    case .buffering: return .buffering
-    case .paused: return .paused
-    case .playedToTheEnd: return .ended
-    case .error: return .error
-    case .stopped: return .ended
-    }
-    #endif
 }

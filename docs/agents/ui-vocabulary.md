@@ -74,7 +74,7 @@
 | Easing（缓动） | 速度曲线 | 进场快、收尾缓；不用 `.linear` 做界面过渡 |
 | Spring（弹簧） | 物理感动画 | 用 `.smooth`、`.snappy`、`.bouncy` 预设；界面过渡不用明显回弹 |
 | Stagger（错峰） | 多个元素依次进场 | 间隔很短，只用于首次加载，刷新和翻页时不重复播放 |
-| Shared Element（共享元素转场） | 元素从列表平滑过渡到详情 | 用 `matchedTransitionSource` 配合 zoom 转场，参照 `iOS17Compatibility.swift` 的封装 |
+| Shared Element（共享元素转场） | 元素从列表平滑过渡到详情 | 直播卡片的 zoom 转场在进入和返回时按房间标识查找当前可见的源视图，参照 `LiveRoomNavigationState.swift` |
 | Directional Motion（方向性动效） | 动画方向与导航方向一致 | 前进从右进，返回向右出；sheet 从下进 |
 | Exit Motion（退场动画） | 元素消失的方式 | 退场比进场更快、更轻；用 `.transition` 定义，不能直接闪掉 |
 | Reduce Motion（减少动态效果） | 尊重系统设置 | 读取 `accessibilityReduceMotion`，开启后改为淡入淡出或无动画 |

@@ -43,7 +43,7 @@ public enum BugsnagBootstrap {
 #endif
     }
 
-    /// 当前播放内核:KSPlayer / KSMEPlayer / AVPlayer / VLC 等。
+    /// 当前播放内核，如 KSMEPlayer 或 AVPlayer。
     public static func setPlayerKernel(_ kernel: String?) {
 #if !DEBUG
         Bugsnag.addMetadata(kernel as Any, key: "kernel", section: playbackSectionKey)

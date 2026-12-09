@@ -100,7 +100,7 @@ private extension HomeView {
 
     var playerPresentation: some View {
         homeNavigation
-            .roomPlayerZoomCover(navigationState) { route in
+            .roomPlayerZoomCover(navigationState, namespace: roomTransitionNamespace) { route in
                 playerDestination(route)
             }
     }
@@ -329,11 +329,7 @@ private extension HomeView {
     @ViewBuilder
     func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route)
-        .roomEntryTransition(
-            route.animation,
-            sourceID: route.sourceID,
-            namespace: roomTransitionNamespace
-        )
+        .roomEntryTransition(route.animation)
         .fullUITabBarHidden()
     }
 
@@ -2143,7 +2139,7 @@ private struct HomeCategoryView: View {
             playerDestination(route)
                 .toolbar(.hidden, for: .navigationBar)
         }
-        .roomPlayerZoomCover(navigationState) { route in
+        .roomPlayerZoomCover(navigationState, namespace: namespace) { route in
             playerDestination(route)
         }
     }
@@ -2151,7 +2147,7 @@ private struct HomeCategoryView: View {
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route)
-        .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: namespace)
+        .roomEntryTransition(route.animation)
         .fullUITabBarHidden()
     }
 

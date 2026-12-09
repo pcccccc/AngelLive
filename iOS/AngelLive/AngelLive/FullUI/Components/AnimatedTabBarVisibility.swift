@@ -37,10 +37,10 @@ private struct FullUITabBarSelectionModifier: ViewModifier {
 }
 
 private struct FullUITabBarVisibilityModifier: ViewModifier {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), pluginAvailability.hasAvailablePlugins {
+        if #available(iOS 18.0, *), pluginAvailability?.hasAvailablePlugins == true {
             // The navigation root owns FullUI visibility on iOS 18 and later.
             content
         } else {

@@ -69,7 +69,6 @@ struct PlayerContentView: View {
     var pendingLoadingRoom: LiveModel?
     var isCoveredByEntryLoading = false
     var onEntryVideoSize: (@MainActor (CGSize) -> Void)?
-    var entryVLCPlaybackStarted: Binding<Bool>?
     var blocksPageSwipe: Binding<Bool>?
 
     private var usesVerticalPresentation: Bool {
@@ -98,17 +97,9 @@ struct PlayerContentView: View {
     @State private var isKSPlaybackLocallyVisible = false
     @State private var pictureInPicturePreparation: UUID?
     @State private var allowsDanmakuAfterSceneActivation = true
-    @State private var vlcState: VLCPlaybackBridgeState = .buffering
     @State private var showVideoSetting = false
     @State private var showDanmakuSettings = false
-    @State private var showVLCUnsupportedHint = false
     @State private var isControlPopupOpen = false
-    @StateObject private var vlcPlaybackController = VLCPlaybackController()
-    @State private var hasVLCStartedPlayback = false
-    /// VLC 模式下的控制层显示/隐藏状态
-    @State private var vlcMaskShow: Bool = true
-    /// VLC 模式下的锁定状态
-    @State private var vlcIsLocked: Bool = false
     /// Bug2 现场抓取:回前台诊断 watchdog 任务(纯只读采样 + 打日志,不改播放)。
     @State private var foregroundDiagnosticTask: Task<Void, Never>?
     /// 进后台时刻,回前台时据此算后台时长(卡死多与后台停留长短相关)。
@@ -145,14 +136,6 @@ struct PlayerContentView: View {
         "\(viewModel.currentPlayURL?.absoluteString ?? "")_\(isDeviceLandscape ? "landscape" : "portrait")"
     }
 
-    private var useKSPlayer: Bool {
-        viewModel.selectedPlayerKernel == .ksplayer && PlayerKernelSupport.isKSPlayerAvailable
-    }
-
-    private var isControlLocked: Bool {
-        useKSPlayer ? playerModel.isLocked : vlcIsLocked
-    }
-
     var body: some View {
         let hasStream = viewModel.currentPlayURL != nil
         GeometryReader { geometry in
@@ -186,7 +169,7 @@ struct PlayerContentView: View {
         }
         .modifier(FullUIPlayerStatusBar(
             isLandscapeFullscreen: landscapeLayout != nil,
-            hidesOutsideLandscape: hasStream && useKSPlayer && isFullscreen
+            hidesOutsideLandscape: hasStream && isFullscreen
         ))
         .environment(\.isVerticalLiveMode, isVerticalLiveMode)
         .onChange(of: usesVerticalPresentation, initial: true) { _, usesVerticalPresentation in
@@ -196,7 +179,7 @@ struct PlayerContentView: View {
         .onChange(of: viewModel.currentVideoFraming) { _, _ in
             #if canImport(KSPlayer)
             if let url = viewModel.currentPlayURL {
-                if !detectVideoSizeIfReady(expectedURL: url, framingChanged: true), useKSPlayer,
+                if !detectVideoSizeIfReady(expectedURL: url, framingChanged: true),
                    declaredOrientation == .portrait {
                     applyPendingPortraitFraming()
                 }
@@ -210,7 +193,7 @@ struct PlayerContentView: View {
         .onChange(of: viewModel.danmuSettings.showDanmu ? viewModel.danmuSettings.avoidanceMode : .off) { _, mode in
             if mode != .personPriority { pictureInPicturePreparation = nil }
             #if canImport(KSPlayer)
-            if useKSPlayer, let layer = playerCoordinator.playerLayer {
+            if let layer = playerCoordinator.playerLayer {
                 updateDanmakuKSPresentation(from: layer)
             }
             #endif
@@ -224,32 +207,22 @@ struct PlayerContentView: View {
             // 记录进后台时刻,供回前台 watchdog 算后台时长。
             lastResignActiveAt = Date()
             backgroundPlaybackFence = viewModel.callbackFence
-            if useKSPlayer {
-                wasPlayingBeforeBackground = playerCoordinator.playerLayer?.player.isPlaying ?? playerCoordinator.state.isPlaying
-                logForegroundLifecycleSnapshot(event: "willResignActive")
-                // 未开启后台播放时,KSPlayer 进后台会主动暂停;协调器若继续采样,
-                // 会把这次有意暂停误判为 stall,12s 后 changePlayUrl 重新拉流 → 后台又在播。
-                // 此时停掉采样,回前台再恢复。开启后台播放/自动画中画(会强制开后台播放)时保持监控。
-                if !PlayerSettingModel().enableBackgroundAudio {
-                    viewModel.recoveryCoordinator.stop()
-                    recoverySuspendedForBackground = true
-                }
-            } else {
-                Logger.debug(
-                    "[PlayerFlow] willResignActive kernel=\(viewModel.selectedPlayerKernel.rawValue), useKS=false, url=\(compactURL(viewModel.currentPlayURL))",
-                    category: .player
-                )
-                vlcPlaybackController.enterBackground()
+            wasPlayingBeforeBackground = playerCoordinator.playerLayer?.player.isPlaying ?? playerCoordinator.state.isPlaying
+            logForegroundLifecycleSnapshot(event: "willResignActive")
+            // 未开启后台播放时,KSPlayer 进后台会主动暂停;协调器若继续采样,
+            // 会把这次有意暂停误判为 stall,12s 后 changePlayUrl 重新拉流 → 后台又在播。
+            // 此时停掉采样,回前台再恢复。开启后台播放/自动画中画(会强制开后台播放)时保持监控。
+            if !PlayerSettingModel().enableBackgroundAudio {
+                viewModel.recoveryCoordinator.stop()
+                recoverySuspendedForBackground = true
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { notification in
             guard let scene = notification.object as? UIScene, scene === windowContext?.windowScene else { return }
-            guard useKSPlayer else { return }
             logForegroundLifecycleSnapshot(event: "didEnterBackground")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)) { notification in
             guard let scene = notification.object as? UIScene, scene === windowContext?.windowScene else { return }
-            guard useKSPlayer else { return }
             logForegroundLifecycleSnapshot(event: "willEnterForeground")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { notification in
@@ -258,43 +231,38 @@ struct PlayerContentView: View {
             let resumesSameSource = backgroundPlaybackFence.map { viewModel.accepts($0) } ?? false
             backgroundPlaybackFence = nil
             allowsDanmakuAfterSceneActivation = true
-            if useKSPlayer {
-                logForegroundLifecycleSnapshot(event: "didBecomeActive")
-                if recoverySuspendedForBackground {
-                    recoverySuspendedForBackground = false
-                    viewModel.recoveryCoordinator.start()
-                    // 后台暂停是宿主/内核有意为之,回前台按进后台前的意图恢复播放。
-                    if resumesSameSource, wasPlayingBeforeBackground == true,
-                       let layer = playerCoordinator.playerLayer, layer.url == viewModel.currentPlayURL,
-                       !layer.player.isPlaying {
-                        layer.play()
-                    }
+            logForegroundLifecycleSnapshot(event: "didBecomeActive")
+            if recoverySuspendedForBackground {
+                recoverySuspendedForBackground = false
+                viewModel.recoveryCoordinator.start()
+                // 后台暂停是宿主/内核有意为之,回前台按进后台前的意图恢复播放。
+                if resumesSameSource, wasPlayingBeforeBackground == true,
+                   let layer = playerCoordinator.playerLayer, layer.url == viewModel.currentPlayURL,
+                   !layer.player.isPlaying {
+                    layer.play()
                 }
-                // 返回前台时自动关闭画中画
-                if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer,
-                   playerLayer.isPictureInPictureActive {
-                    playerLayer.pipStop(restoreUserInterface: true)
-                }
-                #if canImport(KSPlayer)
-                // Bug2 现场抓取:回前台后做一段有界采样,自动判 A/B/C(画中画恢复另算,这里仍采更稳妥)。
-                startForegroundDiagnosticWatch()
-                #endif
-            } else if resumesSameSource {
-                vlcPlaybackController.becomeActive()
             }
+            // 返回前台时自动关闭画中画
+            if let playerLayer = playerCoordinator.playerLayer as? KSComplexPlayerLayer,
+               playerLayer.isPictureInPictureActive {
+                playerLayer.pipStop(restoreUserInterface: true)
+            }
+            #if canImport(KSPlayer)
+            // Bug2 现场抓取:回前台后做一段有界采样,自动判 A/B/C(画中画恢复另算,这里仍采更稳妥)。
+            startForegroundDiagnosticWatch()
+            #endif
         }
         .onChange(of: viewModel.recoveryNotice) { _, notice in
             showRecoveryNotice(notice)
         }
         .onAppear {
             #if canImport(KSPlayer)
-            if useKSPlayer, let layer = playerCoordinator.playerLayer {
+            if let layer = playerCoordinator.playerLayer {
                 updateDanmakuKSPresentation(from: layer)
             }
             #endif
             syncDanmakuAvoidance(danmakuAvoidanceInput)
             // KSPlayer 路径启动统一恢复协调器的 1Hz 采样;起播超时/stall/finish 全由它接管。
-            guard useKSPlayer else { return }
             viewModel.recoveryCoordinator.start()
         }
         .onDisappear {
@@ -308,7 +276,6 @@ struct PlayerContentView: View {
         }
         .onChange(of: playerCoordinator.state) {
             let state = playerCoordinator.state
-            guard useKSPlayer else { return }
             #if canImport(KSPlayer)
             if let layer = playerCoordinator.playerLayer {
                 updateDanmakuKSPresentation(from: layer)
@@ -324,40 +291,20 @@ struct PlayerContentView: View {
         #if canImport(KSPlayer)
         .onReceive(videoGeometryTicks, perform: probePendingVideoSize)
         .onReceive(playerCoordinator.timemodel.$currentTime) { _ in
-            if useKSPlayer, let layer = playerCoordinator.playerLayer {
+            if let layer = playerCoordinator.playerLayer {
                 updateDanmakuKSPresentation(from: layer)
             }
         }
         #endif
-        .onChange(of: showVideoSetting) { _, isPresented in
-            guard !useKSPlayer, isPresented else { return }
-            Logger.debug("[PlayerFlow] VLC setting tapped, show unsupported hint", category: .player)
-            showVideoSetting = false
-            showVLCUnsupportedHint = true
-        }
         .roomPlayerSheet(isPresented: $showDanmakuSettings) {
             DanmakuSettingsSheet(isPresented: $showDanmakuSettings)
         }
-        .alert("提示", isPresented: $showVLCUnsupportedHint) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text("VLC 内核暂不支持视频信息统计。")
-        }
-        .onChange(of: isControlLocked || isControlPopupOpen || showVideoSetting
-            || showDanmakuSettings || showVLCUnsupportedHint, initial: true) { _, blocked in
+        .onChange(of: playerModel.isLocked || isControlPopupOpen || showVideoSetting
+            || showDanmakuSettings, initial: true) { _, blocked in
             blocksPageSwipe?.wrappedValue = blocked
         }
         .onDisappear {
             blocksPageSwipe?.wrappedValue = false
-            guard !useKSPlayer else { return }
-            // 兜底关闭会话，真正停播在 VLC 视图 onDisappear 中处理，避免重复 stop。
-            Logger.debug(
-                "[PlayerFlow] PlayerContentView onDisappear, deactivate VLC session, url=\(compactURL(viewModel.currentPlayURL))",
-                category: .player
-            )
-            vlcPlaybackController.deactivateSession()
-            hasVLCStartedPlayback = false
-            vlcState = .stopped
         }
     }
 
@@ -370,7 +317,7 @@ struct PlayerContentView: View {
     }
 
     private func presentRoomSwitcher() {
-        guard !viewModel.isOnDemand, !isControlLocked,
+        guard !viewModel.isOnDemand, !playerModel.isLocked,
               !isControlPopupOpen,
               !roomSwitcherPresentation.wrappedValue else {
             return
@@ -411,7 +358,7 @@ struct PlayerContentView: View {
         return ZStack {
             if let room {
                 let diagnostics = room == viewModel.currentRoom
-                    ? PlayerLoadingDiagnostics(viewModel: viewModel, layer: useKSPlayer ? playerCoordinator.playerLayer : nil)
+                    ? PlayerLoadingDiagnostics(viewModel: viewModel, layer: playerCoordinator.playerLayer)
                     : PlayerLoadingDiagnostics()
                 PlayerLoadingScreen(
                     room: room, diagnostics: diagnostics,
@@ -433,22 +380,20 @@ struct PlayerContentView: View {
     private func playerOverlays(playURL: URL) -> some View {
         ZStack {
             #if canImport(KSPlayer)
-            if useKSPlayer {
-                Color.clear
-                    .allowsHitTesting(false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .liveSubtitleOverlay(
-                        coordinator: playerCoordinator,
-                        playback: viewModel.subtitlePlayback,
-                        playbackIdentity: "\(playURL.absoluteString)_\(viewModel.selectedPlayerKernel.rawValue)",
-                        bottomPadding: isDeviceLandscape ? 48 : 16
-                    )
-            }
+            Color.clear
+                .allowsHitTesting(false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .liveSubtitleOverlay(
+                    coordinator: playerCoordinator,
+                    playback: viewModel.subtitlePlayback,
+                    playbackIdentity: "\(playURL.absoluteString)_\(viewModel.selectedPlayerKernel.rawValue)",
+                    bottomPadding: isDeviceLandscape ? 48 : 16
+                )
             #endif
 
             // 竖屏直播模式使用专用控制层，普通模式使用统一控制层
             #if canImport(KSPlayer)
-            if isVerticalLiveMode && useKSPlayer {
+            if isVerticalLiveMode {
                 VerticalLiveControllerView(
                     model: playerModel,
                     onOpenRoomSwitcher: portraitRoomSwitcherAction,
@@ -460,7 +405,7 @@ struct PlayerContentView: View {
                     showVideoSetting: $showVideoSetting,
                     showDanmakuSettings: $showDanmakuSettings,
                     isPopupPresented: $isControlPopupOpen,
-                    playerLayer: { useKSPlayer ? playerCoordinator.playerLayer : nil }
+                    playerLayer: { playerCoordinator.playerLayer }
                 )
             }
             #else
@@ -474,9 +419,7 @@ struct PlayerContentView: View {
 
         }
         #if canImport(KSPlayer)
-        .modifier(VideoStatisticsPresentation(model: playerModel, isShowing: Binding(
-            get: { useKSPlayer && showVideoSetting }, set: { showVideoSetting = $0 }
-        )))
+        .modifier(VideoStatisticsPresentation(model: playerModel, isShowing: $showVideoSetting))
         #endif
     }
 
@@ -485,7 +428,7 @@ struct PlayerContentView: View {
             // KSVideoPlayerView is empty until this task assigns model.url.
             // Keep an independent view mounted so the task can start.
             Color.clear.allowsHitTesting(false)
-            compatiblePlayerSurface(playURL: playURL)
+            playerSurface
         }
             .task(id: "\(playURL.absoluteString)_\(viewModel.selectedPlayerKernel.rawValue)") { @MainActor in
                 guard !Task.isCancelled, viewModel.currentPlayURL == playURL else { return }
@@ -494,30 +437,18 @@ struct PlayerContentView: View {
                     category: .player
                 )
                 detectedVideoSize = nil
-                if useKSPlayer {
-                    #if canImport(KSPlayer)
-                    // Reset for every URL/kernel task before touching the player. The
-                    // layer can still expose the previous URL while the new one loads.
-                    if !keepsPortraitLayoutWhileDetecting {
-                        resetVideoGeometry()
-                    }
-                    detectedVideoSource = nil
-                    configureModelIfNeeded(playURL: playURL)
-                    bindPlayerCallbacks(playerCoordinator)
-                    if declaredOrientation == .portrait { applyPendingPortraitFraming() }
-                    detectVideoSizeIfReady(expectedURL: playURL)
-                    #endif
-                } else {
-                    await MainActor.run {
-                        Logger.debug("[PlayerFlow] task prepare VLC defaults", category: .player)
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            videoAspectRatio = 16.0 / 9.0
-                            isVideoPortrait = false
-                            isVerticalLiveMode = declaredOrientation == .portrait
-                            hasVLCStartedPlayback = false
-                        }
-                    }
+                #if canImport(KSPlayer)
+                // Reset for every URL task before touching the player. The
+                // layer can still expose the previous URL while the new one loads.
+                if !keepsPortraitLayoutWhileDetecting {
+                    resetVideoGeometry()
                 }
+                detectedVideoSource = nil
+                configureModelIfNeeded(playURL: playURL)
+                bindPlayerCallbacks(playerCoordinator)
+                if declaredOrientation == .portrait { applyPendingPortraitFraming() }
+                detectVideoSizeIfReady(expectedURL: playURL)
+                #endif
             }
             .onChange(of: playURL) { _, _ in
                 Logger.debug("[PlayerFlow] playURL changed -> \(compactURL(playURL)), reset detect states", category: .player)
@@ -531,8 +462,7 @@ struct PlayerContentView: View {
                 detectedVideoSource = nil
                 #endif
                 detectedVideoSize = nil
-                hasVLCStartedPlayback = false
-                if useKSPlayer && !keepsPortraitLayoutWhileDetecting {
+                if !keepsPortraitLayoutWhileDetecting {
                     applyVideoFillMode(isVerticalLive: declaredOrientation == .portrait)
                 }
                 // task(id: playURL.absoluteString) 会自动触发重新检测
@@ -555,104 +485,43 @@ struct PlayerContentView: View {
     }
 
     @ViewBuilder
-    private func compatiblePlayerSurface(playURL: URL) -> some View {
-        if useKSPlayer {
-            #if canImport(KSPlayer)
-            KSVideoPlayerView(
-                model: playerModel,
-                subtitleDataSource: nil,
-                liftCycleBlock: { coordinator, isDisappear in
-                    if !isDisappear {
-                        bindPlayerCallbacks(coordinator)
-                        if declaredOrientation == .portrait, detectedVideoSize == nil { applyPendingPortraitFraming() }
-                    }
-                },
-                showsControlLayer: false,
-                danmakuAvoidance: danmakuAvoidance,
-                danmakuAvoidanceInput: danmakuAvoidanceInput,
-                playerFrame: danmakuPlayerFrame,
-                onPlayerFrameChanged: { danmakuPlayerFrame = $0 }
-            )
-            .frame(maxWidth: .infinity, maxHeight: isVerticalLiveMode ? .infinity : nil)
-            #else
-            vlcPlayerView(playURL: playURL)
-            #endif
-        } else {
-            vlcPlayerView(playURL: playURL)
-        }
-    }
-
-    private func vlcPlayerView(playURL: URL) -> some View {
-        let revision = viewModel.playbackMediaRevision
-        let fence = viewModel.callbackFence
-        return VLCVideoPlayerView(url: playURL, options: viewModel.playerOption, controller: vlcPlaybackController) { state in
-            guard !viewModel.playbackDiagnosticsEnded, viewModel.currentRoom == fence.room,
-                  viewModel.playbackMediaRevision == revision, viewModel.currentPlayURL == playURL else { return }
-            Logger.debug(
-                "[PlayerFlow] VLC bridge callback state=\(state), url=\(compactURL(playURL)), sessionActive=\(vlcPlaybackController.isSessionActive)",
-                category: .player
-            )
-            vlcState = state
-            switch state {
-            case .playing:
-                viewModel.isPlaying = true
-                hasVLCStartedPlayback = true
-                if viewModel.currentPlayURL == playURL {
-                    entryVLCPlaybackStarted?.wrappedValue = true
+    private var playerSurface: some View {
+        #if canImport(KSPlayer)
+        KSVideoPlayerView(
+            model: playerModel,
+            subtitleDataSource: nil,
+            liftCycleBlock: { coordinator, isDisappear in
+                if !isDisappear {
+                    bindPlayerCallbacks(coordinator)
+                    if declaredOrientation == .portrait, detectedVideoSize == nil { applyPendingPortraitFraming() }
                 }
-            case .error:
-                viewModel.isPlaying = false
-                if isCoveredByEntryLoading, viewModel.accepts(fence),
-                   vlcPlaybackController.isSessionActive {
-                    viewModel.playErrorMessage = "播放失败"
-                }
-            case .paused, .stopped:
-                viewModel.isPlaying = false
-            case .buffering:
-                break
-            }
-        }
-        .onAppear {
-            Logger.debug("[PlayerFlow] VLC surface onAppear, activate session, url=\(compactURL(playURL))", category: .player)
-            vlcPlaybackController.activateSession()
-        }
-        .onDisappear {
-            Logger.debug("[PlayerFlow] VLC surface onDisappear, stop + deactivate, url=\(compactURL(playURL))", category: .player)
-            vlcPlaybackController.deactivateSession()
-            vlcPlaybackController.stop()
-            hasVLCStartedPlayback = false
-            vlcState = .stopped
-        }
-        // VLC 模式下的单击手势，切换控制层显示/隐藏
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if !vlcIsLocked { vlcMaskShow.toggle() }
-        }
+            },
+            showsControlLayer: false,
+            danmakuAvoidance: danmakuAvoidance,
+            danmakuAvoidanceInput: danmakuAvoidanceInput,
+            playerFrame: danmakuPlayerFrame,
+            onPlayerFrameChanged: { danmakuPlayerFrame = $0 }
+        )
         .frame(maxWidth: .infinity, maxHeight: isVerticalLiveMode ? .infinity : nil)
-        .clipped()
-        .ignoresSafeArea(isFullscreen || isVerticalLiveMode ? .container : [], edges: .all)
+        #endif
     }
 
     private var isInitialStreamLoading: Bool {
         if let pendingLoadingRoom, pendingLoadingRoom != viewModel.currentRoom { return true }
         if viewModel.isLoading || viewModel.isResolvingPlaybackSource { return true }
         guard let playURL = viewModel.currentPlayURL else { return true }
-        if useKSPlayer {
-            #if canImport(KSPlayer)
-            let layerURL = playerCoordinator.playerLayer?.url
-            guard layerURL == playURL else { return true }
-            switch playerCoordinator.state {
-            case .paused, .playedToTheEnd:
-                return false
-            default:
-                return !viewModel.hasPlaybackProgress(for: layerURL)
-            }
-            #else
+        #if canImport(KSPlayer)
+        let layerURL = playerCoordinator.playerLayer?.url
+        guard layerURL == playURL else { return true }
+        switch playerCoordinator.state {
+        case .paused, .playedToTheEnd:
             return false
-            #endif
+        default:
+            return !viewModel.hasPlaybackProgress(for: layerURL)
         }
-        // VLC 还未首次进入播放状态时视为加载中
-        return !hasVLCStartedPlayback && vlcState != .error && vlcState != .stopped
+        #else
+        return false
+        #endif
     }
 
     private func activatePlaybackSurface() -> Bool {
@@ -664,7 +533,7 @@ struct PlayerContentView: View {
         guard let url = viewModel.currentPlayURL else { return nil }
         let mediaID = "\(viewModel.currentRoom.id)|\(viewModel.playbackMediaRevision)"
         #if canImport(KSPlayer)
-        if useKSPlayer, let layer = playerCoordinator.playerLayer, layer.url == url {
+        if let layer = playerCoordinator.playerLayer, layer.url == url {
             return "\(mediaID)|\(ObjectIdentifier(layer.player))"
         }
         #endif
@@ -682,7 +551,7 @@ struct PlayerContentView: View {
 
     private var danmakuAvoidanceInput: DanmakuAvoidanceInput? {
         #if canImport(KSPlayer)
-        guard useKSPlayer, canShowDanmakuAvoidance, let mediaID = danmakuMediaID,
+        guard canShowDanmakuAvoidance, let mediaID = danmakuMediaID,
               let layer = playerCoordinator.playerLayer, layer.url == viewModel.currentPlayURL,
               isKSPlaybackLocallyVisible, pictureInPicturePreparation == nil,
               !layer.isPictureInPictureActive else { return nil }
@@ -702,7 +571,7 @@ struct PlayerContentView: View {
 
     private func syncDanmakuAvoidance(_ input: DanmakuAvoidanceInput?) {
         if let input {
-            danmakuAvoidance.update(input, playerLayer: useKSPlayer ? playerCoordinator.playerLayer : nil)
+            danmakuAvoidance.update(input, playerLayer: playerCoordinator.playerLayer)
         } else {
             danmakuAvoidance.stop()
         }
@@ -736,57 +605,37 @@ struct PlayerContentView: View {
     }
 
     private var controlBridge: PlayerControlBridge {
-        if useKSPlayer {
-            return PlayerControlBridge(
-                isPlaying: viewModel.isPlaying || playerCoordinator.state.isPlaying,
-                isBuffering: playerCoordinator.playerLayer?.player.playbackState == .seeking
-                    || (viewModel.engineState == .buffering && !viewModel.isPlaying
-                        && !viewModel.playbackDiagnostics.isClockAdvancing),
-                isInitialLoading: isInitialStreamLoading,
-                supportsPictureInPicture: playerCoordinator.playerLayer is KSComplexPlayerLayer,
-                togglePlayPause: {
-                    guard activatePlaybackSurface() else { return }
-                    if viewModel.isPlaying || playerCoordinator.state.isPlaying {
-                        playerCoordinator.playerLayer?.pause()
-                    } else {
-                        playerCoordinator.playerLayer?.play()
-                    }
-                },
-                refreshPlayback: {
-                    guard activatePlaybackSurface() else { return }
-                    viewModel.refreshPlayback()
-                },
-                togglePictureInPicture: toggleKSPictureInPicture,
-                applyScaleMode: { _ in
-                    applyVideoFillMode(isVerticalLive: usesVerticalPresentation)
-                },
-                isMaskShow: Binding(
-                    get: { playerModel.config.isMaskShow },
-                    set: { playerModel.config.isMaskShow = $0 }
-                ),
-                isLocked: Binding(
-                    get: { playerModel.isLocked },
-                    set: { playerModel.isLocked = $0 }
-                )
-            )
-        }
-
-        return PlayerControlBridge(
-            isPlaying: viewModel.isPlaying,
-            isBuffering: vlcState.isBuffering,
+        PlayerControlBridge(
+            isPlaying: viewModel.isPlaying || playerCoordinator.state.isPlaying,
+            isBuffering: playerCoordinator.playerLayer?.player.playbackState == .seeking
+                || (viewModel.engineState == .buffering && !viewModel.isPlaying
+                    && !viewModel.playbackDiagnostics.isClockAdvancing),
             isInitialLoading: isInitialStreamLoading,
-            supportsPictureInPicture: vlcPlaybackController.isPictureInPictureSupported,
+            supportsPictureInPicture: playerCoordinator.playerLayer is KSComplexPlayerLayer,
             togglePlayPause: {
-                vlcPlaybackController.togglePlayPause()
+                guard activatePlaybackSurface() else { return }
+                if viewModel.isPlaying || playerCoordinator.state.isPlaying {
+                    playerCoordinator.playerLayer?.pause()
+                } else {
+                    playerCoordinator.playerLayer?.play()
+                }
             },
             refreshPlayback: {
+                guard activatePlaybackSurface() else { return }
                 viewModel.refreshPlayback()
             },
-            togglePictureInPicture: {
-                vlcPlaybackController.togglePictureInPicture()
+            togglePictureInPicture: toggleKSPictureInPicture,
+            applyScaleMode: { _ in
+                applyVideoFillMode(isVerticalLive: usesVerticalPresentation)
             },
-            isMaskShow: $vlcMaskShow,
-            isLocked: $vlcIsLocked
+            isMaskShow: Binding(
+                get: { playerModel.config.isMaskShow },
+                set: { playerModel.config.mask(show: $0) }
+            ),
+            isLocked: Binding(
+                get: { playerModel.isLocked },
+                set: { playerModel.isLocked = $0 }
+            )
         )
     }
 
@@ -835,8 +684,7 @@ struct PlayerContentView: View {
     @MainActor
     @discardableResult
     private func detectVideoSizeIfReady(expectedURL: URL, framingChanged: Bool = false) -> Bool {
-        guard useKSPlayer,
-              viewModel.currentPlayURL == expectedURL,
+        guard viewModel.currentPlayURL == expectedURL,
               let playerLayer = playerCoordinator.playerLayer,
               playerLayer.url == expectedURL else { return false }
 
@@ -904,15 +752,11 @@ struct PlayerContentView: View {
     private func applyContentMode(_ mode: UIView.ContentMode, isVerticalLive: Bool) {
         let fills = mode == .scaleAspectFill
         let shouldClip = isVerticalLive || fills
-        let playerLayer = playerCoordinator.playerLayer
-        // 更新协调器的填充标志会同步修改播放器的 contentMode。
-        let contentModeChanged = playerLayer?.player.contentMode != mode
-        if playerCoordinator.isScaleAspectFill != fills { playerCoordinator.isScaleAspectFill = fills }
-
-        guard let playerLayer else { return }
+        guard let playerLayer = playerCoordinator.playerLayer else { return }
+        let contentModeChanged = playerLayer.player.contentMode != mode
         let playerView = playerLayer.player.view
         let clipsChanged = playerView.clipsToBounds != shouldClip
-        if playerLayer.player.contentMode != mode { playerLayer.player.contentMode = mode }
+        if contentModeChanged { playerLayer.player.contentMode = mode }
         if clipsChanged { playerView.clipsToBounds = shouldClip }
         if contentModeChanged || clipsChanged { playerView.setNeedsLayout() }
         #if canImport(KSPlayer)

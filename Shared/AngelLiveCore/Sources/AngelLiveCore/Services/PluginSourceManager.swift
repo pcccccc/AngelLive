@@ -272,9 +272,7 @@ public final class PluginSourceManager: @unchecked Sendable {
     @ObservationIgnored private let syncSourceChanges: Bool
     @ObservationIgnored private let isFullUIEnabled: @MainActor () -> Bool
 
-    /// 网络请求超时时间（秒）
-    @ObservationIgnored
-    private let fetchTimeoutSeconds: UInt64 = 30
+    @ObservationIgnored private let indexFetchTimeout: Duration
 
     /// 安装确认请求器:由各端在 app 启动时注入。
     /// 权限扩大时必须有交互请求器明确批准。
@@ -287,11 +285,13 @@ public final class PluginSourceManager: @unchecked Sendable {
 
     init(
         pluginManager: LiveParsePluginManager, defaults: UserDefaults, syncSourceChanges: Bool = true,
+        indexFetchTimeout: Duration = .seconds(30),
         isFullUIEnabled: @escaping @MainActor () -> Bool = { PersistentSyncRetryCoordinator.shared.isFullUIEnabled }
     ) {
         self.pluginManager = pluginManager
         self.defaults = defaults
         self.syncSourceChanges = syncSourceChanges
+        self.indexFetchTimeout = indexFetchTimeout
         self.isFullUIEnabled = isFullUIEnabled
         updater = LiveParsePluginUpdater(storage: pluginManager.storage, session: pluginManager.session)
         loadSourceURLs()
@@ -654,19 +654,19 @@ public final class PluginSourceManager: @unchecked Sendable {
             if refreshDisplaysAllSources { sourceHealth[source] = .checking }
             requests.append((source, url))
         }
-        let results = await withTaskGroup(of: (String, Result<LiveParseRemotePluginIndex, Error>).self) { group in
-            for request in requests {
-                group.addTask {
-                    do {
-                        return (request.source, .success(try await self.fetchIndexWithTimeout(url: request.url)))
-                    } catch {
-                        return (request.source, .failure(error))
-                    }
-                }
-            }
+        // Keep each key in the owner that publishes the catalog. Swift 6.4 release
+        // builds lost it when a throwing child returned both the key and its result.
+        let pending = requests.map { request in
+            (source: request.source, fetch: Task { try await fetchIndexWithTimeout(url: request.url) })
+        }
+        let results = await withTaskCancellationHandler {
             var results: [String: Result<LiveParseRemotePluginIndex, Error>] = [:]
-            for await (source, result) in group { results[source] = result }
+            for request in pending {
+                results[request.source] = await request.fetch.result
+            }
             return results
+        } onCancel: {
+            for request in pending { request.fetch.cancel() }
         }
         let subscribed = Set(sourceURLs)
         sourcePluginIds = sourcePluginIds.filter { subscribed.contains($0.key) }
@@ -1517,21 +1517,31 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// 挂起到后台执行,不阻塞主线程;resume 后状态写回在主线程完成。
     @concurrent
     nonisolated private func fetchIndexWithTimeout(url: URL) async throws -> LiveParseRemotePluginIndex {
-        let timeout = fetchTimeoutSeconds
-        let localUpdater = updater
-        return try await withThrowingTaskGroup(of: LiveParseRemotePluginIndex.self) { group in
-            group.addTask {
-                try await localUpdater.fetchIndex(url: url)
+        try Task.checkCancellation()
+        let deadline = ContinuousClock.now + indexFetchTimeout
+        let fetch = Task { [updater] in
+            let index = try await updater.fetchIndex(url: url)
+            try Task.checkCancellation()
+            return index
+        }
+        let timer = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            fetch.cancel()
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            do {
+                let index = try await fetch.value
+                try Task.checkCancellation()
+                return index
+            } catch {
+                try Task.checkCancellation()
+                if fetch.isCancelled { throw URLError(.timedOut) }
+                throw error
             }
-            group.addTask {
-                try await Task.sleep(nanoseconds: timeout * 1_000_000_000)
-                throw URLError(.timedOut)
-            }
-            guard let result = try await group.next() else {
-                throw URLError(.timedOut)
-            }
-            group.cancelAll()
-            return result
+        } onCancel: {
+            fetch.cancel()
+            timer.cancel()
         }
     }
 

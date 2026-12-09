@@ -41,8 +41,13 @@ final class NavigationPopGestureBlocker: UIGestureRecognizer {
 
 /// Attached to the pushed player's stack entry. A touch on the source list cannot reach it.
 private struct PushedPlayerNavigationGestures: UIViewControllerRepresentable {
+    let returnPreview: RoomPlayerReturnPreview?
+
     func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.attachIfVisible() }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.returnPreview = returnPreview
+        controller.attachIfVisible()
+    }
 
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
         controller.detach()
@@ -50,9 +55,15 @@ private struct PushedPlayerNavigationGestures: UIViewControllerRepresentable {
 
     final class Controller: UIViewController {
         private let blocker = NavigationPopGestureBlocker(blocksEdge: true) { _ in true }
+        weak var returnPreview: RoomPlayerReturnPreview?
 
         override func viewIsAppearing(_ animated: Bool) {
             super.viewIsAppearing(animated)
+            attachIfVisible()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
             attachIfVisible()
         }
 
@@ -66,6 +77,7 @@ private struct PushedPlayerNavigationGestures: UIViewControllerRepresentable {
                   let entry = navigationController.topViewController, entry !== navigationController.viewControllers.first,
                   let host = entry.viewIfLoaded, marker.isDescendant(of: host) else { return }
             blocker.attach(to: host, in: navigationController)
+            returnPreview?.pushedEntry = entry
         }
 
         func detach() { blocker.view?.removeGestureRecognizer(blocker) }
@@ -73,9 +85,9 @@ private struct PushedPlayerNavigationGestures: UIViewControllerRepresentable {
 }
 
 extension View {
-    func playerHandlesNavigationBack() -> some View {
+    func playerHandlesNavigationBack(returnPreview: RoomPlayerReturnPreview? = nil) -> some View {
         background {
-            PushedPlayerNavigationGestures()
+            PushedPlayerNavigationGestures(returnPreview: returnPreview)
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
         }

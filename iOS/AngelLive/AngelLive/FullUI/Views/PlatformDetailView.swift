@@ -90,7 +90,7 @@ struct PlatformDetailView: View {
             }
         }
         .roomPlayerPushDestination(navigationState, destination: player)
-        .roomPlayerZoomCover(navigationState, destination: player)
+        .roomPlayerZoomCover(navigationState, namespace: roomNamespace, destination: player)
         .navigationTitle(viewModel.platform.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -105,7 +105,7 @@ struct PlatformDetailView: View {
 
     private func player(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route)
-            .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomNamespace)
+            .roomEntryTransition(route.animation)
             .fullUITabBarHidden()
     }
 

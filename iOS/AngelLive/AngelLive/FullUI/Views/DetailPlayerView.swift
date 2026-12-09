@@ -15,31 +15,33 @@ import Combine
 struct DetailPlayerView: View {
     @Environment(\.fullUIRoomPlayerPushed) private var isPushed
     @State private var routedOnDemandRoom: LiveModel?
+    private let zoomTarget: RoomPlayerZoomTarget?
     let opensShortDramaHistory: Bool
     let viewModel: RoomInfoViewModel
     let category: RoomSwitcherCategory
     let entryRoomSource: RoomSwitchSource?
 
-    private var presentsOverRoomList: Bool {
-        if #available(iOS 18.0, *) { return !isPushed }
-        return false
-    }
+    private var presentsOverRoomList: Bool { !isPushed }
 
     init(
         viewModel: RoomInfoViewModel,
         category: RoomSwitcherCategory = .init(),
         entryRoomSource: RoomSwitchSource? = nil,
-        opensShortDramaHistory: Bool = false
+        opensShortDramaHistory: Bool = false,
+        zoomTarget: RoomPlayerZoomTarget? = nil
     ) {
         self.opensShortDramaHistory = opensShortDramaHistory
         self.viewModel = viewModel
         self.category = category
         self.entryRoomSource = entryRoomSource
+        self.zoomTarget = zoomTarget
+        zoomTarget?.liveRoomID = { [weak viewModel] in viewModel?.currentRoom.id }
     }
 
     init(_ route: RoomPlayerRoute, entryRoomSource: RoomSwitchSource? = nil) {
         self.init(viewModel: RoomInfoViewModel(room: route.room), category: route.category,
-                  entryRoomSource: entryRoomSource, opensShortDramaHistory: route.opensShortDramaHistory)
+                  entryRoomSource: entryRoomSource, opensShortDramaHistory: route.opensShortDramaHistory,
+                  zoomTarget: route.zoomTarget)
     }
 
     var body: some View {
@@ -71,7 +73,10 @@ struct DetailPlayerView: View {
                     category: category,
                     entryRoomSource: entryRoomSource,
                     presentsOverRoomList: presentsOverRoomList,
-                    onRouteOnDemandRoom: { routedOnDemandRoom = $0 }
+                    onRouteOnDemandRoom: { room in
+                        zoomTarget?.onDemandRoomID = room.id
+                        routedOnDemandRoom = room
+                    }
                 )
                 .interactiveDismissDisabled()
                 if presentsOverRoomList {
@@ -81,7 +86,7 @@ struct DetailPlayerView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .environment(\.colorScheme, .dark)
         .environment(\.usesFullUIPlayerSheets, true)
         .fullUIWindowContext()
     }
@@ -126,7 +131,6 @@ struct LiveDetailPlayerView: View {
     @State private var entryPhase = EntryPhase.waitingForSize
     @State private var declaredOrientation: HostContentOrientation?
     @State private var transientOrientationRequest: UUID?
-    @State private var entryVLCPlaybackStarted = false
 
     /// Fullscreen intent is independent of whether the scene accepts a rotation request.
     @State private var isIPadFullscreen: Bool = false
@@ -267,7 +271,7 @@ struct LiveDetailPlayerView: View {
         let entryExpansionRatio = entryActive ? entryPhase.expandingAspectRatio : nil
         let expandsEntryDetails = entryExpansionRatio != nil
         let playback = portraitPlayback
-        let hasEntryPlayback = playback.hasProgress || entryVLCPlaybackStarted
+        let hasEntryPlayback = playback.hasProgress
         let defersEntryError = waitsForEntrySize || expandsEntryDetails
         let showsEntryCover = entryActive && (waitsForEntrySize || !hasEntryPlayback)
             && (!playback.hasFailed || defersEntryError)
@@ -348,7 +352,6 @@ struct LiveDetailPlayerView: View {
             pendingLoadingRoom: portraitSwitchRoomID == nil ? switchingRoom : nil,
             isCoveredByEntryLoading: showsEntryCover,
             onEntryVideoSize: entrySizeHandler,
-            entryVLCPlaybackStarted: entryActive ? $entryVLCPlaybackStarted : nil,
             blocksPageSwipe: $playerContentBlocksSwipe
         )
         let fittedPlayer = playerSurface
@@ -480,7 +483,7 @@ struct LiveDetailPlayerView: View {
             viewportHeight: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom,
             availableHeight: geometry.size.height,
             playback: playback,
-            loadingDiagnostics: PlayerLoadingDiagnostics(viewModel: viewModel, layer: playerCoordinator.playerLayer),
+            loadingDiagnostics: { PlayerLoadingDiagnostics(viewModel: viewModel, layer: playerCoordinator.playerLayer) },
             currentPlayback: { portraitPlayback },
             source: selectedRoomSource,
             adjacentRoom: adjacentPortraitRoom,
@@ -963,19 +966,15 @@ struct LiveDetailPlayerView: View {
                 onJumpToLatestChat: showJumpToLatest ? { scrollToBottomRequest = true } : nil
             )
             .modifier(RoomHeaderSheetVisibility())
-            chatListView.id(viewModel.currentRoom.id)
+            LiveRoomChatList(
+                viewModel: viewModel,
+                showJumpToLatest: $showJumpToLatest,
+                scrollToBottomRequest: $scrollToBottomRequest
+            )
+            .id(viewModel.currentRoom.id)
         }
         .environment(viewModel)
         .environment(\.colorScheme, .dark)
-    }
-
-    private var chatListView: some View {
-        ChatTableView(
-            messages: viewModel.danmuMessages,
-            topSpacing: 8,
-            showJumpToLatest: $showJumpToLatest,
-            scrollToBottomRequest: $scrollToBottomRequest
-        )
     }
 
     private func roomSwitchConfirmation(for room: LiveModel) -> some View {
@@ -1359,6 +1358,21 @@ extension EnvironmentValues {
     var isIPadFullscreen: Binding<Bool> {
         get { self[IPadFullscreenEnvironmentKey.self] }
         set { self[IPadFullscreenEnvironmentKey.self] = newValue }
+    }
+}
+
+private struct LiveRoomChatList: View {
+    let viewModel: RoomInfoViewModel
+    @Binding var showJumpToLatest: Bool
+    @Binding var scrollToBottomRequest: Bool
+
+    var body: some View {
+        ChatTableView(
+            messages: viewModel.danmuMessages,
+            topSpacing: 8,
+            showJumpToLatest: $showJumpToLatest,
+            scrollToBottomRequest: $scrollToBottomRequest
+        )
     }
 }
 

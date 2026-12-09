@@ -17,7 +17,7 @@ struct PortraitRoomPager: ViewModifier {
     let viewportHeight: CGFloat
     let availableHeight: CGFloat
     let playback: Playback
-    let loadingDiagnostics: PlayerLoadingDiagnostics
+    let loadingDiagnostics: () -> PlayerLoadingDiagnostics
     let currentPlayback: () -> Playback
     let source: RoomSwitchSource
     let adjacentRoom: (Direction, LiveModel) -> LiveModel?
@@ -53,7 +53,7 @@ struct PortraitRoomPager: ViewModifier {
             // Keep the target's view identity as it moves from adjacent preview to cover.
             ForEach(loadingPages) { page in
                 let isCover = page.offset == 0
-                let diagnostics = isCover && page.room == playback.room ? loadingDiagnostics : PlayerLoadingDiagnostics()
+                let diagnostics = isCover && page.room == playback.room ? loadingDiagnostics() : PlayerLoadingDiagnostics()
                 PlayerLoadingScreen(room: page.room, diagnostics: diagnostics, verticalCenter: PlayerLoadingScreen.portraitCenter)
                     .ignoresSafeArea(.container)
                     .offset(y: page.offset)
@@ -88,22 +88,32 @@ struct PortraitRoomPager: ViewModifier {
                 Color.black.ignoresSafeArea()
             }
         }
-        .onChange(of: playback) { _, _ in updateCover() }
-        .onChange(of: playback.room.id) { _, _ in controlsMotion.reset() }
-        .onChange(of: enabled) { _, enabled in
-            if !enabled {
+        .modifier(PagingLifecycle(
+            inputs: PagingInputs(
+                playback: playback,
+                enabled: enabled,
+                source: source,
+                viewport: CGSize(width: viewportWidth, height: viewportHeight)
+            ),
+            onInputsChanged: updatePaging,
+            onDisappear: {
                 resetPaging()
                 controlsMotion.reset()
+                cover = nil
             }
-        }
-        .onChange(of: source) { _, _ in resetPaging() }
-        .onChange(of: viewportWidth) { _, _ in controlsMotion.reset() }
-        .onChange(of: viewportHeight) { _, _ in resetPaging() }
-        .onDisappear {
+        ))
+    }
+
+    private func updatePaging(from previous: PagingInputs, to current: PagingInputs) {
+        if previous.playback != current.playback { updateCover() }
+        if previous.playback.room.id != current.playback.room.id { controlsMotion.reset() }
+        if previous.enabled && !current.enabled {
             resetPaging()
             controlsMotion.reset()
-            cover = nil
         }
+        if previous.source != current.source { resetPaging() }
+        if previous.viewport.width != current.viewport.width { controlsMotion.reset() }
+        if previous.viewport.height != current.viewport.height { resetPaging() }
     }
 
     private var displayedRoom: LiveModel { cover?.room ?? currentPlayback().room }
@@ -386,6 +396,26 @@ struct PortraitRoomPager: ViewModifier {
 
     private func fadeCover() {
         withAnimation(PlayerLoadingScreen.fade) { cover = nil }
+    }
+
+    private struct PagingInputs: Equatable {
+        let playback: Playback
+        let enabled: Bool
+        let source: RoomSwitchSource
+        let viewport: CGSize
+    }
+
+    /// Keep lifecycle observation on a shallow modifier chain, separate from the pager's layout.
+    private struct PagingLifecycle: ViewModifier {
+        let inputs: PagingInputs
+        let onInputsChanged: (PagingInputs, PagingInputs) -> Void
+        let onDisappear: () -> Void
+
+        func body(content: Content) -> some View {
+            content
+                .onChange(of: inputs, onInputsChanged)
+                .onDisappear(perform: onDisappear)
+        }
     }
 
     private struct LoadingPage: Identifiable {

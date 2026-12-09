@@ -246,27 +246,50 @@ struct PlayerRestorationTests {
     }
 
     #if os(macOS) && DEBUG
-    enum LocalMedia: CaseIterable { case mp4, hls }
+    enum LocalMedia: CaseIterable {
+        case mp4, hls, pausedHLSWithPacketCache, transportStreamAfterLastVideoFrame, rejectedHLSTail
+    }
 
     @Test(arguments: LocalMedia.allCases)
     func localMediaConfirmsSeekBeforeResumingPlayback(_ media: LocalMedia) async throws {
         let options = KSOptions()
         let url: URL
         let target: Double
+        let wantsPlayback = media == .mp4 || media == .hls
+        var temporaryMedia: URL?
+        defer {
+            if let temporaryMedia { try? FileManager.default.removeItem(at: temporaryMedia) }
+        }
         switch media {
         case .mp4:
             let files = try await VodDemoMedia.shared.prepare()
             url = files.directory.appendingPathComponent("sample.mp4")
             options.playerTypes = [KSAVPlayer.self]
             target = 8
-        case .hls:
-            url = try MediaTransformIntegrationTests.fixture("media-transform-plain.m3u8")
+        case .hls, .pausedHLSWithPacketCache, .transportStreamAfterLastVideoFrame, .rejectedHLSTail:
+            if media == .transportStreamAfterLastVideoFrame {
+                // The playlist demuxer rejects the exact tail seek. The same packets in a
+                // continuous MPEG-TS allow it without adding another binary fixture.
+                url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ts")
+                temporaryMedia = url
+                var transportStream = Data()
+                for index in 0..<4 {
+                    let segment = try MediaTransformIntegrationTests.fixture("media-transform-plain-\(index).ts")
+                    transportStream.append(try Data(contentsOf: segment))
+                }
+                try transportStream.write(to: url)
+            } else {
+                url = try MediaTransformIntegrationTests.fixture("media-transform-plain.m3u8")
+            }
             options.playerTypes = [KSMEPlayer.self]
             options.audioOutputType = VideoOnlyAudioOutput.self
             options.videoDecodeType = .software
             options.renderUseDispatchSourceTimer = true
             options.preferredForwardBufferDuration = 0
-            target = 0.5
+            options.seekUsePacketCache = media == .pausedHLSWithPacketCache
+            // This two-second, 12 fps fixture's last frame starts at 23/12 seconds.
+            target = media == .transportStreamAfterLastVideoFrame || media == .rejectedHLSTail
+                ? 2 - 1.0 / 24.0 : 0.5
         }
         options.isAutoPlay = false
         options.isLoopPlay = false
@@ -287,17 +310,47 @@ struct PlayerRestorationTests {
         coordinator.onStateChanged = { layer, state in
             controller.synchronize(layer: layer, state: state)
             controller.restoreIfPossible(matchesPlayback: { $0 == id }, finishRestoration: { restoredID, position, duration, succeeded, resume in
-                #expect(restoredID == id && position == target && duration > target && resume)
+                #expect(restoredID == id && duration > target && resume == wantsPlayback)
+                if media == .transportStreamAfterLastVideoFrame && layer.state == .playedToTheEnd {
+                    #expect(position == duration)
+                } else {
+                    #expect(position == target)
+                }
                 #expect(!layer.player.isPlaying)
-                #expect(abs(layer.player.currentPlaybackTime - target) <= 1.0 / 12.0)
+                if media == .rejectedHLSTail {
+                    #expect(!succeeded)
+                    #expect(abs(layer.player.currentPlaybackTime - target) > 1.0 / 12.0)
+                } else {
+                    #expect(abs(layer.player.currentPlaybackTime - target) <= 1.0 / 12.0)
+                }
+                if media == .transportStreamAfterLastVideoFrame {
+                    #expect(duration == 2 && layer.player.nominalFrameRate == 12)
+                    #expect(target > duration - 1.0 / 12.0)
+                    #expect(layer.player.playableTime >= duration)
+                    // No picture has a presentation timestamp at or beyond this bookmark.
+                    #expect(layer.player.loadState == .playable || layer.state == .playedToTheEnd)
+                } else if media == .hls || media == .pausedHLSWithPacketCache {
+                    #expect((layer.player.view as? MetalPlayView)?.pixelBuffer != nil)
+                }
                 confirmed.append(succeeded)
             }, hasFinished: { false }, onReady: { ready.append($0) })
         }
-        controller.attach(coordinator, playbackID: id, url: url, resumePosition: target, desiredPlayback: true)
+        controller.attach(coordinator, playbackID: id, url: url, resumePosition: target, desiredPlayback: wantsPlayback)
         try await waitUntil { !ready.isEmpty || confirmed == [false] || failure != nil }
         try #require(failure == nil)
+        if media == .rejectedHLSTail {
+            #expect(confirmed == [false])
+            #expect(ready.isEmpty)
+            return
+        }
         try #require(confirmed == [true], "The engine must confirm the seek to the saved position")
         #expect(ready == [id] && !controller.isRestoring(for: id))
+        if !wantsPlayback {
+            #expect(layer.player.playbackState == .paused)
+            if media == .transportStreamAfterLastVideoFrame { return }
+            #expect(controller.timeSample(for: id)?.current == layer.player.currentPlaybackTime)
+            controller.play()
+        }
         try await waitUntil {
             guard let sample = controller.timeSample(for: id) else { return false }
             return layer.player.isPlaying && sample.current > target + 0.08

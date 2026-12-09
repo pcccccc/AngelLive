@@ -1,5 +1,5 @@
 {
-  "originHash" : "5c230fcdf10f7dad5295986ff9ec8f698af3a7e50a48da7bed124b6941ff4d47",
+  "originHash" : "f5f9f9e179d24b367955e3dfcd3baf85fb78ddb471459cb6ca03c609fe597519",
   "pins" : [
     {
       "identity" : "acknowlist",
@@ -114,8 +114,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/TracyPlayer/KSPlayer",
       "state" : {
-        "revision" : "483d998a7bcf4d7d09bb6aad5c519b8d3de948b5",
-        "version" : "5.6.2"
+        "revision" : "a3b2f58d73762ef0ef680bc43c4c0db21288b8af",
+        "version" : "5.6.8"
       }
     },
     {

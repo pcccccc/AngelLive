@@ -91,8 +91,19 @@ struct SettingModelCrossInstanceSyncTests {
                         initial: false, write: true, stored: true)
         try await check(make: make, paths: paths, \.enableAutoPiPOnBackground, key: Model.globalEnableAutoPiPOnBackground,
                         initial: false, write: true, stored: true)
-        try await check(make: make, paths: paths, \.playerKernel, key: Model.globalPlayerKernel,
-                        initial: .ksplayer, write: .vlc4, stored: PlayerKernel.vlc4.rawValue)
+    }
+
+    @Test func retiredKernelPreferenceFallsBackToKSPlayer() throws {
+        let suite = "SettingModelCrossInstanceSyncTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(1, forKey: PlayerSettingModel.globalPlayerKernel)
+        let model = PlayerSettingModel(defaults: defaults, changes: ObservationRegistrar())
+
+        #expect(model.playerKernel == .ksplayer)
+        #expect(defaults.integer(forKey: PlayerSettingModel.globalPlayerKernel) == 1)
+        model.playerKernel = .ksplayer
+        #expect(defaults.integer(forKey: PlayerSettingModel.globalPlayerKernel) == PlayerKernel.ksplayer.rawValue)
     }
 
     @Test func firstExplicitDefaultScaleNotifiesPresence() async throws {

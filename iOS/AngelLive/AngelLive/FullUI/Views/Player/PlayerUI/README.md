@@ -10,7 +10,6 @@
 - `VerticalLiveControllerView.swift`：竖屏直播控制层。
 - `GestureView.swift`：手势适配。
 - `ViewExtension.swift`：视图辅助扩展。
-- `KSVideoPlayerModelFallback.swift`：`!canImport(KSPlayer)` 条件下的模型兼容定义。
 
 核心播放器桥接位于 `Common/PlayerCore/KSCorePlayerView.swift`；`AirPlayView.swift` 位于父目录 `FullUI/Views/Player/`，不是本目录文件。
 

@@ -49,7 +49,9 @@ PackyCode 是一家稳定、高效的 API 中转服务商，提供 Claude Code�
 
 ## 开发环境配置
 
-> ⚠️ **重要提示**：本项目默认使用 [KSPlayer](https://github.com/TracyPlayer/KSPlayer) LGPL分支 播放器内核。可通过环境变量 `USE_VLC=1` 切换为 VLCKit 内核（两者互斥，不能同时引入，否则内嵌的 FFmpeg 符号会冲突）。
+播放器随源码仓库选择。官方 `pcccccc/AngelLive` 使用 [LGPL 版 KSPlayer](https://github.com/TracyPlayer/KSPlayer)，其他 fork 和无 Git 信息的源码包使用作者的[公开 GPL 版 KSPlayer](https://github.com/kingslay/KSPlayer)。本地构建按 Git 的 `origin` 判断，支持 worktree、SSH 主机别名及从本地仓库克隆。GitHub Actions 按 `GITHUB_REPOSITORY` 判断。
+
+fork 首次构建前在仓库根目录运行 `python3 scripts/prepare_fork_package_locks.py`，将 workspace 和 Dependencies 的播放器锁定到公开版本。fork 的 CI 会自动执行这一步。向官方仓库提 PR 时请保留官方的两份锁文件，CI 会校验它们的来源和版本。公开版 5.6.2 的 XCFramework 提供 macOS、iOS 模拟器和 Apple TV 真机切片，iPhone/iPad 真机和 tvOS 模拟器需上游提供对应切片。[上游平台说明](https://github.com/kingslay/KSPlayer/tree/5.6.2#features)
 
 1. **克隆项目**
 
@@ -78,7 +80,7 @@ PackyCode 是一家稳定、高效的 API 中转服务商，提供 Claude Code�
 
 感谢以下开源项目及其作者的贡献：
 
-- **播放与弹幕**：[KSPlayer](https://github.com/TracyPlayer/KSPlayer)（FLV 播放）、[FFmpeg](https://github.com/FFmpeg/FFmpeg)、[DanmakuKit](https://github.com/qyz777/DanmakuKit)
+- **播放与弹幕**：[KSPlayer](https://github.com/kingslay/KSPlayer)（FLV 播放）、[FFmpeg](https://github.com/FFmpeg/FFmpeg)、[DanmakuKit](https://github.com/qyz777/DanmakuKit)
 - **界面与图像**：[ColorfulX](https://github.com/Lakr233/ColorfulX)、[Kingfisher](https://github.com/onevcat/Kingfisher)、[SimpleToast](https://github.com/sanzaru/SimpleToast)、[swiftui-toasts](https://github.com/sunghyun-k/swiftui-toasts)、[AcknowList](https://github.com/vtourraine/AcknowList)、[Pow](https://github.com/EmergeTools/Pow)
 - **网络与数据**：[Alamofire](https://github.com/Alamofire/Alamofire)、[Starscream](https://github.com/daltoniam/Starscream)、[GZipSwift](https://github.com/1024jp/GzipSwift)、[SWCompression](https://github.com/tsolomko/SWCompression)、[SwiftyJSON](https://github.com/SwiftyJSON/SwiftyJSON)、[swift-nio](https://github.com/apple/swift-nio.git)、[swift-protobuf](https://github.com/apple/swift-protobuf.git)、[UDPBroadcastConnection](https://github.com/gunterhager/UDPBroadcastConnection)
 - **开发工具**：[InjectionNext](https://github.com/johnno1962/InjectionNext)

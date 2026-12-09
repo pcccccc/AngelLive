@@ -25,7 +25,9 @@ struct PlayerBackSwipe: ViewModifier {
     private var direction: CGFloat { layoutDirection == .leftToRight ? 1 : -1 }
 
     private var sourcePreview: RoomPlayerReturnPreview? {
-        guard !exitsFullscreen, let returnPreview, returnPreview.size == windowContext?.window?.bounds.size else {
+        guard !exitsFullscreen, !revealsRoomList, let returnPreview,
+              returnPreview.activeNavigationController != nil,
+              returnPreview.size == windowContext?.window?.bounds.size else {
             return nil
         }
         return returnPreview
@@ -64,11 +66,10 @@ struct PlayerBackSwipe: ViewModifier {
                 .offset(x: direction * offset)
                 .background {
                     ZStack {
-                        if let source {
+                        if progress > 0, let source {
                             PlayerBackSourcePreview(snapshot: source.view)
                                 .frame(width: source.size.width, height: source.size.height)
                                 .offset(x: -direction * width * 0.3 * (1 - progress))
-                                .opacity(progress > 0 ? 1 : 0)
                         }
                         if progress > 0 {
                             Color.black.opacity(showsSource ? 0.1 * (1 - progress) : 1)

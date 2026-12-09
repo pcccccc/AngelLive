@@ -316,30 +316,11 @@ private struct PlayerSettingsSheet: View {
     var onAutoPiPChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
 
-    /// 当前内核是否支持画中画（VLC4 路径目前为 no-op）
-    private var pipSupported: Bool {
-        playerSettingModel.playerKernel == .ksplayer
-    }
-
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    if PlayerKernelSupport.availableKernels.isEmpty {
-                        LabeledContent("播放器内核", value: "不可用")
-                    } else {
-                        Picker("播放器内核", selection: $playerSettingModel.playerKernel) {
-                            ForEach(PlayerKernelSupport.availableKernels, id: \.self) { kernel in
-                                Text(kernel.title).tag(kernel)
-                            }
-                        }
-                        .onChange(of: playerSettingModel.playerKernel) { _, kernel in
-                            if kernel != .ksplayer && playerSettingModel.enableAutoPiPOnBackground {
-                                playerSettingModel.enableAutoPiPOnBackground = false
-                                onAutoPiPChanged()
-                            }
-                        }
-                    }
+                    LabeledContent("播放器内核", value: playerSettingModel.playerKernel.title)
                     Toggle("后台播放", isOn: $playerSettingModel.enableBackgroundAudio)
                         .onChange(of: playerSettingModel.enableBackgroundAudio) { _, enabled in
                             KSOptions.canBackgroundPlay = enabled
@@ -349,7 +330,6 @@ private struct PlayerSettingsSheet: View {
                             }
                         }
                     Toggle("自动画中画", isOn: $playerSettingModel.enableAutoPiPOnBackground)
-                        .disabled(!pipSupported)
                         .onChange(of: playerSettingModel.enableAutoPiPOnBackground) { _, enabled in
                             if enabled && !playerSettingModel.enableBackgroundAudio {
                                 playerSettingModel.enableBackgroundAudio = true
@@ -358,7 +338,7 @@ private struct PlayerSettingsSheet: View {
                             onAutoPiPChanged()
                         }
                 } footer: {
-                    Text(pipSupported ? "开启自动画中画会同时启用后台播放" : "当前内核暂不支持画中画")
+                    Text("开启自动画中画会同时启用后台播放")
                 }
             }
             .tint(AppConstants.Colors.accent)
@@ -369,10 +349,6 @@ private struct PlayerSettingsSheet: View {
         }
         .onAppear {
             KSOptions.canBackgroundPlay = playerSettingModel.enableBackgroundAudio
-            let resolvedKernel = PlayerKernelSupport.resolvedKernel(for: playerSettingModel.playerKernel)
-            if resolvedKernel != playerSettingModel.playerKernel {
-                playerSettingModel.playerKernel = resolvedKernel
-            }
         }
     }
 

@@ -61,7 +61,7 @@ public struct MenuView<SelectionValue, Content, Label>: View where SelectionValu
             .pickerStyle(.inline)
         } label: {
             label()
-                .menuLabelStyle()
+                .ksMenuLabelStyle()
         }
         .menuIndicator(.hidden)
         .menuStyle(.borderlessButton)

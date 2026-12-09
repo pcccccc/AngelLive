@@ -40,11 +40,12 @@ final class PlayerCoordinatorManager {
         if let playerLayer = coordinator.playerLayer {
             playerLayer.pause()
             playerLayer.reset()
+            playerLayer.player.contentMode = .scaleAspectFit
+            playerLayer.subtitleView.contentMode = .scaleAspectFit
         }
 
         // 重置状态
-        coordinator.isScaleAspectFill = false
-        coordinator.isMaskShow = false
+        coordinator.mask(show: false)
         hasDetectedSize = false
     }
 

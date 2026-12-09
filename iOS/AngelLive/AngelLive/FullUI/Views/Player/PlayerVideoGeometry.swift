@@ -1,6 +1,4 @@
 import CoreGraphics
-import UIKit
-import AngelLiveCore
 
 enum PlayerVideoSizeResolver {
     static func resolve(trackSize: CGSize, rotation: UInt16, presentationSize: CGSize?) -> CGSize? {
@@ -22,6 +20,8 @@ enum PlayerVideoSizeResolver {
 }
 
 #if canImport(KSPlayer)
+import UIKit
+import AngelLiveCore
 import KSPlayer
 import KSPlayerUI
 internal import AVFoundation

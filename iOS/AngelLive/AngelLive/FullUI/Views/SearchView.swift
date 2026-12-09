@@ -57,7 +57,7 @@ struct SearchView: View {
 
     var body: some View {
         searchPage
-            .roomPlayerZoomCover(navigationState) { route in
+            .roomPlayerZoomCover(navigationState, namespace: roomTransitionNamespace) { route in
                 playerDestination(route)
             }
     }
@@ -67,7 +67,7 @@ struct SearchView: View {
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route)
-            .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
+            .roomEntryTransition(route.animation)
             .fullUITabBarHidden()
     }
 

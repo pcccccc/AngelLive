@@ -457,6 +457,8 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         case let .right(context):
             context.close()
             inputError = .unsupportedInput
+        @unknown default:
+            inputError = .unsupportedInput
         }
     }
 

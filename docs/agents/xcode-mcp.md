@@ -6,7 +6,7 @@
 
 - **Xcode**：版本选择、完整路径核验及命令/UI/MCP 工具链一致性执行根 §1「Xcode」红线；连接时按下文重新发现 PID、workspace 与工具 schema。
 - **官方 Skills**：缺少任务所需 Apple 官方 Skill 时，先从选定 Xcode 导出并读取；升级后核对并同步，步骤见[技能同步流程](apple-skills-sync.md)，不沿用旧版清单或假称已读取。
-- **工程与依赖**：打开根目录 `AngelLive.xcworkspace`，按已提交 `Package.resolved` 解析；不随意删除锁文件、缓存或 DerivedData，不做任务外依赖变更。播放器选择遵守根指南架构约束，VLC 须在首次解析前设置 `USE_VLC=1`。
+- **工程与依赖**：打开根目录 `AngelLive.xcworkspace`，按仓库对应的锁定版本解析；不随意删除锁文件、缓存或 DerivedData，不做任务外依赖变更。播放器来源见[根指南](../../AGENTS.md)和 [README](../../README.md)。若 KSPlayer 错将同级 `FFmpegKit` 当作本地开发包，请从没有该相邻目录的工作目录执行构建命令，并传入 workspace 的绝对路径。
 - **密钥与签名**：Bugsnag 密钥仅放忽略的 `Shared/AngelLiveDependencies/Sources/Resources/BugsnagSecrets.local.plist`，占位配置可无密钥构建。模拟器不更换签名，真机使用本机证书/provisioning；不为构建擅改 team、bundle identifier 或 entitlements，不提交密钥。
 - **设备状态**：新设备的插件和账号通过正常安装/登录/同步准备，不复制或提交私密容器；模拟器选择与数量限制执行[设备门禁](device-hub.md)。
 

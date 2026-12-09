@@ -29,6 +29,7 @@ public final class KSShortDramaPlayerController {
         let playbackID: UUID
         let position: Double
         var phase = Phase.pending
+        var reachedEnd = false
 
         enum Phase {
             case pending, waitingForPlayable, waitingForSeekMetadata, restoring
@@ -166,11 +167,15 @@ public final class KSShortDramaPlayerController {
     }
 
     public func seek(to time: Double, playbackID: UUID) async -> Bool {
+        return await seek(to: time, playbackID: playbackID, restoring: false)
+    }
+
+    private func seek(to time: Double, playbackID: UUID, restoring: Bool) async -> Bool {
         guard self.playbackID == playbackID, pendingRestart == nil, failedPlaybackID == nil,
               let layer = coordinator?.playerLayer,
-              layer.player.duration.isFinite,
-              layer.player.duration > 0,
+              layer.player.duration.isFinite, layer.player.duration > 0,
               layer.player.seekable else { return false }
+        let player = layer.player
         // A seek may publish its target before its completion. Only later playing
         // samples on this surface can establish forward progress again.
         let seekID = UUID()
@@ -185,15 +190,58 @@ public final class KSShortDramaPlayerController {
         layer.options.isAccurateSeek = true
         // KSPlayerLayer skips seeks under one second. Exact endpoint requests must
         // reach the player, including a seek from 00:00.5 back to zero.
-        let target = min(max(time, 0), layer.player.duration)
-        let succeeded = await withCheckedContinuation { continuation in
-            layer.player.seek(time: target) { finished in
-                continuation.resume(returning: finished)
-            }
+        let target = min(max(time, 0), player.duration)
+        let renderer = restoring && target < player.duration && player is KSMEPlayer
+            && player.tracks(mediaType: .video).contains(where: \.isEnabled)
+            ? player.view as? MetalPlayView : nil
+        func ownsSeek() -> Bool {
+            !Task.isCancelled && activeSeek == seekID && self.playbackID == playbackID
+                && coordinator?.playerLayer === layer && layer.player === player
         }
-        guard !Task.isCancelled, activeSeek == seekID, self.playbackID == playbackID,
-              coordinator?.playerLayer === layer else { return false }
-        if succeeded { return true }
+        let fps = Double(player.nominalFrameRate)
+        let finalFrameInterval = renderer != nil && fps.isFinite && fps > 0 && target > player.duration - 1 / fps
+        if finalFrameInterval, let renderer, renderer.pixelBuffer == nil, player.loadState == .playable {
+            // There may be no frame at or after the bookmark. Let a real decoded
+            // frame establish the video clock's timescale before seeking to EOF.
+            renderer.readNextFrame()
+        }
+        let previousFrame = renderer?.pixelBuffer
+        let succeeded = await withCheckedContinuation { continuation in
+            player.seek(time: target) { finished in continuation.resume(returning: finished) }
+        }
+        guard ownsSeek() else { return false }
+        if succeeded {
+            guard let renderer else { return true }
+            // Accurate KSME seeks confirm demuxing before the decoder can present the
+            // target frame. Keep the restore hold until the paused renderer catches up.
+            layer.pause()
+            #if os(iOS)
+            let timeout = PlaybackTuning.startupTimeoutPhone
+            #else
+            let timeout = PlaybackTuning.startupTimeoutDesktopTV
+            #endif
+            let deadline = ContinuousClock.now + .seconds(timeout)
+            while ownsSeek(), player.isReadyToPlay, ContinuousClock.now < deadline {
+                if player.loadState == .playable {
+                    if renderer.pixelBuffer == nil || renderer.pixelBuffer === previousFrame {
+                        renderer.readNextFrame()
+                    }
+                    if let frame = renderer.pixelBuffer, frame !== previousFrame { return ownsSeek() }
+                }
+                // EOF can stop load-state updates without supplying another picture.
+                // Confirm only the measured clock of the completed seek.
+                if finalFrameInterval, player.playableTime >= player.duration {
+                    let reachedTarget = abs(player.currentPlaybackTime - target) <= 1 / fps
+                    if layer.state == .playedToTheEnd {
+                        pendingRestore?.reachedEnd = reachedTarget
+                        return reachedTarget
+                    }
+                    if player.loadState == .playable && reachedTarget { return true }
+                }
+                do { try await Task.sleep(for: .seconds(layer.options.playbackTimeInterval)) } catch { return false }
+            }
+            return false
+        }
         guard target == 0,
               layer.player is KSMEPlayer || layer.player is DualStreamPlayer,
               let resolvedURL else { return false }
@@ -248,6 +296,8 @@ public final class KSShortDramaPlayerController {
             if layer.player.playbackState != .playing { resetClockObservation() }
         case .readyToPlay, .buffering, .bufferFinished:
             break
+        @unknown default:
+            resetClockObservation()
         }
         if let restore = pendingRestore, restore.playbackID == self.playbackID {
             if state == .error {
@@ -376,7 +426,7 @@ public final class KSShortDramaPlayerController {
                   coordinator?.playerLayer === layer, matchesPlayback(restore.playbackID) else { return }
             let result: RestorationResult
             if canSeek {
-                let succeeded = await seek(to: target, playbackID: restore.playbackID)
+                let succeeded = await seek(to: target, playbackID: restore.playbackID, restoring: true)
                 result = succeeded ? .restored : .seekFailed
             } else {
                 result = .seekUnavailable
@@ -385,14 +435,15 @@ public final class KSShortDramaPlayerController {
                   matchesPlayback(restore.playbackID),
                   coordinator?.playerLayer === layer,
                   pendingRestore?.playbackID == restore.playbackID else { return }
+            let reachedEnd = pendingRestore?.reachedEnd == true
             layer.pause()
-            await settleRestoration(restore.playbackID, target, duration, result, wantsPlayback)
+            await settleRestoration(restore.playbackID, reachedEnd ? duration : target, duration, result, wantsPlayback)
             guard result != .seekFailed, !Task.isCancelled, matchesPlayback(restore.playbackID),
                   playbackID == restore.playbackID, coordinator?.playerLayer === layer else { return }
             // A confirmed endpoint that did not advance is terminal for this instance.
             // Clear intent before releasing the restore hold so late paused/ready callbacks
             // cannot restart it; an already-selected next UUID keeps its inherited intent.
-            if hasFinished() { pause() }
+            if reachedEnd || hasFinished() { pause() }
             restorationTask = nil
             pendingRestore = nil
             reportedClockReady = true
@@ -494,6 +545,8 @@ public final class KSShortDramaPlayerController {
         case .buffering:
             !(playing && playable || advancing)
         case .readyToPlay:
+            !playable && !advancing
+        @unknown default:
             !playable && !advancing
         }
         return .init(isPlaying: wantsPlayback && (playing || layer.state == .bufferFinished || advancing),

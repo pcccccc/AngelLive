@@ -3,25 +3,70 @@
 import Foundation
 import PackageDescription
 
-/// 通过环境变量 `USE_VLC=1` 切换播放器内核。
-/// 默认使用 KSPlayer；设置 USE_VLC=1 后改用 VLCKit。
-/// 两者不能同时引入，否则内嵌的 FFmpeg 符号会冲突。
-private let useVLC = ProcessInfo.processInfo.environment["USE_VLC"] == "1"
-
-private func resolveKSPlayerDependency() -> (package: Package.Dependency, targets: [Target.Dependency])? {
-    guard !useVLC else { return nil }
-
-    return (
-        .package(url: "https://github.com/TracyPlayer/KSPlayer", from: "5.6.2"),
-        [
-            "KSPlayer",
-            // 5.6 起 SwiftUI 播放器(KSVideoPlayer 等)拆到 KSPlayerUI。
-            .product(name: "KSPlayerUI", package: "KSPlayer"),
-        ]
-    )
+private func commandOutput(_ executable: String, _ arguments: [String]) -> String? {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: executable)
+    process.arguments = arguments
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return nil }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { return nil }
+    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-var packageDependencies: [Package.Dependency] = [
+// GitHub Actions supplies the checkout identity. For a local clone, follow its
+// origin back to the network remote. Archives and origin cycles default to GPL.
+private func usesMaintainerPlayer() -> Bool {
+    let ownerRepository = "pcccccc/angellive"
+    if let repository = ProcessInfo.processInfo.environment["GITHUB_REPOSITORY"] {
+        return repository.lowercased() == ownerRepository
+    }
+    var checkout = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    var visited = Set<URL>()
+    while visited.insert(checkout.standardizedFileURL.resolvingSymlinksInPath()).inserted {
+        // Name the git directory explicitly so an unpacked archive inside
+        // another repository cannot inherit its parent's origin.
+        let dotGit = checkout.appendingPathComponent(".git")
+        let gitDirectory = FileManager.default.fileExists(atPath: dotGit.path) ? dotGit : checkout
+        guard let origin = commandOutput("/usr/bin/git", ["--git-dir", gitDirectory.path, "config", "--local", "--get", "remote.origin.url"]),
+              !origin.isEmpty else { return false }
+        let remote: URLComponents?
+        if origin.contains("://") {
+            remote = URLComponents(string: origin)
+            if let local = remote?.url, local.isFileURL {
+                checkout = local
+                continue
+            }
+        } else if let colon = origin.firstIndex(of: ":"), !origin[..<colon].contains("/") {
+            // Git also accepts [user@]host:owner/repo.
+            remote = URLComponents(string: "ssh://" + origin[..<colon] + "/" + origin[origin.index(after: colon)...])
+        } else {
+            checkout = URL(fileURLWithPath: (origin as NSString).expandingTildeInPath, relativeTo: checkout)
+                .absoluteURL
+            continue
+        }
+        guard let remote, let host = remote.host, !host.isEmpty else { return false }
+        let path = remote.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        guard path == ownerRepository || path == ownerRepository + ".git" else { return false }
+        if host.lowercased() == "github.com" { return true }
+        guard remote.scheme == "ssh" else { return false }
+        // Resolve OpenSSH Host aliases using local configuration, without connecting.
+        let destination = remote.user.map { $0 + "@" + host } ?? host
+        let config = commandOutput("/usr/bin/ssh", ["-G", "--", destination])
+        return config?.lowercased().split(separator: "\n").contains("hostname github.com") == true
+    }
+    return false
+}
+
+private let playerPackage: Package.Dependency = usesMaintainerPlayer()
+    ? .package(url: "https://github.com/TracyPlayer/KSPlayer", exact: "5.6.8")
+    : .package(url: "https://github.com/kingslay/KSPlayer", exact: "5.6.2")
+
+let packageDependencies: [Package.Dependency] = [
     // 同仓共享内核包。单向依赖(Core 不反向依赖本包),用于复用播放恢复协调器(PlaybackRecoveryCoordinator)。
     .package(name: "AngelLiveCore", path: "../AngelLiveCore"),
     .package(url: "https://github.com/vtourraine/AcknowList", from: "3.4.0"),
@@ -33,16 +78,7 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/1024jp/GzipSwift", from: "6.1.0"),
     .package(url: "https://github.com/onevcat/Kingfisher", from: "8.6.0"),
     .package(url: "https://github.com/yeatse/KingfisherWebP.git", from: "1.7.0"),
-]
-
-// VLCKitSPM 仅在 USE_VLC=1 时引入（与 KSPlayer 互斥，避免 FFmpeg 符号冲突）
-if useVLC {
-    packageDependencies.append(
-        .package(url: "https://github.com/rursache/VLCKitSPM", revision: "94ca521c32a9c1cd76824a34ab82e9ddb3360e65")
-    )
-}
-
-packageDependencies += [
+    playerPackage,
     .package(url: "https://github.com/EmergeTools/Pow", branch: "main"),
     .package(url: "https://github.com/sanzaru/SimpleToast", from: "0.11.0"),
     .package(url: "https://github.com/apple/swift-nio.git", from: "2.86.2"),
@@ -52,7 +88,7 @@ packageDependencies += [
     .package(url: "https://github.com/siteline/SwiftUI-Introspect", from: "1.3.0"),
 ]
 
-var targetDependencies: [Target.Dependency] = [
+let targetDependencies: [Target.Dependency] = [
     "AngelLiveCore",
     "whisper",
     "Alamofire",
@@ -68,6 +104,8 @@ var targetDependencies: [Target.Dependency] = [
     "ColorfulX",
     "Kingfisher",
     "KingfisherWebP",
+    .product(name: "KSPlayer", package: "KSPlayer"),
+    .product(name: "KSPlayerUI", package: "KSPlayer"),
     // 只在 iOS 平台包含 WindowOverlay 和 Toasts
     .product(name: "WindowOverlay", package: "swiftui-window-overlay", condition: .when(platforms: [.iOS])),
     .product(name: "Toasts", package: "swiftui-toasts", condition: .when(platforms: [.iOS])),
@@ -75,15 +113,6 @@ var targetDependencies: [Target.Dependency] = [
     .product(name: "SimpleToast", package: "SimpleToast", condition: .when(platforms: [.tvOS])),
     .product(name: "SwiftUIIntrospect", package: "SwiftUI-Introspect", condition: .when(platforms: [.iOS]))
 ]
-
-if let ksPlayerDependency = resolveKSPlayerDependency() {
-    packageDependencies.append(ksPlayerDependency.package)
-    targetDependencies += ksPlayerDependency.targets
-}
-
-if useVLC {
-    targetDependencies.append(.product(name: "VLCKitSPM", package: "VLCKitSPM"))
-}
 
 let package = Package(
     name: "AngelLiveDependencies",
@@ -120,7 +149,12 @@ let package = Package(
         ),
         .testTarget(
             name: "AngelLiveDependenciesTests",
-            dependencies: ["AngelLiveDependencies", "AngelLiveCore"],
+            dependencies: [
+                "AngelLiveDependencies",
+                "AngelLiveCore",
+                .product(name: "KSPlayer", package: "KSPlayer"),
+                .product(name: "KSPlayerUI", package: "KSPlayer"),
+            ],
             path: "Tests",
             resources: [
                 .process("Fixtures")

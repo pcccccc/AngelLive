@@ -74,7 +74,7 @@ struct PlatformDetailViewControllerWrapper: View {
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route)
-            .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
+            .roomEntryTransition(route.animation)
     }
 
     private var playerPresentation: some View {
@@ -82,7 +82,7 @@ struct PlatformDetailViewControllerWrapper: View {
             .roomPlayerPushDestination(navigationState) { route in
                 playerDestination(route).fullUITabBarHidden()
             }
-            .roomPlayerZoomCover(navigationState) { route in
+            .roomPlayerZoomCover(navigationState, namespace: roomTransitionNamespace) { route in
                 playerDestination(route)
             }
     }

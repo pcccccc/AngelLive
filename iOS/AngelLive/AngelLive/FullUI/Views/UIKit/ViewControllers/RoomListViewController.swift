@@ -88,8 +88,8 @@ class RoomListViewController: UIViewController {
         viewModel: PlatformDetailViewModel,
         mainCategoryIndex: Int,
         subCategoryIndex: Int,
-        navigationState: LiveRoomNavigationState? = nil,
-        namespace: Namespace.ID? = nil,
+        navigationState: LiveRoomNavigationState,
+        namespace: Namespace.ID,
         favoriteModel: AppFavoriteModel? = nil,
         pluginAvailability: PluginAvailabilityService
     ) {
@@ -673,12 +673,10 @@ extension RoomListViewController: UICollectionViewDataSource {
         }
         let room = currentRooms[indexPath.item]
         guard let favoriteModel else { return cell }
-        if usesStaticRooms {
-            cell.configureForSelection(with: room, favoriteModel: favoriteModel, liveCheckMode: .none)
-        } else if let navigationState, let namespace {
+        if let navigationState, let namespace {
             cell.configure(with: room, favoriteModel: favoriteModel, navigationState: navigationState, namespace: namespace, liveCheckMode: .none)
         } else {
-            cell.configure(with: room, favoriteModel: favoriteModel, liveCheckMode: .none)
+            cell.configureForSelection(with: room, favoriteModel: favoriteModel, liveCheckMode: .none)
         }
         cell.attachHostingController(to: self)
 

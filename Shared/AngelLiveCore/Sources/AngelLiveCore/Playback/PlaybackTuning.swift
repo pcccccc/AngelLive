@@ -44,7 +44,7 @@ public struct RecoveryConfig: Sendable {
     public var healthyConfirmSeconds: TimeInterval
     /// 采样心跳间隔。
     public var tickInterval: TimeInterval
-    /// 是否启用零吞吐 stall 监控。KSAVPlayer / VLC 路径有清晰 `.failed` 走 fallback,关掉避免误判。
+    /// 是否启用零吞吐 stall 监控。KSAVPlayer 使用 `.failed` 触发恢复，避免对分片读取误判。
     public var stallMonitoringEnabled: Bool
     /// 升级阶梯是否包含 kickPipeline(play-pause-play hack)首档。当前内核路径若无此 hack 则置 false。
     public var hasKickPipeline: Bool
@@ -69,7 +69,7 @@ public struct RecoveryConfig: Sendable {
         self.hasKickPipeline = hasKickPipeline
     }
 
-    /// iOS:起播 20s。`stallMonitoringEnabled` 由内核决定(KSME 主路 true;KSAV/VLC false)。
+    /// iOS:起播 20s。是否提供卡顿样本由播放器适配层决定。
     public static func phone(stallMonitoringEnabled: Bool, hasKickPipeline: Bool = false) -> RecoveryConfig {
         RecoveryConfig(
             startupTimeout: PlaybackTuning.startupTimeoutPhone,

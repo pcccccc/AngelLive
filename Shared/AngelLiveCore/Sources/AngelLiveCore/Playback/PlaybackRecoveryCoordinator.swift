@@ -3,9 +3,9 @@ import Observation
 
 // MARK: - 抽象类型(不依赖 KSPlayer,由应用层映射)
 
-/// 播放引擎状态的抽象,映射自 KSPlayerState(8 case)或 VLC 状态。
+/// 播放引擎状态的抽象，由宿主适配层映射。
 ///
-/// AngelLiveCore 不依赖 KSPlayer/VLCKit,所以协调器用本枚举而非 `KSPlayerState`,
+/// AngelLiveCore 不依赖 KSPlayer，所以协调器使用自己的状态枚举，
 /// 应用层在 delegate 回调里做一次映射。这样协调器可单测、可三端共享、并能同时容纳两套内核。
 public enum PlaybackEngineState: String, Codable, Sendable, Equatable {
     case initialized
@@ -160,7 +160,7 @@ public final class PlaybackRecoveryCoordinator {
         if playbackCompleted { resetMonitoring() }
     }
 
-    /// 引擎状态变化(应用层把 KSPlayerState/VLC 状态映射过来)。
+    /// 引擎状态变化，由应用层映射。
     public func stateChanged(_ state: PlaybackEngineState) { advance(.state(state)) }
 
     /// 播放结束/错误。error 非 nil 视为可恢复(VM 已过滤不可重试错误);nil 为正常结束。

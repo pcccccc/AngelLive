@@ -103,14 +103,8 @@ final class RoomInfoViewModel {
         return try? result.get()
     }
 
-    var selectedPlayerKernel: PlayerKernel {
-        PlayerKernelSupport.resolvedKernel(for: PlayerSettingModel().playerKernel)
-    }
+    var selectedPlayerKernel: PlayerKernel { PlayerSettingModel().playerKernel }
 
-    var usesVLCKernel: Bool {
-        selectedPlayerKernel == .vlc4
-    }
-    
     /// 需要重新取流的清晰度切换任务，用于取消之前的请求
     private var qualitySwitchTask: Task<Void, Never>?
     @ObservationIgnored private var danmakuStatusTask: Task<Void, Never>?
@@ -134,7 +128,6 @@ final class RoomInfoViewModel {
     @ObservationIgnored private var _recoveryCoordinator: PlaybackRecoveryCoordinator?
     private var _playbackDiagnostics: PlaybackDiagnosticsSession?
     @ObservationIgnored private var pendingPlayerFinish: (layer: KSPlayerLayer, player: AnyObject, error: Error?)?
-    @ObservationIgnored private var pendingReopenURL: URL?
     @ObservationIgnored private var statusCheckTask: Task<Void, Never>?
     @ObservationIgnored private var playbackSelectionGeneration = UUID()
     @ObservationIgnored private var playbackRequestGeneration = UUID()
@@ -198,22 +191,12 @@ final class RoomInfoViewModel {
         playbackGeometryProbe = nil
         #endif
         _recoveryCoordinator?.stop()
-        pendingReopenURL = nil
         pendingPlayerFinish = nil
         cancelPlaybackRequests()
         disconnectSocket()
         playbackSelectionGeneration = UUID()
         playbackRequestGeneration = UUID()
         _playbackDiagnostics?.end()
-    }
-
-    /// Finish a committed same-URL reopen before a new request takes ownership of the source.
-    @MainActor
-    private func completePendingReopen() {
-        guard let url = pendingReopenURL else { return }
-        pendingReopenURL = nil
-        recordAssignedSource()
-        currentPlayURL = url
     }
 
     @MainActor
@@ -245,11 +228,9 @@ final class RoomInfoViewModel {
 
     @MainActor
     private func makeRecoveryCoordinator() -> PlaybackRecoveryCoordinator {
-        // KSAVPlayer / VLC 路径有清晰 .failed 走 fallback,关 stall 监控避免误判;
-        // 起播超时仍由协调器按会话记次。动作映射与采样统一在 AngelLiveDependencies 的共享工厂。
-        let config = RecoveryConfig.phone(stallMonitoringEnabled: !usesVLCKernel)
+        let config = RecoveryConfig.phone(stallMonitoringEnabled: true)
         return PlaybackRecoveryFactory.make(host: self, config: config, diagnostics: playbackDiagnostics,
-                                            observesMediaCallbacks: !usesVLCKernel)
+                                            observesMediaCallbacks: true)
     }
 
     /// KSPlayerState(8 case)→ 协调器抽象状态(转发共享映射,保留旧调用点命名)。
@@ -319,7 +300,6 @@ final class RoomInfoViewModel {
     private func startLoadingPlayURL(force: Bool) -> Task<Void, Never>? {
         guard !playbackDiagnosticsEnded, force || !hasLoadedPlayURL,
               playArgsTask == nil || force else { return nil }
-        completePendingReopen()
         cancelPlaybackRequests()
         playbackRequestGeneration = UUID()
         let request = playbackRequestGeneration
@@ -438,7 +418,6 @@ final class RoomInfoViewModel {
         }
         try checkSwitch()
 
-        pendingReopenURL = nil
         pendingPlayerFinish = nil
         cancelPlaybackRequests()
         disconnectSocket()
@@ -648,7 +627,6 @@ final class RoomInfoViewModel {
 
         let currentCdn = playArgs[cdnIndex]
         guard currentCdn.qualitys.indices.contains(urlIndex) else { return }
-        completePendingReopen()
         cancelPlaybackRequests()
         playbackSelectionGeneration = UUID()
         playbackDiagnostics.interruptStartup()
@@ -836,34 +814,15 @@ final class RoomInfoViewModel {
         displayState = .playing
         currentVideoFraming = framing
         logSelectedStreamBeforePlayback(url, source: source, debugContext: debugContext)
-        #if canImport(KSPlayer)
-        if !usesVLCKernel {
-            recordAssignedSource()
-            currentPlayURL = url
-            // SwiftUI can coalesce URL changes. Reopen whenever the mounted media already uses it.
-            if let layer = playerCoordinator?.playerLayer, layer.url == url {
-                livePlayerCallbacks.reopen(layer, url: url, options: playerOption)
-            }
-            recoveryCoordinator.urlChanged(url)
-            return
-        }
-        livePlayerCallbacks.unbind()
-        #endif
-        if currentPlayURL == url {
-            pendingReopenURL = url
-            currentPlayURL = nil
-            let fence = callbackFence
-            Task { @MainActor [weak self] in
-                await Task.yield()
-                guard let self, self.accepts(fence) else { return }
-                self.completePendingReopen()
-            }
-            return
-        }
-
         recordAssignedSource()
         currentPlayURL = url
-        // token 滚动等 URL 变化:仅更新协调器记录,不重置起播计时/熔断(修 Bug A)。
+        #if canImport(KSPlayer)
+        // SwiftUI can coalesce URL changes. Reopen whenever the mounted media already uses it.
+        if let layer = playerCoordinator?.playerLayer, layer.url == url {
+            livePlayerCallbacks.reopen(layer, url: url, options: playerOption)
+        }
+        #endif
+        // Keep the recovery session when a token refresh replaces the URL.
         recoveryCoordinator.urlChanged(url)
     }
 
@@ -1018,7 +977,7 @@ final class RoomInfoViewModel {
         playerCoordinator: KSVideoPlayer.Coordinator,
         onPlaybackGeometryProbe: (@MainActor (KSPlayerLayer) -> Void)? = nil
     ) {
-        guard !playbackDiagnosticsEnded, !usesVLCKernel else { return }
+        guard !playbackDiagnosticsEnded else { return }
         self.playerCoordinator = playerCoordinator
         playbackGeometryProbe = onPlaybackGeometryProbe
         if let layer = playerCoordinator.playerLayer { livePlayerCallbacks.bind(to: layer) }
@@ -1301,10 +1260,6 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
     func player(layer: KSPlayer.KSPlayerLayer, state: KSPlayer.KSPlayerState) {
         #if canImport(KSPlayer)
         if !playbackDiagnosticsEnded, playerCoordinator?.playerLayer === layer {
-            guard !usesVLCKernel else {
-                livePlayerCallbacks.unbind()
-                return
-            }
             livePlayerCallbacks.bind(to: layer)
         }
         #endif

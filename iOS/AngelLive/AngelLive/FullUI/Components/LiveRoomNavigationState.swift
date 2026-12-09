@@ -9,6 +9,7 @@ import SwiftUI
 import UIKit
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 /// Each presentation owns its destination and source until the container releases it.
 struct RoomPlayerRoute: Identifiable, Hashable {
@@ -19,6 +20,7 @@ struct RoomPlayerRoute: Identifiable, Hashable {
     let sourceID: String
     let category: RoomSwitcherCategory
     let returnPreview: RoomPlayerReturnPreview?
+    let zoomTarget = RoomPlayerZoomTarget()
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -27,6 +29,9 @@ struct RoomPlayerRoute: Identifiable, Hashable {
 @Observable
 final class LiveRoomNavigationState {
     private var route: RoomPlayerRoute?
+    @ObservationIgnored private var cover = RoomPlayerCoverLifecycle()
+    @ObservationIgnored private var zoomRouteOwner: UUID?
+    @ObservationIgnored fileprivate var animateCoverDismissal = true
     let returnSource = RoomPlayerReturnSource()
 
     func navigate(
@@ -36,17 +41,20 @@ final class LiveRoomNavigationState {
         opensShortDramaHistory: Bool = false,
         hasNavigationStack: Bool = true
     ) {
+        // Replacing an active cover queues another UIKit presentation before its zoom can finish.
+        guard route?.animation != .zoom, cover.dismissing == nil else { return }
         let animation: RoomEntryAnimation
         if #available(iOS 18.0, *) {
             animation = hasNavigationStack ? GeneralSettingModel().roomEntryAnimation : .zoom
         } else {
             animation = hasNavigationStack ? .push : .zoom
         }
+        zoomRouteOwner = animation == .zoom ? cover.hostID : nil
         route = RoomPlayerRoute(
             room: room, animation: animation, opensShortDramaHistory: opensShortDramaHistory,
-            sourceID: transitionSourceID ?? room.roomId,
+            sourceID: transitionSourceID ?? room.id,
             category: category,
-            returnPreview: route?.returnPreview ?? returnSource.capture()
+            returnPreview: animation == .push ? (route?.returnPreview ?? returnSource.capture()) : nil
         )
     }
 
@@ -55,20 +63,72 @@ final class LiveRoomNavigationState {
     }
 
     fileprivate func presentation(for item: RoomPlayerRoute?) -> RoomPlayerPresentation<RoomPlayerRoute> {
-        RoomPlayerPresentation(id: item?.id, current: { self.route }) { transaction in
+        RoomPlayerPresentation(id: item?.id, current: { self.route }, finishPreview: item?.returnPreview?.finishPop) { transaction in
+            if let item, item.animation == .zoom {
+                _ = self.cover.beginDismissal(item.id)
+                self.animateCoverDismissal = !transaction.disablesAnimations
+            }
             withTransaction(transaction) { self.route = nil }
+        }
+    }
+
+    fileprivate var zoomRoute: RoomPlayerRoute? {
+        route?.animation == .zoom ? route : nil
+    }
+
+    fileprivate func attachCoverHost(_ hostID: UUID) {
+        cover.attach(hostID)
+    }
+
+    fileprivate func canPresentCover(_ presentation: RoomPlayerCoverLifecycle.Presentation) -> Bool {
+        guard cover.hostID == presentation.hostID, zoomRoute?.id == presentation.routeID,
+              zoomRouteOwner == nil || zoomRouteOwner == presentation.hostID else { return false }
+        zoomRouteOwner = presentation.hostID
+        return true
+    }
+
+    fileprivate func finishCover(_ presentation: RoomPlayerCoverLifecycle.Presentation) {
+        guard cover.hostID == presentation.hostID else { return }
+        if zoomRoute?.id == presentation.routeID, zoomRouteOwner == presentation.hostID {
+            route = nil
+            zoomRouteOwner = nil
+        }
+        cover.finish(presentation)
+    }
+
+    fileprivate func detachCoverHost(_ hostID: UUID) {
+        _ = cover.detach(hostID)
+        if zoomRouteOwner == hostID {
+            zoomRouteOwner = nil
+            if zoomRoute != nil { route = nil }
         }
     }
 }
 
-struct RoomPlayerReturnPreview {
+@MainActor
+final class RoomPlayerReturnPreview {
     let view: UIView
     let size: CGSize
+    weak var pushedEntry: UIViewController?
+
+    var activeNavigationController: UINavigationController? {
+        guard let pushedEntry, let navigation = pushedEntry.navigationController,
+              navigation.topViewController === pushedEntry,
+              navigation.viewControllers.first !== pushedEntry,
+              navigation.transitionCoordinator == nil else { return nil }
+        return navigation
+    }
 
     init?(window: UIWindow) {
         guard let snapshot = window.snapshotView(afterScreenUpdates: false) else { return nil }
         view = snapshot
         size = window.bounds.size
+    }
+
+    func finishPop() {
+        // A NavigationStack binding write can still schedule an animated UIKit pop.
+        // Remove this exact entry without moving the already-revealed list a second time.
+        activeNavigationController?.popViewController(animated: false)
     }
 }
 
@@ -114,7 +174,7 @@ extension View {
         roomPlayerReturnSource(navigationState.returnSource)
             .navigationDestination(item: navigationState.presentation(for: .push).item) { route in
                 destination(route)
-                    .playerHandlesNavigationBack()
+                    .playerHandlesNavigationBack(returnPreview: route.returnPreview)
                     .environment(\.fullUIRoomPlayerPushed, true)
                     .environment(\.fullUIRoomPlayerReturnPreview, route.returnPreview)
                     .environment(\.roomPlayerSwipeAction, navigationState.presentation(for: route).swipeAction)
@@ -123,14 +183,280 @@ extension View {
 
     func roomPlayerZoomCover<Destination: View>(
         _ navigationState: LiveRoomNavigationState,
+        namespace: Namespace.ID,
         @ViewBuilder destination: @escaping (RoomPlayerRoute) -> Destination
     ) -> some View {
-        fullScreenCover(item: navigationState.presentation(for: .zoom).item) { route in
-            destination(route)
-                .presentationBackgroundInteraction(.disabled)
-                .environment(\.fullUIRoomPlayerPushed, false)
-                .environment(\.fullUIRoomPlayerReturnPreview, route.returnPreview)
-                .environment(\.roomPlayerSwipeAction, navigationState.presentation(for: route).swipeAction)
+        modifier(RoomPlayerZoomCover(navigationState: navigationState, namespace: namespace, destination: destination))
+    }
+}
+
+private struct RoomPlayerZoomCover<Destination: View>: ViewModifier {
+    let navigationState: LiveRoomNavigationState
+    let namespace: Namespace.ID
+    let destination: (RoomPlayerRoute) -> Destination
+    private var environment = RoomPlayerEnvironment()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
+
+    func body(content: Content) -> some View {
+        let models = environment.models
+        content.background {
+            RoomPlayerCoverPresenter(navigationState: navigationState, route: navigationState.zoomRoute,
+                                     namespace: namespace, reduceMotion: reduceMotion,
+                                     scene: .init(phase: scenePhase, locale: locale, layoutDirection: layoutDirection,
+                                                  supportDiagnosticsEnabled: supportDiagnosticsEnabled)) { route in
+                AnyView(models.inject(into: destination(route))
+                    .installToast(position: .top)
+                    .fullUIArcLoadingStyle()
+                    .environment(\.fullUIRoomPlayerPushed, false)
+                    .environment(\.roomPlayerSwipeAction, navigationState.presentation(for: route).swipeAction))
+            }
+            .id(ObjectIdentifier(navigationState))
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The hosting boundary must reuse the scene's models, in particular its history.
+struct RoomPlayerEnvironment: DynamicProperty {
+    @Environment(AppFavoriteModel.self) private var favoriteModel: AppFavoriteModel?
+    @Environment(HistoryModel.self) private var historyModel: HistoryModel?
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
+
+    var models: Models {
+        Models(favorite: favoriteModel, history: historyModel, availability: pluginAvailability)
+    }
+
+    struct Models {
+        let favorite: AppFavoriteModel?
+        let history: HistoryModel?
+        let availability: PluginAvailabilityService?
+
+        func inject<Content: View>(into content: Content) -> some View {
+            content.environment(favorite).environment(history).environment(availability)
+        }
+    }
+}
+
+private struct RoomPlayerSceneValues: Equatable {
+    let phase: ScenePhase
+    let locale: Locale
+    let layoutDirection: LayoutDirection
+    let supportDiagnosticsEnabled: Bool
+}
+
+/// Keep the modal synchronized with its SwiftUI scene even when UIKit owns the presentation.
+@Observable
+private final class RoomPlayerCoverRootContext {
+    var scene: RoomPlayerSceneValues
+
+    init(_ scene: RoomPlayerSceneValues) { self.scene = scene }
+}
+
+private struct RoomPlayerCoverRoot: View {
+    let content: AnyView
+    let context: RoomPlayerCoverRootContext
+
+    var body: some View {
+        content
+            .environment(\.scenePhase, context.scene.phase)
+            .environment(\.locale, context.scene.locale)
+            .environment(\.layoutDirection, context.scene.layoutDirection)
+            .supportDiagnosticsEnabled(context.scene.supportDiagnosticsEnabled)
+    }
+}
+
+/// The provider searches the presenter's current hierarchy on each transition,
+/// including the return. A reused, detached, hidden or offscreen card is skipped.
+struct RoomPlayerZoomSource: UIViewRepresentable {
+    let id: String
+    let namespace: Namespace.ID
+
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.id = id
+        view.namespace = namespace
+    }
+
+    final class Anchor: UIView {
+        var id: String?
+        var namespace: Namespace.ID?
+
+        static func resolve(in view: UIView, visibleIn region: CGRect, window: UIWindow,
+                            id: String, namespace: Namespace.ID) -> UIView? {
+            guard view.window === window, !view.isHidden, view.alpha > 0.01 else { return nil }
+            let frame = view.convert(view.bounds, to: window)
+            let visibleRegion = view.clipsToBounds ? region.intersection(frame) : region
+            guard !visibleRegion.isEmpty else { return nil }
+            if let anchor = view as? Anchor, anchor.id == id, anchor.namespace == namespace,
+               !frame.isEmpty, visibleRegion.intersects(frame) {
+                return anchor
+            }
+            for child in view.subviews.reversed() {
+                if let anchor = resolve(in: child, visibleIn: visibleRegion, window: window, id: id, namespace: namespace) {
+                    return anchor
+                }
+            }
+            return nil
+        }
+    }
+}
+
+private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
+    let navigationState: LiveRoomNavigationState
+    let route: RoomPlayerRoute?
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+    let scene: RoomPlayerSceneValues
+    let destination: (RoomPlayerRoute) -> AnyView
+
+    func makeUIViewController(context: Context) -> Presenter {
+        Presenter(navigationState: navigationState)
+    }
+
+    func updateUIViewController(_ presenter: Presenter, context: Context) {
+        presenter.update(self)
+    }
+
+    static func dismantleUIViewController(_ presenter: Presenter, coordinator: ()) {
+        presenter.detach()
+    }
+
+    final class Presenter: UIViewController {
+        private let hostID = UUID()
+        private let navigationState: LiveRoomNavigationState
+        private var request: RoomPlayerCoverPresenter?
+        private weak var player: PlayerHost?
+        private var attached = true
+        private var waitingForTransition = false
+
+        init(navigationState: LiveRoomNavigationState) {
+            self.navigationState = navigationState
+            super.init(nibName: nil, bundle: nil)
+            navigationState.attachCoverHost(hostID)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            reconcile()
+        }
+
+        func update(_ request: RoomPlayerCoverPresenter) {
+            self.request = request
+            Task { @MainActor [weak self] in self?.reconcile() }
+        }
+
+        private func reconcile() {
+            guard attached, let request else { return }
+            guard let route = request.route else {
+                closePlayer(animated: navigationState.animateCoverDismissal)
+                return
+            }
+            if let player {
+                if player.rootView.context.scene != request.scene { player.rootView.context.scene = request.scene }
+                return
+            }
+            guard !waitingForTransition, let window = viewIfLoaded?.window, let parent else { return }
+
+            let key = RoomPlayerCoverLifecycle.Presentation(hostID: hostID, routeID: route.id)
+            guard navigationState.canPresentCover(key) else { return }
+            if let transition = parent.transitionCoordinator {
+                waitingForTransition = transition.animate(alongsideTransition: nil) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.waitingForTransition = false
+                        self?.reconcile()
+                    }
+                }
+                if waitingForTransition { return }
+            }
+            var ancestor: UIViewController? = parent
+            while let controller = ancestor {
+                if controller.presentedViewController != nil {
+                    navigationState.finishCover(key)
+                    return
+                }
+                ancestor = controller.parent
+            }
+
+            let navigationState = navigationState
+            let player = PlayerHost(rootView: .init(content: request.destination(route), context: .init(request.scene))) {
+                navigationState.finishCover(key)
+            }
+            self.player = player
+            player.modalPresentationStyle = .overFullScreen
+            player.view.backgroundColor = .clear
+            if #available(iOS 18.0, *) {
+                let namespace = request.namespace
+                let options = UIViewController.Transition.ZoomOptions()
+                options.dimmingColor = .clear
+                // The player routes each pan to return, fullscreen, paging or controls.
+                // Only programmatic entry and button dismissal use the native zoom.
+                options.interactiveDismissShouldBegin = { _ in false }
+                if !request.reduceMotion {
+                    player.preferredTransition = .zoom(options: options) { [weak window] context in
+                        guard route.zoomTarget.matchesOpenedRoom(route.room.id), let window,
+                              let root = context.sourceViewController.viewIfLoaded else { return nil }
+                        return RoomPlayerZoomSource.Anchor.resolve(in: root, visibleIn: window.bounds, window: window,
+                                                                   id: route.sourceID, namespace: namespace)
+                    }
+                }
+            }
+            parent.present(player, animated: true)
+            if player.presentingViewController == nil { player.finish() }
+        }
+
+        private func closePlayer(animated: Bool) {
+            guard let player, !player.isBeingDismissed,
+                  let actualPresenter = player.presentingViewController,
+                  actualPresenter.presentedViewController === player else { return }
+            actualPresenter.dismiss(animated: animated) { player.finish() }
+        }
+
+        func detach() {
+            attached = false
+            request = nil
+            Task { @MainActor [self] in
+                closePlayer(animated: false)
+                navigationState.detachCoverHost(hostID)
+            }
+        }
+    }
+
+    final class PlayerHost: UIHostingController<RoomPlayerCoverRoot> {
+        private var didClose: (() -> Void)?
+
+        init(rootView: RoomPlayerCoverRoot, didClose: @escaping () -> Void) {
+            self.didClose = didClose
+            super.init(rootView: rootView)
+            modalPresentationStyle = .fullScreen
+            modalPresentationCapturesStatusBarAppearance = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            guard isBeingDismissed || presentingViewController == nil else { return }
+            finish()
+        }
+
+        func finish() {
+            let didClose = didClose
+            self.didClose = nil
+            didClose?()
         }
     }
 }
@@ -168,14 +494,10 @@ extension EnvironmentValues {
 
 extension DetailPlayerView {
     @ViewBuilder
-    func roomEntryTransition(_ animation: RoomEntryAnimation, sourceID: String, namespace: Namespace.ID) -> some View {
-        if #available(iOS 18.0, *) {
-            if animation == .zoom {
-                modifier(ZoomTransitionModifier(sourceID: sourceID, namespace: namespace))
-            } else {
-                environment(\.fullUIRoomPlayerPushed, true)
-                    .toolbar(.hidden, for: .navigationBar)
-            }
+    func roomEntryTransition(_ animation: RoomEntryAnimation) -> some View {
+        if #available(iOS 18.0, *), animation == .push {
+            environment(\.fullUIRoomPlayerPushed, true)
+                .toolbar(.hidden, for: .navigationBar)
         } else {
             self
         }

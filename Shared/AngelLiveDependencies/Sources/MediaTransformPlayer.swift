@@ -296,6 +296,8 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
         case let .right(context):
             inputError = .unsupportedInput
             ioQueue.async { context.close() }
+        @unknown default:
+            inputError = .unsupportedInput
         }
     }
     @MainActor public func play() { requestedState = .playing; inner?.play() }

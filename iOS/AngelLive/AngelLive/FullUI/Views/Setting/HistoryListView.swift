@@ -68,7 +68,7 @@ struct HistoryListView: View {
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route, entryRoomSource: .history)
-            .roomEntryTransition(route.animation, sourceID: route.sourceID, namespace: roomTransitionNamespace)
+            .roomEntryTransition(route.animation)
             .fullUITabBarHidden()
     }
 
@@ -134,7 +134,7 @@ struct HistoryListView: View {
             .roomPlayerPushDestination(navigationState) { route in
                 playerDestination(route)
             }
-            .roomPlayerZoomCover(navigationState) { route in
+            .roomPlayerZoomCover(navigationState, namespace: roomTransitionNamespace) { route in
                 playerDestination(route)
             }
     }
