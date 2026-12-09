@@ -6,6 +6,9 @@ import ImageIO
 import SharedAssets
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 public enum PlatformAppearanceDemo {
     public static let isEnabled = ProcessInfo.processInfo.arguments.contains("--ui-test-platform-appearance")
@@ -168,9 +171,6 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
     @State private var gridWidth: CGFloat = 0
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    #endif
 
     public init(@ViewBuilder page: @escaping (PlatformAppearanceDemoPage, CGFloat) -> Content) {
         self.page = page
@@ -221,30 +221,31 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
 
     #if !os(tvOS)
     @available(iOS 18, *)
+    @ViewBuilder
     private func tabs(_ session: PlatformAppearanceDemo.Session) -> some View {
         let platforms = session.library.store.orderedPlatforms(session.platforms.platformInfo)
-        let icons = session.sidebarIcons
-        let request = icons.request(platforms: platforms, catalogRevision: 0, dark: colorScheme == .dark)
         #if os(macOS)
         let side: CGFloat = 18
-        let includesSidebar = true
+        let icons: PlatformAppearanceSidebarIcons? = session.sidebarIcons
         #else
         let side: CGFloat = 25
-        let includesSidebar = sizeClass == .regular
+        let includesSidebar = UIDevice.current.userInterfaceIdiom == .pad
+        let icons = includesSidebar ? session.sidebarIcons : nil
         #endif
 
-        return TabView(selection: $selection) {
+        let request = icons?.request(platforms: platforms, catalogRevision: 0, dark: colorScheme == .dark)
+        let tabs = TabView(selection: $selection) {
             #if os(iOS)
             Tab("收藏", systemImage: "bookmark.fill", value: TabID.favorites) {
                 FullUIEmptyStateView(icon: .bookmark, title: "暂无收藏")
             }
             #endif
 
-            Tab(includesSidebar ? "全部配置" : "配置", systemImage: "square.grid.2x2.fill", value: TabID.grid) {
+            Tab(icons == nil ? "配置" : "全部配置", systemImage: "square.grid.2x2.fill", value: TabID.grid) {
                 grid
             }
 
-            if includesSidebar {
+            if let icons {
                 TabSection("平台") {
                     ForEach(platforms, id: \.pluginId) { platform in
                         Tab(value: TabID.card(platform.pluginId)) {
@@ -277,7 +278,12 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
-        .task(id: request) { await icons.load(request, side: side, displayScale: displayScale) }
+
+        if let icons, let request {
+            tabs.task(id: request) { await icons.load(request, side: side, displayScale: displayScale) }
+        } else {
+            tabs
+        }
     }
     #endif
 }

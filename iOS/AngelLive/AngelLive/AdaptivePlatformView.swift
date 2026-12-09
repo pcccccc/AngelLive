@@ -76,9 +76,12 @@ struct IOSPlatformPage: View {
 
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(PlatformViewModel.self) private var viewModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showAppearance = false
     @State private var customPlatform: Platformdescription?
     @State private var gridWidth: CGFloat = 0
+
+    private var platformIdiom: PlatformDeviceIdiom { horizontalSizeClass == .regular ? .pad : .phone }
 
     var body: some View {
         IOSPlatformGrid(platforms: viewModel.platformInfo, catalogRevision: pluginAvailability.catalogRevision) {
@@ -108,12 +111,18 @@ struct IOSPlatformPage: View {
             }
         }
         .sheet(isPresented: $showAppearance) {
-            NavigationStack { IOSPlatformAppearancePage(showsDone: true, gridWidth: gridWidth) }
-                .presentationDragIndicator(.visible)
+            NavigationStack {
+                IOSPlatformAppearancePage(showsDone: true, gridWidth: gridWidth, idiom: platformIdiom)
+            }
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $customPlatform) { platform in
-            NavigationStack { IOSPlatformAppearanceCardEditor(platform: platform, showsDone: true, gridWidth: gridWidth) }
-                .presentationDragIndicator(.visible)
+            NavigationStack {
+                IOSPlatformAppearanceCardEditor(
+                    platform: platform, showsDone: true, gridWidth: gridWidth, idiom: platformIdiom
+                )
+            }
+            .presentationDragIndicator(.visible)
         }
     }
 }

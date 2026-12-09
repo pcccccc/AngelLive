@@ -50,13 +50,12 @@ public enum PlatformGridDensity: String, Codable, Sendable, CaseIterable, Hashab
         }
         switch idiom {
         case .phone: return 1 + offset
-        case .pad: return 2 + offset
         case .tv: return 3 + offset
-        case .mac:
+        case .pad, .mac:
             let minimumWidth: Double = switch self {
-            case .comfortable: 280
-            case .standard: 220
-            case .compact: 176
+            case .comfortable: idiom == .pad ? 248 : 280
+            case .standard: idiom == .pad ? 188 : 220
+            case .compact: idiom == .pad ? 144 : 176
             }
             let lowerBound = 2 + offset
             let upperBound = lowerBound + 1

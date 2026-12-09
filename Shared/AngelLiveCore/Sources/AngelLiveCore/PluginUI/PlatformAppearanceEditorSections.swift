@@ -648,7 +648,10 @@ public struct PlatformAppearancePreview: View {
             horizontalPadding: gridPadding
         )
         let stageShape = RoundedRectangle(cornerRadius: idiom == .mac ? 12 : 20, style: .continuous)
-        let laneWidth = gridWidth > 0 ? gridWidth : 2 * (width + gridPadding) + gridSpacing
+        let fallbackColumns = CGFloat(idiom.defaultMetrics.columns)
+        let fallbackUnitWidth = max(width, idiom == .mac ? 220 : 188)
+        let fallbackWidth = fallbackColumns * fallbackUnitWidth + 2 * gridPadding + max(0, fallbackColumns - 1) * gridSpacing
+        let laneWidth = gridWidth > 0 ? gridWidth : fallbackWidth
         let planner = layout.planner(for: laneWidth)
         let cardWidth = planner.placements(spansTwoColumns: [appearance.spansTwoColumns]).first?.width ?? width
         let height = layout.cardHeight(unitWidth: planner.unitWidth)

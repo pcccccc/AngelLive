@@ -5,6 +5,8 @@ import SwiftUI
 struct IOSPlatformAppearancePage: View {
     var showsDone = false
     var gridWidth: CGFloat = 0
+    var idiom: PlatformDeviceIdiom? = nil
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
     @Environment(PlatformViewModel.self) private var platforms
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
@@ -13,7 +15,8 @@ struct IOSPlatformAppearancePage: View {
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
     private let background = Image.shared("platform-bg")
 
-    private var idiom: PlatformDeviceIdiom { AppConstants.Device.isIPad ? .pad : .phone }
+    private var resolvedIdiom: PlatformDeviceIdiom { idiom ?? (horizontalSizeClass == .regular ? .pad : .phone) }
+    private var gridPadding: CGFloat { resolvedIdiom == .pad ? AppConstants.Spacing.xl : AppConstants.Spacing.lg }
 
     var body: some View {
         let ordered = store.orderedPlatforms(platforms.platformInfo)
@@ -22,24 +25,24 @@ struct IOSPlatformAppearancePage: View {
                 Section {
                     PlatformAppearancePreview(
                         platform: platform,
-                        idiom: idiom,
+                        idiom: resolvedIdiom,
                         defaultBackground: background,
                         catalogRevision: pluginAvailability.catalogRevision,
                         width: 188,
                         gridWidth: gridWidth,
                         gridSpacing: AppConstants.Spacing.lg,
-                        gridPadding: AppConstants.Spacing.lg
+                        gridPadding: gridPadding
                     )
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                     .listRowBackground(Color.clear)
                 }
             }
-            PlatformAppearancePageSections(idiom: idiom, defaultBackground: background)
+            PlatformAppearancePageSections(idiom: resolvedIdiom, defaultBackground: background)
             if !ordered.isEmpty {
                 Section("平台顺序与单卡管理") {
                     ForEach(ordered) { platform in
                         NavigationLink {
-                            IOSPlatformAppearanceCardEditor(platform: platform, gridWidth: gridWidth)
+                            IOSPlatformAppearanceCardEditor(platform: platform, gridWidth: gridWidth, idiom: resolvedIdiom)
                         } label: {
                             LabeledContent {
                                 Text(store.snapshot.appearance(for: platform.pluginId).logoMode.appearanceTitle)
@@ -112,6 +115,8 @@ struct IOSPlatformAppearanceCardEditor: View {
     let platform: Platformdescription
     var showsDone = false
     var gridWidth: CGFloat = 0
+    var idiom: PlatformDeviceIdiom? = nil
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
     @Environment(PlatformViewModel.self) private var platforms
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
@@ -119,20 +124,21 @@ struct IOSPlatformAppearanceCardEditor: View {
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
     private let background = Image.shared("platform-bg")
 
-    private var idiom: PlatformDeviceIdiom { AppConstants.Device.isIPad ? .pad : .phone }
+    private var resolvedIdiom: PlatformDeviceIdiom { idiom ?? (horizontalSizeClass == .regular ? .pad : .phone) }
+    private var gridPadding: CGFloat { resolvedIdiom == .pad ? AppConstants.Spacing.xl : AppConstants.Spacing.lg }
 
     var body: some View {
         List {
             Section {
                 PlatformAppearancePreview(
                     platform: platform,
-                    idiom: idiom,
+                    idiom: resolvedIdiom,
                     defaultBackground: background,
                     catalogRevision: pluginAvailability.catalogRevision,
                     width: 188,
                     gridWidth: gridWidth,
                     gridSpacing: AppConstants.Spacing.lg,
-                    gridPadding: AppConstants.Spacing.lg
+                    gridPadding: gridPadding
                 )
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 .listRowBackground(Color.clear)

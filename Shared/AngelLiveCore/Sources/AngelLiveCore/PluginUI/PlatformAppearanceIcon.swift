@@ -235,11 +235,20 @@ public final class PlatformAppearanceSidebarIcons {
     }
 
     private var icons: [String: Entry] = [:]
+    // Tab labels request their first image before the asynchronous load starts.
+    @ObservationIgnored private var requestedDark = false
+
+    #if os(macOS)
+    private typealias NativeImage = NSImage
+    #else
+    private typealias NativeImage = UIImage
+    #endif
 
     private struct Entry {
         let logo: PlatformLogoMode
         let title: String
-        let image: Image
+        let dark: Bool
+        let image: NativeImage
     }
 
     private let library: PlatformAppearanceLibrary?
@@ -255,6 +264,7 @@ public final class PlatformAppearanceSidebarIcons {
         catalogRevision: UInt,
         dark: Bool
     ) -> Request {
+        requestedDark = dark
         let logos = platforms.map { ($0.pluginId, store.snapshot.appearance(for: $0.pluginId).logoMode) }
         return .init(
             platforms: platforms,
@@ -302,6 +312,7 @@ public final class PlatformAppearanceSidebarIcons {
                 next[platform.pluginId] = Entry(
                     logo: mode,
                     title: platform.title,
+                    dark: request.dark,
                     image: image
                 )
             }
@@ -314,9 +325,29 @@ public final class PlatformAppearanceSidebarIcons {
         side: CGFloat,
         displayScale: CGFloat
     ) -> Image {
+        let image = nativeImage(for: platform, side: side, displayScale: displayScale)
+        #if os(macOS)
+        return Image(nsImage: image).renderingMode(.original)
+        #else
+        return Image(uiImage: image).renderingMode(.original)
+        #endif
+    }
+
+    #if os(macOS)
+    package func platformNSImage(for platform: Platformdescription, side: CGFloat, displayScale: CGFloat) -> NSImage {
+        nativeImage(for: platform, side: side, displayScale: displayScale)
+    }
+    #else
+    package func platformUIImage(for platform: Platformdescription, side: CGFloat, displayScale: CGFloat) -> UIImage? {
+        nativeImage(for: platform, side: side, displayScale: displayScale)
+    }
+    #endif
+
+    private func nativeImage(for platform: Platformdescription, side: CGFloat, displayScale: CGFloat) -> NativeImage {
         let mode = store.snapshot.appearance(for: platform.pluginId).logoMode
-        if let entry = icons[platform.pluginId], entry.logo == mode, entry.title == platform.title {
-            return entry.image.renderingMode(.original)
+        if let entry = icons[platform.pluginId], entry.logo == mode,
+           entry.title == platform.title, entry.dark == requestedDark {
+            return entry.image
         }
         let fallback = PlatformAppearanceIcon(
             pluginID: platform.pluginId,
@@ -328,17 +359,27 @@ public final class PlatformAppearanceSidebarIcons {
             radius: side * 0.24,
             isAnimated: false
         )
-        return render(fallback, scale: displayScale)?.renderingMode(.original)
-            ?? Image(systemName: "textformat")
+        .environment(\.colorScheme, requestedDark ? .dark : .light)
+        if let image = render(fallback, scale: displayScale) { return image }
+        #if os(macOS)
+        let symbol = NSImage(systemSymbolName: "textformat", accessibilityDescription: nil) ?? NSImage(size: .zero)
+        symbol.isTemplate = false
+        return symbol
+        #else
+        return UIImage(systemName: "textformat")?.withTintColor(requestedDark ? .white : .black, renderingMode: .alwaysOriginal)
+            ?? UIImage().withRenderingMode(.alwaysOriginal)
+        #endif
     }
 
-    private func render<V: View>(_ view: V, scale: CGFloat) -> Image? {
+    private func render<V: View>(_ view: V, scale: CGFloat) -> NativeImage? {
         let renderer = ImageRenderer(content: view)
         renderer.scale = max(1, scale)
         #if os(macOS)
-        return renderer.nsImage.map(Image.init(nsImage:))
+        let image = renderer.nsImage
+        image?.isTemplate = false
+        return image
         #else
-        return renderer.uiImage.map(Image.init(uiImage:))
+        return renderer.uiImage?.withRenderingMode(.alwaysOriginal)
         #endif
     }
 }

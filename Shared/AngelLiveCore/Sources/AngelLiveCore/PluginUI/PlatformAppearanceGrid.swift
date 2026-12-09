@@ -30,8 +30,10 @@ public struct PlatformAppearanceGridLayout: Layout {
         subviews: Subviews,
         cache: inout ()
     ) -> CGSize {
-        let width =
-            proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 2 * horizontalPadding + spacing + 2 * 180
+        let fallbackColumns = CGFloat(idiom.defaultMetrics.columns)
+        let fallbackUnitWidth: CGFloat = idiom == .mac ? 220 : 188
+        let fallbackWidth = 2 * horizontalPadding + max(0, fallbackColumns - 1) * spacing + fallbackColumns * fallbackUnitWidth
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? fallbackWidth
         let (placements, height) = grid(width: width, subviews: subviews)
         let rows = placements.last.map { $0.row + 1 } ?? 0
         return CGSize(width: width, height: CGFloat(rows) * height + CGFloat(max(0, rows - 1)) * spacing)

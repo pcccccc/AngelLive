@@ -61,7 +61,7 @@ public enum AngelLiveEmptyIconTone: Sendable, Equatable {
 
 public enum AngelLiveSettingIconPalette: Sendable, Equatable {
     case brandCoralChecked, brandCoral, systemBlue, messageGreen, indigo, skyCyan
-    case amberOrange, steelBlue, coralRed, tangerine, violet, royalBlue
+    case amberOrange, steelBlue, coralRed, tangerine, violet, royalBlue, mintTeal, rosePink
 
     public func resolve(in scheme: ColorScheme) -> AngelLiveKubaiPalette {
         let isDark = scheme == .dark
@@ -126,6 +126,18 @@ public enum AngelLiveSettingIconPalette: Sendable, Equatable {
                         badge: Color(.sRGB, red: 0.231, green: 0.510, blue: 0.965))
                 : .init(color: Color(.sRGB, red: 0.231, green: 0.510, blue: 0.965),
                         badge: Color(.sRGB, red: 0.145, green: 0.388, blue: 0.922))
+        case .mintTeal:
+            return isDark
+                ? .init(color: Color(.sRGB, red: 0.176, green: 0.831, blue: 0.749),
+                        badge: Color(.sRGB, red: 0.078, green: 0.722, blue: 0.651))
+                : .init(color: Color(.sRGB, red: 0.078, green: 0.722, blue: 0.651),
+                        badge: Color(.sRGB, red: 0.051, green: 0.580, blue: 0.533))
+        case .rosePink:
+            return isDark
+                ? .init(color: Color(.sRGB, red: 1.000, green: 0.216, blue: 0.373),
+                        badge: Color(.sRGB, red: 0.957, green: 0.247, blue: 0.369))
+                : .init(color: Color(.sRGB, red: 1.000, green: 0.176, blue: 0.333),
+                        badge: Color(.sRGB, red: 0.882, green: 0.114, blue: 0.282))
         }
     }
 }

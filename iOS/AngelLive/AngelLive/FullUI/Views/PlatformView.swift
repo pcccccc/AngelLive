@@ -15,18 +15,21 @@ struct IOSPlatformGrid: View {
     let customize: (Platformdescription) -> Void
 
     @Environment(\.platformAppearanceLibrary) private var library
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
     var body: some View {
-        let idiom: PlatformDeviceIdiom = AppConstants.Device.isIPad ? .pad : .phone
+        let idiom: PlatformDeviceIdiom = horizontalSizeClass == .regular ? .pad : .phone
         let snapshot = store.snapshot
         let ordered = store.orderedPlatforms(platforms)
         let ids = ordered.map(\.pluginId)
         let spacing = AppConstants.Spacing.lg
+        let horizontalPadding = idiom == .pad ? AppConstants.Spacing.xl : AppConstants.Spacing.lg
         ScrollView {
             PlatformAppearanceGridLayout(
                 idiom: idiom, density: snapshot.gridDensity, aspect: snapshot.cardAspect,
-                metrics: snapshot.metrics(for: idiom), spacing: spacing, horizontalPadding: spacing
+                metrics: snapshot.metrics(for: idiom), spacing: spacing, horizontalPadding: horizontalPadding
             ) {
                 ForEach(ordered) { platform in
                     let appearance = snapshot.appearance(for: platform.pluginId)
@@ -38,8 +41,11 @@ struct IOSPlatformGrid: View {
                             appearance: appearance, snapshot: snapshot, idiom: idiom,
                             defaultBackground: .shared("platform-bg"), catalogRevision: catalogRevision
                         )
-                        .shadow(color: AppConstants.Shadow.lg.color, radius: AppConstants.Shadow.lg.radius,
-                                x: AppConstants.Shadow.lg.x, y: AppConstants.Shadow.lg.y)
+                        .shadow(
+                            color: .black.opacity(colorScheme == .dark ? 0 : 0.07),
+                            radius: AppConstants.Shadow.lg.radius,
+                            x: AppConstants.Shadow.lg.x, y: AppConstants.Shadow.lg.y
+                        )
                     }
                     .buttonStyle(PlatformCardButtonStyle())
                     .contextMenu {

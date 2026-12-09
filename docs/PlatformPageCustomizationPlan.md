@@ -121,12 +121,16 @@ public struct PlatformAppearanceSnapshot: Codable, Equatable, Sendable {
 
 #### 预设列数映射（未开启单端 `useCustomMetrics` 时）
 
+iOS 和 iPadOS 按配置页容器的水平尺寸类别（`horizontalSizeClass`）选择布局。iPhone Duo 折叠态和紧凑分屏等 `.compact` 容器使用 `phone`，iPhone Duo 展开全屏和 iPad 常规窗口等 `.regular` 容器使用 `pad`。
+
 | 设备形态 (`PlatformDeviceIdiom`) | `comfortable`（舒展） | `standard`（标准，默认） | `compact`（紧凑） |
 | --- | --- | --- | --- |
-| `phone`（竖屏紧凑） | 1 列 | 2 列 | 3 列 |
-| `pad`（常规宽度） | 2 列 | 3 列 | 4 列 |
+| `phone`（紧凑宽度） | 1 列 | 2 列 | 3 列 |
+| `pad`（常规宽度） | 2~3 列（最小宽 248pt） | 3~4 列（最小宽 188pt） | 4~5 列（最小宽 144pt） |
 | `mac`（自适应窗口宽度） | 2~3 列（最小宽 280pt） | 3~4 列（最小宽 220pt） | 4~5 列（最小宽 176pt） |
 | `tv`（1920pt 画布） | 3 列 | 4 列 | 5 列 |
+
+`pad` 根据扣除水平边距和列间距后可容纳的卡片数排布。常规宽度的窄分屏容不下表中起始列数时会自动减列，最少显示一列。
 
 ### 3.2 图标主色提取（`PlatformIconDominantColor.swift`）
 
@@ -195,9 +199,13 @@ public struct PlatformAppearanceSnapshot: Codable, Equatable, Sendable {
 3. **卡片背景解析（`card.backgroundOverride ?? snapshot.globalBackground`）**：
    - `.defaultAsset`：现有 `Image("platform-bg")` 铺满裁剪。
    - `.dominantIconAura`：基于插件方形图标提取主色（无主色时回退基于 `PluginManagementMonogramStyle` 调色板的克制渐变），配合微光径向/线性过渡，适配浅色/深色模式。
-   - `.systemSurface`：各端原生次级卡片表面 + 1px 内描边（`.strokeBorder(.primary.opacity(0.08), lineWidth: 1)`），保证浅色与深色背景下的边界清晰度。
+   - `.systemSurface` 使用平台原生次级卡片表面。
    - `.preset(_)`：5 款克制低噪点双色渐变，保证前景可读性。
    - `.customImage(assetID, focalY)`：按 `focalY` 垂直焦点裁切铺满，叠加用户可调模糊半径（`backgroundBlurRadius`）与可选对比度保护暗角（`contrastScrimEnabled`）。
+   - tvOS 和其他平台展示的 `.tv` 形态均省略卡片描边。其余形态需要描边时沿卡片的连续圆角向内绘制 1 个物理像素，线宽为 `1 / max(displayScale, 1)` pt。
+   - 开启「增强对比度」时，所有带描边的设备形态均使用 22% 不透明度的系统主色（`.primary`），覆盖所有背景样式。
+   - 普通对比度下，深色模式的预设渐变和自定义图片使用 10% 白色内描边，其余背景使用 8% 白色内描边。浅色模式仅为系统表面和自定义图片绘制 6% 黑色内描边。
+   - iOS 和 iPadOS 网格在浅色模式下使用 7% 黑色卡片阴影，深色模式下阴影透明。阴影半径与偏移取自 `AppConstants.Shadow.lg`。
 4. **双列跨度网格布局（`spansTwoColumns`）**：
    - 提供共享网格排布计算器 `PlatformGridLayoutPlanner`：给定容器总宽 `containerWidth`、列数 `columnsCount`、间距 `spacing`、水平边距 `horizontalPadding` 与有序平台列表：
      - 单列槽宽 `unitWidth = (containerWidth - horizontalPadding * 2 - spacing * CGFloat(columnsCount - 1)) / CGFloat(columnsCount)`；

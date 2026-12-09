@@ -110,7 +110,7 @@ private extension HomeView {
             GeometryReader { geometry in
                 homeNavigationContent(
                     containerSize: geometry.size,
-                    backgroundTopExtension: geometry.safeAreaInsets.top
+                    safeAreaInsets: geometry.safeAreaInsets
                 )
                 .overlay(alignment: .top) {
                     if #available(iOS 26, *) {
@@ -126,9 +126,9 @@ private extension HomeView {
         }
     }
 
-    func homeNavigationContent(containerSize: CGSize, backgroundTopExtension: CGFloat) -> some View {
+    func homeNavigationContent(containerSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
         let showsNavigationTitle = homeNavigationModel.showsNavigationTitle
-        return homeScrollView(containerSize: containerSize, backgroundTopExtension: backgroundTopExtension)
+        return homeScrollView(containerSize: containerSize, safeAreaInsets: safeAreaInsets)
             .navigationTitle(showsNavigationTitle ? "首页" : "")
             .navigationBarTitleDisplayMode(.inline)
             // Keep the native bar's geometry stable while its title/background
@@ -149,7 +149,7 @@ private extension HomeView {
         )
     }
 
-    func homeScrollView(containerSize: CGSize, backgroundTopExtension: CGFloat) -> some View {
+    func homeScrollView(containerSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
         let containerWidth = containerSize.width
         let featuredCardWidth = featuredRoomCardWidth(for: containerWidth)
         let compactCardWidth = compactRoomCardWidth(for: containerWidth)
@@ -177,7 +177,7 @@ private extension HomeView {
                     HomeHeroCarousel(
                         entries: viewModel.bannerEntries,
                         containerSize: containerSize,
-                        backgroundTopExtension: backgroundTopExtension,
+                        safeAreaInsets: safeAreaInsets,
                         metrics: homeNavigationModel,
                         onOpenRoom: { room, rooms in
                             openRoom(room, rooms: rooms, mode: .direct)
@@ -194,6 +194,7 @@ private extension HomeView {
                         rooms: Array(favoriteModel.roomList.prefix(10)),
                         isRefreshing: favoriteModel.isFavoriteStatusRefreshing,
                         cardWidth: featuredCardWidth,
+                        safeAreaInsets: safeAreaInsets,
                         namespace: roomTransitionNamespace,
                         onSelect: { room in
                             openRoom(room, mode: .local)
@@ -212,6 +213,7 @@ private extension HomeView {
                     HomePluginRoomSection(
                         entry: firstPluginSection,
                         cardWidth: pluginCardWidth,
+                        safeAreaInsets: safeAreaInsets,
                         gridColumnCount: gridColumnCount,
                         namespace: roomTransitionNamespace,
                         onSelect: { room, rooms, sourceID in
@@ -235,6 +237,7 @@ private extension HomeView {
                     HomePluginRoomSection(
                         entry: entry,
                         cardWidth: pluginCardWidth,
+                        safeAreaInsets: safeAreaInsets,
                         gridColumnCount: gridColumnCount,
                         namespace: roomTransitionNamespace,
                         onSelect: { room, rooms, sourceID in
@@ -251,7 +254,8 @@ private extension HomeView {
                 if isAwaitingFirstContent {
                     HomeRoomSectionsLoading(
                         featuredCardWidth: featuredCardWidth,
-                        compactCardWidth: compactCardWidth
+                        compactCardWidth: compactCardWidth,
+                        safeAreaInsets: safeAreaInsets
                     )
                     .padding(.top, favoriteModel.roomList.isEmpty ? -44 : 0)
                 }
@@ -271,6 +275,9 @@ private extension HomeView {
                     )
                 }
             }
+            .frame(width: containerWidth)
+            .padding(.leading, safeAreaInsets.leading)
+            .padding(.trailing, safeAreaInsets.trailing)
             .padding(.bottom, 128)
             .background {
                 HomeScrollOffsetProbe(onChange: homeNavigationModel.updateScrollMetrics,
@@ -285,6 +292,11 @@ private extension HomeView {
                 .frame(width: 0, height: 0)
             }
         }
+        // The canvas can paint beneath the system bars; its vertical scroll bounds stay in the safe area.
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .scrollClipDisabled()
+        .padding(.leading, -safeAreaInsets.leading)
+        .padding(.trailing, -safeAreaInsets.trailing)
         .background(AppConstants.Colors.primaryBackground)
         .refreshable {
             if #available(iOS 26, *) {
@@ -621,6 +633,7 @@ private struct HomeFavoriteSection: View {
     let rooms: [LiveModel]
     let isRefreshing: Bool
     let cardWidth: CGFloat
+    let safeAreaInsets: EdgeInsets
     let namespace: Namespace.ID
     let onSelect: (LiveModel) -> Void
 
@@ -630,6 +643,7 @@ private struct HomeFavoriteSection: View {
             subtitle: isRefreshing ? "状态更新中" : nil,
             items: rooms.map { HomeRoomPresentation(room: $0) },
             cardWidth: cardWidth,
+            safeAreaInsets: safeAreaInsets,
             emptyMessage: "收藏常看的直播间，之后可以从这里快速进入",
             emptySystemImage: "heart",
             trailing: {
@@ -649,6 +663,7 @@ private struct HomeFavoriteSection: View {
 private struct HomePluginRoomSection: View {
     let entry: HomeSectionEntry
     let cardWidth: CGFloat
+    let safeAreaInsets: EdgeInsets
     let gridColumnCount: Int?
     let namespace: Namespace.ID
     let onSelect: (LiveModel, [LiveModel], String?) -> Void
@@ -691,6 +706,7 @@ private struct HomePluginRoomSection: View {
                 )
             },
             cardWidth: cardWidth,
+            safeAreaInsets: safeAreaInsets,
             gridColumnCount: gridColumnCount,
             trailing: {
                 if let route {
@@ -713,6 +729,7 @@ private struct HomeRoomSection<Trailing: View>: View {
     let subtitle: String?
     let items: [HomeRoomPresentation]
     let cardWidth: CGFloat
+    let safeAreaInsets: EdgeInsets
     let gridColumnCount: Int?
     let emptyMessage: String?
     let emptySystemImage: String
@@ -725,6 +742,7 @@ private struct HomeRoomSection<Trailing: View>: View {
         subtitle: String?,
         items: [HomeRoomPresentation],
         cardWidth: CGFloat,
+        safeAreaInsets: EdgeInsets,
         gridColumnCount: Int? = nil,
         emptyMessage: String? = nil,
         emptySystemImage: String = "rectangle.stack",
@@ -736,6 +754,7 @@ private struct HomeRoomSection<Trailing: View>: View {
         self.subtitle = subtitle
         self.items = items
         self.cardWidth = cardWidth
+        self.safeAreaInsets = safeAreaInsets
         self.gridColumnCount = gridColumnCount
         self.emptyMessage = emptyMessage
         self.emptySystemImage = emptySystemImage
@@ -786,11 +805,15 @@ private struct HomeRoomSection<Trailing: View>: View {
                         }
                 }
             }
-            .padding(.horizontal, AppConstants.Spacing.xl)
+            .padding(.leading, AppConstants.Spacing.xl + safeAreaInsets.leading)
+            .padding(.trailing, AppConstants.Spacing.xl + safeAreaInsets.trailing)
         }
+        .contentMargins(0, for: .scrollContent)
         .frame(minHeight: measuredRailHeight)
         .clipped()
         .scrollIndicators(.hidden)
+        .padding(.leading, -safeAreaInsets.leading)
+        .padding(.trailing, -safeAreaInsets.trailing)
         .onChange(of: cardWidth) { _, _ in measuredRailHeight = 0 }
         .onChange(of: dynamicTypeSize) { _, _ in measuredRailHeight = 0 }
         .onChange(of: items.map(\.id)) { _, _ in measuredRailHeight = 0 }
@@ -895,13 +918,14 @@ private struct HomeSeeAllLabel: View {
 private struct HomeHeroCarousel: View {
     let entries: [HomeBannerEntry]
     let containerSize: CGSize
-    let backgroundTopExtension: CGFloat
+    let safeAreaInsets: EdgeInsets
     let metrics: HomeNavigationModel
     let onOpenRoom: (LiveModel, [LiveModel]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedPageID: Int? = 1
     @State private var currentBannerID: String?
     @State private var transitionTargetID: String?
@@ -936,8 +960,9 @@ private struct HomeHeroCarousel: View {
         cardHeight + pullExtension
     }
 
-    private var artworkHeight: CGFloat {
-        displayedCardHeight + backgroundTopExtension
+    private var artworkLayout: HomeHeroArtworkLayout {
+        HomeHeroArtworkLayout(viewportWidth: viewportWidth, cardHeight: displayedCardHeight,
+                              safeAreaInsets: safeAreaInsets, isRegular: horizontalSizeClass == .regular)
     }
 
     private var isPulling: Bool {
@@ -976,25 +1001,6 @@ private struct HomeHeroCarousel: View {
             ?? pages.first(where: { $0.id == 1 })?.entry
         let indicatorSpace = banners.count > 1 ? pageIndicatorWidth + 16 : 0
         ZStack(alignment: .bottomTrailing) {
-            if #available(iOS 26.0, *), let backdropEntry {
-                HomeHeroBackdrop(
-                    preferredImageURL: backdropEntry.preferredHeroImageURL,
-                    fallbackImageURL: backdropEntry.fallbackHeroImageURL,
-                    cardWidth: viewportWidth,
-                    cardHeight: artworkHeight,
-                    imageDecodeHeight: cardHeight,
-                    backgroundTopExtension: backgroundTopExtension,
-                    presentationScale: reduceMotion ? 1 : 1.1
-                )
-                // Keep the system's surrounding-area extension behind the actual
-                // carousel artwork, which also covers the top safe area.
-                .frame(width: viewportWidth, height: artworkHeight)
-                .backgroundExtensionEffect()
-                .frame(height: displayedCardHeight, alignment: .bottom)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-
             ScrollView(.horizontal) {
                 HStack(spacing: cardSpacing) {
                     ForEach(pages) { page in
@@ -1010,6 +1016,8 @@ private struct HomeHeroCarousel: View {
                         .frame(width: 0, height: 0)
                 }
             }
+            .contentMargins(0, for: .scrollContent)
+            .contentMargins(0, for: .scrollIndicators)
             .defaultScrollAnchor(.center)
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
@@ -1017,10 +1025,7 @@ private struct HomeHeroCarousel: View {
             // Only drawing extends upward, using the same page reveal.
             .scrollClipDisabled()
             .frame(width: viewportWidth, height: displayedCardHeight)
-            .clipShape(HomeHeroArtworkClip(topExtension: backgroundTopExtension))
-            // Keep the opaque viewport fill from covering the artwork's
-            // background extension in the surrounding safe area.
-            .background(AppConstants.Colors.primaryBackground, ignoresSafeAreaEdges: [])
+            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top))
             .onChange(of: viewportWidth) { normalizeSelection() }
             .onChange(of: layoutDirection) { normalizeSelection() }
 
@@ -1036,10 +1041,35 @@ private struct HomeHeroCarousel: View {
                     .padding(.bottom, AppConstants.Spacing.xxl)
             }
         }
+        .frame(width: viewportWidth, height: displayedCardHeight)
+        .background(alignment: .bottomLeading) {
+            if let backdropEntry {
+                let backdrop = ZStack {
+                    HomeHeroBackdrop(entry: backdropEntry, layout: artworkLayout, imageDecodeHeight: cardHeight)
+                        .compositingGroup()
+                        .blendMode(.plusLighter)
+                        .id(backdropEntry.id)
+                        .transition(.opacity)
+                }
+                .compositingGroup()
+                .animation(reduceMotion ? nil : .timingCurve(0.76, 0, 0.24, 1, duration: 0.78), value: backdropEntry.id)
+                Group {
+                    if #available(iOS 26.0, *) {
+                        backdrop.backgroundExtensionEffect(isEnabled: safeAreaInsets.leading == 0 && safeAreaInsets.trailing == 0)
+                    } else {
+                        backdrop
+                    }
+                }
+                .frame(width: artworkLayout.backdropWidth, height: artworkLayout.height)
+                .padding(.leading, -safeAreaInsets.leading)
+                .padding(.trailing, -safeAreaInsets.trailing)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         // Extend the image viewport, rather than distorting the entire page.
         // Counter-offset tracks the live scroll through refresh and settling;
         // the outer layout height stays fixed, so this cannot feed back into it.
-        .frame(height: displayedCardHeight, alignment: .top)
         .offset(y: -pullExtension)
         .frame(height: cardHeight, alignment: .top)
         .frame(maxWidth: .infinity)
@@ -1149,7 +1179,7 @@ private struct HomeHeroCarousel: View {
     private func heroPage(for entry: HomeBannerEntry, indicatorSpace: CGFloat) -> some View {
         heroDestination(for: entry, indicatorSpace: indicatorSpace)
             .frame(width: cardWidth, height: displayedCardHeight)
-            .clipShape(HomeHeroArtworkClip(topExtension: backgroundTopExtension))
+            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top))
     }
 
     @ViewBuilder
@@ -1165,10 +1195,8 @@ private struct HomeHeroCarousel: View {
             } label: {
                 HomeHeroCard(
                     entry: entry,
-                    cardWidth: cardWidth,
-                    cardHeight: displayedCardHeight,
+                    layout: artworkLayout,
                     imageDecodeHeight: cardHeight,
-                    backgroundTopExtension: backgroundTopExtension,
                     pageInset: pageInset,
                     cardSpacing: cardSpacing,
                     pageIndicatorReservedWidth: indicatorSpace
@@ -1187,10 +1215,8 @@ private struct HomeHeroCarousel: View {
             ) {
                 HomeHeroCard(
                     entry: entry,
-                    cardWidth: cardWidth,
-                    cardHeight: displayedCardHeight,
+                    layout: artworkLayout,
                     imageDecodeHeight: cardHeight,
-                    backgroundTopExtension: backgroundTopExtension,
                     pageInset: pageInset,
                     cardSpacing: cardSpacing,
                     pageIndicatorReservedWidth: indicatorSpace
@@ -1209,58 +1235,33 @@ private struct HomeHeroLoopPage: Identifiable {
 
 private struct HomeHeroCard: View {
     let entry: HomeBannerEntry
-    let cardWidth: CGFloat
-    let cardHeight: CGFloat
+    let layout: HomeHeroArtworkLayout
     let imageDecodeHeight: CGFloat
-    let backgroundTopExtension: CGFloat
     let pageInset: CGFloat
     let cardSpacing: CGFloat
     let pageIndicatorReservedWidth: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var cardWidth: CGFloat { layout.viewportWidth }
+    private var cardHeight: CGFloat { layout.cardHeight }
+
     var body: some View {
-        // The page edge remains the moving reveal mask. Give the image a
-        // separate S-curve, with zero velocity at either end and at most 18%
-        // viewport travel; counter-translation keeps the visible region filled.
-        let imageScale: CGFloat = reduceMotion ? 1 : 1.1
         let animatesReveal = !reduceMotion
+        let stride = cardWidth + cardSpacing
 
         ZStack(alignment: .bottom) {
-            HomeHeroRemoteImage(
-                url: entry.preferredHeroImageURL,
-                fallbackURL: entry.fallbackHeroImageURL,
-                // A stable decode size avoids a new image-processing cache key
-                // on every drag frame; only the presentation viewport grows.
-                targetSize: CGSize(width: cardWidth, height: imageDecodeHeight),
-                presentationScale: imageScale
-            )
-                .frame(width: cardWidth, height: cardHeight + backgroundTopExtension)
-                .visualEffect { content, proxy in
-                    let progress = pageProgress(
-                        for: proxy,
-                        pageInset: pageInset,
-                        pageStride: cardWidth + cardSpacing
-                    )
-                    let distance = abs(progress)
-                    let easedDistance = distance * distance * (3 - 2 * distance)
-                    let direction: CGFloat = progress < 0 ? -1 : 1
-                    let imagePosition = direction * easedDistance * 0.18
-                    return content
-                        .scaleEffect(imageScale)
-                        .offset(x: animatesReveal ? (imagePosition - progress) * cardWidth : 0)
-                }
+            GeometryReader { proxy in
+                let progress = pageProgress(for: proxy, pageInset: pageInset, pageStride: stride)
+                artwork(imageOffset: layout.imageOffset(progress: progress, reduceMotion: reduceMotion))
+            }
+                .frame(width: cardWidth, height: layout.height)
                 .frame(height: cardHeight, alignment: .bottom)
                 .allowsHitTesting(false)
 
-            VStack(spacing: 0) {
-                HomeHeroGradient.topShade
-                    .frame(height: backgroundTopExtension)
-                HomeHeroGradient()
-                    .frame(height: cardHeight)
-            }
-            .frame(height: cardHeight, alignment: .bottom)
-            .allowsHitTesting(false)
+            layout.gradient
+                .frame(height: cardHeight, alignment: .bottom)
+                .allowsHitTesting(false)
 
             VStack {
                 Spacer(minLength: 0)
@@ -1279,7 +1280,7 @@ private struct HomeHeroCard: View {
                 let progress = abs(pageProgress(
                     for: proxy,
                     pageInset: pageInset,
-                    pageStride: cardWidth + cardSpacing
+                    pageStride: stride
                 ))
                 // Reveal the title near the end of the gesture. A
                 // position-driven fade reverses immediately with the finger;
@@ -1298,6 +1299,67 @@ private struct HomeHeroCard: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityDescription)
+    }
+
+    @ViewBuilder
+    private func artwork(imageOffset: CGFloat) -> some View {
+        if layout.usesAtmosphere {
+            ZStack {
+                HomeHeroAtmosphere(entry: entry, layout: layout, imageDecodeHeight: imageDecodeHeight,
+                                   imageOffset: imageOffset)
+                    .padding(.leading, -layout.safeAreaInsets.leading)
+                    .padding(.trailing, -layout.safeAreaInsets.trailing)
+                    .frame(width: cardWidth, height: layout.height)
+                    .clipped()
+
+                foregroundArtwork(imageOffset: imageOffset)
+                    .frame(width: cardWidth, height: layout.height)
+                    .mask {
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: layout.safeAreaInsets.top)
+                            if layout.safeAreaInsets.top > 0 {
+                                LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: min(32, cardHeight))
+                            }
+                            Color.white
+                        }
+                        .mask {
+                            HStack(spacing: 0) {
+                                LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: min(36, layout.safeAreaInsets.leading))
+                                Color.white
+                                LinearGradient(colors: [.white, .clear], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: min(36, layout.safeAreaInsets.trailing))
+                            }
+                        }
+                    }
+            }
+        } else {
+            foregroundArtwork(imageOffset: imageOffset)
+        }
+    }
+
+    @ViewBuilder
+    private func foregroundArtwork(imageOffset: CGFloat) -> some View {
+        let height = layout.height
+        let cardWidth = layout.viewportWidth
+        let image = layout.image(entry: entry, decodeHeight: imageDecodeHeight, reduceMotion: reduceMotion)
+        if let naturalMediaWidth = layout.wideMediaWidth {
+            let feather = min(32, (cardWidth - naturalMediaWidth) / 2)
+            let fade = min(0.5, feather / max(1, naturalMediaWidth))
+            image
+                .mask {
+                    LinearGradient(
+                        stops: [.init(color: .clear, location: 0), .init(color: .white, location: fade),
+                                .init(color: .white, location: 1 - fade), .init(color: .clear, location: 1)],
+                        startPoint: .leading, endPoint: .trailing
+                    )
+                }
+                .frame(width: cardWidth, height: height)
+                .offset(x: imageOffset)
+        } else {
+            image.offset(x: imageOffset)
+        }
     }
 
     private var heroTitle: String {
@@ -1369,34 +1431,140 @@ nonisolated private struct HomeHeroArtworkClip: Shape {
     }
 }
 
-private struct HomeHeroBackdrop: View {
-    let preferredImageURL: URL?
-    let fallbackImageURL: URL?
-    let cardWidth: CGFloat
+private struct HomeHeroArtworkLayout {
+    let viewportWidth: CGFloat
     let cardHeight: CGFloat
+    let safeAreaInsets: EdgeInsets
+    let isRegular: Bool
+
+    var height: CGFloat { cardHeight + safeAreaInsets.top }
+    var backdropWidth: CGFloat { viewportWidth + safeAreaInsets.leading + safeAreaInsets.trailing }
+    var wideMediaWidth: CGFloat? {
+        let width = height * (16.0 / 9.0)
+        return isRegular && width < viewportWidth ? width : nil
+    }
+    var usesAtmosphere: Bool {
+        wideMediaWidth != nil || safeAreaInsets.top > 0 || safeAreaInsets.leading > 0 || safeAreaInsets.trailing > 0
+    }
+
+    func imageScale(reduceMotion: Bool) -> CGFloat {
+        reduceMotion ? 1 : (wideMediaWidth == nil ? 1.1 : 1.03)
+    }
+
+    func imageOffset(progress: CGFloat, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion else { return 0 }
+        if let wideMediaWidth {
+            let feather = min(32, (viewportWidth - wideMediaWidth) / 2)
+            return -progress * min(feather, wideMediaWidth * 0.015)
+        }
+        let distance = abs(progress)
+        let eased = distance * distance * (3 - 2 * distance)
+        return ((progress < 0 ? -eased : eased) * 0.18 - progress) * viewportWidth
+    }
+
+    @MainActor func image(entry: HomeBannerEntry, decodeHeight: CGFloat, reduceMotion: Bool) -> some View {
+        let width = wideMediaWidth ?? viewportWidth
+        let scale = imageScale(reduceMotion: reduceMotion)
+        return HomeHeroRemoteImage(
+            url: entry.preferredHeroImageURL,
+            fallbackURL: entry.fallbackHeroImageURL,
+            targetSize: CGSize(width: viewportWidth, height: decodeHeight),
+            presentationScale: scale
+        )
+        .frame(width: width, height: height)
+        .scaleEffect(scale)
+        .frame(width: width, height: height)
+    }
+
+    @MainActor var gradient: some View {
+        VStack(spacing: 0) {
+            HomeHeroGradient.topShade.frame(height: safeAreaInsets.top)
+            HomeHeroGradient().frame(height: cardHeight)
+        }
+    }
+}
+
+private struct HomeHeroAtmosphere: View {
+    let entry: HomeBannerEntry
+    let layout: HomeHeroArtworkLayout
     let imageDecodeHeight: CGFloat
-    let backgroundTopExtension: CGFloat
-    let presentationScale: CGFloat
+    var imageOffset: CGFloat = 0
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        let width = layout.viewportWidth
+        let height = layout.height
+        let radius: CGFloat = 26
+        let bleed = 3 * radius
+        let leftInset = layoutDirection == .leftToRight ? layout.safeAreaInsets.leading : layout.safeAreaInsets.trailing
+        Canvas { context, _ in
+            guard let slice = context.resolveSymbol(id: 0) else { return }
+            // Reflect the finished viewport, including its wide wings, across its exact edges.
+            // Vertical reflections supply real pixels to the blur at the top and bottom.
+            for row in -1...1 {
+                for column in -1...1 {
+                    var tile = context
+                    tile.translateBy(x: bleed + leftInset + (CGFloat(column) + 0.5) * width,
+                                     y: bleed + (CGFloat(row) + 0.5) * height)
+                    tile.scaleBy(x: column == 0 ? 1 : -1, y: row == 0 ? 1 : -1)
+                    tile.draw(slice, at: .zero)
+                }
+            }
+        } symbols: {
+            viewportSlice.tag(0)
+        }
+        .frame(width: layout.backdropWidth + 2 * bleed, height: height + 2 * bleed)
+        .blur(radius: radius)
+        .frame(width: layout.backdropWidth, height: layout.height)
+        .clipped()
+    }
+
+    private var viewportSlice: some View {
+        let width = layout.viewportWidth
+        let height = layout.height
+        let mediaWidth = layout.wideMediaWidth ?? width * layout.imageScale(reduceMotion: reduceMotion)
+        return Canvas { context, size in
+            guard mediaWidth > 0, let media = context.resolveSymbol(id: 0) else { return }
+            let center = size.width / 2 + imageOffset
+            // Mirror the natural-width artwork into the wings. Compact pages normally
+            // show only the center tile, with its original parallax overscan.
+            let first = Int(floor((-center + mediaWidth / 2) / mediaWidth))
+            let last = Int(ceil((width - center - mediaWidth / 2) / mediaWidth))
+            for index in first...last {
+                var tile = context
+                tile.translateBy(x: center + CGFloat(index) * mediaWidth, y: height / 2)
+                tile.scaleBy(x: index.isMultiple(of: 2) ? 1 : -1, y: 1)
+                tile.draw(media, at: .zero)
+            }
+        } symbols: {
+            layout.image(entry: entry, decodeHeight: imageDecodeHeight, reduceMotion: reduceMotion)
+                .frame(width: mediaWidth, height: height)
+                .clipped()
+                .tag(0)
+        }
+        .frame(width: width, height: height)
+    }
+}
+
+private struct HomeHeroBackdrop: View {
+    let entry: HomeBannerEntry
+    let layout: HomeHeroArtworkLayout
+    let imageDecodeHeight: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            HomeHeroRemoteImage(
-                url: preferredImageURL,
-                fallbackURL: fallbackImageURL,
-                targetSize: CGSize(width: cardWidth, height: imageDecodeHeight),
-                presentationScale: presentationScale
-            )
-                .frame(width: cardWidth, height: cardHeight)
-                .scaleEffect(presentationScale)
-                .clipped()
-
-            VStack(spacing: 0) {
-                HomeHeroGradient.topShade
-                    .frame(height: backgroundTopExtension)
-                HomeHeroGradient()
-                    .frame(height: cardHeight - backgroundTopExtension)
+            if layout.usesAtmosphere {
+                HomeHeroAtmosphere(entry: entry, layout: layout, imageDecodeHeight: imageDecodeHeight)
+            } else {
+                layout.image(entry: entry, decodeHeight: imageDecodeHeight, reduceMotion: reduceMotion)
+                    .clipped()
             }
+            layout.gradient
         }
+        .frame(width: layout.backdropWidth, height: layout.height)
     }
 }
 
@@ -1690,6 +1858,7 @@ private extension View {
         if #available(iOS 26.0, *) {
             self
                 .scrollEdgeEffectHidden(!isScrolled, for: .top)
+                .scrollEdgeEffectHidden(true, for: .horizontal)
                 .toolbarBackground(isScrolled ? .automatic : .hidden, for: .navigationBar)
         } else {
             self
@@ -1792,11 +1961,12 @@ private struct HomeCompactHeader: View {
 private struct HomeRoomSectionsLoading: View {
     let featuredCardWidth: CGFloat
     let compactCardWidth: CGFloat
+    let safeAreaInsets: EdgeInsets
 
     var body: some View {
         VStack(alignment: .leading, spacing: 30) {
-            HomeRoomSectionLoading(cardWidth: featuredCardWidth)
-            HomeRoomSectionLoading(cardWidth: compactCardWidth)
+            HomeRoomSectionLoading(cardWidth: featuredCardWidth, safeAreaInsets: safeAreaInsets)
+            HomeRoomSectionLoading(cardWidth: compactCardWidth, safeAreaInsets: safeAreaInsets)
         }
         .accessibilityHidden(true)
     }
@@ -1804,6 +1974,7 @@ private struct HomeRoomSectionsLoading: View {
 
 private struct HomeRoomSectionLoading: View {
     let cardWidth: CGFloat
+    let safeAreaInsets: EdgeInsets
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
@@ -1824,11 +1995,15 @@ private struct HomeRoomSectionLoading: View {
                         LiveRoomCardSkeleton(width: cardWidth)
                     }
                 }
-                .padding(.horizontal, AppConstants.Spacing.xl)
+                .padding(.leading, AppConstants.Spacing.xl + safeAreaInsets.leading)
+                .padding(.trailing, AppConstants.Spacing.xl + safeAreaInsets.trailing)
             }
+            .contentMargins(0, for: .scrollContent)
             .scrollDisabled(true)
             .scrollIndicators(.hidden)
             .clipped()
+            .padding(.leading, -safeAreaInsets.leading)
+            .padding(.trailing, -safeAreaInsets.trailing)
         }
     }
 }

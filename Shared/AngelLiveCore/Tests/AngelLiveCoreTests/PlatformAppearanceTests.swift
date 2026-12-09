@@ -32,6 +32,95 @@ import UniformTypeIdentifiers
     }
 
     #if !os(tvOS)
+    @Test @MainActor func sidebarNativeImagesPreserveColorAcrossAppearanceRequests() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PlatformAppearanceStore(directory: directory)
+        let storage = try LiveParsePluginStorage(baseDirectory: directory.appending(path: "plugins"))
+        let icons = PlatformAppearanceSidebarIcons(library: .init(
+            store: store, artwork: PlatformAppearanceArtworkLoader(storage: storage),
+            assets: PlatformAppearanceAssetCache(directory: directory.appending(path: "assets"))
+        ))
+        let platform = Platformdescription(title: "Example", pluginId: "fixture.alpha", bigPic: "", smallPic: "",
+                                           descripiton: "", liveType: "fixture.alpha")
+        await store.ready()
+
+        func pixels() throws -> Data {
+            #if os(macOS)
+            let image = icons.platformNSImage(for: platform, side: 24, displayScale: 2)
+            #expect(!image.isTemplate)
+            let bitmap = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            #else
+            let image = try #require(icons.platformUIImage(for: platform, side: 24, displayScale: 2))
+            #expect(image.renderingMode == .alwaysOriginal)
+            let bitmap = try #require(image.cgImage)
+            #endif
+            #expect(bitmap.width == 48 && bitmap.height == 48)
+            return try #require(bitmap.dataProvider?.data) as Data
+        }
+
+        let lightRequest = icons.request(platforms: [platform], catalogRevision: 0, dark: false)
+        let lightFallback = try pixels()
+        await icons.load(lightRequest, side: 24, displayScale: 2)
+        let lightLoaded = try pixels()
+        #expect(lightLoaded == lightFallback)
+        #expect(try pixels() == lightLoaded)
+
+        let darkRequest = icons.request(platforms: [platform], catalogRevision: 0, dark: true)
+        let darkFallback = try pixels()
+        #expect(darkFallback != lightLoaded)
+        await icons.load(darkRequest, side: 24, displayScale: 2)
+        let darkLoaded = try pixels()
+        #expect(darkLoaded == darkFallback)
+        #expect(darkLoaded != lightLoaded)
+        try await store.flush()
+    }
+
+    @Test @MainActor func cardBorderRendersOnlyForApplicableLightBackgrounds() throws {
+        let defaultImage = try makeBitmap(size: 4) { context in
+            context.setFillColor(CGColor(gray: 0.7, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        let background = Image(decorative: defaultImage, scale: 1)
+        let size = CGSize(width: 120, height: 80)
+
+        func edgePixel<V: View>(_ view: V) throws -> [UInt8] {
+            let renderer = ImageRenderer(content: view.environment(\.colorScheme, .light)
+                .environment(\.displayScale, 1))
+            renderer.scale = 1
+            let image = try #require(renderer.cgImage)
+            #expect(image.width == 120 && image.height == 80)
+            var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let rendered = pixels.withUnsafeMutableBytes { bytes in
+                guard let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height,
+                    bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.draw(image, in: CGRect(origin: .zero, size: size))
+                return true
+            }
+            #expect(rendered)
+            return Array(pixels[(60 * 4)..<(61 * 4)])
+        }
+
+        for style in [PlatformBackgroundStyle.defaultAsset, .preset(.ocean), .systemSurface] {
+            var snapshot = PlatformAppearanceSnapshot()
+            snapshot.globalBackground = style
+            let backdrop = PlatformAppearanceBackdrop(style: style, image: nil, defaultBackground: background,
+                aura: .init(red: 0.5, green: 0.5, blue: 0.5), size: size, blur: 0, scrim: false)
+                .frame(width: size.width, height: size.height)
+            let card = PlatformAppearanceCard(pluginID: "fixture.alpha", title: "Example", liveType: "fixture.alpha",
+                appearance: .init(pluginId: "fixture.alpha"), snapshot: snapshot, idiom: .phone,
+                defaultBackground: background).frame(width: size.width, height: size.height)
+            let backdropPixel = try edgePixel(backdrop)
+            let cardPixel = try edgePixel(card)
+            if style == .systemSurface {
+                #expect(cardPixel != backdropPixel)
+            } else {
+                #expect(cardPixel == backdropPixel)
+            }
+        }
+    }
+
     @Test @MainActor func sidebarRendersDistinctKubaiGlyphsOnTheSameBadge() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -184,6 +273,66 @@ import UniformTypeIdentifiers
         #expect(merged.orderedPluginIds == ["fixture.beta", "fixture.alpha", "fixture.gamma"])
         #expect(merged.ordered(installed, id: \.id).map(\.id) == ["fixture.beta", "fixture.alpha", "fixture.new-b", "fixture.new-a"])
     }
+
+    @Test func phoneDensityRetainsItsColumnCounts() {
+        for (density, expected) in zip([PlatformGridDensity.comfortable, .standard, .compact], [1, 2, 3]) {
+            #expect(density.columns(for: .phone, availableWidth: 350, spacing: 16) == expected)
+        }
+    }
+
+    @Test func regularWidthDensityAdaptsToAvailableSpace() {
+        for width in [540.0, 629, 794] {
+            let columns = PlatformGridDensity.standard.columns(for: .pad, availableWidth: width, spacing: 16)
+            #expect(columns == (width == 540 ? 2 : 3))
+            #expect((width - Double(columns - 1) * 16) / Double(columns) >= 188)
+        }
+        for containerWidth in [867.0, 951, 874, 1194, 1366] {
+            let availableWidth = containerWidth - 40
+            #expect(PlatformGridDensity.comfortable.columns(for: .pad, availableWidth: availableWidth, spacing: 16) == 3)
+            #expect(PlatformGridDensity.standard.columns(for: .pad, availableWidth: availableWidth, spacing: 16) == 4)
+            #expect(PlatformGridDensity.compact.columns(for: .pad, availableWidth: availableWidth, spacing: 16) == 5)
+        }
+        let planner = PlatformGridLayoutPlanner(containerWidth: 867, columnsCount: 4, spacing: 16, horizontalPadding: 20)
+        #expect(planner.unitWidth == 194.75)
+        #expect(abs(planner.unitWidth * PlatformCardAspectPreset.classic.heightToWidth - 116.85) < 0.000_001)
+    }
+
+    @Test func regularDensityOrderingHoldsAcrossWidthsAndInvalidInputs() {
+        for width in [Double.nan, .infinity, -.infinity, -1, 0, 143, 188, 300, 540, 629, 794, 827, 911, 1326, 10_000] {
+            let counts = [PlatformGridDensity.comfortable, .standard, .compact].map {
+                $0.columns(for: .pad, availableWidth: width, spacing: 16)
+            }
+            #expect(1 <= counts[0] && counts[0] <= counts[1] && counts[1] <= counts[2])
+            #expect(counts[2] <= PlatformDeviceIdiom.pad.columnRange.upperBound)
+        }
+    }
+
+    @Test func fourColumnSpansAlignAndPreserveOrderAcrossRows() throws {
+        let planner = PlatformGridLayoutPlanner(containerWidth: 867, columnsCount: 4, spacing: 16, horizontalPadding: 20)
+        let slots = planner.placements(spansTwoColumns: [false, false, false, true, false, false, false])
+        #expect(slots.map(\.row) == [0, 0, 0, 1, 1, 1, 2])
+        #expect(slots.map(\.column) == [0, 1, 2, 0, 2, 3, 0])
+        #expect(slots[3].width == 2 * planner.unitWidth + 16)
+        #expect(slots[3].x == slots[0].x)
+        #expect(abs(slots[3].x + slots[3].width - slots[1].x - slots[1].width) < 0.000_001)
+        #expect(abs(slots[3].x + slots[3].width + 16 - slots[4].x) < 0.000_001)
+    }
+
+    #if !os(tvOS)
+    @Test @MainActor func unspecifiedGridProposalUsesEachIdiomDefaultWidth() throws {
+        for idiom in [PlatformDeviceIdiom.phone, .pad, .mac] {
+            let layout = PlatformAppearanceGridLayout(idiom: idiom, density: .standard, aspect: .classic,
+                                                      metrics: idiom.defaultMetrics, spacing: 16, horizontalPadding: 20)
+            let renderer = ImageRenderer(content: layout { Color.red })
+            renderer.scale = 1
+            renderer.proposedSize = .unspecified
+            let image = try #require(renderer.cgImage)
+            let unitWidth = idiom == .mac ? 220 : 188
+            let columns = idiom.defaultMetrics.columns
+            #expect(image.width == 40 + (columns - 1) * 16 + columns * unitWidth)
+        }
+    }
+    #endif
 
     @Test func twoColumnSlotsAlignWithTwoAdjacentSinglesAndWrapWithoutReordering() throws {
         let planner = PlatformGridLayoutPlanner(containerWidth: 1_010, columnsCount: 3, spacing: 16, horizontalPadding: 20)

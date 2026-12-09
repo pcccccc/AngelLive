@@ -16,6 +16,8 @@ public struct PlatformAppearanceCard: View {
     @Environment(\.platformAppearanceLibrary) private var library
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var smallTitleHeight = 19.0
     @ScaledMetric(relativeTo: .headline) private var tvTitleHeight = 38.0
@@ -91,8 +93,10 @@ public struct PlatformAppearanceCard: View {
         }
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(.primary.opacity(0.08), lineWidth: 1)
-                .allowsHitTesting(false)
+            if let borderColor {
+                shape.strokeBorder(borderColor, lineWidth: 1 / max(displayScale, 1))
+                    .allowsHitTesting(false)
+            }
         }
         .contentShape(shape)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isFocused)
@@ -193,6 +197,25 @@ public struct PlatformAppearanceCard: View {
     }
 
     private var usesLightArtwork: Bool { colorScheme == .dark || prefersWhiteTitle }
+
+    private var borderColor: Color? {
+        #if os(tvOS)
+        return nil
+        #else
+        guard idiom != .tv else { return nil }
+        if colorSchemeContrast == .increased { return .primary.opacity(0.22) }
+        if colorScheme == .dark {
+            return switch backgroundStyle {
+            case .preset, .customImage: .white.opacity(0.10)
+            case .defaultAsset, .dominantIconAura, .systemSurface: .white.opacity(0.08)
+            }
+        }
+        return switch backgroundStyle {
+        case .systemSurface, .customImage: .black.opacity(0.06)
+        case .defaultAsset, .dominantIconAura, .preset: nil
+        }
+        #endif
+    }
 
     private var prefersWhiteTitle: Bool {
         switch backgroundStyle {

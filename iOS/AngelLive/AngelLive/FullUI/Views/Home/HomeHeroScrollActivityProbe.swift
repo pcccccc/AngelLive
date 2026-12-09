@@ -251,6 +251,7 @@ final class HomeHeroScrollActivityView: UIView {
     private var offsetObservation: NSKeyValueObservation?
     private var sizeObservation: NSKeyValueObservation?
     private var originalBounces = true
+    private var originalContentInsetAdjustmentBehavior: UIScrollView.ContentInsetAdjustmentBehavior = .automatic
 
     init(viewport: HomeHeroScrollViewport, onEvent: @escaping (HomeHeroScrollEvent) -> Void) {
         self.viewport = viewport
@@ -285,8 +286,10 @@ final class HomeHeroScrollActivityView: UIView {
         stopObserving()
         scrollView = enclosing
         originalBounces = enclosing.bounces
+        originalContentInsetAdjustmentBehavior = enclosing.contentInsetAdjustmentBehavior
         // The neighboring pages are the edges of the rendering window.
         enclosing.bounces = false
+        enclosing.contentInsetAdjustmentBehavior = .never
         viewport.attach(self, to: enclosing)
         enclosing.panGestureRecognizer.addTarget(self, action: #selector(panChanged))
         offsetObservation = enclosing.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
@@ -307,6 +310,7 @@ final class HomeHeroScrollActivityView: UIView {
         if let scrollView {
             scrollView.panGestureRecognizer.removeTarget(self, action: #selector(panChanged))
             scrollView.bounces = originalBounces
+            scrollView.contentInsetAdjustmentBehavior = originalContentInsetAdjustmentBehavior
         }
         scrollView = nil
     }
