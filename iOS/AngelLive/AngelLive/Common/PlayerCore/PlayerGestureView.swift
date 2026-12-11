@@ -39,6 +39,7 @@ struct PlayerGestureView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.safeAreaInsetsCustom) private var safeAreaInsets
     @Environment(\.fullUIWindowContext) private var fullUIWindowContext
+    @Environment(\.playerBackAction) private var playerBackAction
     @Environment(\.fullUIPlayerIsFullscreen) private var fullUIPlayerIsFullscreen
     @Environment(\.fullUIPlayerUsesInPlaceFullscreen) private var fullUIPlayerUsesInPlaceFullscreen
 
@@ -87,7 +88,8 @@ struct PlayerGestureView: View {
     @State private var startValue: CGFloat = 0.0
     /// 是否正在滑动
     @State private var isDragging: Bool = false
-    @State private var dragAxis: Axis?
+    private enum DragRoute { case horizontal, vertical, pageBack }
+    @State private var dragRoute: DragRoute?
     @GestureState private var dragIsActive = false
 
     /// 硬件音量键监听器（KVO 观察 outputVolume）
@@ -148,7 +150,7 @@ struct PlayerGestureView: View {
                         .frame(width: edgePassthroughWidth)
 
                     // FullUI 覆盖整块画面以阻止下拉退出，调节数值时仍排除系统安全带。
-                    gestureCanvas
+                    let canvas = gestureCanvas
                         // 从后台返回时重置手势状态（修复 PIP 返回后 HUD 显示问题）
                         .onReceive(NotificationCenter.default.publisher(for: activationNotification)) { notification in
                             guard ownsLifecycleNotification(notification) else { return }
@@ -157,32 +159,41 @@ struct PlayerGestureView: View {
                         .contentShape(Rectangle())
                         .padding(.bottom, blocksCanvasDismissal ? 0 : bottomSafeArea)
                         .padding(.top, blocksCanvasDismissal ? 0 : topSafeArea)
-                        .gesture(
-                            DragGesture(minimumDistance: 20)
-                                .updating($dragIsActive) { _, active, _ in
-                                    active = true
-                                }
-                                .onChanged { value in
-                                    guard !isLocked else { return }
-                                    // 检查起始位置是否在顶部或底部安全区域内
-                                    guard value.startLocation.y > topSafeArea,
-                                          value.startLocation.y < geometry.size.height - bottomSafeArea else { return }
-                                    if onHorizontalSwipe != nil {
-                                        handleDirectionalDragChanged(value: value, in: geometry.size)
-                                    } else if adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
-                                        handleDragChanged(value: value, in: geometry.size)
+                    Group {
+                        if fullUIWindowContext != nil {
+                            canvas.simultaneousGesture(
+                                fullUICanvasDrag(size: geometry.size, topSafeArea: topSafeArea, bottomSafeArea: bottomSafeArea),
+                                including: adjustsBrightnessAndVolumeWithDrag || onHorizontalSwipe != nil ? .all : .subviews
+                            )
+                        } else {
+                            canvas.gesture(
+                                DragGesture(minimumDistance: 20)
+                                    .updating($dragIsActive) { _, active, _ in
+                                        active = true
                                     }
-                                }
-                                .onEnded { value in
-                                    if onHorizontalSwipe != nil {
-                                        finishDirectionalDrag(value)
-                                        resetGestureState()
-                                    } else {
-                                        handleDragEnded()
+                                    .onChanged { value in
+                                        guard !isLocked else { return }
+                                        // 检查起始位置是否在顶部或底部安全区域内
+                                        guard value.startLocation.y > topSafeArea,
+                                              value.startLocation.y < geometry.size.height - bottomSafeArea else { return }
+                                        if onHorizontalSwipe != nil {
+                                            handleDirectionalDragChanged(value: value, in: geometry.size)
+                                        } else if adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
+                                            handleDragChanged(value: value, in: geometry.size)
+                                        }
                                     }
-                                },
-                            including: adjustsBrightnessAndVolumeWithDrag || onHorizontalSwipe != nil ? .all : .subviews
-                        )
+                                    .onEnded { value in
+                                        if onHorizontalSwipe != nil {
+                                            finishDirectionalDrag(value)
+                                            resetGestureState()
+                                        } else {
+                                            handleDragEnded()
+                                        }
+                                    },
+                                including: adjustsBrightnessAndVolumeWithDrag || onHorizontalSwipe != nil ? .all : .subviews
+                            )
+                        }
+                    }
                         .simultaneousGesture(
                             TapGesture(count: 2)
                                 .exclusively(before: TapGesture(count: 1))
@@ -276,7 +287,7 @@ struct PlayerGestureView: View {
         showIndicator = false
         adjustType = .none
         isDragging = false
-        dragAxis = nil
+        dragRoute = nil
     }
 
     // MARK: - 调节指示器
@@ -310,6 +321,28 @@ struct PlayerGestureView: View {
     }
 
     // MARK: - 手势处理
+
+    private func fullUICanvasDrag(size: CGSize, topSafeArea: CGFloat, bottomSafeArea: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 20)
+            .updating($dragIsActive) { _, active, _ in active = true }
+            .onChanged { value in
+                guard !isLocked, value.startLocation.y > topSafeArea,
+                      value.startLocation.y < size.height - bottomSafeArea else { return }
+                if onHorizontalSwipe != nil {
+                    handleDirectionalDragChanged(value: value, in: size)
+                } else if adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
+                    handleDragChanged(value: value, in: size)
+                }
+            }
+            .onEnded { value in
+                if onHorizontalSwipe != nil {
+                    finishDirectionalDrag(value)
+                    resetGestureState()
+                } else {
+                    handleDragEnded()
+                }
+            }
+    }
 
     /// 处理双击手势
     private func handleDoubleTap() {
@@ -446,18 +479,19 @@ struct PlayerGestureView: View {
     /// 一次拖动只选一个方向，避免斜滑在清屏与音量/亮度之间来回切换。
     private func handleDirectionalDragChanged(value: DragGesture.Value, in size: CGSize) {
         let translation = value.translation
-        if dragAxis == nil {
+        if dragRoute == nil {
             if abs(translation.width) > abs(translation.height) * 1.5 {
-                dragAxis = .horizontal
+                dragRoute = movesTowardPageBack(translation) ? .pageBack : .horizontal
             } else if abs(translation.height) > abs(translation.width) * 1.5 {
-                dragAxis = .vertical
+                dragRoute = .vertical
             } else {
                 return
             }
         }
 
+        guard dragRoute != .pageBack else { return }
         isDragging = true
-        if dragAxis == .vertical && adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
+        if dragRoute == .vertical && adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
             handleDragChanged(
                 value: value,
                 in: CGSize(width: max(1, size.width - edgePassthroughWidth), height: size.height),
@@ -467,13 +501,18 @@ struct PlayerGestureView: View {
     }
 
     private func finishDirectionalDrag(_ value: DragGesture.Value) {
-        guard !isLocked, dragAxis == .horizontal else { return }
+        guard !isLocked, dragRoute == .horizontal, !movesTowardPageBack(value.translation) else { return }
         let distance = value.translation.width
         guard abs(distance) > abs(value.translation.height) * 1.5 else { return }
         let isFlick = abs(distance) >= 24 && abs(value.velocity.width) >= 500
             && distance * value.velocity.width > 0
         guard abs(distance) >= 60 || isFlick else { return }
         onHorizontalSwipe?(distance < 0 ? .left : .right)
+    }
+
+    private func movesTowardPageBack(_ translation: CGSize) -> Bool {
+        guard fullUIWindowContext != nil, let playerBackAction else { return false }
+        return playerBackAction.component(of: CGPoint(x: translation.width, y: translation.height)) > 0
     }
 
     /// 处理拖动手势结束

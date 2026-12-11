@@ -53,7 +53,7 @@ struct PlayerBackSwipe: ViewModifier {
             let showsSource = revealsRoomList || source != nil
             content
                 .background(alignment: .leading) {
-                    if showsSource && progress > 0 {
+                    if showsSource && progress > 0 && progress < 1 {
                         Rectangle()
                             .fill(.black)
                             .shadow(color: .black.opacity(0.25 * (1 - 0.3 * progress)), radius: 10, x: -4 * direction)
@@ -89,13 +89,24 @@ struct PlayerBackSwipe: ViewModifier {
             begin: begin, update: update, end: end, cancel: cancel
         ) : nil)
         .environment(\.playerBackIsSettling, spring != nil)
+        .environment(\.playerBackIsDismissing, isDismissing)
         .onChange(of: enabled) { _, enabled in
-            if !enabled { motion = .idle }
+            if !enabled { resetMotion() }
         }
-        .onChange(of: width) { motion = .idle }
-        .onChange(of: layoutDirection) { motion = .idle }
-        .onChange(of: exitsFullscreen) { motion = .idle }
-        .onChange(of: reduceMotion) { motion = .idle }
+        .onChange(of: width) { _, width in
+            if isDismissing {
+                if width > 0 { motion = .dismissing(position: width) }
+            } else {
+                motion = .idle
+            }
+        }
+        .onChange(of: layoutDirection) { resetMotion() }
+        .onChange(of: exitsFullscreen) { resetMotion() }
+        .onChange(of: reduceMotion) { resetMotion() }
+    }
+
+    private func resetMotion() {
+        if !isDismissing { motion = .idle }
     }
 
     private func position(at date: Date) -> CGFloat {
@@ -112,6 +123,7 @@ struct PlayerBackSwipe: ViewModifier {
     }
 
     private func begin(_ travel: CGFloat) {
+        guard !isDismissing else { return }
         let current = position(at: .now)
         // Subtract the recognition slop when regrabbing so the page doesn't jump.
         let origin = spring == nil ? 0 : current - travel
@@ -192,4 +204,5 @@ private struct PlayerBackSourcePreview: UIViewRepresentable {
 extension EnvironmentValues {
     @Entry var playerBackAction: PlayerPanAction?
     @Entry var playerBackIsSettling = false
+    @Entry var playerBackIsDismissing = false
 }

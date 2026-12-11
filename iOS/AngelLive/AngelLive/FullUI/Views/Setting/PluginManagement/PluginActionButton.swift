@@ -16,11 +16,12 @@ struct PluginActionButton: View {
 
     private var actionState: RemotePluginCatalogActionState { item.row.action.state }
     private var pending: Bool { item.row.action.pending }
+    private var waiting: Bool { item.row.action.waiting }
     private var progress: PluginInstallationProgress? { item.row.progress }
     private var phase: PluginManagementRowPhase {
         if progress != nil { return .progress }
         let showsInstalled = large && item.namespace == .catalog && actionState == .installed
-        return .resolve(actionState: actionState, isWaiting: pending, isSuccessful: succeeded || showsInstalled)
+        return .resolve(actionState: actionState, isWaiting: waiting, isSuccessful: succeeded || showsInstalled)
     }
     private var busy: Bool { phase == .queued || phase == .progress }
     private var succeeded: Bool { item.row.action.succeeded }

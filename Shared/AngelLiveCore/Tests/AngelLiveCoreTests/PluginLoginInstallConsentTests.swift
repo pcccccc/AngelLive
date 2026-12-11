@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import AngelLiveCore
 
@@ -42,9 +43,53 @@ struct PluginLoginDeclarationTests {
 @Suite("Plugin installation consent")
 @MainActor
 struct PluginLoginInstallConsentTests {
+    @Test("Streaming manager progress remains continuous until each outcome is published")
+    func streamingManagerProgressObservation() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let items = try [fixture.archive("source-a", indexed: true), fixture.archive("source-b")]
+        try fixture.publish(items)
+        await fixture.manager.fetchAllSourceIndexes()
+        let manager = fixture.manager
+        let observer = BatchProgressObserver(manager: manager, ids: items.map(\.pluginId))
+        observer.observe()
+        let consent = ConsentRecorder { _ in true }
+        manager.consentRequester = consent
+        #expect(await manager.installPlugins(pluginIds: items.map(\.pluginId)) == items.count)
+        observer.stop()
+
+        let samples = observer.samples
+        #expect(!samples.isEmpty)
+        let fractions = samples.map(\.fraction)
+        #expect(fractions == fractions.sorted())
+        #expect(fractions.last == 1)
+        #expect(samples.map(\.completed).contains(0))
+        #expect(samples.map(\.completed).contains(1))
+        #expect(samples.map(\.completed).contains(2))
+        for item in items {
+            var sawProgress = false
+            for sample in samples {
+                if sample.progress[item.pluginId] != nil { sawProgress = true }
+                if sawProgress && sample.outcomes[item.pluginId] == nil {
+                    #expect(sample.progress[item.pluginId] != nil)
+                }
+            }
+            #expect(sawProgress)
+            #expect(manager.installBatch.outcomes[item.pluginId] == .installed)
+        }
+        let descriptions = samples.map(\.description)
+        #expect(descriptions.contains("等待确认登录插件…"))
+        for item in items {
+            let name = item.platformName!
+            #expect(descriptions.contains { $0.hasPrefix("正在下载 \(name)（") && $0.hasSuffix("%）") })
+            #expect(descriptions.contains("正在校验和解压 \(name)…"))
+            #expect(descriptions.contains("正在启用 \(name)…"))
+        }
+    }
+
     enum BatchEntry: CaseIterable { case scoped, automatic, oneClick, staged }
 
-    @Test("A mixed catalog asks once for every login plugin and rejects the entire selection", arguments: BatchEntry.allCases)
+    @Test("Streaming rejects indexed login plugins before staging the mixed catalog", arguments: BatchEntry.allCases)
     func rejectMixedBatch(entry: BatchEntry) async throws {
         let fixture = try CatalogFixture()
         defer { fixture.cleanUp() }
@@ -52,19 +97,18 @@ struct PluginLoginInstallConsentTests {
         try fixture.publish(items)
         await fixture.manager.fetchAllSourceIndexes()
         let candidates = fixture.manager.remotePlugins
-        let expected = items.filter { $0.pluginId != "source-free" }
+        let expected = items.filter(\.requiresLogin)
             .map { LoginPluginEntry(pluginId: $0.pluginId, displayName: $0.platformName!) }
         #expect(candidates.filter(\.requiresLogin).count == 4)
         let consent = ConsentRecorder { reason in
             #expect(reason == .installingLoginPluginsBatch(plugins: expected))
             let bullets = LoginPluginEntry.batchMessage(for: expected).components(separatedBy: "\n").filter { $0.hasPrefix("• ") }
             #expect(bullets == expected.map { "• \($0.displayName)" })
-            #expect(bullets.count == 7)
+            #expect(bullets.count == 4)
+            #expect(fixture.manager.installBatch.isAwaitingConsent)
             #expect(candidates.allSatisfy { fixture.storage.listInstalledVersions(pluginId: $0.id).isEmpty })
             #expect(fixture.storage.loadState().plugins.isEmpty)
-            if entry == .staged {
-                #expect((try? FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).count) == candidates.count)
-            }
+            #expect(!FileManager.default.fileExists(atPath: fixture.staging.path) || (try? FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).isEmpty) == true)
             return false
         }
         let count: Int
@@ -97,6 +141,74 @@ struct PluginLoginInstallConsentTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.staging.path))
         #expect(fixture.manager.installTotalCount == 0)
         #expect(candidates.filter(\.requiresLogin).map(\.id) == expected.map(\.pluginId))
+    }
+
+    @Test("Streaming asks separately for undeclared login manifests after installing approved plugins", arguments: [true, false])
+    func mixedCatalogTwoStageConsent(approveDeferred: Bool) async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let items = try fixture.mixedCatalog()
+        try fixture.publish(items)
+        await fixture.manager.fetchAllSourceIndexes()
+        let indexed = items.filter(\.requiresLogin)
+        let deferred = items.filter { !$0.requiresLogin && $0.pluginId != "source-free" }
+        let installedBeforeSecondPrompt = Set(([items[0]] + indexed).map(\.pluginId))
+        var prompt = 0
+        let consent = ConsentRecorder { reason in
+            prompt += 1
+            #expect(fixture.manager.installBatch.isAwaitingConsent)
+            let expected = (prompt == 1 ? indexed : deferred).map {
+                LoginPluginEntry(pluginId: $0.pluginId, displayName: $0.platformName!)
+            }
+            #expect(reason == .installingLoginPluginsBatch(plugins: expected))
+            if prompt == 1 {
+                #expect(fixture.storage.loadState().plugins.isEmpty)
+                #expect(!FileManager.default.fileExists(atPath: fixture.staging.path))
+                return true
+            }
+            #expect(Set(fixture.storage.loadState().plugins.keys) == installedBeforeSecondPrompt)
+            for item in deferred {
+                #expect(fixture.storage.listInstalledVersions(pluginId: item.pluginId).isEmpty)
+            }
+            #expect((try? FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).count) == deferred.count)
+            return approveDeferred
+        }
+        let count = await PluginSourceManager.runInstallBatch(
+            fixture.manager.installBatch, candidates: fixture.manager.remotePlugins, updater: fixture.updater,
+            pluginManager: fixture.runtime, consentRequester: consent, stagingRoot: fixture.staging
+        )
+        #expect(prompt == 2)
+        #expect(count == (approveDeferred ? 8 : 5))
+        for item in items {
+            let expected: PluginInstallBatch.Outcome = approveDeferred || installedBeforeSecondPrompt.contains(item.pluginId) ? .installed : .cancelled
+            #expect(fixture.manager.installBatch.outcomes[item.pluginId] == expected)
+        }
+    }
+
+    @Test("Manager reports staged login plugins as active work, not queued rows")
+    func managerReportsDeferredProgress() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let free = try fixture.archive("source-free")
+        let deferred = try fixture.archive("source-a", flow: true)
+        try fixture.publish([free, deferred])
+        await fixture.manager.fetchAllSourceIndexes()
+        let manager = fixture.manager
+        let consent = ConsentRecorder { _ in
+            #expect(manager.installBatch.isAwaitingConsent)
+            #expect(manager.activeBatchTotalCount == 2)
+            #expect(manager.activeBatchCompletedCount == 1)
+            #expect(manager.activeBatchCurrentPluginId == nil)
+            #expect(manager.installationProgress(for: deferred.pluginId) == .verifyingAndExtracting)
+            #expect(!manager.isWaitingForInstallation(for: deferred.pluginId))
+            #expect(manager.activeBatchProgressFraction > 0.5 && manager.activeBatchProgressFraction <= 1)
+            #expect(manager.activeBatchStageDescription == "等待确认登录插件…")
+            return true
+        }
+        manager.consentRequester = consent
+        #expect(await manager.installPlugins(pluginIds: [free.pluginId, deferred.pluginId]) == 2)
+        #expect(consent.reasons.count == 1)
+        #expect(manager.installationProgress(for: deferred.pluginId) == nil)
     }
 
     enum InstallAllEntry { case noArguments, explicitRequester, oneClick }
@@ -254,6 +366,48 @@ struct PluginLoginInstallConsentTests {
         #expect(fixture.manager.remotePlugins.first?.requiresLogin == false)
         #expect(fixture.manager.latestRemoteItemsByPluginId[first.id]?.requiresLogin == false)
     }
+}
+
+@MainActor
+private final class BatchProgressObserver {
+    struct Sample {
+        let fraction: Double
+        let completed: Int
+        let progress: [String: PluginInstallationProgress]
+        let outcomes: [String: PluginInstallBatch.Outcome]
+        let description: String
+    }
+
+    private let manager: PluginSourceManager
+    private let ids: [String]
+    private var active = true
+    private(set) var samples: [Sample] = []
+
+    init(manager: PluginSourceManager, ids: [String]) {
+        self.manager = manager
+        self.ids = ids
+    }
+
+    func observe() {
+        guard active else { return }
+        withObservationTracking {
+            let running = manager.installBatch.isRunning
+            _ = manager.installBatch.isAwaitingConsent
+            let progress = Dictionary(uniqueKeysWithValues: ids.compactMap { id in
+                manager.installationProgress(for: id).map { (id, $0) }
+            })
+            let sample = Sample(fraction: manager.activeBatchProgressFraction,
+                                completed: manager.activeBatchCompletedCount,
+                                progress: progress, outcomes: manager.installBatch.outcomes,
+                                description: manager.activeBatchStageDescription)
+            if running { samples.append(sample) }
+        } onChange: { [weak self] in
+            // All observed state is main-actor isolated; Observation calls onChange synchronously before mutation.
+            MainActor.assumeIsolated { self?.observe() }
+        }
+    }
+
+    func stop() { active = false }
 }
 
 @MainActor

@@ -32,6 +32,15 @@ final class PlayerPagePanGestureRecognizer: UIPanGestureRecognizer {
         return CGPoint(x: point.x - start.x, y: point.y - start.y)
     }
 
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if state == .began || state == .changed,
+           let host = view, let otherView = preventingGestureRecognizer.view,
+           otherView.isDescendant(of: host) {
+            return false
+        }
+        return super.canBePrevented(by: preventingGestureRecognizer)
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         if start == nil, let touch = touches.first, let window = view?.window {
             start = touch.location(in: window)
@@ -83,17 +92,19 @@ struct PlayerPagePan: ViewModifier {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.playerBackAction) private var backAction
     @Environment(\.playerBackIsSettling) private var backIsSettling
+    @Environment(\.playerBackIsDismissing) private var backIsDismissing
 
     func body(content: Content) -> some View {
         content.backgroundPreferenceValue(ExcludedBounds.self) { excluded in
             GeometryReader { geometry in
                 PlayerPagePanAnchor(
-                    enabled: route != nil || backAction != nil,
+                    enabled: route != nil || backAction != nil || backIsDismissing,
                     routesAdditionalSwipes: route != nil,
                     layoutDirection: layoutDirection,
                     verticalRatio: verticalRatio,
                     excludedBounds: excluded.map { geometry[$0] },
                     route: { direction, start, window in
+                        if backIsDismissing { return nil }
                         if backIsSettling && direction != .back { return nil }
                         if let route {
                             return route(direction, start, window, backAction)
@@ -251,6 +262,14 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
             PlayerPagePan.trace("direction=\(direction) action=\(action?.kind.rawValue ?? "passthrough")")
             #endif
             return action != nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            guard configuration.enabled, let host = pan.view else { return false }
+            return !(other is UIPanGestureRecognizer) && other.view === host
         }
 
         func gestureRecognizer(

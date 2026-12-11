@@ -42,7 +42,8 @@ final class LiveRoomNavigationState {
         hasNavigationStack: Bool = true
     ) {
         // Replacing an active cover queues another UIKit presentation before its zoom can finish.
-        guard route?.animation != .zoom, cover.dismissing == nil else { return }
+        guard route?.animation != .zoom, !cover.isDismissing else { return }
+        animateCoverDismissal = true
         let animation: RoomEntryAnimation
         if #available(iOS 18.0, *) {
             animation = hasNavigationStack ? GeneralSettingModel().roomEntryAnimation : .zoom
@@ -76,6 +77,8 @@ final class LiveRoomNavigationState {
         route?.animation == .zoom ? route : nil
     }
 
+    fileprivate var allowsZoomTransitionSource: Bool { animateCoverDismissal }
+
     fileprivate func attachCoverHost(_ hostID: UUID) {
         cover.attach(hostID)
     }
@@ -91,13 +94,16 @@ final class LiveRoomNavigationState {
         guard cover.hostID == presentation.hostID else { return }
         if zoomRoute?.id == presentation.routeID, zoomRouteOwner == presentation.hostID {
             route = nil
-            zoomRouteOwner = nil
+        } else if cover.dismissing != presentation {
+            return
         }
+        zoomRouteOwner = nil
         cover.finish(presentation)
+        animateCoverDismissal = true
     }
 
     fileprivate func detachCoverHost(_ hostID: UUID) {
-        _ = cover.detach(hostID)
+        if cover.detach(hostID) { animateCoverDismissal = true }
         if zoomRouteOwner == hostID {
             zoomRouteOwner = nil
             if zoomRoute != nil { route = nil }
@@ -338,6 +344,16 @@ private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
         private weak var player: PlayerHost?
         private var attached = true
         private var waitingForTransition = false
+        private var waitingForDismissTransition = false
+        private lazy var navigationPopBlocker = NavigationPopGestureBlocker(blocksEdge: true) { [weak self] _ in
+            self?.blocksParentNavigationPop == true
+        }
+
+        private var blocksParentNavigationPop: Bool {
+            guard attached else { return false }
+            return request?.route != nil || player?.presentingViewController != nil
+                || player?.isBeingPresented == true || player?.isBeingDismissed == true
+        }
 
         init(navigationState: LiveRoomNavigationState) {
             self.navigationState = navigationState
@@ -365,6 +381,7 @@ private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
                 return
             }
             if let player {
+                attachNavigationPopBlocker()
                 if player.rootView.context.scene != request.scene { player.rootView.context.scene = request.scene }
                 return
             }
@@ -391,7 +408,10 @@ private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
             }
 
             let navigationState = navigationState
-            let player = PlayerHost(rootView: .init(content: request.destination(route), context: .init(request.scene))) {
+            let player = PlayerHost(rootView: .init(content: request.destination(route), context: .init(request.scene))) { [weak self] in
+                self?.detachNavigationPopBlocker()
+                self?.player = nil
+                self?.waitingForDismissTransition = false
                 navigationState.finishCover(key)
             }
             self.player = player
@@ -405,28 +425,83 @@ private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
                 // Only programmatic entry and button dismissal use the native zoom.
                 options.interactiveDismissShouldBegin = { _ in false }
                 if !request.reduceMotion {
-                    player.preferredTransition = .zoom(options: options) { [weak window] context in
-                        guard route.zoomTarget.matchesOpenedRoom(route.room.id), let window,
+                    player.preferredTransition = .zoom(options: options) { [weak navigationState, weak window] context in
+                        guard navigationState?.allowsZoomTransitionSource == true,
+                              route.zoomTarget.matchesOpenedRoom(route.room.id), let window,
                               let root = context.sourceViewController.viewIfLoaded else { return nil }
                         return RoomPlayerZoomSource.Anchor.resolve(in: root, visibleIn: window.bounds, window: window,
                                                                    id: route.sourceID, namespace: namespace)
                     }
                 }
             }
-            parent.present(player, animated: true)
-            if player.presentingViewController == nil { player.finish() }
+            attachNavigationPopBlocker()
+            parent.present(player, animated: true) { [self, weak player] in
+                // The presentation completion also runs when UIKit offers no coordinator.
+                Task { @MainActor [self, weak player] in
+                    if let player { self.retryCloseAfterPresentation(of: player) }
+                }
+            }
+            if player.presentingViewController == nil && !player.isBeingPresented { player.finish() }
+        }
+
+        private func attachNavigationPopBlocker() {
+            guard let navigation = (parent as? UINavigationController) ?? parent?.navigationController,
+                  navigation.viewControllers.count > 1, let host = navigation.viewIfLoaded else {
+                detachNavigationPopBlocker()
+                return
+            }
+            navigationPopBlocker.attach(to: host, in: navigation)
+        }
+
+        private func detachNavigationPopBlocker() {
+            navigationPopBlocker.view?.removeGestureRecognizer(navigationPopBlocker)
         }
 
         private func closePlayer(animated: Bool) {
-            guard let player, !player.isBeingDismissed,
-                  let actualPresenter = player.presentingViewController,
-                  actualPresenter.presentedViewController === player else { return }
+            guard let player else {
+                detachNavigationPopBlocker()
+                return
+            }
+            if !animated {
+                if #available(iOS 18.0, *) { player.preferredTransition = nil }
+                player.viewIfLoaded?.isHidden = true
+                player.viewIfLoaded?.isUserInteractionEnabled = false
+            }
+            guard !player.isBeingDismissed else { return }
+            let actualPresenter = player.presentingViewController
+            if player.isBeingPresented {
+                guard !waitingForDismissTransition else { return }
+                waitingForDismissTransition = true
+                let transition = player.transitionCoordinator ?? actualPresenter?.transitionCoordinator
+                _ = transition?.animate(alongsideTransition: nil) { [weak self, weak player] _ in
+                    Task { @MainActor [weak self, weak player] in
+                        if let player { self?.retryCloseAfterPresentation(of: player) }
+                    }
+                }
+                return
+            }
+            guard let actualPresenter else {
+                player.finish()
+                return
+            }
+            guard actualPresenter.presentedViewController === player else { return }
             actualPresenter.dismiss(animated: animated) { player.finish() }
+        }
+
+        private func retryCloseAfterPresentation(of player: PlayerHost) {
+            guard self.player === player, waitingForDismissTransition, !player.isBeingPresented else { return }
+            waitingForDismissTransition = false
+            if attached {
+                reconcile()
+            } else {
+                closePlayer(animated: false)
+            }
         }
 
         func detach() {
             attached = false
             request = nil
+            detachNavigationPopBlocker()
             Task { @MainActor [self] in
                 closePlayer(animated: false)
                 navigationState.detachCoverHost(hostID)

@@ -6,6 +6,57 @@ import Testing
 @Suite("Plugin install batches")
 @MainActor
 struct PluginInstallBatchTests {
+    @Test("Streaming consent precedes preparation and each prepared plugin activates before the next")
+    func streamingOrderAndProgress() async {
+        let manager = PluginSourceManager()
+        let batch = manager.installBatch
+        let progress = PluginInstallationProgressStore()
+        let ids = ["source-a", "source-b", "source-c"]
+        var prepared: [String] = []
+        var activated: [String] = []
+        var fractions: [Double] = []
+        #expect(!batch.isAwaitingConsent)
+        let count = await batch.run(
+            pluginIds: ids, displayNames: ["source-a": "Source A"], knownLoginPluginIds: ["source-a"],
+            requestLoginConsent: { requested in
+                #expect(requested == ["source-a"])
+                #expect(prepared.isEmpty)
+                #expect(batch.isAwaitingConsent)
+                #expect(manager.activeBatchStageDescription == "等待确认登录插件…")
+                #expect(manager.activeBatchTotalCount == 3)
+                #expect(manager.activeBatchCompletedCount == 0)
+                #expect(manager.isWaitingForInstallation(for: "source-a"))
+                return true
+            },
+            prepare: { id in
+                #expect(!batch.isAwaitingConsent)
+                #expect(batch.outcomes.count == prepared.count)
+                #expect(activated == prepared)
+                #expect(manager.activeBatchCurrentPluginId == id)
+                #expect(!manager.isWaitingForInstallation(for: id))
+                if let next = ids.dropFirst(prepared.count + 1).first {
+                    #expect(manager.isWaitingForInstallation(for: next))
+                }
+                fractions.append(manager.activeBatchProgressFraction)
+                prepared.append(id)
+                progress.report(.verifyingAndExtracting, for: id)
+                return .ready(requiresLogin: false)
+            },
+            install: { id in
+                #expect(progress.values[id] == .verifyingAndExtracting)
+                progress.report(.activating, for: id)
+                #expect(progress.values[id] == .activating)
+                activated.append(id)
+                return .installed
+            }
+        )
+        #expect(count == 3)
+        #expect(batch.outcomes.count == 3)
+        #expect(prepared == ids && activated == ids)
+        #expect(fractions == fractions.sorted())
+        #expect(fractions.allSatisfy { (0...1).contains($0) })
+        #expect(!batch.isAwaitingConsent)
+    }
     @Test("A failed install does not stop the queue or disappear after success")
     func partialFailure() async {
         let batch = PluginInstallBatch()

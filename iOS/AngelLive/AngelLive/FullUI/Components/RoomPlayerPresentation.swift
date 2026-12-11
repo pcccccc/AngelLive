@@ -20,6 +20,8 @@ struct RoomPlayerCoverLifecycle {
     private(set) var hostID: UUID?
     private(set) var dismissing: Presentation?
 
+    var isDismissing: Bool { dismissing != nil }
+
     mutating func attach(_ hostID: UUID) {
         guard self.hostID != hostID else { return }
         self.hostID = hostID

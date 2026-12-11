@@ -48,7 +48,9 @@ struct PluginManagementStatusCard: View {
     private var title: LocalizedStringResource {
         switch state {
         case .running:
-            manager.updateBatch.isRunning ? "正在更新 \(manager.activeInstallationCount) 个插件" : "正在安装 \(manager.activeInstallationCount) 个插件"
+            manager.updateBatch.isRunning
+                ? "正在更新 \(manager.activeBatchCompletedCount)/\(manager.activeBatchTotalCount)"
+                : "正在安装 \(manager.activeBatchCompletedCount)/\(manager.activeBatchTotalCount)"
         case .failed:
             if preparationError != nil { "准备安装失败" }
             else if !manager.installBatch.failedPluginIds.isEmpty { "\(manager.installBatch.failedPluginIds.count) 个插件安装失败" }
@@ -102,21 +104,44 @@ struct PluginManagementStatusCard: View {
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.4), value: state)
     }
 
-    private var runningSummary: some View {
-        let stopButton = PluginSummaryButton(title: "全部停止", color: .secondary, isSecondary: true, action: stop)
-            .disabled(!canStop)
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: PluginManagementLayout.iconTextSpacing) {
-                heading.fixedSize()
-                Spacer(minLength: 0)
-                stopButton.fixedSize()
-            }
-            VStack(alignment: .leading, spacing: PluginManagementLayout.itemSpacing) {
-                heading.fixedSize(horizontal: false, vertical: true)
-                stopButton
-            }.frame(maxWidth: .infinity, alignment: .leading)
+    private var summaryLayout: AnyLayout {
+        if typeSize.isAccessibilitySize {
+            AnyLayout(VStackLayout(alignment: .leading, spacing: PluginManagementLayout.iconTextSpacing))
+        } else {
+            AnyLayout(HStackLayout(alignment: .center, spacing: PluginManagementLayout.iconTextSpacing))
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.4), value: manager.activeInstallationCount)
+    }
+
+    private var summarySymbol: some View {
+        Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(color)
+            .frame(width: 36, height: 36).background(color.opacity(0.12), in: Circle()).accessibilityHidden(true)
+            .contentTransition(.opacity).transition(.opacity)
+    }
+
+    private var runningSummary: some View {
+        let progress = manager.activeBatchProgressFraction
+        let progressLabel: LocalizedStringKey = manager.updateBatch.isRunning ? "整体更新进度" : "整体安装进度"
+        return summaryLayout {
+            summarySymbol
+            VStack(alignment: .leading, spacing: 6) {
+                heading
+                Text(manager.activeBatchStageDescription)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                ProgressView(value: progress, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .tint(PluginManagementLayout.primaryAction)
+                    .accessibilityLabel(Text(progressLabel))
+                    .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            PluginSummaryButton(title: "全部停止", color: .secondary, isSecondary: true, action: stop)
+                .disabled(!canStop)
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.4), value: manager.activeBatchCompletedCount)
     }
 
     private var heading: some View {
@@ -151,8 +176,7 @@ struct PluginManagementStatusCard: View {
     }
 
     private var idleSummary: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: PluginManagementLayout.iconTextSpacing)) : AnyLayout(HStackLayout(spacing: PluginManagementLayout.iconTextSpacing))
-        return layout {
+        summaryLayout {
             if case .updates = state {
                 HStack(spacing: -12) {
                     ForEach(Array(updates.prefix(3))) { item in
@@ -163,9 +187,7 @@ struct PluginManagementStatusCard: View {
                     }
                 }.accessibilityHidden(true).transition(.opacity)
             } else {
-                Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(color)
-                    .frame(width: 36, height: 36).background(color.opacity(0.12), in: Circle()).accessibilityHidden(true)
-                    .contentTransition(.opacity).transition(.opacity)
+                summarySymbol
             }
             VStack(alignment: .leading, spacing: PluginManagementLayout.textSpacing) {
                 heading

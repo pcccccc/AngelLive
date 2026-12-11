@@ -166,6 +166,67 @@ public final class PluginSourceManager: @unchecked Sendable {
         installBatch.isPending(pluginId) || updateBatch.isPending(pluginId)
     }
 
+    @MainActor public func isWaitingForInstallation(for pluginId: String) -> Bool {
+        isPendingInstallation(for: pluginId)
+            && installBatch.currentPluginId != pluginId
+            && updateBatch.currentPluginId != pluginId
+            && installationProgress(for: pluginId) == nil
+    }
+
+    @MainActor public var activeBatchTotalCount: Int {
+        if updateBatch.isRunning { return updateBatch.pluginIds.count }
+        return installBatch.isRunning ? installBatch.pluginIds.count : 0
+    }
+
+    @MainActor public var activeBatchCompletedCount: Int {
+        if updateBatch.isRunning { return updateBatch.outcomes.count }
+        return installBatch.isRunning ? installBatch.outcomes.count : 0
+    }
+
+    @MainActor public var activeBatchCurrentPluginId: String? {
+        if updateBatch.isRunning { return updateBatch.currentPluginId }
+        return installBatch.isRunning ? installBatch.currentPluginId : nil
+    }
+
+    @MainActor public var activeBatchProgressFraction: Double {
+        let total = activeBatchTotalCount
+        guard total > 0 else { return 0 }
+        let pendingIds: [String]
+        if updateBatch.isRunning {
+            pendingIds = updateBatch.pluginIds.filter { updateBatch.outcomes[$0] == nil }
+        } else {
+            pendingIds = installBatch.pluginIds.filter { installBatch.outcomes[$0] == nil }
+        }
+        let currentId = activeBatchCurrentPluginId
+        var units = Double(activeBatchCompletedCount)
+        for id in pendingIds {
+            switch installationProgress(for: id) {
+            case .downloading(let fraction): units += 0.08 + 0.72 * min(1, max(0, fraction ?? 0.15))
+            case .verifyingAndExtracting: units += 0.86
+            case .activating: units += 0.95
+            case nil: units += id == currentId ? 0.04 : 0
+            }
+        }
+        return min(1, max(0, units / Double(total)))
+    }
+
+    @MainActor public var activeBatchStageDescription: String {
+        if installBatch.isRunning && installBatch.isAwaitingConsent { return "等待确认登录插件…" }
+        guard let id = activeBatchCurrentPluginId else {
+            return updateBatch.isRunning ? "正在准备更新…" : "正在准备安装…"
+        }
+        let name = installBatch.displayNames[id] ?? managementDisplayName(for: id)
+        switch installationProgress(for: id) {
+        case .downloading(let fraction?):
+            let percent = Int((min(1, max(0, fraction)) * 100).rounded())
+            return "正在下载 \(name)（\(percent)%）"
+        case .downloading(nil): return "正在下载 \(name)…"
+        case .verifyingAndExtracting: return "正在校验和解压 \(name)…"
+        case .activating: return "正在启用 \(name)…"
+        case nil: return updateBatch.isRunning ? "正在准备更新 \(name)…" : "正在准备安装 \(name)…"
+        }
+    }
+
     @MainActor public func cancelInstallation(pluginId: String) {
         installBatch.cancel(pluginId)
         updateBatch.cancel(pluginId)
@@ -781,7 +842,8 @@ public final class PluginSourceManager: @unchecked Sendable {
         defer { publishCatalogs() }
         return await Self.runInstallBatch(
             installBatch, candidates: [candidate], updater: updater, pluginManager: pluginManager,
-            consentRequester: consentRequester, individualInstall: true, progress: installationProgressStore
+            consentRequester: consentRequester, individualInstall: true,
+            streamsInstalls: true, progress: installationProgressStore
         ) == 1
     }
 
@@ -808,7 +870,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         return await Self.runInstallBatch(
             installBatch, candidates: candidates, updater: updater,
             pluginManager: pluginManager, consentRequester: consentRequester,
-            progress: installationProgressStore
+            streamsInstalls: true, progress: installationProgressStore
         )
     }
 
@@ -821,6 +883,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         consentRequester: (any PluginInstallConsentRequesting)?,
         consentDenialPolicy: PluginInstallBatch.ConsentDenialPolicy = .cancelBatch,
         individualInstall: Bool = false,
+        streamsInstalls: Bool = true,
         progress: PluginInstallationProgressStore = PluginInstallationProgressStore(),
         stagingRoot: URL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     ) async -> Int {
@@ -829,6 +892,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         let displayNames = candidatesById.mapValues(\.displayName)
         var staged: [String: (manifest: LiveParsePluginManifest, directory: URL)] = [:]
         defer {
+            for id in candidatesById.keys { progress.clear(for: id) }
             for id in candidatesById.keys where batch.outcomes[id] == .cancelled {
                 candidatesById[id]?.installState = .notInstalled
             }
@@ -847,6 +911,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         }
 
         return await batch.run(
+            streamsInstalls: streamsInstalls,
             pluginIds: candidates.map(\.id),
             displayNames: displayNames,
             knownLoginPluginIds: Set(candidatesById.values.filter(\.requiresLogin).map(\.id)),
@@ -868,7 +933,6 @@ public final class PluginSourceManager: @unchecked Sendable {
                     return .finished(.failed("插件已移除，请重新加载订阅源。"))
                 }
                 displayItem.installState = .installing
-                defer { progress.clear(for: id) }
                 do {
                     let directory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
                     let manifest = try await updater.install(item: displayItem.item, stagingDirectory: directory) {
@@ -877,16 +941,17 @@ public final class PluginSourceManager: @unchecked Sendable {
                     try Task.checkCancellation()
                     displayItem.archive.manifestRequiresLogin = manifest.requiresLogin
                     staged[id] = (manifest, directory)
+                    if !streamsInstalls { progress.clear(for: id) }
                     return .ready(requiresLogin: manifest.requiresLogin)
                 } catch {
                     return .finished(outcome(for: error, item: displayItem))
                 }
             },
+            didFinishPlugin: { id in progress.clear(for: id) },
             install: { id in
                 guard let entry = staged[id], let item = candidatesById[id] else {
                     return .failed("插件已移除，请重新加载订阅源。")
                 }
-                defer { progress.clear(for: id) }
                 do {
                     try await updater.activateStaged(
                         manifest: entry.manifest, directory: entry.directory, manager: pluginManager,
@@ -929,20 +994,25 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// A declined login prompt still allows installation of plugins that require no login.
     @MainActor
     public func installAll() async -> Int {
-        await installAll(consentRequester: consentRequester, consentDenialPolicy: .skipLoginPlugins)
+        await installAll(consentRequester: consentRequester, consentDenialPolicy: .skipLoginPlugins, streamsInstalls: false)
     }
 
     /// Shared automatic installs use the host mode in effect when the batch starts.
     @MainActor
     public func installAll(consentRequester: (any PluginInstallConsentRequesting)?) async -> Int {
-        let policy: PluginInstallBatch.ConsentDenialPolicy = isFullUIEnabled() ? .cancelBatch : .skipLoginPlugins
-        return await installAll(consentRequester: consentRequester ?? self.consentRequester, consentDenialPolicy: policy)
+        let fullUI = isFullUIEnabled()
+        return await installAll(
+            consentRequester: consentRequester ?? self.consentRequester,
+            consentDenialPolicy: fullUI ? .cancelBatch : .skipLoginPlugins,
+            streamsInstalls: fullUI
+        )
     }
 
     @MainActor
     private func installAll(
         consentRequester: (any PluginInstallConsentRequesting)?,
-        consentDenialPolicy: PluginInstallBatch.ConsentDenialPolicy
+        consentDenialPolicy: PluginInstallBatch.ConsentDenialPolicy,
+        streamsInstalls: Bool
     ) async -> Int {
         guard !isManagementBusy else { return 0 }
         let candidates = remotePlugins.filter { catalogActionState(for: $0) == .install }
@@ -954,7 +1024,8 @@ public final class PluginSourceManager: @unchecked Sendable {
         }
         return await Self.runInstallBatch(
             installBatch, candidates: candidates, updater: updater, pluginManager: pluginManager,
-            consentRequester: consentRequester, consentDenialPolicy: consentDenialPolicy, progress: installationProgressStore
+            consentRequester: consentRequester, consentDenialPolicy: consentDenialPolicy,
+            streamsInstalls: streamsInstalls, progress: installationProgressStore
         )
     }
 
@@ -1118,14 +1189,20 @@ public final class PluginSourceManager: @unchecked Sendable {
         let progress = allowInteractiveConsent ? installationProgressStore : nil
         updatingPluginIds.formUnion(reservedIds)
         defer {
+            if let progress {
+                for id in reservedIds { progress.clear(for: id) }
+            }
             publishCatalogs()
             updatingPluginIds.subtract(reservedIds)
         }
-        return await updateBatch.run(pluginIds: candidates, yieldBetweenUpdates: !allowInteractiveConsent) { [self] id in
+        return await updateBatch.run(
+            pluginIds: candidates,
+            yieldBetweenUpdates: !allowInteractiveConsent,
+            didFinishPlugin: { id in progress?.clear(for: id) }
+        ) { [self] id in
             guard let item = items[id], installedVersion(for: id) != nil else {
                 return .failed("插件已移除，请重新检查更新。")
             }
-            defer { progress?.clear(for: id) }
             let report: PluginInstallationProgressHandler?
             if let progress {
                 report = { progress.report($0, for: id) }

@@ -48,8 +48,13 @@ struct DetailPlayerView: View {
         let room = routedOnDemandRoom ?? viewModel.currentRoom
         Group {
             if !opensShortDramaHistory && VodRouting.usesDirectPlayer(room) {
-                VodDirectPlayerView(room: room)
+                let player = VodDirectPlayerView(room: room)
                     .id(room.id)
+                if presentsOverRoomList {
+                    player.presentationBackground(.clear)
+                } else {
+                    player
+                }
             } else if !opensShortDramaHistory && VodRouting.declaresVod(room) {
                 let detail = VodWorkDetailView(room: room, presentsOverSource: presentsOverRoomList)
                     .id(room.id)

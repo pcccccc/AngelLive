@@ -106,15 +106,18 @@ enum RoomPlayerPresentationTests {
         var lifecycle = RoomPlayerCoverLifecycle()
         let host = UUID()
         let room = UUID()
+        precondition(!lifecycle.isDismissing)
         precondition(lifecycle.beginDismissal(room) == nil)
         lifecycle.attach(host)
         let dismissal = lifecycle.beginDismissal(room)
         precondition(dismissal != nil)
+        precondition(lifecycle.isDismissing)
         lifecycle.attach(host)
         precondition(lifecycle.dismissing == dismissal)
         precondition(lifecycle.beginDismissal(UUID()) == nil)
         precondition(lifecycle.detach(host))
         precondition(lifecycle.hostID == nil && lifecycle.dismissing == nil)
+        precondition(!lifecycle.isDismissing)
     }
 
     private static func oldCallbacksCannotReleaseAnotherCover() {
@@ -133,6 +136,7 @@ enum RoomPlayerPresentationTests {
         precondition(lifecycle.dismissing == current)
 
         lifecycle.finish(current)
+        precondition(!lifecycle.isDismissing)
         guard let next = lifecycle.beginDismissal(UUID()) else { preconditionFailure() }
         lifecycle.finish(current)
         precondition(lifecycle.dismissing == next)

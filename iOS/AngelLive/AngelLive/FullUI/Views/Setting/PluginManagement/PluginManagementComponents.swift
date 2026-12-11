@@ -69,6 +69,7 @@ final class PluginManagementRowState {
     struct Action: Equatable {
         var state: RemotePluginCatalogActionState
         var pending = false
+        var waiting = false
         var succeeded = false
         var updateVersion: String?
         var updateFailed = false
@@ -168,6 +169,7 @@ private struct PluginManagementMetadataUpdates: View {
                                 requiresLogin: availability.requiresLogin(for: id, remote: item.remote)),
                 action: .init(state: manager.managementActionState(for: id, remote: item.remote),
                               pending: manager.isPendingInstallation(for: id),
+                              waiting: manager.isWaitingForInstallation(for: id),
                               succeeded: successes.contains(id),
                               updateVersion: updateVersion, updateFailed: failedUpdates.contains(id))
             )

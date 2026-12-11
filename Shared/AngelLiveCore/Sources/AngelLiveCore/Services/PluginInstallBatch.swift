@@ -17,6 +17,7 @@ public final class PluginInstallBatch {
     public private(set) var displayNames: [String: String] = [:]
     public private(set) var outcomes: [String: Outcome] = [:]
     public private(set) var currentPluginId: String?
+    public private(set) var isAwaitingConsent = false
     public private(set) var isRunning = false
 
     @available(*, deprecated, message: "Use remainingCount for the batch summary and per-plugin installation progress for the ring.")
@@ -40,6 +41,7 @@ public final class PluginInstallBatch {
         displayNames = [:]
         outcomes = [:]
         currentPluginId = nil
+        isAwaitingConsent = false
     }
 
     func isPending(_ pluginId: String) -> Bool {
@@ -65,7 +67,8 @@ public final class PluginInstallBatch {
         case skipLoginPlugins
     }
 
-    /// Stage first, then ask once about every pending login plugin.
+    /// Confirm indexed login requirements up front. Only newly discovered
+    /// requirements need to wait between staging and activation.
     @discardableResult
     func run(
         pluginIds: [String],
@@ -74,6 +77,24 @@ public final class PluginInstallBatch {
         consentDenialPolicy: ConsentDenialPolicy = .cancelBatch,
         requestLoginConsent: (@MainActor ([String]) async -> Bool)? = nil,
         prepare: (@MainActor (String) async -> Preparation)? = nil,
+        didFinishPlugin: (@MainActor (String) -> Void)? = nil,
+        install: @escaping @MainActor (String) async -> Outcome
+    ) async -> Int {
+        await run(streamsInstalls: true, pluginIds: pluginIds, displayNames: displayNames,
+                  knownLoginPluginIds: knownLoginPluginIds, consentDenialPolicy: consentDenialPolicy,
+                  requestLoginConsent: requestLoginConsent, prepare: prepare,
+                  didFinishPlugin: didFinishPlugin, install: install)
+    }
+
+    func run(
+        streamsInstalls: Bool,
+        pluginIds: [String],
+        displayNames: [String: String],
+        knownLoginPluginIds: Set<String>,
+        consentDenialPolicy: ConsentDenialPolicy,
+        requestLoginConsent: (@MainActor ([String]) async -> Bool)?,
+        prepare: (@MainActor (String) async -> Preparation)?,
+        didFinishPlugin: (@MainActor (String) -> Void)? = nil,
         install: @escaping @MainActor (String) async -> Outcome
     ) async -> Int {
         guard !isRunning, !pluginIds.isEmpty else { return 0 }
@@ -86,47 +107,64 @@ public final class PluginInstallBatch {
         self.displayNames = displayNames.filter { seen.contains($0.key) }
         outcomes = [:]
         currentPluginId = nil
+        isAwaitingConsent = false
         isRunning = true
         defer {
             cancelPending()
             currentPluginId = nil
+            isAwaitingConsent = false
             isRunning = false
         }
 
-        var requiresLogin = knownLoginPluginIds
+        func confirmLoginPlugins(_ ids: [String]) async -> Bool {
+            guard !Task.isCancelled else { return false }
+            guard !ids.isEmpty, let requestLoginConsent else { return true }
+            isAwaitingConsent = true
+            let approved = await requestLoginConsent(ids)
+            isAwaitingConsent = false
+            guard !Task.isCancelled else { return false }
+            if approved { return true }
+            guard consentDenialPolicy == .skipLoginPlugins else { return false }
+            for id in ids { outcomes[id] = .cancelled }
+            return outcomes.count < snapshot.count
+        }
+
+        let upfrontLoginIds = streamsInstalls || prepare == nil ? snapshot.filter(knownLoginPluginIds.contains) : []
+        guard await confirmLoginPlugins(upfrontLoginIds) else { return 0 }
         if let prepare {
-            let completed = await processPending { id in
+            // Declined upfront entries already have outcomes and never reach prepare.
+            let confirmedLoginIds = Set(upfrontLoginIds)
+            var deferredLoginIds: Set<String> = streamsInstalls ? [] : knownLoginPluginIds
+            let completed = await processPending(didFinishPlugin: didFinishPlugin) { id in
                 switch await prepare(id) {
                 case .ready(let needsLogin):
-                    if needsLogin { requiresLogin.insert(id) }
-                    return nil
+                    guard !Task.isCancelled else { return .cancelled }
+                    if needsLogin && !confirmedLoginIds.contains(id) && requestLoginConsent != nil {
+                        deferredLoginIds.insert(id)
+                        return nil
+                    }
+                    return streamsInstalls ? await install(id) : nil
                 case .finished(let outcome):
                     return outcome
                 }
             }
             guard completed else { return successCount }
-        }
-        guard !Task.isCancelled else { return 0 }
-        let loginIds = snapshot.filter { outcomes[$0] == nil && requiresLogin.contains($0) }
-        if !loginIds.isEmpty, let requestLoginConsent {
-            let approved = await requestLoginConsent(loginIds)
             guard !Task.isCancelled else { return 0 }
-            if !approved {
-                switch consentDenialPolicy {
-                case .cancelBatch:
-                    return 0
-                case .skipLoginPlugins:
-                    for id in loginIds { outcomes[id] = .cancelled }
-                }
-            }
+
+            let pendingLoginIds = snapshot.filter { outcomes[$0] == nil && deferredLoginIds.contains($0) }
+            if streamsInstalls && pendingLoginIds.isEmpty { return successCount }
+            guard await confirmLoginPlugins(pendingLoginIds) else { return successCount }
         }
 
-        _ = await processPending { id in await install(id) }
+        _ = await processPending(didFinishPlugin: didFinishPlugin) { id in await install(id) }
         return successCount
     }
 
     /// A nil outcome leaves a successfully prepared item pending for activation.
-    private func processPending(_ perform: @escaping @MainActor (String) async -> Outcome?) async -> Bool {
+    private func processPending(
+        didFinishPlugin: (@MainActor (String) -> Void)? = nil,
+        _ perform: @escaping @MainActor (String) async -> Outcome?
+    ) async -> Bool {
         defer { currentPluginId = nil }
         for id in pluginIds where outcomes[id] == nil {
             guard !Task.isCancelled else { return false }
@@ -134,8 +172,10 @@ public final class PluginInstallBatch {
             let outcome = await operation.run { await perform(id) }
             if let outcome {
                 outcomes[id] = outcome
+                didFinishPlugin?(id)
             } else if operation.wasCancelledIndividually {
                 outcomes[id] = .cancelled
+                didFinishPlugin?(id)
             }
             if operation.shouldStopQueue || (outcome == .cancelled && !operation.wasCancelledIndividually) {
                 return false

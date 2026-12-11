@@ -55,6 +55,7 @@ public final class PluginUpdateBatch {
     func run(
         pluginIds: [String],
         yieldBetweenUpdates: Bool = false,
+        didFinishPlugin: (@MainActor (String) -> Void)? = nil,
         update: @escaping @MainActor (String) async -> Outcome
     ) async -> Int {
         guard !isRunning, !pluginIds.isEmpty else { return 0 }
@@ -72,6 +73,7 @@ public final class PluginUpdateBatch {
             currentPluginId = id
             let outcome = await operation.run { await update(id) }
             outcomes[id] = outcome
+            didFinishPlugin?(id)
             if yieldBetweenUpdates { await Task.yield() }
             if operation.shouldStopQueue || (outcome == .cancelled && !operation.wasCancelledIndividually) { break }
         }
