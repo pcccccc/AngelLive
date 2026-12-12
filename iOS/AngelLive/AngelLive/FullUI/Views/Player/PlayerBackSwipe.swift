@@ -17,6 +17,7 @@ struct PlayerBackSwipe: ViewModifier {
 
     private enum Motion {
         case idle
+        case awaitingRelease
         case dragging(origin: CGFloat, position: CGFloat)
         case settling(spring: PortraitPlayerSpring, returns: Bool)
         case dismissing(position: CGFloat)
@@ -24,9 +25,14 @@ struct PlayerBackSwipe: ViewModifier {
 
     private var direction: CGFloat { layoutDirection == .leftToRight ? 1 : -1 }
 
+    private var isIdle: Bool {
+        if case .idle = motion { return true }
+        return false
+    }
+
     private var sourcePreview: RoomPlayerReturnPreview? {
         guard !exitsFullscreen, !revealsRoomList, let returnPreview,
-              returnPreview.activeNavigationController != nil,
+              (!isIdle || returnPreview.activeNavigationController != nil),
               returnPreview.size == windowContext?.window?.bounds.size else {
             return nil
         }
@@ -71,8 +77,10 @@ struct PlayerBackSwipe: ViewModifier {
                                 .frame(width: source.size.width, height: source.size.height)
                                 .offset(x: -direction * width * 0.3 * (1 - progress))
                         }
-                        if progress > 0 {
-                            Color.black.opacity(showsSource ? 0.1 * (1 - progress) : 1)
+                        if progress > 0, showsSource || exitsFullscreen {
+                            // Only a fullscreen exit needs an opaque backdrop. A disappearing
+                            // preview must never turn the revealed list black.
+                            Color.black.opacity(exitsFullscreen ? 1 : 0.1 * (1 - progress))
                         }
                     }
                     .ignoresSafeArea()
@@ -111,7 +119,7 @@ struct PlayerBackSwipe: ViewModifier {
 
     private func position(at date: Date) -> CGFloat {
         switch motion {
-        case .idle: 0
+        case .idle, .awaitingRelease: 0
         case let .dragging(_, position): position
         case let .settling(spring, _): clamped(spring.position(at: date))
         case let .dismissing(position): position
@@ -124,14 +132,20 @@ struct PlayerBackSwipe: ViewModifier {
 
     private func begin(_ travel: CGFloat) {
         guard !isDismissing else { return }
+        // A swipe that started without a usable preview must stay noninteractive
+        // even if the stack or window becomes ready before the finger lifts.
+        guard tracksPage else {
+            motion = .awaitingRelease
+            return
+        }
         let current = position(at: .now)
         // Subtract the recognition slop when regrabbing so the page doesn't jump.
         let origin = spring == nil ? 0 : current - travel
-        motion = .dragging(origin: origin, position: tracksPage ? clamped(origin + travel) : 0)
+        motion = .dragging(origin: origin, position: clamped(origin + travel))
     }
 
     private func update(_ travel: CGFloat) {
-        guard tracksPage, case let .dragging(origin, _) = motion else { return }
+        guard case let .dragging(origin, _) = motion, tracksPage else { return }
         motion = .dragging(origin: origin, position: clamped(origin + travel))
     }
 
@@ -140,13 +154,23 @@ struct PlayerBackSwipe: ViewModifier {
     }
 
     private func end(_ travel: CGFloat, _ velocity: CGFloat) {
-        guard case let .dragging(origin, _) = motion else { return }
         // Only this swipe counts when it interrupts a spring midway.
         let returns = travel > width * 0.5 || velocity > 800
-        settle(from: clamped(origin + travel), velocity: velocity, returns: returns)
+        switch motion {
+        case .awaitingRelease:
+            finish(returns: returns, position: 0)
+        case let .dragging(origin, _):
+            settle(from: clamped(origin + travel), velocity: velocity, returns: returns)
+        default:
+            break
+        }
     }
 
     private func cancel() {
+        if case .awaitingRelease = motion {
+            motion = .idle
+            return
+        }
         guard case let .dragging(_, position) = motion else { return }
         settle(from: position, velocity: 0, returns: false)
     }

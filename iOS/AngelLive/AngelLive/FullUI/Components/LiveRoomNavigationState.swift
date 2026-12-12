@@ -64,7 +64,11 @@ final class LiveRoomNavigationState {
     }
 
     fileprivate func presentation(for item: RoomPlayerRoute?) -> RoomPlayerPresentation<RoomPlayerRoute> {
-        RoomPlayerPresentation(id: item?.id, current: { self.route }, finishPreview: item?.returnPreview?.finishPop) { transaction in
+        RoomPlayerPresentation(
+            id: item?.id,
+            current: { self.route },
+            prepareNonAnimatedDismiss: item?.returnPreview?.beginNonAnimatedPop
+        ) { transaction in
             if let item, item.animation == .zoom {
                 _ = self.cover.beginDismissal(item.id)
                 self.animateCoverDismissal = !transaction.disablesAnimations
@@ -116,6 +120,7 @@ final class RoomPlayerReturnPreview {
     let view: UIView
     let size: CGSize
     weak var pushedEntry: UIViewController?
+    private var restoresAnimations = false
 
     var activeNavigationController: UINavigationController? {
         guard let pushedEntry, let navigation = pushedEntry.navigationController,
@@ -131,10 +136,33 @@ final class RoomPlayerReturnPreview {
         size = window.bounds.size
     }
 
-    func finishPop() {
-        // A NavigationStack binding write can still schedule an animated UIKit pop.
-        // Remove this exact entry without moving the already-revealed list a second time.
-        activeNavigationController?.popViewController(animated: false)
+    /// NavigationStack owns the pop. UIKit only needs to skip its second slide.
+    func beginNonAnimatedPop() {
+        guard !restoresAnimations, activeNavigationController != nil, UIView.areAnimationsEnabled else { return }
+        restoresAnimations = true
+        UIView.setAnimationsEnabled(false)
+
+        // TimelineView can finish during a view update, before SwiftUI reconciles the stack.
+        // Keep this main-actor owner alive across that commit even if clearing the route
+        // releases the preview before the controller reports its detachment.
+        DispatchQueue.main.async {
+            DispatchQueue.main.async {
+                self.endNonAnimatedPop()
+            }
+        }
+    }
+
+    func endNonAnimatedPopIfDetached() {
+        guard restoresAnimations else { return }
+        if pushedEntry == nil || pushedEntry?.navigationController == nil {
+            endNonAnimatedPop()
+        }
+    }
+
+    private func endNonAnimatedPop() {
+        guard restoresAnimations else { return }
+        restoresAnimations = false
+        UIView.setAnimationsEnabled(true)
     }
 }
 

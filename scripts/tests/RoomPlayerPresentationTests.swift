@@ -3,7 +3,7 @@ import SwiftUI
 @main
 @MainActor
 enum RoomPlayerPresentationTests {
-    private struct Room: Identifiable {
+    private struct Room: Identifiable, Equatable {
         let id = UUID()
     }
 
@@ -27,9 +27,10 @@ enum RoomPlayerPresentationTests {
         detachingTheHostReleasesTheCover()
         oldCallbacksCannotReleaseAnotherCover()
         roomChangesInvalidateTheOriginalZoomSource()
-        completedPreviewCommitsBeforeSystemWriteback()
-        onlyTheCurrentCompletedSwipeCanCommitAPreview()
-        print("Passed 9 room player presentation cases")
+        completedPreviewPreparesAndClearsOnce()
+        completedPreviewPreservesTheParentRoute()
+        onlyTheCurrentCompletedSwipePreparesDismissal()
+        print("Passed 10 room player presentation cases")
     }
 
     private static func swipeAndSystemWritebackReleaseTheRoomOnce(afterPreview: Bool) {
@@ -67,39 +68,59 @@ enum RoomPlayerPresentationTests {
         precondition(source.room != nil && source.disabledAnimations.isEmpty)
     }
 
-    private static func completedPreviewCommitsBeforeSystemWriteback() {
+    private static func completedPreviewPreparesAndClearsOnce() {
         let source = Source()
-        let system = source.presentation(id: source.room?.id)
-        var completedPreviews = 0
-        var swipe = system
-        swipe.finishPreview = {
-            completedPreviews += 1
-            system.item.wrappedValue = nil
+        var presentation = source.presentation(id: source.room?.id)
+        let item = presentation.item
+        var preparations = 0
+        presentation.prepareNonAnimatedDismiss = {
+            precondition(item.wrappedValue != nil && source.disabledAnimations.isEmpty)
+            preparations += 1
         }
-        swipe.swipeAction?(afterPreview: true)
-        swipe.swipeAction?(afterPreview: true)
-        precondition(completedPreviews == 1 && source.disabledAnimations == [false])
-        precondition(source.room == nil)
+        let swipe = presentation.swipeAction
+        swipe?(afterPreview: true)
+        precondition(preparations == 1 && source.disabledAnimations == [true])
+        precondition(source.room == nil && item.wrappedValue == nil)
+
+        item.wrappedValue = nil
+        swipe?(afterPreview: true)
+        precondition(preparations == 1 && source.disabledAnimations == [true])
     }
 
-    private static func onlyTheCurrentCompletedSwipeCanCommitAPreview() {
+    private static func completedPreviewPreservesTheParentRoute() {
+        let parentRoute = Room()
+        let playerRoute = Room()
+        var path = [parentRoute, playerRoute]
+        let presentation = RoomPlayerPresentation(id: playerRoute.id, current: { path.last }) { transaction in
+            precondition(transaction.disablesAnimations)
+            path.removeLast()
+        }
+        let item = presentation.item
+        precondition(item.wrappedValue == playerRoute)
+        presentation.swipeAction?(afterPreview: true)
+        precondition(path == [parentRoute] && item.wrappedValue == nil)
+        item.wrappedValue = nil
+        precondition(path == [parentRoute])
+    }
+
+    private static func onlyTheCurrentCompletedSwipePreparesDismissal() {
         let source = Source()
         var room = source.presentation(id: source.room?.id)
-        var completedPreviews = 0
-        room.finishPreview = { completedPreviews += 1 }
+        var preparations = 0
+        room.prepareNonAnimatedDismiss = { preparations += 1 }
 
         var systemTransaction = Transaction()
         systemTransaction.disablesAnimations = true
         room.item.transaction(systemTransaction).wrappedValue = nil
-        precondition(source.disabledAnimations == [true] && completedPreviews == 0)
+        precondition(source.disabledAnimations == [true] && preparations == 0)
 
         source.room = Room()
         room.swipeAction?(afterPreview: true)
-        precondition(source.room != nil && completedPreviews == 0)
+        precondition(source.room != nil && preparations == 0 && source.disabledAnimations == [true])
         var next = source.presentation(id: source.room?.id)
-        next.finishPreview = { completedPreviews += 1 }
+        next.prepareNonAnimatedDismiss = { preparations += 1 }
         next.swipeAction?(afterPreview: false)
-        precondition(source.room == nil && completedPreviews == 0)
+        precondition(source.room == nil && preparations == 0 && source.disabledAnimations == [true, false])
     }
 
     private static func detachingTheHostReleasesTheCover() {

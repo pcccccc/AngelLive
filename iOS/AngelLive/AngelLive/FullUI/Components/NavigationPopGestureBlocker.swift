@@ -50,6 +50,7 @@ private struct PushedPlayerNavigationGestures: UIViewControllerRepresentable {
     }
 
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.returnPreview?.endNonAnimatedPopIfDetached()
         controller.detach()
     }
 
@@ -69,6 +70,7 @@ private struct PushedPlayerNavigationGestures: UIViewControllerRepresentable {
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
+            returnPreview?.endNonAnimatedPopIfDetached()
             detach()
         }
 

@@ -53,7 +53,7 @@ struct RoomPlayerCoverLifecycle {
 struct RoomPlayerPresentation<Item: Identifiable> {
     let id: Item.ID?
     let current: () -> Item?
-    var finishPreview: (() -> Void)? = nil
+    var prepareNonAnimatedDismiss: (() -> Void)? = nil
     let clear: (Transaction) -> Void
 
     var item: Binding<Item?> {
@@ -74,8 +74,7 @@ struct RoomPlayerPresentation<Item: Identifiable> {
         guard let id else { return nil }
         return RoomPlayerSwipeAction(id: id) { transaction in
             guard current()?.id == id else { return }
-            if transaction.disablesAnimations { finishPreview?() }
-            // UIKit can synchronously write the binding back while removing its entry.
+            if transaction.disablesAnimations { prepareNonAnimatedDismiss?() }
             dismiss(in: transaction)
         }
     }
