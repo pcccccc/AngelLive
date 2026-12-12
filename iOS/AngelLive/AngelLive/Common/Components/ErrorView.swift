@@ -337,7 +337,8 @@ private extension ErrorView {
 
     func fullUIEmptyTone(for symbolName: String) -> AngelLiveEmptyIconTone {
         switch symbolName {
-        case "heart", "heart.fill", "person.crop.circle.badge.checkmark", "magnifyingglass.circle": .accent
+        case "heart", "heart.fill", "bookmark", "bookmark.circle", "bookmark.fill",
+             "person.crop.circle.badge.checkmark", "magnifyingglass.circle": .accent
         case "exclamationmark.triangle", "exclamationmark.triangle.fill", "exclamationmark.circle",
              "wifi.exclamationmark", "wifi.slash": .warning
         default: .neutral
@@ -346,35 +347,11 @@ private extension ErrorView {
 
     @ViewBuilder
     var iconView: some View {
-        if fullUIWindowContext != nil {
-            switch style {
-            case .error:
-                AngelLiveKubaiBadgeIcon(.triangleAlert, tone: .warning, size: 56)
-            case .empty(let symbolName, _):
-                AngelLiveKubaiBadgeIcon(sfSymbol: symbolName, tone: fullUIEmptyTone(for: symbolName), size: 52)
-            }
-        } else {
-            legacyIcon
-        }
-    }
-
-    @ViewBuilder
-    var legacyIcon: some View {
         switch style {
         case .error:
-            iconSymbol(
-                symbolName: "exclamationmark.triangle.fill",
-                tint: Color(uiColor: .systemOrange),
-                size: 42,
-                shadowOpacity: 0.16
-            )
-        case .empty(let symbolName, let tint):
-            iconSymbol(
-                symbolName: symbolName,
-                tint: tint.opacity(0.9),
-                size: 38,
-                shadowOpacity: 0.08
-            )
+            AngelLiveKubaiBadgeIcon(.triangleAlert, tone: .warning, size: 56)
+        case .empty(let symbolName, _):
+            AngelLiveKubaiBadgeIcon(sfSymbol: symbolName, tone: fullUIEmptyTone(for: symbolName), size: 52)
         }
     }
 
@@ -416,16 +393,6 @@ private extension ErrorView {
                     .padding(.horizontal, alignment == .leading ? 0 : 30)
             }
         }
-    }
-
-    @ViewBuilder
-    private func iconSymbol(symbolName: String, tint: Color, size: CGFloat, shadowOpacity: Double) -> some View {
-        Image(systemName: symbolName)
-            .font(.system(size: size, weight: .semibold))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(tint)
-            .shadow(color: tint.opacity(shadowOpacity), radius: 10, x: 0, y: 4)
-            .frame(minWidth: size + 4, minHeight: size + 4)
     }
 
     var isEmptyStyle: Bool {
@@ -487,15 +454,15 @@ private extension ErrorView {
         if showDismiss, let onDismiss = onDismiss {
             Button(action: onDismiss) {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.left")
-                        .font(.system(size: 15, weight: .semibold))
+                    KubaiLineIcon(.arrowLeft, progress: 0, size: 16, strokeWidth: 2.2, color: .primary)
+                        .accessibilityHidden(true)
                     Text("返回")
                         .font(.system(size: 16, weight: .semibold))
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     Capsule()
                         .fill(.ultraThinMaterial)
@@ -510,15 +477,15 @@ private extension ErrorView {
                 if let onLogin = onLogin {
                     Button(action: onLogin) {
                         HStack(spacing: 6) {
-                            Image(systemName: "person.crop.circle.badge.checkmark")
-                                .font(.system(size: 15, weight: .semibold))
+                            KubaiLineIcon(.userRoundCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
+                                .accessibilityHidden(true)
                             Text("管理账号")
                                 .font(.system(size: 16, weight: .semibold))
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 24)
                         .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(
                             Capsule()
                                 .fill(Color.green)
@@ -532,15 +499,15 @@ private extension ErrorView {
                     showingCookieDebugView = true
                 }) {
                     HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                        KubaiLineIcon(.circleCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
+                            .accessibilityHidden(true)
                         Text("查看官方页面")
                             .font(.system(size: 16, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .background(
                         Capsule()
                             .fill(Color.blue)
@@ -551,15 +518,15 @@ private extension ErrorView {
                 // ShellUI legacy behavior: keep the existing login path.
                 Button(action: onLogin) {
                     HStack(spacing: 6) {
-                        Image(systemName: "person.crop.circle.badge.checkmark")
-                            .font(.system(size: 15, weight: .semibold))
+                        KubaiLineIcon(.userRoundCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
+                            .accessibilityHidden(true)
                         Text("去登录")
                             .font(.system(size: 16, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .background(
                         Capsule()
                             .fill(Color.green)
@@ -572,15 +539,15 @@ private extension ErrorView {
         if supportDiagnosticsEnabled, isErrorStyle {
             Button(action: openSupportDiagnostics) {
                 HStack(spacing: 6) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 15, weight: .semibold))
+                    KubaiLineIcon(.activity, progress: 0, size: 16, strokeWidth: 2.2, color: .primary)
+                        .accessibilityHidden(true)
                     Text("诊断与反馈")
                         .font(.system(size: 16, weight: .semibold))
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     Capsule()
                         .fill(.ultraThinMaterial)
@@ -603,8 +570,8 @@ private extension ErrorView {
                             .tint(.white)
                     } else {
                         HStack(spacing: 6) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 15, weight: .semibold))
+                            KubaiLineIcon(.rotateCw, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
+                                .accessibilityHidden(true)
                             Text("重试")
                                 .font(.system(size: 16, weight: .semibold))
                         }
@@ -628,8 +595,8 @@ private extension ErrorView {
                 showingDetailSheet = true
             }) {
                 HStack(spacing: 6) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 15, weight: .semibold))
+                    KubaiLineIcon(.scanText, progress: 0, size: 16, strokeWidth: 2.2, color: .primary)
+                        .accessibilityHidden(true)
                     Text("查看详情")
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
@@ -638,7 +605,7 @@ private extension ErrorView {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     Capsule()
                         .fill(.ultraThinMaterial)

@@ -1,5 +1,6 @@
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct PluginSourceAddView: View {
     @Environment(PluginSourceManager.self) private var manager
@@ -26,8 +27,8 @@ struct PluginSourceAddView: View {
                 ScrollView {
                     VStack(spacing: PluginManagementLayout.detailSpacing) {
                         VStack(spacing: 8) {
-                            Image(systemName: "link").font(.largeTitle).foregroundStyle(.tint)
-                                .frame(width: 64, height: 64).background(PluginManagementLayout.primaryAction.opacity(0.12), in: Circle()).accessibilityHidden(true)
+                            AngelLiveKubaiBadgeIcon(.link, tone: .accent, surface: .overlay, size: 48)
+                                .accessibilityHidden(true)
                             Text("添加来源").font(.title2.bold())
                             Text("插件来源地址、兑换码或 m3u 播放列表").font(.subheadline).foregroundStyle(.secondary)
                         }.multilineTextAlignment(.center)

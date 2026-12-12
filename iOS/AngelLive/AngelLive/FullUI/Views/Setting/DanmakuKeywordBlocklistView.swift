@@ -1,5 +1,6 @@
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct DanmakuKeywordBlocklistView: View {
     @Bindable var settings: DanmuSettingModel
@@ -16,8 +17,8 @@ struct DanmakuKeywordBlocklistView: View {
                         .onSubmit(addKeyword)
 
                     Button(action: addKeyword) {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
+                        KubaiLineIcon(.circlePlus, progress: 0, size: 22, strokeWidth: 2.0,
+                                      color: AppConstants.Colors.accent)
                             .frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(.borderless)
@@ -33,8 +34,13 @@ struct DanmakuKeywordBlocklistView: View {
 
             Section("已屏蔽 \(settings.blockedKeywords.count) 个") {
                 if settings.blockedKeywords.isEmpty {
-                    Label("暂未添加屏蔽关键词", systemImage: "text.badge.xmark")
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
+                    Label {
+                        Text("暂未添加屏蔽关键词")
+                    } icon: {
+                        KubaiLineIcon(.shieldX, progress: 0, size: 20, strokeWidth: 2.0, color: .secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(.secondary)
                 } else {
                     ForEach(settings.blockedKeywords, id: \.self) { keyword in
                         HStack {
@@ -45,8 +51,8 @@ struct DanmakuKeywordBlocklistView: View {
                             Button {
                                 settings.removeBlockedKeyword(keyword)
                             } label: {
-                                Image(systemName: "minus.circle.fill")
-                                    .foregroundStyle(AppConstants.Colors.error)
+                                KubaiLineIcon(.circleMinus, progress: 0, size: 20, strokeWidth: 2.0,
+                                              color: AppConstants.Colors.error)
                                     .frame(minWidth: 44, minHeight: 44)
                             }
                             .accessibilityLabel("删除关键词 \(keyword)")
@@ -56,6 +62,7 @@ struct DanmakuKeywordBlocklistView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 44)
         .navigationTitle("关键词屏蔽")
         .navigationBarTitleDisplayMode(.inline)
     }

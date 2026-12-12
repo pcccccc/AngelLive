@@ -1,5 +1,6 @@
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct PluginManagementStatusCard: View {
     let manager: PluginSourceManager
@@ -7,6 +8,7 @@ struct PluginManagementStatusCard: View {
     let updates: [ManagedPluginItem]
     let scopeSourceURLs: [String]?
     let isPreparing: Bool
+    let isInstalling: Bool
     let preparationTitle: String?
     let preparationError: String?
     let lastChecked: Date?
@@ -27,7 +29,8 @@ struct PluginManagementStatusCard: View {
         preparationError != nil || manager.errorMessage != nil ||
             !manager.installBatch.failedPluginIds.isEmpty || !manager.updateBatch.failedPluginIds.isEmpty
     }
-    private var running: Bool { manager.activeInstallationCount > 0 }
+    private var running: Bool { isInstalling || manager.activeInstallationCount > 0 }
+    private var isActivatingInstalledPlugins: Bool { isInstalling && manager.activeInstallationCount == 0 }
     var isChecking: Bool { isPreparing || manager.isFetchingIndex || manager.isCheckingUpdates }
     var retryUpdateIDs: [String] {
         guard preparationError == nil, manager.installBatch.failedPluginIds.isEmpty else { return [] }
@@ -47,6 +50,8 @@ struct PluginManagementStatusCard: View {
     }
     private var title: LocalizedStringResource {
         switch state {
+        case .running where isActivatingInstalledPlugins:
+            activationTitle
         case .running:
             manager.updateBatch.isRunning
                 ? "正在更新 \(manager.activeBatchCompletedCount)/\(manager.activeBatchTotalCount)"
@@ -61,8 +66,16 @@ struct PluginManagementStatusCard: View {
         case .updates(let count): "\(count) 个更新"
         case .checking: "正在检查更新"
         case .current: "全部最新"
+        case .unchecked where installedIDs.isEmpty && manager.installBatch.successCount > 0:
+            "已安装 \(manager.installBatch.successCount) 个插件"
         case .unchecked: installedIDs.isEmpty ? "还没有安装插件" : "尚未完成检查"
         }
+    }
+    private var activationTitle: LocalizedStringResource {
+        let successes = manager.installBatch.successCount
+        guard successes > 0 else { return "正在启用插件…" }
+        let total = max(manager.installBatch.pluginIds.count, successes)
+        return "正在安装 \(successes)/\(total)"
     }
     private var updateNames: String { updates.map(\.name).joined(separator: "、") }
     private var subtitle: String {
@@ -80,16 +93,6 @@ struct PluginManagementStatusCard: View {
         if let lastChecked { return "上次检查：\(lastChecked.formatted(date: .omitted, time: .shortened))" }
         return activeSourceURLs.isEmpty ? "添加来源以获取更新" : "已安装 \(installedIDs.count) 个插件"
     }
-    private var symbol: String {
-        switch state {
-        case .running, .updates: "arrow.down"
-        case .failed: "exclamationmark.triangle.fill"
-        case .checking: "arrow.clockwise"
-        case .current: "checkmark"
-        case .unchecked: "puzzlepiece.extension"
-        }
-    }
-    private var color: Color { state == .failed ? .red : state == .current ? .green : PluginManagementLayout.primaryAction }
 
     var body: some View {
         Group {
@@ -113,19 +116,32 @@ struct PluginManagementStatusCard: View {
     }
 
     private var summarySymbol: some View {
-        Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(color)
-            .frame(width: 36, height: 36).background(color.opacity(0.12), in: Circle()).accessibilityHidden(true)
-            .contentTransition(.opacity).transition(.opacity)
+        let state = state
+        let style: (name: KubaiIconName, palette: AngelLiveSettingIconPalette)
+        switch state {
+        case .failed: style = (.triangleAlert, .coralRed)
+        case .current: style = (.circleCheck, .messageGreen)
+        case .checking, .running: style = (.cloudSync, .skyCyan)
+        case .updates, .unchecked: style = (.cloudDown, .brandCoral)
+        }
+        return FullUISettingRowKubaiIcon(style.name, palette: style.palette, size: 30, frameWidth: 34,
+                                         isActive: (running || state == .checking) && !reduceMotion)
+            .contentTransition(.opacity)
+            .transition(.opacity)
     }
 
     private var runningSummary: some View {
-        let progress = manager.activeBatchProgressFraction
+        let batch = manager.installBatch
+        let progress = isActivatingInstalledPlugins && !batch.pluginIds.isEmpty
+            ? Double(batch.outcomes.count) / Double(batch.pluginIds.count)
+            : manager.activeBatchProgressFraction
+        let stage = isActivatingInstalledPlugins ? Text("正在启用已安装插件…") : Text(manager.activeBatchStageDescription)
         let progressLabel: LocalizedStringKey = manager.updateBatch.isRunning ? "整体更新进度" : "整体安装进度"
         return summaryLayout {
             summarySymbol
             VStack(alignment: .leading, spacing: 6) {
                 heading
-                Text(manager.activeBatchStageDescription)
+                stage
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -158,9 +174,7 @@ struct PluginManagementStatusCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             if failureCount > 0 {
                 HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
+                    KubaiLineIcon(.triangleAlert, progress: 0, size: 13, strokeWidth: 2.1, color: .orange)
                         .accessibilityHidden(true)
                     Text("\(failureCount) 个来源未能检查")
                         .font(.footnote)

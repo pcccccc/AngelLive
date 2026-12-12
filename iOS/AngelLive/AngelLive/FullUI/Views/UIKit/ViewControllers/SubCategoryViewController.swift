@@ -10,6 +10,7 @@ import SwiftUI
 import JXSegmentedView
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 class SubCategoryViewController: UIViewController {
 
@@ -56,8 +57,8 @@ class SubCategoryViewController: UIViewController {
     // 管理按钮
     private lazy var manageButton: UIButton = {
         let button = UIButton(type: .system)
-        let config = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-        let image = UIImage(systemName: "square.grid.2x2.fill", withConfiguration: config)
+        let image = FullUIKubaiLineTemplateImages.shared.uiImage(.layoutGrid, size: 17, canvasSide: 22,
+                                                               strokeWidth: 2.0, variant: .fill)
         button.accessibilityLabel = "分类管理"
         button.setImage(image, for: .normal)
         button.tintColor = UIColor(AppConstants.Colors.accent)

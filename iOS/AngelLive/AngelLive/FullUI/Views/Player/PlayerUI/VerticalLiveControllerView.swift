@@ -12,6 +12,7 @@ import KSPlayer
 import KSPlayerUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 import UIKit
 
 /// 竖屏直播专用控制层
@@ -146,7 +147,13 @@ struct VerticalLiveControllerView: View {
 
                     if let popularity,
                        preferredNameWidth + spacing + FullUIPlayerHeatLabelStyle.width(for: popularity) <= maximumTextWidth {
-                        Label(popularity, systemImage: FullUIPlayerHeatLabelStyle.symbol)
+                        Label {
+                            Text(popularity)
+                        } icon: {
+                            KubaiLineIcon(.flame, progress: 0, size: FullUIPlayerHeatLabelStyle.iconSize,
+                                          strokeWidth: 2.0, variant: .fill, color: .white.opacity(0.86))
+                                .accessibilityHidden(true)
+                        }
                             .labelStyle(FullUIPlayerHeatLabelStyle())
                             .fixedSize()
                     }
@@ -160,12 +167,11 @@ struct VerticalLiveControllerView: View {
             Button {
                 Task { await toggleFavorite() }
             } label: {
-                Image(systemName: isFavorited ? "heart.fill" : "heart")
-                    .font(FullUIPlayerChrome.symbolFont)
-                    .foregroundStyle(isFavorited ? .red : .white)
+                KubaiLineIcon(.heart, trigger: isFavoriteAnimating, size: 21, strokeWidth: 2.2,
+                              variant: isFavorited ? .fill : .outline, color: isFavorited ? .red : .white)
+                    .accessibilityHidden(true)
                     .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
                     .contentShape(Rectangle())
-                    .symbolEffect(.bounce, value: isFavoriteAnimating)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isFavorited ? "取消收藏" : "收藏")
@@ -220,11 +226,9 @@ struct VerticalLiveControllerView: View {
         Circle()
             .fill(Color.gray.opacity(0.3))
             .overlay(
-                Image(systemName: "person.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding(5)
+                KubaiLineIcon(.userRound, progress: 0, size: 18, strokeWidth: 2.0, variant: .fill,
+                              color: .white.opacity(0.8))
+                    .accessibilityHidden(true)
             )
     }
 
@@ -261,9 +265,8 @@ struct VerticalLiveControllerView: View {
 
             if let onOpenRoomSwitcher {
                 Button(action: onOpenRoomSwitcher) {
-                    Image(systemName: "rectangle.stack")
-                        .font(FullUIPlayerChrome.symbolFont)
-                        .foregroundStyle(.white)
+                    KubaiLineIcon(.layers, progress: 0, size: 21, strokeWidth: 2.1, color: .white)
+                        .accessibilityHidden(true)
                         .fullUIPlayerCircularControl()
                         .contentShape(Circle())
                 }
@@ -365,20 +368,17 @@ struct VerticalLiveControllerView: View {
 }
 
 private struct FullUIPlayerHeatLabelStyle: LabelStyle {
-    static let symbol = "flame.fill"
+    static let iconSize: CGFloat = 12
     private static let font = UIFont.systemFont(ofSize: 12)
     private static let spacing: CGFloat = 3
-    private static let symbolWidth = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))?
-        .size.width.rounded(.up) ?? font.pointSize
 
     static func width(for title: String) -> CGFloat {
-        symbolWidth + spacing + (title as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
+        iconSize + spacing + (title as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
     }
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: Self.spacing) {
-            configuration.icon.foregroundStyle(.orange)
-                .frame(width: Self.symbolWidth)
+            configuration.icon
             configuration.title
         }
         .font(Font(Self.font))

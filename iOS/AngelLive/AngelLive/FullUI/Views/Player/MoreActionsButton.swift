@@ -9,6 +9,7 @@ import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
 import AVKit
+import SharedAssets
 
 private enum MoreActionsSheet: String, Identifiable {
     case streamerInfo
@@ -132,9 +133,8 @@ struct MoreActionsButton: View {
                 }
             } label: {
                 if usesDetailPill {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
+                    KubaiLineIcon(.moreHorizontal, progress: 0, size: 18, strokeWidth: 2.2, color: .primary)
+                        .accessibilityHidden(true)
                         .frame(width: FullUIPlayerDetailChrome.pillHeight, height: FullUIPlayerDetailChrome.pillHeight)
                         .background(FullUIPlayerDetailChrome.pillFill, in: Circle())
                         .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
@@ -187,9 +187,8 @@ struct MoreActionsButton: View {
     }
 
     private var menuGlyph: some View {
-        Image(systemName: "ellipsis")
-            .font(FullUIPlayerChrome.symbolFont)
-            .foregroundStyle(.white)
+        KubaiLineIcon(.moreHorizontal, progress: 0, size: 21, strokeWidth: 2.2, color: .white)
+            .accessibilityHidden(true)
             .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
             .contentShape(Rectangle())
             .overlay(alignment: .topTrailing) {

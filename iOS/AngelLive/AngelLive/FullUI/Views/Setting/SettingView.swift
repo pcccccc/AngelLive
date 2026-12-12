@@ -11,16 +11,6 @@ import AngelLiveCore
 import AngelLiveDependencies
 import Kingfisher
 
-private enum IOSSettingRowMetrics {
-    static let iconSize: CGFloat = 24
-    static let iconFrameWidth: CGFloat = 24
-    static let iconToTitleSpacing: CGFloat = 14
-    static var leadingOpticalOffset: CGFloat {
-        if #available(iOS 26.0, *) { return -6 }
-        return -2
-    }
-}
-
 struct SettingView: View {
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @State private var generalSetting = GeneralSettingModel()
@@ -58,7 +48,7 @@ struct SettingView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
             .listStyle(.insetGrouped)
-            .transformEnvironment(\.defaultMinListRowHeight) { if isFullUI { $0 = 44 } }
+            .environment(\.defaultMinListRowHeight, 44)
             .fullUITabBarVisibilityRoot()
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
@@ -82,8 +72,6 @@ struct SettingView: View {
 
     @ViewBuilder
     private var fullUISettingsContent: some View {
-        @Bindable var setting = generalSetting
-
         Section {
             if !pluginAvailability.loginRequiredInstalledPluginIds.isEmpty {
                 NavigationLink {
@@ -94,7 +82,7 @@ struct SettingView: View {
                             supportDiagnosticsService.recordAction(.openedAccountManagement)
                         }
                 } label: {
-                    fullUISettingRowLabel("平台账号登录", icon: .userCheck, palette: .brandCoralChecked)
+                    FullUISettingRowLabel("平台账号登录", icon: .userCheck, palette: .brandCoralChecked)
                 }
             }
 
@@ -112,74 +100,32 @@ struct SettingView: View {
                         .monospacedDigit()
                         .contentTransition(.numericText())
                 } label: {
-                    fullUISettingRowLabel("插件管理", icon: .puzzle, palette: .mintTeal)
+                    FullUISettingRowLabel("插件管理", icon: .puzzle, palette: .mintTeal)
                 }
             }
 
             NavigationLink(value: IOSSettingsRoute.sync) {
-                fullUISettingRowLabel("数据同步", icon: .cloudSync, palette: .skyCyan)
+                FullUISettingRowLabel("数据同步", icon: .cloudSync, palette: .skyCyan)
             }
 
-            NavigationLink {
-                HistoryListView(catalogRevision: pluginAvailability.catalogRevision)
-                    .fullUITabBarHidden()
-            } label: {
-                fullUISettingRowLabel("历史记录", icon: .history, palette: .amberOrange)
-            }
+            historyLink
         }
 
         IOSSettingsSections(hasPlatforms: true, includeSyncSection: false)
 
         Section {
             if supportDiagnosticsEnabled {
-                NavigationLink {
-                    SupportDiagnosticsView()
-                        .fullUITabBarHidden()
-                } label: {
-                    LabeledContent {
-                        if supportDiagnosticsService.isRecording {
-                            HStack(spacing: 6) {
-                                Circle().fill(.red).frame(width: 6, height: 6)
-                                Text("录制中")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    } label: {
-                        fullUISettingRowLabel("问题诊断与反馈", icon: .activity, palette: .tangerine)
-                    }
-                }
+                diagnosticsLink
             }
 
-            HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
-                fullUISettingRowIcon(.wrench, palette: .steelBlue)
-                Toggle(isOn: $setting.developerModeEnabled) {
-                    settingRowTitle("开发者模式", isFullUI: true)
-                }
-            }
+            developerModeToggle
 
             Button {
                 showFullUIClearCacheDialog = true
             } label: {
-                LabeledContent {
-                    if isClearingCache {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("清理中…")
-                                .font(.subheadline)
-                        }
-                        .foregroundStyle(.secondary)
-                    } else {
-                        Text(cacheSizeText)
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .foregroundStyle(.secondary)
-                    }
-                } label: {
-                    fullUISettingRowLabel("清除缓存", icon: .trash, palette: .coralRed)
-                }
+                clearCacheLabel
             }
+            .tint(.primary)
             .disabled(isClearingCache)
             .confirmationDialog("确认清除所有缓存?", isPresented: $showFullUIClearCacheDialog, titleVisibility: .visible) {
                 Button("清除缓存", role: .destructive) {
@@ -195,160 +141,136 @@ struct SettingView: View {
         } header: {
             Text("存储与调试")
         } footer: {
-            Text(setting.developerModeEnabled
+            Text(generalSetting.developerModeEnabled
                  ? "已启用浮动调试按钮，可随时查看插件运行日志；清理缓存仅移除图片缓存、插件旧版本及网络临时文件，不影响收藏、登录与已激活插件。"
                  : "清理缓存仅移除图片缓存、插件旧版本及网络临时文件，不影响收藏、登录与已激活插件。")
         }
 
         Section("关于") {
-            NavigationLink {
-                OpenSourceListView()
-                    .fullUITabBarHidden()
-            } label: {
-                fullUISettingRowLabel("开源许可", icon: .fileText, palette: .violet)
-            }
+            licensesLink
 
             NavigationLink {
                 SponsorAcknowledgementsView()
                     .fullUITabBarHidden()
             } label: {
-                fullUISettingRowLabel("赞助商", icon: .heart, palette: .rosePink)
+                FullUISettingRowLabel("赞助商", icon: .heart, palette: .rosePink)
             }
 
-            NavigationLink {
-                AboutUSView()
-                    .fullUITabBarHidden()
-            } label: {
-                fullUISettingRowLabel("关于", icon: .info, palette: .royalBlue)
-            }
+            aboutLink
         }
     }
 
     @ViewBuilder
     private var shellUISettingsContent: some View {
-        @Bindable var setting = generalSetting
-
-        IOSSettingsSections(hasPlatforms: false)
-
-        // 历史记录（始终可用）
         Section {
-            NavigationLink {
-                HistoryListView(catalogRevision: pluginAvailability.catalogRevision)
-                    .fullUITabBarHidden()
-            } label: {
-                HStack {
-                    legacySettingRowIcon("clock.fill", style: AppConstants.Colors.warning.gradient)
-                    Text("历史记录")
-                }
-            }
-        } header: {
-            Text("记录")
+            IOSPlaybackSettingsLinks()
+            historyLink
         }
 
-        // 开发者
         Section {
-            HStack {
-                legacySettingRowIcon("hammer.fill", style: Color.red.gradient)
-
-                Toggle(isOn: $setting.developerModeEnabled) {
-                    Text("开发者模式")
-                }
+            if supportDiagnosticsEnabled {
+                diagnosticsLink
             }
-        } header: {
-            Text("开发者")
-        } footer: {
-            Text("开启后显示浮动调试按钮，可查看插件运行日志。")
-                .font(.caption)
-                .foregroundStyle(AppConstants.Colors.secondaryText)
-        }
 
-        // 存储
-        Section {
+            developerModeToggle
+
             Button {
                 showClearCacheConfirm = true
             } label: {
-                HStack {
-                    legacySettingRowIcon("trash.fill", style: Color.red.gradient)
-
-                    Text("清除缓存")
-                        .foregroundStyle(AppConstants.Colors.primaryText)
-
-                    Spacer()
-
-                    if isClearingCache {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("清理中...")
-                                .font(.subheadline)
-                                .foregroundStyle(AppConstants.Colors.secondaryText)
-                        }
-                    } else {
-                        Text(cacheSizeText)
-                            .font(.subheadline)
-                            .foregroundStyle(AppConstants.Colors.secondaryText)
-                    }
-                }
+                clearCacheLabel
             }
+            .tint(.primary)
             .disabled(isClearingCache)
         } header: {
-            Text("存储")
+            Text("存储与调试")
         } footer: {
-            Text("清理图片缓存、插件旧版本及网络临时文件。保留收藏、登录与已激活的插件版本。")
-                .font(.caption)
-                .foregroundStyle(AppConstants.Colors.secondaryText)
+            Text("清除缓存会保留收藏、登录状态和已激活的插件版本。")
         }
 
-        // 帮助（仅 FullUI 根入口显式启用）
-        if supportDiagnosticsEnabled {
-            Section {
-                NavigationLink {
-                    SupportDiagnosticsView()
-                        .fullUITabBarHidden()
-                } label: {
-                    HStack {
-                        legacySettingRowIcon("waveform.path.ecg", style: Color.orange.gradient)
+        Section("关于") {
+            licensesLink
+            aboutLink
+        }
+    }
 
-                        Text("问题诊断与反馈")
+    private var licensesLink: some View {
+        NavigationLink {
+            OpenSourceListView()
+                .fullUITabBarHidden()
+        } label: {
+            FullUISettingRowLabel("开源许可", icon: .fileText, palette: .violet)
+        }
+    }
 
-                        Spacer()
+    private var aboutLink: some View {
+        NavigationLink {
+            AboutUSView()
+                .fullUITabBarHidden()
+        } label: {
+            FullUISettingRowLabel("关于", icon: .info, palette: .royalBlue)
+        }
+    }
 
-                        if supportDiagnosticsService.isRecording {
-                            Label("录制中", systemImage: "record.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .labelStyle(.titleAndIcon)
-                        }
+    private var historyLink: some View {
+        NavigationLink {
+            HistoryListView(catalogRevision: pluginAvailability.catalogRevision)
+                .fullUITabBarHidden()
+        } label: {
+            FullUISettingRowLabel("历史记录", icon: .history, palette: .amberOrange)
+        }
+    }
+
+    private var diagnosticsLink: some View {
+        NavigationLink {
+            SupportDiagnosticsView()
+                .fullUITabBarHidden()
+        } label: {
+            LabeledContent {
+                if supportDiagnosticsService.isRecording {
+                    HStack(spacing: 6) {
+                        Circle().fill(.red).frame(width: 6, height: 6)
+                        Text("录制中")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
                 }
-            } header: {
-                Text("帮助")
+            } label: {
+                FullUISettingRowLabel("问题诊断与反馈", icon: .activity, palette: .tangerine)
             }
         }
+    }
 
-        // 关于
-        Section {
-            NavigationLink {
-                OpenSourceListView()
-                    .fullUITabBarHidden()
-            } label: {
-                HStack {
-                    legacySettingRowIcon("doc.text.fill", style: Color.purple.gradient)
-                    Text("开源许可")
-                }
+    private var developerModeToggle: some View {
+        @Bindable var setting = generalSetting
+        return HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
+            FullUISettingRowIcon(.wrench, palette: .steelBlue)
+            Toggle(isOn: $setting.developerModeEnabled) {
+                Text("开发者模式")
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             }
+        }
+    }
 
-            NavigationLink {
-                AboutUSView()
-                    .fullUITabBarHidden()
-            } label: {
-                HStack {
-                    legacySettingRowIcon("info.circle.fill", style: Color.indigo.gradient)
-                    Text("关于")
+    private var clearCacheLabel: some View {
+        LabeledContent {
+            if isClearingCache {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("清理中…")
+                        .font(.subheadline)
                 }
+                .foregroundStyle(.secondary)
+            } else {
+                Text(cacheSizeText)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .foregroundStyle(.secondary)
             }
-        } header: {
-            Text("信息")
+        } label: {
+            FullUISettingRowLabel("清除缓存", icon: .trash, palette: .coralRed)
         }
     }
 
@@ -388,41 +310,6 @@ struct SettingView: View {
             ImageCache.default.clearMemoryCache()
         }
     )
-}
-
-@ViewBuilder
-private func settingRowTitle(_ title: LocalizedStringKey, isFullUI: Bool) -> some View {
-    if isFullUI {
-        Text(title)
-            .font(.body)
-            .foregroundStyle(Color.primary)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-    } else {
-        Text(title)
-    }
-}
-
-private func fullUISettingRowLabel(
-    _ title: LocalizedStringKey, icon: KubaiIconName, palette: AngelLiveSettingIconPalette
-) -> some View {
-    HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
-        fullUISettingRowIcon(icon, palette: palette)
-        settingRowTitle(title, isFullUI: true)
-    }
-}
-
-private func fullUISettingRowIcon(_ icon: KubaiIconName, palette: AngelLiveSettingIconPalette) -> some View {
-    FullUISettingRowKubaiIcon(icon, palette: palette, size: IOSSettingRowMetrics.iconSize,
-                              frameWidth: IOSSettingRowMetrics.iconFrameWidth)
-        .padding(.leading, IOSSettingRowMetrics.leadingOpticalOffset)
-}
-
-private func legacySettingRowIcon(_ symbol: String, style: some ShapeStyle, size: CGFloat? = nil) -> some View {
-    Image(systemName: symbol)
-        .font(.title3)
-        .foregroundStyle(style)
-        .frame(width: size, height: size)
-        .frame(width: 32)
 }
 
 // MARK: - Room title translation
@@ -495,24 +382,12 @@ struct TranslationSettingView: View {
         List {
             Section {
                 Toggle(isOn: $settings.isEnabled) {
-                    TranslationSettingLabel(
-                        title: "自动翻译房间标题",
-                        icon: .languages,
-                        palette: .indigo,
-                        systemImage: "character.book.closed.fill",
-                        tint: .indigo
-                    )
+                    FullUISettingRowLabel("自动翻译房间标题", icon: .languages, palette: .indigo)
                 }
                 .tint(AppConstants.Colors.accent)
 
                 Toggle(isOn: $settings.isDanmakuEnabled) {
-                    TranslationSettingLabel(
-                        title: "自动翻译弹幕",
-                        icon: .messageSquare,
-                        palette: .messageGreen,
-                        systemImage: "text.bubble.fill",
-                        tint: .green
-                    )
+                    FullUISettingRowLabel("自动翻译弹幕", icon: .messageSquare, palette: .messageGreen)
                 }
                 .tint(AppConstants.Colors.accent)
 
@@ -522,47 +397,21 @@ struct TranslationSettingView: View {
                             .tag(language.code)
                     }
                 } label: {
-                    TranslationSettingLabel(
-                        title: "翻译成",
-                        icon: .globe,
-                        palette: .royalBlue,
-                        systemImage: "globe",
-                        tint: .blue
-                    )
+                    FullUISettingRowLabel("翻译成", icon: .globe, palette: .royalBlue)
                 }
                 .pickerStyle(.navigationLink)
             } header: {
                 Text("自动翻译")
             } footer: {
                 Text("自动识别标题和弹幕的语言，翻译不成功时显示原文。")
-                    .font(.caption)
-                    .foregroundStyle(AppConstants.Colors.secondaryText)
             }
 
             LiveSubtitleSettingsSection(usesFullUI: true) {
-                TranslationSettingLabel(
-                    title: "实时字幕",
-                    icon: .audioLines,
-                    palette: .tangerine,
-                    systemImage: "waveform",
-                    tint: .orange
-                )
+                FullUISettingRowLabel("实时字幕", icon: .audioLines, palette: .tangerine)
             } sourceLanguageLabel: {
-                TranslationSettingLabel(
-                    title: "系统语音包",
-                    icon: .globe,
-                    palette: .royalBlue,
-                    systemImage: "globe",
-                    tint: .blue
-                )
+                FullUISettingRowLabel("系统语音包", icon: .globe, palette: .skyCyan)
             } resourceLabel: {
-                TranslationSettingLabel(
-                    title: "字幕识别文件",
-                    icon: .fileText,
-                    palette: .amberOrange,
-                    systemImage: "waveform",
-                    tint: .orange
-                )
+                FullUISettingRowLabel("字幕识别文件", icon: .fileText, palette: .amberOrange)
             }
 
             Section {
@@ -572,28 +421,20 @@ struct TranslationSettingView: View {
                             .tag(engine)
                     }
                 } label: {
-                    TranslationSettingLabel(
-                        title: "翻译方式",
-                        icon: .cpu,
-                        palette: .violet,
-                        systemImage: "cpu",
-                        tint: .purple
-                    )
+                    FullUISettingRowLabel("翻译方式", icon: .cpu, palette: .violet)
                 }
                 .pickerStyle(.navigationLink)
             } footer: {
                 Text(settings.engine == .apple
                      ? settings.availabilityError?.localizedDescription ?? "使用系统翻译，需先下载下方语言包。"
                      : "填写下方配置，保存后点“测试翻译”。")
-                    .font(.caption)
-                    .foregroundStyle(AppConstants.Colors.secondaryText)
             }
 
             if settings.engine == .apple {
                 Section {
                     ForEach(nativeLanguagePairs) { pair in
                         HStack {
-                            Label(pair.displayName, systemImage: "globe")
+                            FullUISettingRowLabel(verbatim: pair.displayName, icon: .languages, palette: .mintTeal)
 
                             Spacer()
 
@@ -641,8 +482,6 @@ struct TranslationSettingView: View {
                     Text("翻译语言包")
                 } footer: {
                     Text("点“下载”后，在系统弹窗中确认。")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
                 }
             }
 
@@ -689,8 +528,6 @@ struct TranslationSettingView: View {
                     Text("大模型配置")
                 } footer: {
                     Text(cloudServiceExplanation)
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
                 }
             }
 
@@ -738,6 +575,7 @@ struct TranslationSettingView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 44)
         .navigationTitle("翻译与字幕")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -929,54 +767,16 @@ struct TranslationSettingView: View {
     }
 }
 
-private struct TranslationSettingLabel: View {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
-    @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
-    let title: String
-    let icon: KubaiIconName
-    let palette: AngelLiveSettingIconPalette
-    let systemImage: String
-    let tint: Color
-
-    var body: some View {
-        let isFullUI = pluginAvailability?.hasAvailablePlugins == true
-        if isFullUI {
-            fullUISettingRowLabel(LocalizedStringKey(title), icon: icon, palette: palette)
-        } else {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(.title3)
-                    .foregroundStyle((usesPlayerSheets ? Color.secondary : tint).gradient)
-                    .frame(width: 30, height: 30)
-                Text(title)
-            }
-        }
-    }
-}
-
 // MARK: - CloudKit Status View
 
 struct CloudKitStatusView: View {
     let stateString: String
 
     var body: some View {
-        VStack(spacing: AppConstants.Spacing.xl) {
-            Image(systemName: "exclamationmark.icloud")
-                .font(.system(size: 60))
-                .foregroundStyle(AppConstants.Colors.warning)
-
-            Text("iCloud 状态异常")
-                .font(.title2.bold())
-                .foregroundStyle(AppConstants.Colors.primaryText)
-
-            Text(stateString)
-                .font(.body)
-                .foregroundStyle(AppConstants.Colors.secondaryText)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
-        }
-        .navigationTitle("同步")
-        .navigationBarTitleDisplayMode(.inline)
+        FullUIEmptyStateView(icon: .cloudAlert, tone: .warning, surface: .page,
+                             title: "iCloud 状态异常", message: stateString)
+            .navigationTitle("同步")
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -991,6 +791,20 @@ enum IOSSettingsRoute: Hashable {
     case appearance, general, danmaku, translation, sync
 }
 
+private struct IOSPlaybackSettingsLinks: View {
+    var body: some View {
+        NavigationLink(value: IOSSettingsRoute.general) {
+            FullUISettingRowLabel("通用设置", icon: .sliders, palette: .systemBlue)
+        }
+        NavigationLink(value: IOSSettingsRoute.danmaku) {
+            FullUISettingRowLabel("弹幕设置", icon: .messageSquare, palette: .messageGreen)
+        }
+        NavigationLink(value: IOSSettingsRoute.translation) {
+            FullUISettingRowLabel("翻译与字幕", icon: .languages, palette: .indigo)
+        }
+    }
+}
+
 struct IOSSettingsSections: View {
     let hasPlatforms: Bool
     var includeSyncSection = true
@@ -1000,43 +814,12 @@ struct IOSSettingsSections: View {
         Section {
             if hasPlatforms {
                 NavigationLink(value: IOSSettingsRoute.appearance) {
-                    fullUISettingRowLabel("配置页外观", icon: .sparkles, palette: .brandCoral)
+                    FullUISettingRowLabel("配置页外观", icon: .sparkles, palette: .brandCoral)
                 }
                 .accessibilityIdentifier("settings.platformAppearance")
             }
 
-            NavigationLink(value: IOSSettingsRoute.general) {
-                if hasPlatforms {
-                    fullUISettingRowLabel("通用设置", icon: .sliders, palette: .systemBlue)
-                } else {
-                    HStack {
-                        legacySettingRowIcon("gearshape.fill", style: Color.gray.gradient, size: 24)
-                        Text("通用设置")
-                    }
-                }
-            }
-
-            NavigationLink(value: IOSSettingsRoute.danmaku) {
-                if hasPlatforms {
-                    fullUISettingRowLabel("弹幕设置", icon: .messageSquare, palette: .messageGreen)
-                } else {
-                    HStack {
-                        legacySettingRowIcon("bubble.left.and.bubble.right.fill", style: AppConstants.Colors.success.gradient, size: 24)
-                        Text("弹幕设置")
-                    }
-                }
-            }
-
-            NavigationLink(value: IOSSettingsRoute.translation) {
-                if hasPlatforms {
-                    fullUISettingRowLabel("翻译与字幕", icon: .languages, palette: .indigo)
-                } else {
-                    HStack {
-                        legacySettingRowIcon("character.book.closed.fill", style: Color.indigo.gradient, size: 24)
-                        Text("翻译与字幕")
-                    }
-                }
-            }
+            IOSPlaybackSettingsLinks()
         } header: {
             Text(hasPlatforms ? "播放与外观" : "设置")
         }
@@ -1045,7 +828,7 @@ struct IOSSettingsSections: View {
         if hasPlatforms && includeSyncSection {
             Section {
                 NavigationLink(value: IOSSettingsRoute.sync) {
-                    fullUISettingRowLabel("数据同步", icon: .cloudSync, palette: .skyCyan)
+                    FullUISettingRowLabel("数据同步", icon: .cloudSync, palette: .skyCyan)
                 }
             } header: {
                 Text("同步")

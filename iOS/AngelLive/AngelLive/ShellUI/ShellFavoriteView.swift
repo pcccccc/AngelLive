@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 struct ShellFavoriteView: View {
@@ -37,11 +38,10 @@ struct ShellFavoriteView: View {
     // MARK: - 空状态
 
     private var emptyView: some View {
-        ErrorView.empty(
+        FullUIEmptyStateView(
+            icon: .bookmark, tone: .accent, surface: .page,
             title: "暂无收藏",
-            message: "在“配置”页添加网络视频链接后，会显示在这里。",
-            symbolName: "bookmark.circle",
-            tint: .mint
+            message: "在“配置”页添加网络视频链接后，会显示在这里。"
         )
     }
 
@@ -60,14 +60,26 @@ struct ShellFavoriteView: View {
                         bookmarkToDelete = bookmark
                         showDeleteAlert = true
                     } label: {
-                        Label("删除", systemImage: "trash")
+                        Label {
+                            Text("删除")
+                        } icon: {
+                            Image(uiImage: FullUIKubaiLineTemplateImages.shared.uiImage(
+                                .trash, size: 18, canvasSide: 22, strokeWidth: 2.1
+                            ))
+                        }
                     }
                 }
                 .swipeActions(edge: .leading) {
                     Button {
                         editingBookmark = bookmark
                     } label: {
-                        Label("编辑", systemImage: "pencil")
+                        Label {
+                            Text("编辑")
+                        } icon: {
+                            Image(uiImage: FullUIKubaiLineTemplateImages.shared.uiImage(
+                                .pencil, size: 18, canvasSide: 22, strokeWidth: 2.1
+                            ))
+                        }
                     }
                     .tint(.blue)
                 }

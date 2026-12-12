@@ -48,21 +48,33 @@ public struct WelcomeView: View {
                 title: "随心观看",
                 subTitle: "观看自己喜欢的直播内容"
             )
+            #if os(iOS)
+            .icon(.tv, palette: .brandCoral)
+            #endif
             WelcomeCard(
                 symbol: "play.circle.fill",
                 title: "流畅播放",
                 subTitle: "采用先进的播放技术，提供高清流畅的观看体验"
             )
+            #if os(iOS)
+            .icon(.play, palette: .systemBlue)
+            #endif
             WelcomeCard(
                 symbol: "message.fill",
                 title: "实时弹幕",
                 subTitle: "支持弹幕展示，感受热烈的直播氛围"
             )
+            #if os(iOS)
+            .icon(.messageSquare, palette: .messageGreen)
+            #endif
             WelcomeCard(
                 symbol: "star.fill",
                 title: "便捷收藏",
                 subTitle: "通过iCloud轻松收藏喜欢的直播间，并同步到所有设备"
             )
+            #if os(iOS)
+            .icon(.heart, palette: .rosePink)
+            #endif
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("开源、免费、请勿在任何平台购买此APP")

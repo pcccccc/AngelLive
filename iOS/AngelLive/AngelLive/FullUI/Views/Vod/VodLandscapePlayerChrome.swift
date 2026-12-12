@@ -91,9 +91,9 @@ extension VodLandscapePlayerView {
             if model.playback != nil {
                 FullUIPlayerGlassGroup {
                     if !controller.subtitleTracks.isEmpty {
-                        chromeIcon("captions.bubble", label: "字幕") { openDrawer(.tracks(.subtitles)) }
+                        chromeIcon(.subtitles, label: "字幕") { openDrawer(.tracks(.subtitles)) }
                     }
-                    chromeIcon("gearshape", label: "设置") { openDrawer(.settings) }
+                    chromeIcon(.settings, label: "设置") { openDrawer(.settings) }
                 }
             }
         }
@@ -104,11 +104,11 @@ extension VodLandscapePlayerView {
         HStack(spacing: 8) {
             if hasPlayback {
                 FullUIPlayerGlassGroup {
-                    chromeIcon(playing ? "pause.fill" : "play.fill", label: playing ? "暂停" : "播放",
-                               action: togglePlayback)
+                    chromeIcon(playing ? .pause : .play, label: playing ? "暂停" : "播放",
+                               variant: .fill, action: togglePlayback)
                     if hasEpisodeCatalog {
-                        chromeIcon("backward.end.fill", label: "上一集", dimmed: atBoundary(-1)) { changeEpisode(-1) }
-                        chromeIcon("forward.end.fill", label: "下一集", dimmed: atBoundary(1)) { changeEpisode(1) }
+                        chromeIcon(.skipBack, label: "上一集", variant: .fill, dimmed: atBoundary(-1)) { changeEpisode(-1) }
+                        chromeIcon(.skipForward, label: "下一集", variant: .fill, dimmed: atBoundary(1)) { changeEpisode(1) }
                     }
                 }
             }
@@ -116,10 +116,15 @@ extension VodLandscapePlayerView {
             FullUIPlayerGlassGroup {
                 if hasEpisodeCatalog {
                     Button { openDrawer(.episodes) } label: {
-                        Label("选集", systemImage: "list.bullet")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12).frame(minHeight: FullUIPlayerChrome.controlSize)
-                            .contentShape(.rect)
+                        Label {
+                            Text("选集")
+                        } icon: {
+                            KubaiLineIcon(.list, progress: 0, size: 21, strokeWidth: 2.2, color: .white)
+                                .accessibilityHidden(true)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).frame(minHeight: FullUIPlayerChrome.controlSize)
+                        .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
@@ -140,12 +145,17 @@ extension VodLandscapePlayerView {
         return !episodes.indices.contains(index + offset)
     }
 
-    private func chromeIcon(_ symbol: String, label: LocalizedStringKey, dimmed: Bool = false,
-                            action: @escaping () -> Void) -> some View {
+    private func chromeIcon(
+        _ icon: KubaiLineName,
+        label: LocalizedStringKey,
+        variant: KubaiLineVariant = .outline,
+        dimmed: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(FullUIPlayerChrome.symbolFont)
-                .foregroundStyle(.white.opacity(dimmed ? 0.4 : 1))
+            KubaiLineIcon(icon, progress: 0, size: 21, strokeWidth: 2.2, variant: variant,
+                          color: .white.opacity(dimmed ? 0.4 : 1))
+                .accessibilityHidden(true)
                 .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
                 .contentShape(.rect)
         }
@@ -198,9 +208,9 @@ extension VodLandscapePlayerView {
             } else {
                 if !isLoading && !playing && countdownOffer == nil {
                     Button(action: togglePlayback) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 23, weight: .semibold))
-                            .foregroundStyle(.white)
+                        KubaiLineIcon(.play, progress: 0, size: 24, strokeWidth: 2.2, variant: .fill, color: .white)
+                            .accessibilityHidden(true)
+                            .offset(x: 1)
                             .frame(width: 56, height: 56)
                             .contentShape(Circle())
                     }

@@ -67,6 +67,7 @@ struct DetailPlayerView: View {
             } else if opensShortDramaHistory || ShortDramaRouting.isShortDrama(room) {
                 let player = ShortDramaPlayerView(room: room, presentsOverSource: presentsOverRoomList)
                     .id(room.id)
+                    .transformPreference(LiveRoomFullscreenPreference.self) { $0 = nil }
                 if presentsOverRoomList {
                     player.presentationBackground(.clear)
                 } else {
@@ -618,7 +619,7 @@ struct LiveDetailPlayerView: View {
         }
         .environment(\.verticalLiveControlsVisible, $verticalLiveControlsVisible)
         .environment(\.verticalLiveControlPopupPresented, $verticalLiveControlPopupPresented)
-        .navigationBarBackButtonHidden()
+        .preference(key: LiveRoomFullscreenPreference.self, value: viewModel.isOnDemand ? nil : isFullscreen)
 
         let observedPlayback = presentation.onChange(of: viewModel.currentRoom.id) { _, _ in
             let orientation = PlatformHostBehavior.declaredOrientation(for: viewModel.currentRoom)

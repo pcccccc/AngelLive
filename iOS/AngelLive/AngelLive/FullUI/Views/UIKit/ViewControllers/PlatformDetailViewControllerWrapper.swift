@@ -8,6 +8,7 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 /// 平台详情页面包装器
 /// 负责管理导航状态和命名空间，解决 PiP 模式下导航状态丢失的问题
@@ -16,6 +17,7 @@ struct PlatformDetailViewControllerWrapper: View {
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.presentToast) private var presentToast
+    @Environment(\.displayScale) private var displayScale
 
     @State private var showCapabilitySheet = false
     @State private var searchPlatform: Platformdescription?
@@ -34,20 +36,17 @@ struct PlatformDetailViewControllerWrapper: View {
                         Button {
                             searchPlatform = platform
                         } label: {
-                            Label(
-                                searchKinds.contains(.share) ? "搜索直播间" : "搜索主播和直播间",
-                                systemImage: "magnifyingglass"
-                            )
-                            .labelStyle(.iconOnly)
+                            FullUIKubaiLineTemplateImages.shared.image(.search, displayScale: displayScale)
                         }
+                        .accessibilityLabel(searchKinds.contains(.share) ? "搜索直播间" : "搜索主播和直播间")
                     }
 
                     Button {
                         showCapabilitySheet = true
                     } label: {
-                        Label("插件信息", systemImage: "info.circle")
-                            .labelStyle(.iconOnly)
+                        FullUIKubaiLineTemplateImages.shared.image(.info, displayScale: displayScale)
                     }
+                    .accessibilityLabel("插件信息")
                 }
             }
             .sheet(isPresented: $showCapabilitySheet) {

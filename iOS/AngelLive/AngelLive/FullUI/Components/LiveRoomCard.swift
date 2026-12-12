@@ -8,6 +8,7 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 /// 卡片点击时的直播状态检查策略
 enum LiveCheckMode {
@@ -462,8 +463,9 @@ struct LiveRoomCard: View {
         Circle()
             .fill(Color.gray.opacity(0.2))
             .overlay(
-                Image(systemName: "person.fill")
-                    .foregroundStyle(.white.opacity(0.8))
+                KubaiLineIcon(.userRound, progress: 0, size: 18, strokeWidth: 2.0, variant: .fill,
+                              color: .white.opacity(0.8))
+                    .accessibilityHidden(true)
             )
     }
 

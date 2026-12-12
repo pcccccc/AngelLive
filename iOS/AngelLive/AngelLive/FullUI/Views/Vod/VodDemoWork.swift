@@ -7,6 +7,8 @@ import SwiftUI
 struct VodDemoAppRoot: View {
     let sandbox: VodDemoSandbox
     @State private var selection: TabSelection = .home
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         tabs
@@ -23,16 +25,31 @@ struct VodDemoAppRoot: View {
     private var tabs: some View {
         if #available(iOS 18.0, *) {
             TabView(selection: $selection) {
-                Tab("演示", systemImage: "film", value: .home) { demo }
-                Tab("设置", systemImage: "gearshape.fill", value: .settings) { settings }
+                Tab(value: TabSelection.home) { demo } label: { demoTabLabel }
+                Tab(value: TabSelection.settings) { settings } label: { settingsTabLabel }
             }
             .tabViewStyle(.sidebarAdaptable)
         } else {
             TabView(selection: $selection) {
-                demo.tabItem { Label("演示", systemImage: "film") }.tag(TabSelection.home)
-                settings.tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(TabSelection.settings)
+                demo.tabItem { demoTabLabel }.tag(TabSelection.home)
+                settings.tabItem { settingsTabLabel }.tag(TabSelection.settings)
             }
         }
+    }
+
+    private var demoTabLabel: Label<Text, SwiftUI.Image> {
+        Label { Text("演示") } icon: { tabIcon(.film, for: .home) }
+    }
+
+    private var settingsTabLabel: Label<Text, SwiftUI.Image> {
+        Label { Text("设置") } icon: { tabIcon(.settings, for: .settings) }
+    }
+
+    private func tabIcon(_ kind: FullUITabBarIconKind, for tab: TabSelection) -> SwiftUI.Image {
+        FullUITabBarKubaiIcons.shared.image(
+            for: kind, isSelected: selection == tab, colorScheme: colorScheme,
+            displayScale: displayScale, isIPad: AppConstants.Device.isIPad
+        )
     }
 
     private var demo: some View {

@@ -8,6 +8,7 @@
 
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct AdaptivePlatformView: View {
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
@@ -77,6 +78,7 @@ struct IOSPlatformPage: View {
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(PlatformViewModel.self) private var viewModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.displayScale) private var displayScale
     @State private var showAppearance = false
     @State private var customPlatform: Platformdescription?
     @State private var gridWidth: CGFloat = 0
@@ -95,15 +97,16 @@ struct IOSPlatformPage: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("配置页外观", systemImage: "slider.horizontal.3") {
+                Button {
                     showAppearance = true
+                } label: {
+                    FullUIKubaiLineTemplateImages.shared.image(.sliders, displayScale: displayScale)
                 }
-                .labelStyle(.iconOnly)
                 .accessibilityLabel("配置页外观")
                 .accessibilityIdentifier("platform.appearance.open")
                 if let addContent {
                     Button(action: addContent) {
-                        Image(systemName: "plus")
+                        FullUIKubaiLineTemplateImages.shared.image(.plus, strokeWidth: 2.2, displayScale: displayScale)
                     }
                     .accessibilityLabel("添加视频或订阅")
                     .accessibilityIdentifier("platform.add")
@@ -171,8 +174,7 @@ private struct AddContentSheet: View {
                                 ProgressView()
                                     .scaleEffect(0.8)
                             } else {
-                                Image(systemName: "plus.circle.fill")
-                                    .foregroundStyle(AppConstants.Colors.success.gradient)
+                                FullUISettingRowKubaiIcon(.circlePlus, palette: .messageGreen, size: 22, frameWidth: 24)
                             }
                             Text("添加")
                         }

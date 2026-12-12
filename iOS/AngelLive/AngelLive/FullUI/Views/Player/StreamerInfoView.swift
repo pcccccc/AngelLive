@@ -80,7 +80,12 @@ struct StreamerInfoView: View {
                 Spacer(minLength: 0)
 
                 if let status = viewModel.danmakuConnectionStatus {
-                    Label(status.title, systemImage: "info.circle")
+                    Label {
+                        Text(status.title)
+                    } icon: {
+                        KubaiLineIcon(.info, progress: 0, size: 13, strokeWidth: 2.1)
+                            .accessibilityHidden(true)
+                    }
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                         .padding(.horizontal, 8)
@@ -98,6 +103,7 @@ struct StreamerInfoView: View {
                         if !isFavorited {
                             KubaiLineIcon(.heart, trigger: isFavoriteAnimating, size: 16, strokeWidth: 2.2,
                                           variant: .fill, color: .white)
+                                .accessibilityHidden(true)
                         }
                         Text(isFavorited ? "已关注" : "关注")
                     }
@@ -140,11 +146,9 @@ struct StreamerInfoView: View {
         Circle()
             .fill(Color.gray.opacity(0.3))
             .overlay(
-                Image(systemName: "person.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding(6)
+                KubaiLineIcon(.userRound, progress: 0, size: 18, strokeWidth: 2.0, variant: .fill,
+                              color: .white.opacity(0.8))
+                    .accessibilityHidden(true)
             )
     }
 
@@ -190,8 +194,8 @@ struct FullUIRoomPopularity: View {
     var body: some View {
         if let popularity = PlaybackDisplay.popularityTitle(count) {
             HStack(spacing: 4) {
-                Image(systemName: "flame.fill")
-                    .foregroundStyle(tintsIcon ? Color.orange : Color.secondary)
+                KubaiLineIcon(.flame, progress: 0, size: 13, strokeWidth: 2.0, variant: .fill,
+                              color: tintsIcon ? .orange : .secondary)
                     .accessibilityHidden(true)
                 Text(popularity)
             }

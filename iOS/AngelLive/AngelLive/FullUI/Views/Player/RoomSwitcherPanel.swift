@@ -123,7 +123,7 @@ struct RoomSwitcherPanel: View {
 
     private var emptyState: some View {
         FullUIEmptyStateView(
-            sfSymbol: selectedSource.systemImage, tone: .neutral,
+            icon: selectedSource.emptyStateIcon, tone: .neutral,
             surface: .overlay, title: String(localized: "暂无可切换直播间"),
             message: content.emptyDescription(for: selectedSource), triggerKey: selectedSource
         ) {
@@ -417,16 +417,18 @@ private struct RoomSwitcherOpenButton: View {
 
     var body: some View {
         Button(action: action) {
-            Label("换台", systemImage: "rectangle.stack")
-                .labelStyle(.titleAndIcon)
-                .imageScale(.small)
-                .font(.footnote.weight(.semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .frame(minHeight: FullUIPlayerDetailChrome.pillHeight)
-                .background(FullUIPlayerDetailChrome.pillFill, in: Capsule())
-                .frame(minWidth: FullUIPlayerChrome.controlSize, minHeight: FullUIPlayerChrome.controlSize)
-                .contentShape(Rectangle())
+            HStack(spacing: 5) {
+                KubaiLineIcon(.layers, progress: 0, size: 15, strokeWidth: 2.1, color: .primary)
+                    .accessibilityHidden(true)
+                Text("换台")
+            }
+            .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(minHeight: FullUIPlayerDetailChrome.pillHeight)
+            .background(FullUIPlayerDetailChrome.pillFill, in: Capsule())
+            .frame(minWidth: FullUIPlayerChrome.controlSize, minHeight: FullUIPlayerChrome.controlSize)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("换台")
@@ -442,11 +444,11 @@ extension RoomSwitchSource {
         }
     }
 
-    var systemImage: String {
+    fileprivate var emptyStateIcon: KubaiIconName {
         switch self {
-        case .favorite: "star.fill"
-        case .history: "clock.arrow.circlepath"
-        case .category: "square.grid.2x2.fill"
+        case .favorite: .star
+        case .history: .history
+        case .category: .grid
         }
     }
 }

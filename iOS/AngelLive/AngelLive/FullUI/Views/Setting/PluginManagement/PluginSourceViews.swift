@@ -32,6 +32,7 @@ private final class PluginSourceRemovalOperation {
 }
 
 struct PluginSourceListView: View {
+    @Environment(\.displayScale) private var displayScale
     @Environment(PluginSourceManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
     @State private var showAdd = false
@@ -84,7 +85,7 @@ struct PluginSourceListView: View {
                     ForEach(playlists) { instance in
                         NavigationLink { PlaylistEditorView(mode: .edit(instance)) } label: {
                             HStack(spacing: 12) {
-                                PluginManagementToolIcon(symbol: "list.bullet", color: .orange)
+                                PluginManagementToolIcon(icon: .playlist, palette: .tangerine)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(instance.name).foregroundStyle(.primary)
                                     Text(pluginSourceHost(instance.sourceURL)).font(.footnote).foregroundStyle(.secondary)
@@ -117,7 +118,14 @@ struct PluginSourceListView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("添加来源", systemImage: "plus") { showAdd = true }.disabled(manager.isManagementBusy)
+                Button {
+                    showAdd = true
+                } label: {
+                    FullUIKubaiLineTemplateImages.shared.image(.plus, strokeWidth: 2.2, displayScale: displayScale)
+                }
+                .accessibilityLabel("添加来源")
+                .accessibilityIdentifier("plugins.addSource")
+                .disabled(manager.isManagementBusy)
             }
         }
         .sheet(isPresented: $showAdd) {
@@ -143,7 +151,7 @@ private struct PluginSourceRow: View {
     let health: PluginSourceHealth
     var body: some View {
         HStack(spacing: PluginManagementLayout.iconTextSpacing) {
-            PluginManagementToolIcon(symbol: "link", color: .blue)
+            PluginManagementToolIcon(icon: .link, palette: .royalBlue)
             VStack(alignment: .leading, spacing: 4) {
                 Text(pluginSourceHost(sourceURL)).font(.body).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)

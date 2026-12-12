@@ -330,7 +330,7 @@ struct UnifiedPlayerControlOverlay: View {
                     Spacer(minLength: 0)
                     FullUIPlayerGlassGroup {
                         if bridge.supportsPictureInPicture {
-                            chromeButton("pip", label: "画中画", action: bridge.togglePictureInPicture)
+                            pictureInPictureButton
                         }
                         settingsButton
                     }
@@ -376,9 +376,9 @@ struct UnifiedPlayerControlOverlay: View {
 
     private var centralPlayButton: some View {
         Button(action: bridge.togglePlayPause) {
-            Image(systemName: "play.fill")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
+            KubaiLineIcon(.play, progress: 0, size: 24, strokeWidth: 2.2, variant: .fill, color: .white)
+                .accessibilityHidden(true)
+                .offset(x: 1)
                 .frame(width: 56, height: 56)
                 .contentShape(Circle())
         }
@@ -406,35 +406,42 @@ struct UnifiedPlayerControlOverlay: View {
     private var fullscreenTopActions: some View {
         FullUIPlayerGlassGroup {
             if bridge.supportsPictureInPicture {
-                chromeButton("pip", label: "画中画", action: bridge.togglePictureInPicture)
+                pictureInPictureButton
             }
             scaleModeMenu
             settingsButton
         }
     }
 
+    private var pictureInPictureButton: some View {
+        chromeButton(
+            KubaiLineIcon(.pictureInPicture, progress: 0, size: 21, strokeWidth: 2.1, color: .white),
+            label: "画中画", action: bridge.togglePictureInPicture
+        )
+    }
+
     private var refreshIcon: KubaiLineIcon {
         if viewModel.isLoading {
-            KubaiLineIcon(.rotateCcw, isActive: !reduceMotion, size: 22, strokeWidth: 2.2, variant: .outline, color: .white)
+            KubaiLineIcon(.rotateCcw, isActive: !reduceMotion, size: 21, strokeWidth: 2.2, color: .white)
         } else {
-            KubaiLineIcon(.rotateCcw, trigger: refreshTrigger, size: 22, strokeWidth: 2.2, variant: .outline, color: .white)
+            KubaiLineIcon(.rotateCcw, trigger: refreshTrigger, size: 21, strokeWidth: 2.2, color: .white)
         }
     }
 
     private var playbackBottomBar: some View {
         HStack {
             FullUIPlayerGlassGroup {
-                chromeButton(bridge.isPlaying ? "pause.fill" : "play.fill", label: bridge.isPlaying ? "暂停" : "播放") {
-                    bridge.togglePlayPause()
-                }
+                chromeButton(
+                    KubaiLineIcon(bridge.isPlaying ? .pause : .play, trigger: bridge.isPlaying,
+                                  size: 21, strokeWidth: 2.2, variant: .fill, color: .white),
+                    label: bridge.isPlaying ? "暂停" : "播放", action: bridge.togglePlayPause
+                )
                 .disabled(isCommittingSeek)
                 Button {
                     refreshTrigger += 1
                     bridge.refreshPlayback()
                 } label: {
-                    refreshIcon
-                        .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
-                        .contentShape(Rectangle())
+                    chromeSymbol(refreshIcon)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("刷新")
@@ -446,7 +453,11 @@ struct UnifiedPlayerControlOverlay: View {
             FullUIPlayerGlassGroup {
                 danmakuButton
                 qualityMenu
-                chromeButton(fullscreenIconName, label: isFullscreen ? "退出全屏" : "全屏", action: toggleOrientationOrFullscreen)
+                chromeButton(
+                    KubaiLineIcon(isFullscreen ? .minimize : .maximize, trigger: isFullscreen,
+                                  size: 21, strokeWidth: 2.2, color: .white),
+                    label: isFullscreen ? "退出全屏" : "全屏", action: toggleOrientationOrFullscreen
+                )
             }
         }
     }
@@ -459,11 +470,9 @@ struct UnifiedPlayerControlOverlay: View {
                 viewModel.danmuSettings.showDanmu.toggle()
             }
         } label: {
-            Image(systemName: viewModel.danmuSettings.showDanmu ? "captions.bubble.fill" : "captions.bubble")
-                .font(FullUIPlayerChrome.symbolFont)
-                .foregroundStyle(.white)
-                .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
-                .contentShape(Rectangle())
+            let showsDanmaku = viewModel.danmuSettings.showDanmu
+            chromeSymbol(KubaiLineIcon(showsDanmaku ? .messageSquareText : .messageSquareOff, trigger: showsDanmaku,
+                                      size: 21, strokeWidth: 2.2, variant: showsDanmaku ? .fill : .outline, color: .white))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("弹幕开关")
@@ -480,18 +489,17 @@ struct UnifiedPlayerControlOverlay: View {
         }
     }
 
-    private func chromeButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    private func chromeButton(_ icon: KubaiLineIcon, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            chromeSymbol(symbol)
+            chromeSymbol(icon)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
-    private func chromeSymbol(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(FullUIPlayerChrome.symbolFont)
-            .foregroundStyle(.white)
+    private func chromeSymbol(_ icon: KubaiLineIcon) -> some View {
+        icon
+            .accessibilityHidden(true)
             .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
             .contentShape(Rectangle())
     }
@@ -545,7 +553,7 @@ struct UnifiedPlayerControlOverlay: View {
                 }
             }
         } label: {
-            chromeSymbol("aspectratio")
+            chromeSymbol(KubaiLineIcon(.ratio, progress: 0, size: 21, strokeWidth: 2.1, color: .white))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("画面比例")
@@ -553,10 +561,6 @@ struct UnifiedPlayerControlOverlay: View {
     }
 
     // MARK: - Helpers
-
-    private var fullscreenIconName: String {
-        isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-    }
 
     /// 处理返回按钮点击
     /// - 显式全屏或紧凑高度时：先退出全屏；需要旋转时请求竖屏

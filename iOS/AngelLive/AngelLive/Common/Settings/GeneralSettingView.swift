@@ -7,6 +7,7 @@
 
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct GeneralSettingView: View {
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
@@ -21,6 +22,7 @@ struct GeneralSettingView: View {
     var body: some View {
         @Bindable var playerSettingModel = playerSettingModel
         @Bindable var appIconSettings = appIconSettings
+        let isFullUI = pluginAvailability.hasAvailablePlugins
 
         List {
             Section {
@@ -30,19 +32,13 @@ struct GeneralSettingView: View {
                             .tag(preference)
                     }
                 } label: {
-                    GeneralSettingLabel(
-                        title: "首页内容",
-                        systemImage: "house.fill",
-                        tint: .orange
-                    )
+                    FullUISettingRowLabel("首页内容", icon: .home, palette: .brandCoral)
                 }
                 .pickerStyle(.navigationLink)
             } header: {
                 Text("首页")
             } footer: {
                 Text("选择首页展示插件提供的推荐内容，或直接展示原来的收藏页面。")
-                    .font(.caption)
-                    .foregroundStyle(AppConstants.Colors.secondaryText)
             }
 
             Section {
@@ -59,47 +55,42 @@ struct GeneralSettingView: View {
                             .tag(choice)
                     }
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
                         Image(appIconSettings.selection.previewAssetName)
                             .resizable()
                             .scaledToFill()
-                            .frame(width: 30, height: 30)
-                            .clipShape(.rect(cornerRadius: 7))
+                            .frame(width: IOSSettingRowMetrics.iconFrameWidth, height: IOSSettingRowMetrics.iconSize)
+                            .clipShape(.rect(cornerRadius: 6, style: .continuous))
+                            .padding(.leading, IOSSettingRowMetrics.leadingOpticalOffset)
+                            .accessibilityHidden(true)
 
                         Text("应用图标")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                     }
                 }
                 .pickerStyle(.navigationLink)
                 .disabled(!appIconSettings.allowsSelection || appIconSettings.applyingChoice != nil)
 
                 Toggle(isOn: materialBackgroundEnabled) {
-                    GeneralSettingLabel(
-                        title: "动态渐变背景",
-                        systemImage: "circle.lefthalf.filled",
-                        tint: .purple
-                    )
+                    FullUISettingRowLabel("动态渐变背景", icon: .palette, palette: .violet)
                 }
                 .tint(AppConstants.Colors.accent)
             } header: {
                 Text("外观")
             } footer: {
                 Text("动态渐变背景会根据直播封面生成沉浸式背景效果。")
-                    .font(.caption)
-                    .foregroundStyle(AppConstants.Colors.secondaryText)
             }
 
             Section {
-                if pluginAvailability.hasAvailablePlugins {
+                if isFullUI {
                     if #available(iOS 18.0, *) {
                         Picker(selection: $generalSettingModel.roomEntryAnimation) {
                             Text("缩放").tag(RoomEntryAnimation.zoom)
                             Text("推入").tag(RoomEntryAnimation.push)
                         } label: {
-                            GeneralSettingLabel(
-                                title: "进入房间动画",
-                                systemImage: "rectangle.portrait.and.arrow.forward",
-                                tint: .blue
-                            )
+                            FullUISettingRowLabel("进入房间动画", icon: .maximize, palette: .skyCyan)
                         }
                         .pickerStyle(.navigationLink)
                     }
@@ -110,46 +101,32 @@ struct GeneralSettingView: View {
                                 .tag(quality)
                         }
                     } label: {
-                        GeneralSettingLabel(
-                            title: "默认画质",
-                            systemImage: "play.rectangle.fill",
-                            tint: .blue
-                        )
+                        FullUISettingRowLabel("默认画质", icon: .tv, palette: .systemBlue)
                     }
                     .pickerStyle(.navigationLink)
 
                     Toggle(isOn: $generalSettingModel.vodAutoplayEnabled) {
-                        GeneralSettingLabel(
-                            title: "剧集自动连播",
-                            systemImage: "play.square.stack.fill",
-                            tint: .blue
-                        )
+                        FullUISettingRowLabel("剧集自动连播", icon: .clapperboard, palette: .mintTeal)
                     }
                     .tint(AppConstants.Colors.accent)
                 }
 
                 Toggle(isOn: $generalSettingModel.enablePlayerGesture) {
-                    GeneralSettingLabel(
-                        title: "播放层滑动手势",
-                        systemImage: "hand.draw.fill",
-                        tint: .blue
-                    )
+                    FullUISettingRowLabel("播放层滑动手势", icon: .hand, palette: .amberOrange)
                 }
                 .tint(AppConstants.Colors.accent)
             } header: {
                 Text("播放")
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    if pluginAvailability.hasAvailablePlugins {
-                        Text("进入直播间时按可用画质尽量匹配；网络较慢可选省流。")
-                    }
+                if isFullUI {
+                    Text("进入直播间时按可用画质尽量匹配；网络较慢可选省流。\n开启后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
+                } else {
                     Text("开启后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
                 }
-                .font(.caption)
-                .foregroundStyle(AppConstants.Colors.secondaryText)
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 44)
         .navigationTitle("通用")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: homePagePreference) { _, preference in
@@ -169,22 +146,5 @@ struct GeneralSettingView: View {
             get: { !generalSettingModel.generalDisableMaterialBackground },
             set: { generalSettingModel.generalDisableMaterialBackground = !$0 }
         )
-    }
-}
-
-private struct GeneralSettingLabel: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    let tint: Color
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(tint.gradient)
-                .frame(width: 30, height: 30)
-
-            Text(title)
-        }
     }
 }

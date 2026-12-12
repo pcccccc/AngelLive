@@ -138,7 +138,6 @@ private extension HomeView {
             .homeNavigationEdgeEffect(isScrolled: showsNavigationTitle)
             .roomPlayerPushDestination(navigationState) { route in
                 playerDestination(route)
-                    .toolbar(.hidden, for: .navigationBar)
             }
     }
 
@@ -877,12 +876,20 @@ private struct HomeEmptyRail: View {
     let message: String
     let systemImage: String
 
+    private var icon: KubaiLineName {
+        switch systemImage {
+        case "sparkles": .sparkles
+        case "tv", "play.tv": .tv
+        case "heart", "heart.fill": .heart
+        default: .radio
+        }
+    }
+
     var body: some View {
         HStack(spacing: AppConstants.Spacing.md) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(AppConstants.Colors.tertiaryText)
+            KubaiLineIcon(icon, progress: 0, size: 18, strokeWidth: 2.0, color: .secondary)
                 .frame(width: 34, height: 34)
+                .accessibilityHidden(true)
 
             Text(message)
                 .font(.subheadline)
@@ -1051,7 +1058,7 @@ private struct HomeHeroCarousel: View {
                 .animation(reduceMotion ? nil : .timingCurve(0.76, 0, 0.24, 1, duration: 0.78), value: backdropEntry.id)
                 Group {
                     if #available(iOS 26.0, *) {
-                        backdrop.backgroundExtensionEffect(isEnabled: safeAreaInsets.leading == 0 && safeAreaInsets.trailing == 0)
+                        backdrop.backgroundExtensionEffect(isEnabled: !artworkLayout.hasHorizontalSafeArea)
                     } else {
                         backdrop
                     }
@@ -1297,41 +1304,32 @@ private struct HomeHeroCard: View {
         .accessibilityLabel(accessibilityDescription)
     }
 
-    @ViewBuilder
     private func artwork(imageOffset: CGFloat) -> some View {
-        if layout.usesAtmosphere {
-            ZStack {
+        let foreground = foregroundArtwork(imageOffset: imageOffset)
+            .frame(width: cardWidth, height: layout.height)
+        return ZStack {
+            if layout.usesAtmosphere {
                 HomeHeroAtmosphere(entry: entry, layout: layout, imageDecodeHeight: imageDecodeHeight,
                                    imageOffset: imageOffset)
                     .padding(.leading, -layout.safeAreaInsets.leading)
                     .padding(.trailing, -layout.safeAreaInsets.trailing)
                     .frame(width: cardWidth, height: layout.height)
                     .clipped()
-
-                foregroundArtwork(imageOffset: imageOffset)
-                    .frame(width: cardWidth, height: layout.height)
-                    .mask {
-                        VStack(spacing: 0) {
-                            Color.clear.frame(height: layout.safeAreaInsets.top)
-                            if layout.safeAreaInsets.top > 0 {
-                                LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: min(32, cardHeight))
-                            }
-                            Color.white
-                        }
-                        .mask {
-                            HStack(spacing: 0) {
-                                LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: min(36, layout.safeAreaInsets.leading))
-                                Color.white
-                                LinearGradient(colors: [.white, .clear], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: min(36, layout.safeAreaInsets.trailing))
-                            }
-                        }
-                    }
             }
-        } else {
-            foregroundArtwork(imageOffset: imageOffset)
+
+            if layout.hasHorizontalSafeArea {
+                foreground.mask {
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: min(36, layout.safeAreaInsets.leading))
+                        Color.white
+                        LinearGradient(colors: [.white, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: min(36, layout.safeAreaInsets.trailing))
+                    }
+                }
+            } else {
+                foreground
+            }
         }
     }
 
@@ -1439,8 +1437,11 @@ private struct HomeHeroArtworkLayout {
         let width = height * (16.0 / 9.0)
         return isRegular && width < viewportWidth ? width : nil
     }
+    var hasHorizontalSafeArea: Bool {
+        safeAreaInsets.leading > 0 || safeAreaInsets.trailing > 0
+    }
     var usesAtmosphere: Bool {
-        wideMediaWidth != nil || safeAreaInsets.top > 0 || safeAreaInsets.leading > 0 || safeAreaInsets.trailing > 0
+        wideMediaWidth != nil || hasHorizontalSafeArea
     }
 
     func imageScale(reduceMotion: Bool) -> CGFloat {
@@ -2042,8 +2043,7 @@ private struct HomeFeedFailureCard: View {
 
     var body: some View {
         HStack(spacing: AppConstants.Spacing.md) {
-            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-                .foregroundStyle(AppConstants.Colors.warning)
+            FullUISettingRowKubaiIcon(.triangleAlert, palette: .amberOrange, size: 24, frameWidth: 24)
 
             VStack(alignment: .leading, spacing: AppConstants.Spacing.xs) {
                 Text("部分首页内容暂不可用")
@@ -2056,9 +2056,12 @@ private struct HomeFeedFailureCard: View {
 
             Spacer()
 
-            Button("重试", action: retry)
-                .disabled(isRefreshing)
-                .frame(minHeight: 44)
+            Button(action: retry) {
+                Text("重试")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(isRefreshing)
         }
         .padding(AppConstants.Spacing.lg)
         .background(
@@ -2137,7 +2140,6 @@ private struct HomeCategoryView: View {
         }
         .roomPlayerPushDestination(navigationState) { route in
             playerDestination(route)
-                .toolbar(.hidden, for: .navigationBar)
         }
         .roomPlayerZoomCover(navigationState, namespace: namespace) { route in
             playerDestination(route)

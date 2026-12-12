@@ -8,6 +8,7 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 @Observable
 final class FullUIPlaybackMenuState {
@@ -44,7 +45,6 @@ struct SettingsButton: View {
     @State private var playerSettingModel = PlayerSettingModel()
     @Environment(RoomInfoViewModel.self) private var viewModel
 
-    private var usesFullscreenChrome: Bool { fullscreenMenu != nil }
     private var timerManager: TimerManager { playbackTimer ?? localTimer }
 
     /// 是否有任何弹窗展开
@@ -53,11 +53,9 @@ struct SettingsButton: View {
     }
 
     private var gearLabel: some View {
-        let size: CGFloat = usesFullscreenChrome ? FullUIPlayerChrome.controlSize : 30
-        return Image(systemName: "gearshape")
-            .frame(width: size, height: size)
-            .font(FullUIPlayerChrome.symbolFont)
-            .foregroundStyle(.white)
+        KubaiLineIcon(.settings, progress: 0, size: 21, strokeWidth: 2.1, color: .white)
+            .accessibilityHidden(true)
+            .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
             .contentShape(Rectangle())
             .overlay {
                 if timerManager.isTimerActive {
@@ -232,34 +230,37 @@ struct FullUIPlaybackMenu: View {
             }
             if showCastOptions {
                 menuSection("投屏") {
-                    menuRow("返回", symbol: "chevron.backward", showsChevron: false) { showCastOptions = false }
+                    menuRow("返回", showsChevron: false, action: { showCastOptions = false }) {
+                        Image(systemName: "chevron.backward")
+                            .font(FullUIPlayerChrome.symbolFont)
+                    }
                     if viewModel.canUseAirPlay {
-                        menuRow("AirPlay 投屏", symbol: "airplay.video") { state.select(.airPlay) }
+                        menuRow("AirPlay 投屏", icon: .airplay) { state.select(.airPlay) }
                     }
                     if viewModel.dlnaCastResource != nil {
-                        menuRow("DLNA 投屏", symbol: "tv") { state.select(.dlna) }
+                        menuRow("DLNA 投屏", icon: .cast) { state.select(.dlna) }
                     }
                 }
             } else {
                 menuSection("常用") {
                     if viewModel.supportsDanmu {
-                        menuRow("弹幕", symbol: "captions.bubble") { state.select(.danmaku) }
+                        menuRow("弹幕", icon: .messageSquareText) { state.select(.danmaku) }
                     }
-                    menuRow("字幕与翻译", symbol: "captions.bubble.fill") { state.select(.subtitles) }
-                    menuRow(timer.isTimerActive ? "定时关闭 (\(timer.formattedTime))" : "定时关闭", symbol: "timer") {
+                    menuRow("字幕与翻译", icon: .subtitles) { state.select(.subtitles) }
+                    menuRow(timer.isTimerActive ? "定时关闭 (\(timer.formattedTime))" : "定时关闭", icon: .timer) {
                         state.select(.timer)
                     }
                 }
                 if hasCastOptions {
                     Divider()
                     menuSection("投屏") {
-                        menuRow("投屏", symbol: "airplay.video") { showCastOptions = true }
+                        menuRow("投屏", icon: .cast) { showCastOptions = true }
                     }
                 }
                 Divider()
                 menuSection("更多") {
-                    menuRow("播放设置", symbol: "gearshape") { state.select(.settings) }
-                    menuRow("视频信息", symbol: "info.circle") { state.select(.statistics) }
+                    menuRow("播放设置", icon: .settings) { state.select(.settings) }
+                    menuRow("视频信息", icon: .info) { state.select(.statistics) }
                 }
             }
         }
@@ -280,15 +281,25 @@ struct FullUIPlaybackMenu: View {
 
     private func menuRow(
         _ title: String,
-        symbol: String,
-        showsChevron: Bool = true,
+        icon: KubaiLineName,
         action: @escaping () -> Void
+    ) -> some View {
+        menuRow(title, showsChevron: true, action: action) {
+            KubaiLineIcon(icon, progress: 0, size: 19, strokeWidth: 2.0, color: .white)
+        }
+    }
+
+    private func menuRow<Icon: View>(
+        _ title: String,
+        showsChevron: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder icon: () -> Icon
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(FullUIPlayerChrome.symbolFont)
+                icon()
                     .frame(width: 20)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.callout)
                 Spacer(minLength: 0)
@@ -296,6 +307,7 @@ struct FullUIPlaybackMenu: View {
                     Image(systemName: "chevron.forward")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(minHeight: 44)

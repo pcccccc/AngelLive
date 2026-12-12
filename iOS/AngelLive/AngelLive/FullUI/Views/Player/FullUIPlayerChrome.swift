@@ -272,9 +272,9 @@ struct FullUIPlayerRoomIdentity: View {
             KFImage.fullUIPlayerThumbnail(url: URL(string: room.userHeadImg), size: CGSize(width: 28, height: 28),
                                           displayScale: displayScale, fillsSlot: true)
                 .placeholder {
-                    Image(systemName: "person.crop.circle.fill")
-                        .resizable()
-                        .foregroundStyle(.white.opacity(0.7))
+                    KubaiLineIcon(.userRound, progress: 0, size: 24, strokeWidth: 2.0, variant: .fill,
+                                  color: .white.opacity(0.7))
+                        .accessibilityHidden(true)
                 }
                 .resizable()
                 .scaledToFill()

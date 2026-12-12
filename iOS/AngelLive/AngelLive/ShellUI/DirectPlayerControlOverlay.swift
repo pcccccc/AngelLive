@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 import UIKit
@@ -25,6 +26,7 @@ struct DirectPlayerControlOverlay: View {
 
     @State private var autoHideTask: Task<Void, Never>?
     @State private var statusBarVM = StatusBarViewModel()
+    @State private var refreshTrigger = 0
 
     // MARK: - Computed Properties
 
@@ -77,13 +79,15 @@ struct DirectPlayerControlOverlay: View {
                         Button {
                             bridge.togglePlayPause()
                         } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundStyle(.white)
+                            KubaiLineIcon(.play, progress: 0, size: 26, strokeWidth: 2.2, variant: .fill, color: .white)
+                                .accessibilityHidden(true)
+                                .offset(x: 1)
                                 .frame(width: 62, height: 62)
                                 .background(.black.opacity(0.45), in: Circle())
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("播放")
                     }
 
                     // 左下角：播放/暂停 + 刷新
@@ -139,13 +143,17 @@ struct DirectPlayerControlOverlay: View {
                         bridge.isLocked.wrappedValue.toggle()
                     }
                 } label: {
-                    Image(systemName: bridge.isLocked.wrappedValue ? "lock.fill" : "lock.open")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(.white)
+                    let isLocked = bridge.isLocked.wrappedValue
+                    KubaiLineIcon(isLocked ? .lock : .lockOpen, trigger: isLocked, size: 19, strokeWidth: 2.15,
+                                  variant: isLocked ? .fill : .outline, color: .white)
+                        .accessibilityHidden(true)
                         .frame(width: 40, height: 40)
                         .background(.ultraThinMaterial, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(bridge.isLocked.wrappedValue ? "解锁" : "锁定")
                 .padding(.leading, isLandscape ? 30 : 0)
                 Spacer()
             }
@@ -192,10 +200,7 @@ struct DirectPlayerControlOverlay: View {
                             Button {
                                 onDLNACast()
                             } label: {
-                                Image(systemName: "tv")
-                                    .frame(width: 30, height: 30)
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                controlIcon(KubaiLineIcon(.cast, progress: 0, size: 19, strokeWidth: 2.1, color: .white))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("DLNA 投屏")
@@ -205,12 +210,11 @@ struct DirectPlayerControlOverlay: View {
                             Button {
                                 bridge.togglePictureInPicture()
                             } label: {
-                                Image(systemName: "pip")
-                                    .frame(width: 30, height: 30)
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                controlIcon(KubaiLineIcon(.pictureInPicture, progress: 0, size: 19,
+                                                          strokeWidth: 2.1, color: .white))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("画中画")
                         }
                     }
                     .padding(.horizontal, 8)
@@ -234,22 +238,21 @@ struct DirectPlayerControlOverlay: View {
                     Button {
                         bridge.togglePlayPause()
                     } label: {
-                        Image(systemName: bridge.isPlaying ? "pause.fill" : "play.fill")
-                            .frame(width: 30, height: 30)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
+                        controlIcon(KubaiLineIcon(bridge.isPlaying ? .pause : .play, trigger: bridge.isPlaying,
+                                                  size: 19, strokeWidth: 2.2, variant: .fill, color: .white))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(bridge.isPlaying ? "暂停" : "播放")
 
                     Button {
+                        refreshTrigger += 1
                         onRefresh?()
                     } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .frame(width: 30, height: 30)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
+                        controlIcon(KubaiLineIcon(.rotateCcw, trigger: refreshTrigger,
+                                                  size: 19, strokeWidth: 2.1, color: .white))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("刷新")
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -270,12 +273,12 @@ struct DirectPlayerControlOverlay: View {
                     Button {
                         toggleOrientation()
                     } label: {
-                        Image(systemName: fullscreenIconName)
-                            .frame(width: 30, height: 30)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
+                        let landscape = isCurrentLandscape
+                        controlIcon(KubaiLineIcon(landscape ? .minimize : .maximize, trigger: landscape,
+                                                  size: 19, strokeWidth: 2.1, color: .white))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(isCurrentLandscape ? "退出全屏" : "全屏")
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -300,10 +303,11 @@ struct DirectPlayerControlOverlay: View {
 
     // MARK: - Helpers
 
-    private var fullscreenIconName: String {
-        isCurrentLandscape
-            ? "arrow.down.right.and.arrow.up.left"
-            : "arrow.up.left.and.arrow.down.right"
+    private func controlIcon(_ icon: KubaiLineIcon) -> some View {
+        icon
+            .accessibilityHidden(true)
+            .frame(width: 30, height: 30)
+            .contentShape(Rectangle().inset(by: -7))
     }
 
     private func handleBackButton() {

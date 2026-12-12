@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 struct ShellConfigView: View {
@@ -23,6 +24,7 @@ struct ShellConfigView: View {
             addSection
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 44)
         .navigationTitle("配置")
         .navigationBarTitleDisplayMode(.large)
     }
@@ -53,17 +55,20 @@ struct ShellConfigView: View {
             Button {
                 handleAdd()
             } label: {
-                HStack {
+                HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
                     if isProcessing {
                         ProgressView()
-                            .scaleEffect(0.8)
+                            .controlSize(.small)
+                            .frame(width: IOSSettingRowMetrics.iconFrameWidth)
+                            .padding(.leading, IOSSettingRowMetrics.leadingOpticalOffset)
                     } else {
-                        Image(systemName: "plus.circle.fill")
-                            .foregroundStyle(AppConstants.Colors.success.gradient)
+                        FullUISettingRowIcon(.circlePlus, palette: .messageGreen)
                     }
                     Text("添加")
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                 }
             }
+            .tint(Color(uiColor: .label))
             .disabled(trimmedURL.isEmpty || isProcessing)
 
             if let error = pluginSourceManager.errorMessage {

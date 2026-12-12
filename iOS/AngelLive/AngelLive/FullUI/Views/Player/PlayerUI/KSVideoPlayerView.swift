@@ -149,7 +149,6 @@ public struct KSVideoPlayerView: View {
             }
             .tint(.white)
             .persistentSystemOverlays(.hidden)
-            .toolbar(.hidden, for: .navigationBar)
             .fullUITabBarHidden()
             .focusedObject(model.config)
             .onChange(of: model.config.isMaskShow) { _, newValue in

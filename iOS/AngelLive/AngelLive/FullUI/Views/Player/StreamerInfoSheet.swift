@@ -9,6 +9,7 @@ import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
 import Kingfisher
+import SharedAssets
 
 /// 主播详细信息弹窗
 struct StreamerInfoSheet: View {
@@ -56,9 +57,7 @@ struct StreamerInfoSheet: View {
                         Circle()
                             .fill(.quaternary)
                             .overlay {
-                                Image(systemName: "person.fill")
-                                    .font(.largeTitle)
-                                    .foregroundStyle(.tertiary)
+                                avatarPlaceholderIcon
                             }
                     }
                     .aspectRatio(contentMode: .fill)
@@ -73,9 +72,7 @@ struct StreamerInfoSheet: View {
                     .fill(.quaternary)
                     .frame(width: 80, height: 80)
                     .overlay {
-                        Image(systemName: "person.fill")
-                            .font(.largeTitle)
-                            .foregroundStyle(.tertiary)
+                        avatarPlaceholderIcon
                     }
             }
 
@@ -87,6 +84,12 @@ struct StreamerInfoSheet: View {
             // 平台标签
             platformBadge
         }
+    }
+
+    private var avatarPlaceholderIcon: some View {
+        KubaiLineIcon(.userRound, progress: 0, size: 34, strokeWidth: 2.0, variant: .fill,
+                      color: Color(uiColor: .tertiaryLabel))
+            .accessibilityHidden(true)
     }
 
     private var platformBadge: some View {

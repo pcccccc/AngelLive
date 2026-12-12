@@ -6,14 +6,22 @@
 //
 
 import AngelLiveCore
+import SharedAssets
 import SwiftUI
 import TipKit
 import UIKit
 
 private struct HomeTabSwitchTip: Tip {
+    private let icon: UIImage
+
+    @MainActor
+    init() {
+        icon = FullUIKubaiLineTemplateImages.shared.uiImage(.handTap, size: 18, canvasSide: 22, strokeWidth: 2.0)
+    }
+
     var title: Text { Text("长按切换首页内容") }
     var message: Text? { Text("长按这个标签，可以切换推荐、收藏或内容源。") }
-    var image: Image? { Image(systemName: "hand.tap") }
+    var image: Image? { Image(uiImage: icon) }
     var options: [any TipOption] { MaxDisplayCount(1) }
 }
 
@@ -213,7 +221,7 @@ extension HomeTabContextMenuInstaller {
             if configuration.recommendationsAvailable {
                 destinationActions.append(UIAction(
                     title: HomePagePreference.recommendations.displayName,
-                    image: UIImage(systemName: "sparkles"),
+                    image: FullUIKubaiLineTemplateImages.shared.uiImage(.sparkles, size: 19, strokeWidth: 2.0),
                     state: configuration.selectedPreference == .recommendations
                         && configuration.selectedPluginId.isEmpty ? .on : .off
                 ) { [weak self] _ in
@@ -223,7 +231,7 @@ extension HomeTabContextMenuInstaller {
 
             destinationActions.append(UIAction(
                 title: HomePagePreference.favorites.displayName,
-                image: UIImage(systemName: "heart.fill"),
+                image: FullUIKubaiLineTemplateImages.shared.uiImage(.heart, size: 19, strokeWidth: 2.0, variant: .fill),
                 state: configuration.selectedPreference == .favorites ? .on : .off
             ) { [weak self] _ in
                 self?.configuration?.onSelectFavorites()
@@ -325,7 +333,7 @@ extension HomeTabContextMenuInstaller {
 
         private static func platformImage(for option: HomePlatformOption) -> UIImage? {
             PlatformIconProvider.tabImage(for: option.liveType)
-                ?? UIImage(systemName: "play.tv")
+                ?? FullUIKubaiLineTemplateImages.shared.uiImage(.tv, size: 19, strokeWidth: 2.0)
         }
 
         private static func findTabBarController(from hostingView: UIView) -> UITabBarController? {

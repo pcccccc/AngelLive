@@ -47,9 +47,12 @@ struct IOSPlatformAppearancePage: View {
                             LabeledContent {
                                 Text(store.snapshot.appearance(for: platform.pluginId).logoMode.appearanceTitle)
                             } label: {
-                                HStack(spacing: 10) {
-                                    PlatformAppearanceRowIcon(platform: platform, side: 24)
+                                HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
+                                    PlatformAppearanceRowIcon(platform: platform, side: IOSSettingRowMetrics.iconSize)
+                                        .padding(.leading, IOSSettingRowMetrics.leadingOpticalOffset)
                                     Text(verbatim: platform.title)
+                                        .foregroundStyle(.primary)
+                                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                                 }
                             }
                         }
@@ -71,6 +74,7 @@ struct IOSPlatformAppearancePage: View {
         .tint(AppConstants.Colors.accent)
         .disabled(!store.isReady)
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 44)
         .navigationTitle("配置页外观")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -227,16 +231,16 @@ struct IOSPlatformAppearanceSyncRows: View {
                         title: "立即同步外观",
                         subtitle: "同步平台顺序、卡片样式和图片",
                         isLoading: isSyncing,
-                        systemImage: "arrow.clockwise"
+                        systemImage: "arrow.clockwise",
+                        kubaiIcon: .cloudSync,
+                        kubaiPalette: .brandCoral
                     )
                 }
                 .buttonStyle(.plain)
             } else {
-                Button(
-                    "立即同步外观",
-                    systemImage: "arrow.clockwise",
-                    action: syncNow
-                )
+                Button(action: syncNow) {
+                    FullUISettingRowLabel("立即同步外观", icon: .cloudSync, palette: .skyCyan)
+                }
             }
         }
         .disabled(!masterEnabled || !enabled || isSyncing)

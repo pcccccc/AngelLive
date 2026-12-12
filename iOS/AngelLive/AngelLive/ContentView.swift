@@ -8,6 +8,7 @@
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 // 定义 Tab 选择类型
 enum TabSelection: Hashable {
@@ -97,7 +98,7 @@ struct ContentView: View {
         return "配置"
     }
 
-    /// FullUI 首页切到收藏时，tab 图标跟随收藏同步状态。
+    /// 收藏标签的图标跟随同步状态。
     private var favoriteTabSyncStatus: CloudSyncStatus {
         favoriteViewModel.syncStatus
     }
@@ -130,18 +131,31 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
-    private var iPhoneHomeTabIcon: some View {
-        if effectiveHomePagePreference == .favorites {
-            // UIKit 动画器会接管这个占位符，避免 SwiftUI 重建 tab 图标时打断效果。
-            Image(systemName: "checkmark.icloud.fill")
-        } else {
-            Image(systemName: "house.fill")
-        }
+    private var iPhoneHomeTabLabel: Label<Text, SwiftUI.Image> {
+        let showsFavorites = effectiveHomePagePreference == .favorites
+        return fullUITabLabel(
+            showsFavorites ? Text("收藏") : Text("首页"),
+            icon: showsFavorites ? .favorites(favoriteTabSyncStatus) : .home,
+            for: .home
+        )
     }
 
-    private var iPhoneHomeTabTitle: String {
-        effectiveHomePagePreference == .favorites ? "收藏" : "首页"
+    private func fullUITabLabel(
+        _ title: Text,
+        icon: FullUITabBarIconKind,
+        for tab: TabSelection
+    ) -> Label<Text, SwiftUI.Image> {
+        Label {
+            title
+        } icon: {
+            FullUITabBarKubaiIcons.shared.image(
+                for: icon,
+                isSelected: tabSelection.wrappedValue == tab,
+                colorScheme: platformColorScheme,
+                displayScale: platformDisplayScale,
+                isIPad: AppConstants.Device.isIPad
+            )
+        }
     }
 
     private var recommendationsAvailableForMenu: Bool {
@@ -176,11 +190,6 @@ struct ContentView: View {
                 onSelectFavorites: selectFavorites,
                 onSelectPlatform: selectPlatform
             )
-        }
-
-        if pluginAvailability.hasAvailablePlugins
-            && effectiveHomePagePreference == .favorites {
-            FavoriteTabSymbolAnimator(syncStatus: favoriteTabSyncStatus)
         }
     }
 
@@ -286,7 +295,9 @@ struct ContentView: View {
             let updatableIds = availability.installedPluginIds.filter { manager.canAttemptSilentUpdate(for: $0) }
             guard !updatableIds.isEmpty else { return }
             presentToast(ToastValue(
-                icon: Image(systemName: "arrow.triangle.2.circlepath"),
+                icon: FullUIKubaiLineTemplateImages.shared.image(
+                    .rotateCw, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
+                ),
                 message: "有 \(updatableIds.count) 个插件需要更新，正在更新..."
             ))
             let successCount = await manager.updateAllPlugins(
@@ -301,7 +312,9 @@ struct ContentView: View {
                 updateHomeRecommendationAvailability()
                 guard !Task.isCancelled else { return }
                 presentToast(ToastValue(
-                    icon: Image(systemName: "checkmark.circle.fill"),
+                    icon: FullUIKubaiLineTemplateImages.shared.image(
+                        .circleCheck, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
+                    ),
                     message: "\(successCount) 个插件已更新完成"
                 ))
             }
@@ -404,7 +417,9 @@ struct ContentView: View {
         guard !pluginInstallation.isPreparing, !pluginInstallation.isInstalling,
               !pluginSourceManager.isManagementBusy else {
             presentToast(ToastValue(
-                icon: Image(systemName: "info.circle"),
+                icon: FullUIKubaiLineTemplateImages.shared.image(
+                    .info, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
+                ),
                 message: "正在处理插件，请完成后再打开安装入口"
             ))
             return
@@ -490,10 +505,12 @@ struct ContentView: View {
             : nil
         return TabView(selection: tabSelection) {
             if pluginAvailability.hasAvailablePlugins {
-                Tab("首页", systemImage: "house.fill", value: TabSelection.home) {
+                Tab(value: TabSelection.home) {
                     HomeView(usesPersistedPlatformSelection: false)
                         .apiCredentialContentIdentity()
                         .fullUITabBarSelection(tab: .home, selection: tabSelection)
+                } label: {
+                    fullUITabLabel(Text("首页"), icon: .home, for: .home)
                 }
             }
 
@@ -501,11 +518,7 @@ struct ContentView: View {
                 AdaptiveFavoriteView()
                     .fullUITabBarSelection(tab: .favorites, selection: tabSelection)
             } label: {
-                Label {
-                    Text("收藏")
-                } icon: {
-                    CloudSyncTabIcon(syncStatus: favoriteTabSyncStatus)
-                }
+                fullUITabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
             }
 
             TabSection(platformSectionTitle) {
@@ -513,13 +526,7 @@ struct ContentView: View {
                     AdaptivePlatformView()
                         .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
                 } label: {
-                    Label {
-                        Text("全部配置")
-                    } icon: {
-                        Image(systemName: "square.grid.2x2.fill")
-                            .resizable()
-                            .frame(width: 25, height: 25)
-                    }
+                    fullUITabLabel(Text("全部配置"), icon: .allPlatforms, for: .allPlatforms)
                 }
 
                 if pluginAvailability.hasAvailablePlugins {
@@ -545,24 +552,23 @@ struct ContentView: View {
             if pluginAvailability.hasAvailablePlugins {
                 // iOS 26+ 支持 search role，iOS 18 需要普通 Tab
                 if #available(iOS 26.0, *) {
-                    Tab("搜索", systemImage: "magnifyingglass", value: TabSelection.search, role: .search) {
+                    Tab(value: TabSelection.search, role: .search) {
                         AdaptiveSearchView()
                             .fullUITabBarSelection(tab: .search, selection: tabSelection)
+                    } label: {
+                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                     }
                 } else {
                     Tab(value: TabSelection.search) {
                         AdaptiveSearchView()
                             .fullUITabBarSelection(tab: .search, selection: tabSelection)
                     } label: {
-                        Label("搜索", systemImage: "magnifyingglass")
+                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                     }
                 }
             }
 
-            Tab("设置", systemImage: "gearshape.fill", value: TabSelection.settings) {
-                SettingView()
-                    .fullUITabBarSelection(tab: .settings, selection: tabSelection)
-            }
+            settingsTab
         }
         .tabViewStyle(.sidebarAdaptable)
         .task(id: appearanceRequest) {
@@ -587,83 +593,77 @@ struct ContentView: View {
     private var iPhoneTabView: some View {
         if #available(iOS 26.0, *) {
             return TabView(selection: tabSelection) {
-                if pluginAvailability.hasAvailablePlugins {
-                    Tab(value: TabSelection.home) {
-                        preferredHomePage
-                            .fullUITabBarSelection(tab: .home, selection: tabSelection)
-                    } label: {
-                        Label {
-                            Text(iPhoneHomeTabTitle)
-                        } icon: {
-                            iPhoneHomeTabIcon
-                        }
-                    }
-                } else {
-                    Tab("收藏", systemImage: "bookmark.fill", value: TabSelection.home) {
-                        preferredHomePage
-                            .fullUITabBarSelection(tab: .home, selection: tabSelection)
-                    }
-                }
-
-                Tab("配置", systemImage: "square.grid.2x2.fill", value: TabSelection.allPlatforms) {
-                    AdaptivePlatformView()
-                        .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
-                }
-
-                if pluginAvailability.hasAvailablePlugins {
-                    Tab("搜索", systemImage: "magnifyingglass", value: TabSelection.search, role: iPhoneSearchTabRole) {
-                        AdaptiveSearchView()
-                            .fullUITabBarSelection(tab: .search, selection: tabSelection)
-                    }
-                }
-
-                Tab("设置", systemImage: "gearshape.fill", value: TabSelection.settings) {
-                    SettingView()
-                        .fullUITabBarSelection(tab: .settings, selection: tabSelection)
-                }
+                iPhoneTabs
             }
             .tabViewStyle(.sidebarAdaptable)
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
-           return TabView(selection: tabSelection) {
-                if pluginAvailability.hasAvailablePlugins {
-                    Tab(value: TabSelection.home) {
-                        preferredHomePage
-                            .fullUITabBarSelection(tab: .home, selection: tabSelection)
-                    } label: {
-                        Label {
-                            Text(iPhoneHomeTabTitle)
-                        } icon: {
-                            iPhoneHomeTabIcon
-                        }
-                    }
-                } else {
-                    Tab("收藏", systemImage: "bookmark.fill", value: TabSelection.home) {
-                        preferredHomePage
-                            .fullUITabBarSelection(tab: .home, selection: tabSelection)
-                    }
-                }
+            return TabView(selection: tabSelection) {
+                iPhoneTabs
+            }
+        }
+    }
 
-                Tab("配置", systemImage: "square.grid.2x2.fill", value: TabSelection.allPlatforms) {
-                    AdaptivePlatformView()
-                        .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
-                }
+    @available(iOS 18.0, *)
+    @TabContentBuilder<TabSelection>
+    private var iPhoneTabs: some TabContent<TabSelection> {
+        if pluginAvailability.hasAvailablePlugins {
+            Tab(value: TabSelection.home) {
+                preferredHomePage
+                    .fullUITabBarSelection(tab: .home, selection: tabSelection)
+            } label: {
+                iPhoneHomeTabLabel
+            }
 
-                if pluginAvailability.hasAvailablePlugins {
-                    // iOS 18 不支持 search role
-                    Tab(value: TabSelection.search) {
-                        AdaptiveSearchView()
-                            .fullUITabBarSelection(tab: .search, selection: tabSelection)
-                    } label: {
-                        Label("搜索", systemImage: "magnifyingglass")
-                    }
-                }
+            Tab(value: TabSelection.allPlatforms) {
+                AdaptivePlatformView()
+                    .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
+            } label: {
+                fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
+            }
 
-                Tab("设置", systemImage: "gearshape.fill", value: TabSelection.settings) {
-                    SettingView()
-                        .fullUITabBarSelection(tab: .settings, selection: tabSelection)
+            if #available(iOS 26.0, *) {
+                Tab(value: TabSelection.search, role: iPhoneSearchTabRole) {
+                    AdaptiveSearchView()
+                        .fullUITabBarSelection(tab: .search, selection: tabSelection)
+                } label: {
+                    fullUITabLabel(Text("搜索"), icon: .search, for: .search)
+                }
+            } else {
+                Tab(value: TabSelection.search) {
+                    AdaptiveSearchView()
+                        .fullUITabBarSelection(tab: .search, selection: tabSelection)
+                } label: {
+                    fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                 }
             }
+        } else {
+            Tab(value: TabSelection.home) {
+                preferredHomePage
+                    .fullUITabBarSelection(tab: .home, selection: tabSelection)
+            } label: {
+                fullUITabLabel(Text("收藏"), icon: .bookmark, for: .home)
+            }
+
+            Tab(value: TabSelection.allPlatforms) {
+                AdaptivePlatformView()
+                    .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
+            } label: {
+                fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
+            }
+        }
+
+        settingsTab
+    }
+
+    @available(iOS 18.0, *)
+    @TabContentBuilder<TabSelection>
+    private var settingsTab: some TabContent<TabSelection> {
+        Tab(value: TabSelection.settings) {
+            SettingView()
+                .fullUITabBarSelection(tab: .settings, selection: tabSelection)
+        } label: {
+            fullUITabLabel(Text("设置"), icon: .settings, for: .settings)
         }
     }
 
@@ -676,38 +676,34 @@ struct ContentView: View {
                 HomeView(usesPersistedPlatformSelection: false)
                     .apiCredentialContentIdentity()
                     .tabItem {
-                        Label("首页", systemImage: "house.fill")
+                        fullUITabLabel(Text("首页"), icon: .home, for: .home)
                     }
                     .tag(TabSelection.home)
             }
 
             AdaptiveFavoriteView()
                 .tabItem {
-                    Label {
-                        Text("收藏")
-                    } icon: {
-                        CloudSyncTabIcon(syncStatus: favoriteTabSyncStatus)
-                    }
+                    fullUITabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
                 }
                 .tag(TabSelection.favorites)
 
             AdaptivePlatformView()
                 .tabItem {
-                    Label("配置", systemImage: "square.grid.2x2.fill")
+                    iOS17PlatformTabLabel
                 }
                 .tag(TabSelection.allPlatforms)
 
             if pluginAvailability.hasAvailablePlugins {
                 AdaptiveSearchView()
                     .tabItem {
-                        Label("搜索", systemImage: "magnifyingglass")
+                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                     }
                     .tag(TabSelection.search)
             }
 
             SettingView()
                 .tabItem {
-                    Label("设置", systemImage: "gearshape.fill")
+                    iOS17SettingsTabLabel
                 }
                 .tag(TabSelection.settings)
         }
@@ -719,41 +715,45 @@ struct ContentView: View {
             if pluginAvailability.hasAvailablePlugins {
                 preferredHomePage
                     .tabItem {
-                        Label {
-                            Text(iPhoneHomeTabTitle)
-                        } icon: {
-                            iPhoneHomeTabIcon
-                        }
+                        iPhoneHomeTabLabel
                     }
                     .tag(TabSelection.home)
             } else {
                 preferredHomePage
                     .tabItem {
-                        Label("收藏", systemImage: "bookmark.fill")
+                        fullUITabLabel(Text("收藏"), icon: .bookmark, for: .home)
                     }
                     .tag(TabSelection.home)
             }
 
             AdaptivePlatformView()
                 .tabItem {
-                    Label("配置", systemImage: "square.grid.2x2.fill")
+                    iOS17PlatformTabLabel
                 }
                 .tag(TabSelection.allPlatforms)
 
             if pluginAvailability.hasAvailablePlugins {
                 AdaptiveSearchView()
                     .tabItem {
-                        Label("搜索", systemImage: "magnifyingglass")
+                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                     }
                     .tag(TabSelection.search)
             }
 
             SettingView()
                 .tabItem {
-                    Label("设置", systemImage: "gearshape.fill")
+                    iOS17SettingsTabLabel
                 }
                 .tag(TabSelection.settings)
         }
+    }
+
+    private var iOS17PlatformTabLabel: Label<Text, SwiftUI.Image> {
+        fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
+    }
+
+    private var iOS17SettingsTabLabel: Label<Text, SwiftUI.Image> {
+        fullUITabLabel(Text("设置"), icon: .settings, for: .settings)
     }
 
 }

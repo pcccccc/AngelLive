@@ -234,9 +234,7 @@ struct PlatformAccountLoginView: View {
                 .resizable()
                 .scaledToFit()
         } else {
-            Image(systemName: "globe")
-                .font(.title3)
-                .foregroundStyle(.secondary)
+            FullUISettingRowKubaiIcon(.globe, palette: .skyCyan, size: 24, frameWidth: 24)
         }
     }
 }
@@ -258,11 +256,13 @@ private struct LoginMethodSelectionSheet: View {
                             Button {
                                 onSelect(method)
                             } label: {
-                                Label(method == .deviceCode ? "登录 \(entry.displayName)" : method.iOSDisplayTitle, systemImage: symbol(for: method))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
+                                HStack(spacing: 12) {
+                                    methodIcon(for: method)
+                                    Text(method == .deviceCode ? "登录 \(entry.displayName)" : method.iOSDisplayTitle)
+                                        .foregroundStyle(.primary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -291,11 +291,7 @@ private struct LoginMethodSelectionSheet: View {
                     ForEach(methods) { method in
                         Button { onSelect(method) } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: symbol(for: method))
-                                    .font(.title3)
-                                    .foregroundStyle(.tint)
-                                    .frame(width: 32)
-                                    .accessibilityHidden(true)
+                                methodIcon(for: method)
                                 Text(method == .deviceCode ? "登录 \(entry.displayName)" : method.iOSDisplayTitle)
                                     .font(.body)
                                     .foregroundStyle(.primary)
@@ -311,7 +307,7 @@ private struct LoginMethodSelectionSheet: View {
                         }
                         .buttonStyle(.plain)
                         if method != methods.last {
-                            Divider().padding(.leading, 60)
+                            Divider().padding(.leading, 56)
                         }
                     }
                 }
@@ -334,15 +330,17 @@ private struct LoginMethodSelectionSheet: View {
         .presentationBackground(Color(.systemGroupedBackground))
     }
 
-    private func symbol(for method: PlatformLoginMethod) -> String {
+    private func methodIcon(for method: PlatformLoginMethod) -> some View {
+        let style: (name: KubaiIconName, palette: AngelLiveSettingIconPalette)
         switch method {
-        case .deviceCode: "key.viewfinder"
-        case .clientCredentials: "key.horizontal.fill"
-        case .apiToken: "key.fill"
-        case .qrCode: "qrcode.viewfinder"
-        case .web: "globe"
-        case .manualCookie: "doc.on.clipboard"
+        case .qrCode: style = (.scanQr, .mintTeal)
+        case .web: style = (.globe, .royalBlue)
+        case .apiToken: style = (.keyRound, .amberOrange)
+        case .clientCredentials: style = (.passwordCheck, .indigo)
+        case .deviceCode: style = (.tv, .skyCyan)
+        case .manualCookie: style = (.cookie, .tangerine)
         }
+        return FullUISettingRowKubaiIcon(style.name, palette: style.palette, size: 24, frameWidth: 28)
     }
 }
 

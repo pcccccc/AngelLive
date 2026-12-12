@@ -263,6 +263,7 @@ struct DLNADevicePickerSheet: View {
     let resource: DLNAMediaResource
     @State private var coordinator: DLNACastCoordinator
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
 
     private let usesFullUI: Bool
 
@@ -289,8 +290,7 @@ struct DLNADevicePickerSheet: View {
                     .playerSheetNavigation(Text("DLNA 投屏")) { dismiss() }
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button("重新搜索设备", systemImage: "arrow.clockwise") { coordinator.discover() }
-                                .disabled(coordinator.state.isBusy)
+                            refreshButton
                         }
                     }
                 } else {
@@ -302,13 +302,7 @@ struct DLNADevicePickerSheet: View {
                                 Button("完成") { dismiss() }
                             }
                             ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    coordinator.discover()
-                                } label: {
-                                    Image(systemName: "arrow.clockwise")
-                                }
-                                .disabled(coordinator.state.isBusy)
-                                .accessibilityLabel("重新搜索设备")
+                                refreshButton
                             }
                         }
                 }
@@ -317,8 +311,14 @@ struct DLNADevicePickerSheet: View {
                 if let activeDevice = coordinator.activeDevice {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Label("正在投送到 \(activeDevice.friendlyName)", systemImage: "tv.fill")
-                                .lineLimit(1)
+                            Label {
+                                Text("正在投送到 \(activeDevice.friendlyName)")
+                            } icon: {
+                                KubaiLineIcon(.cast, progress: 0, size: 18, strokeWidth: 2.1,
+                                              color: AppConstants.Colors.accent)
+                                    .accessibilityHidden(true)
+                            }
+                            .lineLimit(1)
                             if let status = coordinator.remoteTransportStateLabel {
                                 Text(status)
                                     .font(.caption2)
@@ -344,6 +344,19 @@ struct DLNADevicePickerSheet: View {
         return !coordinator.devices.isEmpty
     }
 
+    private var refreshButton: some View {
+        Button {
+            coordinator.discover()
+        } label: {
+            FullUIKubaiLineTemplateImages.shared.image(
+                .rotateCw, size: 19, canvasSide: 24, strokeWidth: 2.1, displayScale: displayScale
+            )
+            .accessibilityHidden(true)
+        }
+        .disabled(coordinator.state.isBusy)
+        .accessibilityLabel("重新搜索设备")
+    }
+
     private var pickerContent: some View {
         Group {
             if showsDeviceList {
@@ -359,43 +372,24 @@ struct DLNADevicePickerSheet: View {
         if coordinator.devices.isEmpty && coordinator.state == .discovering {
             ProgressView("正在搜索局域网设备…")
         } else if case .failed(let message) = coordinator.state {
-            let retry = Button(coordinator.devices.isEmpty ? "重新搜索" : "选择其他设备") {
-                coordinator.recoverFromFailure()
-            }
-            if usesFullUI {
-                FullUIEmptyStateView(
-                    icon: .wifiOff, tone: .warning, surface: .overlay,
-                    title: coordinator.devices.isEmpty ? String(localized: "无法发现设备") : String(localized: "投屏失败"),
-                    message: message
-                ) {
-                    retry.buttonStyle(.bordered)
+            FullUIEmptyStateView(
+                icon: .wifiOff, tone: .warning, surface: .overlay,
+                title: coordinator.devices.isEmpty ? String(localized: "无法发现设备") : String(localized: "投屏失败"),
+                message: message
+            ) {
+                Button(coordinator.devices.isEmpty ? "重新搜索" : "选择其他设备") {
+                    coordinator.recoverFromFailure()
                 }
-            } else {
-                ContentUnavailableView {
-                    Label(coordinator.devices.isEmpty ? "无法发现设备" : "投屏失败", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(message)
-                } actions: {
-                    retry
-                }
+                .buttonStyle(.bordered)
             }
         } else if coordinator.devices.isEmpty {
-            let title: LocalizedStringKey = "没有找到 DLNA 设备"
-            let message: LocalizedStringKey = "请确认手机和电视连接到同一个 Wi‑Fi，并在设置中允许 AngelLive 访问本地网络。"
-            let retry = Button("重新搜索") { coordinator.discover() }
-            if usesFullUI {
-                FullUIEmptyStateView(icon: .cast, tone: .neutral, surface: .overlay, title: title, message: message) {
-                    retry.buttonStyle(.borderedProminent)
-                        .tint(AppConstants.Colors.accent)
-                }
-            } else {
-                ContentUnavailableView {
-                    Label(title, systemImage: "tv")
-                } description: {
-                    Text(message)
-                } actions: {
-                    retry
-                }
+            FullUIEmptyStateView(
+                icon: .cast, tone: .neutral, surface: .overlay, title: "没有找到 DLNA 设备",
+                message: "请确认手机和电视连接到同一个 Wi‑Fi，并在设置中允许 AngelLive 访问本地网络。"
+            ) {
+                Button("重新搜索") { coordinator.discover() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppConstants.Colors.accent)
             }
         }
     }
@@ -406,10 +400,10 @@ struct DLNADevicePickerSheet: View {
                 coordinator.cast(resource: resource, to: device)
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "tv")
-                        .font(.title3)
-                        .foregroundStyle(.tint)
-                        .frame(width: 28)
+                    FullUISettingRowKubaiIcon(
+                        .tv, palette: coordinator.activeDevice?.id == device.id ? .mintTeal : .skyCyan,
+                        size: 24, frameWidth: 28
+                    )
                     VStack(alignment: .leading, spacing: 3) {
                         Text(device.friendlyName)
                             .foregroundStyle(.primary)

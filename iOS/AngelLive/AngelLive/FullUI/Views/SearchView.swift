@@ -152,7 +152,9 @@ struct SearchView: View {
             } else if activePlatformSearchKind != nil {
                 VStack(spacing: 0) {
                     HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        KubaiLineIcon(.search, progress: 0, size: 18, strokeWidth: 2.1,
+                                      variant: .outline, color: .secondary)
+                            .accessibilityHidden(true)
                         TextField(searchPrompt, text: $viewModel.searchText)
                             .focused($platformFieldFocused)
                             .submitLabel(.search)
@@ -229,7 +231,7 @@ struct SearchView: View {
                 if platform == nil {
                     searchTypePicker(selection: $viewModel.searchTypeIndex) {
                         ForEach(viewModel.searchTypeArray.indices, id: \.self) { index in
-                            Text(viewModel.searchTypeArray[index])
+                            Text(index == 0 ? "链接/口令" : "关键词（不推荐）")
                                 .tag(index)
                         }
                     }
@@ -241,7 +243,7 @@ struct SearchView: View {
                 } else if platformSearchKinds.count > 1 {
                     searchTypePicker(selection: platformSearchKindSelection) {
                         ForEach(platformSearchKinds, id: \.self) { kind in
-                            Text(kind == .share ? "链接/口令 🔗" : "关键词 🔍")
+                            Text(kind == .share ? "链接/口令" : "关键词")
                                 .tag(kind)
                         }
                     }

@@ -8,6 +8,7 @@ struct PluginManagementView: View {
     @Environment(PluginInstallationCoordinator.self) private var installation
     @Environment(PluginInstallConsentService.self) private var consent
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let entry: PluginInstallationEntry
@@ -75,7 +76,8 @@ struct PluginManagementView: View {
         let updateIDs = updates.map(\.pluginID)
         let statusCard = PluginManagementStatusCard(
             manager: manager, installedItems: installedInventory, updates: updates, scopeSourceURLs: context.sourceURLs,
-            isPreparing: installation.isPreparing, preparationTitle: context.preparationTitle,
+            isPreparing: installation.isPreparing, isInstalling: installation.isInstalling,
+            preparationTitle: context.preparationTitle,
             preparationError: context.errorMessage, lastChecked: lastChecked,
             canOperate: canOperate, canStop: operationTask != nil,
             update: { update($0) }, retryInstall: retryInstall, check: check,
@@ -136,10 +138,7 @@ struct PluginManagementView: View {
             Section {
                 Button { showSources = true } label: {
                     HStack(spacing: PluginManagementLayout.iconTextSpacing) {
-                        PluginManagementToolIcon(
-                            symbol: "link",
-                            color: availability.hasAvailablePlugins ? Color(.sRGB, red: 0.055, green: 0.647, blue: 0.914) : .gray
-                        )
+                        PluginManagementToolIcon(icon: .link, palette: .skyCyan)
                         Text("来源").foregroundStyle(.primary).lineLimit(1)
                         Spacer()
                         HStack(spacing: 4) {
@@ -185,8 +184,14 @@ struct PluginManagementView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("添加来源", systemImage: "plus") { showAddSource = true }
-                    .disabled(!canOperate).accessibilityIdentifier("plugins.addSource")
+                Button {
+                    showAddSource = true
+                } label: {
+                    FullUIKubaiLineTemplateImages.shared.image(.plus, strokeWidth: 2.2, displayScale: displayScale)
+                }
+                .accessibilityLabel("添加来源")
+                .accessibilityIdentifier("plugins.addSource")
+                .disabled(!canOperate)
             }
         }
         .overlay(alignment: .bottom) {

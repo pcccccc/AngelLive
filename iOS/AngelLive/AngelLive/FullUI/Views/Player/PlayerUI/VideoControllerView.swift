@@ -15,6 +15,7 @@ import KSPlayerUI
 internal import AVFoundation
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 
 struct VideoControllerView: View {
     @ObservedObject
@@ -30,6 +31,7 @@ struct VideoControllerView: View {
     @Environment(\.fullUIPlayerUsesExpandedLayout) private var usesExpandedLayout
     @Environment(\.fullUIPlayerUsesInPlaceFullscreen) private var usesInPlaceFullscreen
     @Environment(\.isVerticalLiveMode) private var isVerticalLiveMode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showDanmakuSettings = false
     @State private var autoHideTask: Task<Void, Never>? // 自动隐藏控制层的任务
     @State private var isSettingsPopupOpen = false // SettingsButton 内部弹窗状态
@@ -194,17 +196,20 @@ struct VideoControllerView: View {
                         Spacer()
                         HStack {
                             Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                                     model.isLocked.toggle()
                                 }
                             } label: {
-                                Image(systemName: model.isLocked ? "lock.fill" : "lock.open")
-                                    .font(.system(size: 18, weight: .medium))
-                                    .foregroundStyle(.white)
+                                KubaiLineIcon(model.isLocked ? .lock : .lockOpen, trigger: model.isLocked,
+                                              size: 21, strokeWidth: 2.2, variant: model.isLocked ? .fill : .outline, color: .white)
+                                    .accessibilityHidden(true)
                                     .frame(width: 40, height: 40)
                                     .adaptiveCircleGlassEffect()
+                                    .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
+                                    .contentShape(Rectangle())
                             }
                             .ksBorderlessButton()
+                            .accessibilityLabel(model.isLocked ? "解锁" : "锁定")
                             Spacer()
                         }
                         Spacer()
@@ -581,7 +586,7 @@ struct VideoSettingHUDView: View {
     }
 
     private var streamInfoSection: some View {
-        sectionCard(title: "当前流", systemImage: "dot.radiowaves.left.and.right") {
+        sectionCard(title: "当前流", icon: .radio) {
             statistic(title: "播放方案", value: Self.playerDisplayName(for: currentPlayerType))
 
             if let normalizedQualityTitle {
@@ -618,7 +623,7 @@ struct VideoSettingHUDView: View {
             ? "\(Int(naturalSize.width)) x \(Int(naturalSize.height))"
             : nil
 
-        sectionCard(title: "视频信息", systemImage: "film") {
+        sectionCard(title: "视频信息", icon: .film) {
             statistic(title: "视频类型", value: videoType)
             statistic(title: "解码方式", value: decodeType)
             if let sizeText {
@@ -637,7 +642,7 @@ struct VideoSettingHUDView: View {
         let videoBitrate = Self.formatBytes(Int64(dynamicInfo.videoBitrate)) + "ps"
         let audioBitrate = Self.formatBytes(Int64(dynamicInfo.audioBitrate)) + "ps"
 
-        sectionCard(title: "性能信息", systemImage: "speedometer") {
+        sectionCard(title: "性能信息", icon: .gauge) {
             statistic(title: "显示帧率", value: fpsText)
             statistic(title: "丢帧数", value: "\(droppedFrames)")
             statistic(title: "音视频同步", value: syncText)
@@ -659,14 +664,19 @@ struct VideoSettingHUDView: View {
     @ViewBuilder
     private func sectionCard<Content: View>(
         title: String,
-        systemImage: String,
+        icon: KubaiLineName,
         @ViewBuilder content: () -> Content
     ) -> some View {
         if isSheet {
             Section(title, content: content)
         } else {
             VStack(alignment: .leading, spacing: 16) {
-                Label(title, systemImage: systemImage)
+                Label {
+                    Text(title)
+                } icon: {
+                    KubaiLineIcon(icon, progress: 0, size: 18, strokeWidth: 2.1, color: .white)
+                        .accessibilityHidden(true)
+                }
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
 

@@ -7,6 +7,7 @@
 
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct PlatformCapabilitySheet: View {
     let liveType: LiveType
@@ -31,16 +32,15 @@ struct PlatformCapabilitySheet: View {
 
                 ForEach(PlatformCapability.features(for: liveType), id: \.0) { feature, status in
                     let auth = PlatformCapability.auth(for: feature, liveType: liveType)
-                    HStack(spacing: 12) {
-                        Image(systemName: feature.iconName)
-                            .font(.system(size: 16))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24)
+                    let icon = feature.iosKubaiStyle
+                    HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
+                        FullUISettingRowIcon(icon.name, palette: icon.palette)
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(feature.displayName)
                                     .font(.body)
+                                    .foregroundStyle(.primary)
                                 // manifest capabilities.<feature>.auth：需登录 / 登录增强
                                 if let badgeTitle = auth.level.badgeTitle {
                                     RequiresLoginTag(badgeTitle)
@@ -52,6 +52,7 @@ struct PlatformCapabilitySheet: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
 
                         Spacer()
 
@@ -61,6 +62,7 @@ struct PlatformCapabilitySheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .environment(\.defaultMinListRowHeight, 44)
             .playerSheetNavigation(Text(verbatim: LiveParseTools.getLivePlatformName(liveType))) { dismiss() }
             .task {
                 guard !hasRefreshedUpdates else { return }
@@ -181,6 +183,23 @@ struct PlatformCapabilitySheet: View {
                     .font(.subheadline)
                     .foregroundStyle(.gray)
             }
+        }
+    }
+}
+
+private extension PlatformFeature {
+    var iosKubaiStyle: (name: KubaiIconName, palette: AngelLiveSettingIconPalette) {
+        switch self {
+        case .categories: (.grid, .brandCoral)
+        case .rooms: (.listView, .systemBlue)
+        case .playback: (.play, .messageGreen)
+        case .search: (.search, .skyCyan)
+        case .roomDetail: (.contactBook, .violet)
+        case .liveState: (.radio, .tangerine)
+        case .shareResolve: (.link, .mintTeal)
+        case .danmaku: (.messageSquare, .amberOrange)
+        case .homeFeed: (.home, .rosePink)
+        case .vod: (.clapperboard, .indigo)
         }
     }
 }

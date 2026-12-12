@@ -6,12 +6,24 @@
 //
 
 import SwiftUI
+#if os(iOS)
+import SharedAssets
+#endif
 
 struct WelcomeCard: Identifiable {
     var id: String = UUID().uuidString
     var symbol: String
     var title: String
     var subTitle: String
+    #if os(iOS)
+    var kubaiIcon: (name: KubaiIconName, palette: AngelLiveSettingIconPalette)?
+
+    func icon(_ name: KubaiIconName, palette: AngelLiveSettingIconPalette) -> Self {
+        var card = self
+        card.kubaiIcon = (name, palette)
+        return card
+    }
+    #endif
 }
 
 @resultBuilder
@@ -165,11 +177,15 @@ private struct WelcomeCardRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            Image(systemName: card.symbol)
-                .font(.title2)
-                .foregroundStyle(tint)
-                .symbolVariant(.fill)
-                .frame(width: 40, alignment: .center)
+            #if os(iOS)
+            if let icon = card.kubaiIcon {
+                FullUISettingRowKubaiIcon(icon.name, palette: icon.palette, size: 28, frameWidth: 40)
+            } else {
+                systemIcon
+            }
+            #else
+            systemIcon
+            #endif
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(card.title)
@@ -184,6 +200,14 @@ private struct WelcomeCardRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var systemIcon: some View {
+        Image(systemName: card.symbol)
+            .font(.title2)
+            .foregroundStyle(tint)
+            .symbolVariant(.fill)
+            .frame(width: 40, alignment: .center)
     }
 }
 

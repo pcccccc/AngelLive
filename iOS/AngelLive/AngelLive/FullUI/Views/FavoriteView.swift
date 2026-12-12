@@ -13,6 +13,7 @@ import UIKit
 
 struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
+    @Environment(\.displayScale) private var displayScale
     let embeddedInNavigationStack: Bool
     @State private var searchText = ""
     @State private var showsCloudSyncDetails = false
@@ -89,9 +90,13 @@ struct FavoriteView: View {
         .toolbar {
             if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("云同步暂不可用", systemImage: "icloud.slash") {
+                    Button {
                         showsCloudSyncDetails = true
+                    } label: {
+                        FullUIKubaiLineTemplateImages.shared.image(.cloudLightning, size: 19, strokeWidth: 2.0,
+                                                                   displayScale: displayScale)
                     }
+                    .accessibilityLabel("云同步暂不可用")
                     .accessibilityHint("本地收藏仍可使用，查看同步说明")
                 }
             }

@@ -294,12 +294,11 @@ private struct PluginManagementHeadingAccessory: View {
 }
 
 struct PluginManagementToolIcon: View {
-    let symbol: String
-    let color: Color
+    let icon: KubaiIconName
+    let palette: AngelLiveSettingIconPalette
+
     var body: some View {
-        Image(systemName: symbol).font(.body).foregroundStyle(.white)
-            .frame(width: 30, height: 30).background(color, in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityHidden(true)
+        FullUISettingRowKubaiIcon(icon, palette: palette, size: 24, frameWidth: 28)
     }
 }
 
@@ -388,8 +387,9 @@ struct PluginManagementIcon: View {
         ZStack {
             RoundedRectangle(cornerRadius: size * PluginManagementLayout.iconRadius / PluginManagementLayout.iconSize, style: .continuous)
                 .fill(Color(uiColor: .tertiarySystemFill).opacity(0.45))
-            Image(systemName: "puzzlepiece.extension.fill").resizable().scaledToFit()
-                .foregroundStyle(PluginManagementLayout.secondaryText).padding(size * 0.22)
+            KubaiLineIcon(.puzzle, progress: 0, size: size * 0.52, strokeWidth: 2.0,
+                          variant: .outline, color: PluginManagementLayout.secondaryText)
+                .accessibilityHidden(true)
         }
     }
 
@@ -512,7 +512,9 @@ struct FullUIPluginSourceErrorCard: View {
                 Text(SupportDiagnosticSanitizer.text(message)).font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+        } icon: {
+            FullUISettingRowKubaiIcon(.triangleAlert, palette: .coralRed, size: 22, frameWidth: 24)
+        }
     }
 }
 

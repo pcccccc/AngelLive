@@ -7,6 +7,7 @@
 
 import SwiftUI
 import AngelLiveCore
+import SharedAssets
 
 struct DanmuSettingView: View {
     @State private var danmuModel = DanmuSettingModel()
@@ -40,8 +41,7 @@ struct DanmakuSettingsList: View {
                             .foregroundStyle(.secondary)
                     }
                     HStack(spacing: 12) {
-                        Image(systemName: "textformat.size.smaller")
-                            .foregroundStyle(.secondary)
+                        KubaiLineIcon(.type, progress: 0, size: 14, strokeWidth: 2.0, color: .secondary)
                             .accessibilityHidden(true)
                         Slider(value: Binding(
                             get: { Double(min(100, max(10, danmuModel.danmuFontSize))) },
@@ -49,8 +49,7 @@ struct DanmakuSettingsList: View {
                         ), in: 10...100, step: 1)
                         .accessibilityLabel("字体大小")
                         .accessibilityValue("\(danmuModel.danmuFontSize) 点")
-                        Image(systemName: "textformat.size.larger")
-                            .foregroundStyle(.secondary)
+                        KubaiLineIcon(.type, progress: 0, size: 20, strokeWidth: 2.1, color: .secondary)
                             .accessibilityHidden(true)
                     }
                 }
@@ -105,21 +104,16 @@ struct DanmakuSettingsList: View {
                 NavigationLink {
                     DanmakuKeywordBlocklistView(settings: danmuModel)
                 } label: {
-                    HStack {
-                        Image(systemName: "text.badge.xmark")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        Text("管理屏蔽关键词")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text("\(danmuModel.blockedKeywords.count)")
-                            .monospacedDigit()
-                            .foregroundStyle(AppConstants.Colors.secondaryText)
+                    LabeledContent {
+                        Text("\(danmuModel.blockedKeywords.count)").monospacedDigit()
+                    } label: {
+                        FullUISettingRowLabel("管理屏蔽关键词", icon: .shieldX, palette: .coralRed)
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 44)
         .tint(AppConstants.Colors.accent)
     }
 }

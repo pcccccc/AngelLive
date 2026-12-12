@@ -266,13 +266,57 @@ private final class RoomPlayerCoverRootContext {
 private struct RoomPlayerCoverRoot: View {
     let content: AnyView
     let context: RoomPlayerCoverRootContext
+    let onClose: () -> Void
 
     var body: some View {
+        Group {
+            if #available(iOS 27.1, *) {
+                NavigationStack {
+                    content
+                        .containerBackground(.clear, for: .navigation)
+                        .modifier(LiveRoomSideNavigationBar(onClose: onClose))
+                }
+                .environment(\.colorScheme, .dark)
+            } else {
+                content
+            }
+        }
+        .environment(\.scenePhase, context.scene.phase)
+        .environment(\.locale, context.scene.locale)
+        .environment(\.layoutDirection, context.scene.layoutDirection)
+        .supportDiagnosticsEnabled(context.scene.supportDiagnosticsEnabled)
+    }
+}
+
+/// Only the live player contributes a value. Other room destinations keep their own controls.
+struct LiveRoomFullscreenPreference: PreferenceKey {
+    static let defaultValue: Bool? = nil
+
+    static func reduce(value: inout Bool?, nextValue: () -> Bool?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+@available(iOS 27.1, *)
+private struct LiveRoomSideNavigationBar: ViewModifier {
+    @Environment(\.toolbarVerticalEdge) private var verticalEdge
+    @State private var livePlayerIsFullscreen: Bool?
+    let onClose: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        let showsBar = verticalEdge != nil && livePlayerIsFullscreen == false
         content
-            .environment(\.scenePhase, context.scene.phase)
-            .environment(\.locale, context.scene.locale)
-            .environment(\.layoutDirection, context.scene.layoutDirection)
-            .supportDiagnosticsEnabled(context.scene.supportDiagnosticsEnabled)
+            .onPreferenceChange(LiveRoomFullscreenPreference.self) { livePlayerIsFullscreen = $0 }
+            .navigationBarBackButtonHidden(!showsBar)
+            .toolbarColorScheme(showsBar ? .dark : nil, for: .navigationBar)
+            .toolbar(showsBar ? .visible : .hidden, for: .navigationBar)
+            .toolbar {
+                if showsBar, let onClose {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: onClose) { Label("返回", systemImage: "chevron.backward") }
+                    }
+                }
+            }
     }
 }
 
@@ -408,7 +452,10 @@ private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
             }
 
             let navigationState = navigationState
-            let player = PlayerHost(rootView: .init(content: request.destination(route), context: .init(request.scene))) { [weak self] in
+            let root = RoomPlayerCoverRoot(content: request.destination(route), context: .init(request.scene)) {
+                navigationState.presentation(for: route).swipeAction?(afterPreview: false)
+            }
+            let player = PlayerHost(rootView: root) { [weak self] in
                 self?.detachNavigationPopBlocker()
                 self?.player = nil
                 self?.waitingForDismissTransition = false
@@ -570,8 +617,12 @@ extension EnvironmentValues {
 extension DetailPlayerView {
     @ViewBuilder
     func roomEntryTransition(_ animation: RoomEntryAnimation) -> some View {
-        if #available(iOS 18.0, *), animation == .push {
+        if #available(iOS 27.1, *), animation == .push {
             environment(\.fullUIRoomPlayerPushed, true)
+                .modifier(LiveRoomSideNavigationBar(onClose: nil))
+        } else if animation == .push {
+            environment(\.fullUIRoomPlayerPushed, true)
+                .navigationBarBackButtonHidden()
                 .toolbar(.hidden, for: .navigationBar)
         } else {
             self

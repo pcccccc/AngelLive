@@ -117,7 +117,7 @@ struct PlayerLoadingScreen: View {
     }
 
     private var avatarPlaceholder: some View {
-        Image(systemName: "person.fill")
+        KubaiLineIcon(.userRound, progress: 0, size: 18, strokeWidth: 2.0, variant: .fill, color: .white)
             .frame(width: 48, height: 48)
             .background(.white.opacity(0.15), in: Circle())
             .accessibilityHidden(true)

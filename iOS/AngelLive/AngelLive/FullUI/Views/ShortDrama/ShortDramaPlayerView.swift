@@ -329,9 +329,9 @@ struct ShortDramaPlayerView: View {
                    panel == nil,
                    !panelTransitioning {
                     Button(action: togglePlayback) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.white)
+                        KubaiLineIcon(.play, progress: 0, size: 26, strokeWidth: 2.2, variant: .fill, color: .white)
+                            .accessibilityHidden(true)
+                            .offset(x: 1)
                             .frame(width: 56, height: 56)
                             .fullUIPlayerGlass(in: Circle())
                             .contentShape(Circle())
@@ -785,7 +785,7 @@ struct ShortDramaPlayerView: View {
             .accessibilityLabel("正在加载短剧")
         } else if let error = model.errorMessage {
             stateMessage(
-                symbol: "exclamationmark.triangle",
+                icon: .triangleAlert,
                 title: "暂时无法播放",
                 message: error,
                 buttonTitle: "重试",
@@ -793,7 +793,7 @@ struct ShortDramaPlayerView: View {
             )
         } else {
             stateMessage(
-                symbol: "film",
+                icon: .film,
                 title: "暂无可播放剧集",
                 message: "请稍后重试，或返回剧目列表。",
                 buttonTitle: "重新加载",
@@ -803,16 +803,14 @@ struct ShortDramaPlayerView: View {
     }
 
     private func stateMessage(
-        symbol: String,
+        icon: KubaiLineName,
         title: String,
         message: String,
         buttonTitle: String,
         action: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 32, weight: .regular))
-                .foregroundStyle(.white.opacity(0.72))
+            KubaiLineIcon(icon, progress: 0, size: 32, strokeWidth: 2.0, color: .white.opacity(0.72))
                 .accessibilityHidden(true)
             Text(title).font(.headline).foregroundStyle(.white)
             Text(message)
@@ -861,20 +859,15 @@ struct ShortDramaPlayerView: View {
                     present(.settings, metrics: metrics)
                 }
             } label: {
-                topControlLabel("ellipsis")
+                KubaiLineIcon(.moreHorizontal, progress: 0, size: 21, strokeWidth: 2.2, color: .white)
+                    .accessibilityHidden(true)
+                    .fullUIPlayerCircularControl()
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("播放设置")
             .accessibilityFocused($accessibilityFocus, equals: .settingsTrigger)
         }
-    }
-
-    private func topControlLabel(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(FullUIPlayerChrome.symbolFont)
-            .foregroundStyle(.white)
-            .fullUIPlayerCircularControl()
-            .contentShape(Circle())
     }
 
     private var fullscreenButton: some View {
@@ -885,8 +878,8 @@ struct ShortDramaPlayerView: View {
                 Text("全屏观看")
                     .font(.system(size: 15, weight: .semibold))
             } icon: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(FullUIPlayerChrome.symbolFont)
+                KubaiLineIcon(.maximize, progress: 0, size: 18, strokeWidth: 2.1, color: .white)
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
@@ -1115,8 +1108,8 @@ struct ShortDramaPlayerView: View {
                     Text("选集")
                         .font(.subheadline.weight(.semibold))
                 } icon: {
-                    Image(systemName: "list.bullet")
-                        .font(FullUIPlayerChrome.symbolFont)
+                    KubaiLineIcon(.list, progress: 0, size: 19, strokeWidth: 2.1, color: .white)
+                        .accessibilityHidden(true)
                 }
                 Spacer()
                 Image(systemName: "chevron.down")
