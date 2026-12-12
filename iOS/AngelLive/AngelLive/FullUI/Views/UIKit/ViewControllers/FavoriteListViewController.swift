@@ -2,7 +2,7 @@
 //  FavoriteListViewController.swift
 //  AngelLive
 //
-//  收藏列表 UICollectionView 实现 - 每个Section横向滚动
+//  收藏列表 UICollectionView 实现 - 直播网格与其他分组横向滚动
 //
 
 import UIKit
@@ -10,6 +10,21 @@ import SwiftUI
 import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
+
+private enum FavoriteSectionLayout {
+    static let headerHeight: CGFloat = 44
+    static let topInset: CGFloat = 15
+    static let bottomInset: CGFloat = 24
+}
+
+private extension LiveRoomGridMetrics {
+    func favoriteItemWidth(compatibleWith traits: UITraitCollection, horizontalRail: Bool) -> CGFloat {
+        if horizontalRail { return horizontalRailItemWidth }
+        // 固定数量的子项必须完整放入一行，沿用收藏网格向下取整到物理像素的规则。
+        let scale = traits.displayScale
+        return scale > 0 ? (itemWidth * scale).rounded(.down) / scale : itemWidth
+    }
+}
 
 class FavoriteListViewController: UIViewController {
 
@@ -58,13 +73,8 @@ class FavoriteListViewController: UIViewController {
     private var skeletonHostingController: UIHostingController<FavoriteSkeletonView>?
     private var errorHostingController: UIHostingController<AnyView>?
     private var emptyHostingController: UIHostingController<AnyView>?
-    private var lastKnownCollectionWidth: CGFloat = 0
-    private var lastKnownHorizontalSizeClass: UIUserInterfaceSizeClass?
+    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView)
     private weak var navigationScrollOwner: UIViewController?
-
-    private var effectiveCollectionWidth: CGFloat {
-        max(0, collectionView.bounds.width - collectionView.adjustedContentInset.left - collectionView.adjustedContentInset.right)
-    }
 
     // MARK: - Initialization
 
@@ -84,11 +94,13 @@ class FavoriteListViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         setupUI()
+        gridLayout.observeChanges(in: view)
         updateFilteredSections()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        view.setNeedsLayout()
         // 确保导航栏大标题可以正常折叠
         navigationController?.navigationBar.prefersLargeTitles = true
         // The SwiftUI hosting controller owns the navigation item. Bind its
@@ -111,13 +123,8 @@ class FavoriteListViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-
-        let currentWidth = effectiveCollectionWidth
-        let currentHorizontalSizeClass = traitCollection.horizontalSizeClass
-        if abs(currentWidth - lastKnownCollectionWidth) > 1 || currentHorizontalSizeClass != lastKnownHorizontalSizeClass {
-            lastKnownCollectionWidth = currentWidth
-            lastKnownHorizontalSizeClass = currentHorizontalSizeClass
-            collectionView.collectionViewLayout.invalidateLayout()
+        if gridLayout.updateIfNeeded(), skeletonHostingController != nil {
+            showSkeletonView()
         }
     }
 
@@ -137,121 +144,51 @@ class FavoriteListViewController: UIViewController {
 
     // MARK: - Compositional Layout
 
+    private func isLiveSection(at index: Int) -> Bool {
+        filteredSections.indices.contains(index) && filteredSections[index].title == "正在直播"
+    }
+
     private func createCompositionalLayout() -> UICollectionViewLayout {
-        return UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
-            guard let self = self else { return nil }
-            let section = sectionIndex < self.filteredSections.count ? self.filteredSections[sectionIndex] : nil
-            let isLiveSection = section?.title == "正在直播"
+        UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
+            guard let self else { return nil }
+            let isLive = self.isLiveSection(at: sectionIndex)
+            let metrics = LiveRoomGridMetrics(
+                containerWidth: environment.container.effectiveContentSize.width,
+                traitCollection: environment.traitCollection
+            )
+            let width = metrics.favoriteItemWidth(compatibleWith: environment.traitCollection, horizontalRail: !isLive)
+            let size = metrics.itemSize(compatibleWith: environment.traitCollection, width: width)
+            guard size.width > 0 else { return nil }
 
-            if isLiveSection {
-                return self.createVerticalGridSection(environment: environment)
+            let itemSize = NSCollectionLayoutSize(widthDimension: .absolute(size.width), heightDimension: .absolute(size.height))
+            let item = NSCollectionLayoutItem(layoutSize: itemSize)
+            let group: NSCollectionLayoutGroup
+            if isLive {
+                let rowSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(size.height))
+                group = .horizontal(layoutSize: rowSize, repeatingSubitem: item, count: metrics.columns)
+                group.interItemSpacing = .fixed(metrics.interitemSpacing)
             } else {
-                return self.createHorizontalSection(environment: environment)
+                group = .horizontal(layoutSize: itemSize, subitems: [item])
             }
+
+            let section = NSCollectionLayoutSection(group: group)
+            if !isLive { section.orthogonalScrollingBehavior = .continuous }
+            section.interGroupSpacing = isLive ? metrics.lineSpacing : metrics.interitemSpacing
+            section.contentInsets = NSDirectionalEdgeInsets(
+                top: FavoriteSectionLayout.topInset, leading: metrics.horizontalPadding,
+                bottom: FavoriteSectionLayout.bottomInset, trailing: metrics.horizontalPadding
+            )
+            let headerSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1),
+                heightDimension: .absolute(FavoriteSectionLayout.headerHeight)
+            )
+            section.boundarySupplementaryItems = [
+                NSCollectionLayoutBoundarySupplementaryItem(
+                    layoutSize: headerSize, elementKind: UICollectionView.elementKindSectionHeader, alignment: .top
+                )
+            ]
+            return section
         }
-    }
-
-    // MARK: - 正在直播：纵向网格布局
-
-    private func createVerticalGridSection(environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
-        let isRegularWidth = environment.traitCollection.horizontalSizeClass == .regular
-        let containerWidth = environment.container.effectiveContentSize.width
-        let horizontalPadding: CGFloat = 20 // 与导航栏大标题对齐
-        let itemSpacing: CGFloat = 15
-
-        // regular 宽度 3 列，compact 宽度 2 列
-        let columns: CGFloat = isRegularWidth ? 3 : 2
-        let totalSpacing = horizontalPadding * 2 + itemSpacing * (columns - 1)
-        let itemWidth = (containerWidth - totalSpacing) / columns
-        let itemHeight = itemWidth / AppConstants.AspectRatio.card(width: itemWidth)
-        // The previous fixed-count group rounded each column down to a physical pixel.
-        let scale = environment.traitCollection.displayScale
-        let columnWidth = scale > 0 ? (itemWidth * scale).rounded(.down) / scale : itemWidth
-
-        // Item
-        let itemSize = NSCollectionLayoutSize(
-            widthDimension: .absolute(columnWidth),
-            heightDimension: .absolute(itemHeight)
-        )
-        let item = NSCollectionLayoutItem(layoutSize: itemSize)
-
-        // Group (横向排列多个item)
-        let groupSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0),
-            heightDimension: .absolute(itemHeight)
-        )
-        let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: Int(columns))
-        group.interItemSpacing = .fixed(itemSpacing)
-
-        // Section
-        let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = itemSpacing
-        section.contentInsets = NSDirectionalEdgeInsets(top: 15, leading: horizontalPadding, bottom: 24, trailing: horizontalPadding)
-
-        // Header
-        let headerSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0),
-            heightDimension: .absolute(44)
-        )
-        let header = NSCollectionLayoutBoundarySupplementaryItem(
-            layoutSize: headerSize,
-            elementKind: UICollectionView.elementKindSectionHeader,
-            alignment: .top
-        )
-        section.boundarySupplementaryItems = [header]
-
-        return section
-    }
-
-    // MARK: - 其他分组：横向滚动布局
-
-    private func createHorizontalSection(environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
-        let isRegularWidth = environment.traitCollection.horizontalSizeClass == .regular
-
-        // 计算卡片尺寸
-        let containerWidth = environment.container.effectiveContentSize.width
-        let horizontalPadding: CGFloat = 20 // 与导航栏大标题对齐
-        let itemSpacing: CGFloat = 15
-
-        // regular 宽度显示 3 个卡片，compact 宽度显示 2 个卡片（可以看到下一个的一部分）
-        let visibleItems: CGFloat = isRegularWidth ? 3.2 : 2.2
-        let totalSpacing = horizontalPadding * 2 + itemSpacing * (ceil(visibleItems) - 1)
-        let itemWidth = (containerWidth - totalSpacing) / visibleItems
-        let itemHeight = itemWidth / AppConstants.AspectRatio.card(width: itemWidth)
-
-        // Item
-        let itemSize = NSCollectionLayoutSize(
-            widthDimension: .absolute(itemWidth),
-            heightDimension: .absolute(itemHeight)
-        )
-        let item = NSCollectionLayoutItem(layoutSize: itemSize)
-
-        // Group (横向)
-        let groupSize = NSCollectionLayoutSize(
-            widthDimension: .absolute(itemWidth),
-            heightDimension: .absolute(itemHeight)
-        )
-        let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
-
-        // Section
-        let section = NSCollectionLayoutSection(group: group)
-        section.orthogonalScrollingBehavior = .continuous
-        section.interGroupSpacing = itemSpacing
-        section.contentInsets = NSDirectionalEdgeInsets(top: 15, leading: horizontalPadding, bottom: 24, trailing: horizontalPadding)
-
-        // Header
-        let headerSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0),
-            heightDimension: .absolute(44)
-        )
-        let header = NSCollectionLayoutBoundarySupplementaryItem(
-            layoutSize: headerSize,
-            elementKind: UICollectionView.elementKindSectionHeader,
-            alignment: .top
-        )
-        section.boundarySupplementaryItems = [header]
-
-        return section
     }
 
     // MARK: - Data
@@ -345,7 +282,11 @@ class FavoriteListViewController: UIViewController {
     }
 
     private func showSkeletonView() {
-        let skeletonView = FavoriteSkeletonView()
+        let skeletonView = FavoriteSkeletonView(metrics: gridLayout.metrics, traits: collectionView.traitCollection)
+        if let skeletonHostingController {
+            skeletonHostingController.rootView = skeletonView
+            return
+        }
         let hostingController = UIHostingController(rootView: skeletonView)
         hostingController.view.backgroundColor = UIColor(AppConstants.Colors.primaryBackground)
         hostingController.view.translatesAutoresizingMaskIntoConstraints = false
@@ -476,7 +417,12 @@ extension FavoriteListViewController: UICollectionViewDataSource {
             return cell
         }
         let room = rooms[indexPath.item]
-        cell.configure(with: room, favoriteModel: viewModel, navigationState: navigationState, namespace: namespace, showsCoverBadge: true)
+        let cardWidth = gridLayout.metrics.favoriteItemWidth(
+            compatibleWith: collectionView.traitCollection,
+            horizontalRail: !isLiveSection(at: indexPath.section)
+        )
+        cell.configure(with: room, favoriteModel: viewModel, navigationState: navigationState,
+                       namespace: namespace, showsCoverBadge: true, cardWidth: cardWidth)
         cell.attachHostingController(to: self)
 
         return cell
@@ -659,56 +605,63 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
 // MARK: - Skeleton View
 
 struct FavoriteSkeletonView: View {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    let metrics: LiveRoomGridMetrics
+    let traits: UITraitCollection
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                VStack(spacing: 24) {
-                    ForEach(0..<2, id: \.self) { _ in
-                        skeletonSection(geometry: geometry)
-                    }
-                }
-                .padding(.top, 16)
+        ScrollView {
+            VStack(spacing: FavoriteSectionLayout.bottomInset) {
+                skeletonSection(horizontalRail: false)
+                skeletonSection(horizontalRail: true)
             }
-            .fullUIShimmering()
         }
+        .fullUIShimmering()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载")
     }
 
     @ViewBuilder
-    private func skeletonSection(geometry: GeometryProxy) -> some View {
-        let horizontalPadding: CGFloat = 20
-        let itemSpacing: CGFloat = 15
-        let visibleItems: CGFloat = horizontalSizeClass == .regular ? 3.2 : 2.2
-        let totalSpacing = horizontalPadding * 2 + itemSpacing * (ceil(visibleItems) - 1)
-        let itemWidth = (geometry.size.width - totalSpacing) / visibleItems
-
-        VStack(alignment: .leading, spacing: 15) {
-            // Header skeleton
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.gray.opacity(0.3))
-                    .frame(width: 4, height: 18)
-
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color.gray.opacity(0.3))
-                    .frame(width: 80, height: 20)
-
-                Capsule()
-                    .fill(Color.gray.opacity(0.2))
-                    .frame(width: 28, height: 20)
-            }
-            .padding(.horizontal, horizontalPadding)
-
-            // Cards skeleton (横向)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: itemSpacing) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        LiveRoomCardSkeleton(width: itemWidth)
-                    }
+    private func skeletonSection(horizontalRail: Bool) -> some View {
+        let width = metrics.favoriteItemWidth(compatibleWith: traits, horizontalRail: horizontalRail)
+        let size = metrics.itemSize(compatibleWith: traits, width: width)
+        if size.width > 0 {
+            VStack(alignment: .leading, spacing: FavoriteSectionLayout.topInset) {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.gray.opacity(0.3))
+                        .frame(width: 4, height: 18)
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color.gray.opacity(0.3))
+                        .frame(width: 80, height: 20)
+                    Capsule()
+                        .fill(Color.gray.opacity(0.2))
+                        .frame(width: 28, height: 20)
                 }
-                .padding(.horizontal, horizontalPadding)
+                .frame(height: FavoriteSectionLayout.headerHeight)
+                .padding(.horizontal, metrics.horizontalPadding)
+
+                if horizontalRail {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: metrics.interitemSpacing) {
+                            skeletonCards(count: Int(ceil(metrics.horizontalRailVisibleItems)), size: size)
+                        }
+                        .padding(.horizontal, metrics.horizontalPadding)
+                    }
+                } else {
+                    let column = GridItem(.fixed(size.width), spacing: metrics.interitemSpacing)
+                    LazyVGrid(columns: Array(repeating: column, count: metrics.columns), spacing: metrics.lineSpacing) {
+                        skeletonCards(count: metrics.columns * 2, size: size)
+                    }
+                    .padding(.horizontal, metrics.horizontalPadding)
+                }
             }
+        }
+    }
+
+    private func skeletonCards(count: Int, size: CGSize) -> some View {
+        ForEach(0..<count, id: \.self) { _ in
+            LiveRoomCardSkeleton(width: size.width, shimmers: false)
+                .frame(width: size.width, height: size.height)
         }
     }
 }

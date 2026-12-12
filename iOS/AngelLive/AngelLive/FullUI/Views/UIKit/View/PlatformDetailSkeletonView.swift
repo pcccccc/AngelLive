@@ -6,12 +6,14 @@
 //
 
 import SwiftUI
+import UIKit
 import AngelLiveCore
 import AngelLiveDependencies
 
 /// 平台详情页的骨架屏视图
 struct PlatformDetailSkeletonView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,7 +45,7 @@ struct PlatformDetailSkeletonView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
         }
-        .frame(height: 56)
+        .frame(height: FullUIMainCategoryStyle.height)
         .background(AppConstants.Colors.primaryBackground)
     }
 
@@ -59,7 +61,7 @@ struct PlatformDetailSkeletonView: View {
             Spacer()
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .frame(height: 50) // 与 SubCategoryViewController 的分段控件同高
         .background(AppConstants.Colors.primaryBackground)
     }
 
@@ -67,29 +69,14 @@ struct PlatformDetailSkeletonView: View {
 
     @ViewBuilder
     private func roomListSkeletonView(geometry: GeometryProxy) -> some View {
-        let columns = horizontalSizeClass == .regular ? 3 : 2
-        let horizontalSpacing: CGFloat = 15
-        let verticalSpacing: CGFloat = 24
-        let horizontalPadding: CGFloat = 20
-        let screenWidth = geometry.size.width
-
-        let totalHorizontalSpacing = horizontalPadding * 2 + horizontalSpacing * CGFloat(columns - 1)
-        let cardWidth = (screenWidth - totalHorizontalSpacing) / CGFloat(columns)
-
-        ScrollView {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: horizontalSpacing), count: columns),
-                spacing: verticalSpacing
-            ) {
-                // 显示 6 个骨架卡片
-                ForEach(0..<6, id: \.self) { _ in
-                    LiveRoomCardSkeleton(width: cardWidth, shimmers: false)
-                }
-            }
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, AppConstants.Spacing.lg)
+        let traits = UITraitCollection {
+            $0.horizontalSizeClass = UIUserInterfaceSizeClass(horizontalSizeClass)
+            $0.preferredContentSizeCategory = UIContentSizeCategory(dynamicTypeSize)
         }
-        .fullUIShimmering()  // 在最外层应用一次 shimmer
+        let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits)
+        if metrics.itemWidth > 0 {
+            metrics.skeletonGrid(compatibleWith: traits)
+        }
     }
 }
 

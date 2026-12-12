@@ -88,8 +88,8 @@ struct FavoriteView: View {
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
                     Button {
                         showsCloudSyncDetails = true
                     } label: {
@@ -99,6 +99,7 @@ struct FavoriteView: View {
                     .accessibilityLabel("云同步暂不可用")
                     .accessibilityHint("本地收藏仍可使用，查看同步说明")
                 }
+                LiveRoomDensityToolbarMenu()
             }
         }
         .sheet(isPresented: $showsCloudSyncDetails) {

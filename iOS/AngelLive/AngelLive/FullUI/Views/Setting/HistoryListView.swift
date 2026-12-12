@@ -12,6 +12,7 @@ import AngelLiveDependencies
 
 struct HistoryListView: View {
     @Environment(HistoryModel.self) private var historyModel
+    @Environment(\.displayScale) private var displayScale
     private let catalogRevision: UInt
     @State private var showClearAlert = false
     @State private var selectedType = 0
@@ -92,14 +93,19 @@ struct HistoryListView: View {
         .navigationTitle("历史记录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if hasCurrentHistory {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                LiveRoomDensityToolbarMenu()
+                if hasCurrentHistory {
                     Button {
                         showClearAlert = true
                     } label: {
-                        Text("清空")
-                            .foregroundStyle(AppConstants.Colors.error)
+                        Label {
+                            Text("清空")
+                        } icon: {
+                            FullUIKubaiLineTemplateImages.shared.image(.trash, displayScale: displayScale)
+                        }
                     }
+                    .accessibilityLabel("清空")
                     .accessibilityIdentifier("history.clear")
                 }
             }

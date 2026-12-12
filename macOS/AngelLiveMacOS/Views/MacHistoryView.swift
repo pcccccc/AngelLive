@@ -61,6 +61,11 @@ struct MacHistoryView: View {
         }
         .navigationTitle("历史记录")
         .toolbar {
+            if usesFullUI {
+                ToolbarItem {
+                    MacLiveRoomDensityMenu()
+                }
+            }
             if !isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Button("清空") { showClearAlert = true }
@@ -142,16 +147,19 @@ struct MacHistoryView: View {
     }
 
     private var historyGridView: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 15)],
-            spacing: 24
-        ) {
+        let density = usesFullUI ? PlatformAppearanceStore.shared.liveRoomDensity(for: .mac) : .standard
+        let cardWidths = density.macLiveRoomCardWidths
+        let column = GridItem(.adaptive(minimum: cardWidths.lowerBound, maximum: cardWidths.upperBound), spacing: 15)
+        return LazyVGrid(columns: [column], spacing: 24) {
             if selectedType == 0 {
                 ForEach(liveRooms, id: \.id) { room in
                     HistoryRoomCardButton(room: room) {
-                        LiveRoomCard(room: room, showsCoverBadge: true, onRemoveFromHistory: {
-                            historyModel.removeHistories(ids: [room.id])
-                        })
+                        LiveRoomCard(
+                            room: room,
+                            maximumCardWidth: cardWidths.upperBound,
+                            showsCoverBadge: true,
+                            onRemoveFromHistory: { historyModel.removeHistories(ids: [room.id]) }
+                        )
                     }
                     .accessibilityIdentifier("history.live.\(room.liveType.rawValue).\(room.roomId)")
                 }
@@ -159,6 +167,7 @@ struct MacHistoryView: View {
                 ForEach(progressStore.historyEntries) { entry in
                     Button { openShortDrama(entry) } label: {
                         LiveRoomCard(room: entry.historyDisplayRoom,
+                                     maximumCardWidth: cardWidths.upperBound,
                                      onRemoveFromHistory: { removeShortDrama(entry) },
                                      subtitle: entry.historySubtitle,
                                      allowsFavoriteActions: entry.room != nil)

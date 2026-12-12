@@ -10,6 +10,44 @@ import AngelLiveCore
 import AngelLiveDependencies
 import SharedAssets
 
+struct LiveRoomDensityToolbarMenu: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let densityIdiom: PlatformDeviceIdiom = horizontalSizeClass == .regular ? .pad : .phone
+        let store = PlatformAppearanceStore.shared
+        let densityBinding = Binding(
+            get: { store.liveRoomDensity(for: densityIdiom) },
+            set: { store.updateLiveRoomDensity($0, for: densityIdiom) }
+        )
+
+        Menu {
+            Picker("卡片尺寸", selection: densityBinding) {
+                Label("舒展", systemImage: "rectangle.grid.1x2").tag(PlatformGridDensity.comfortable)
+                Label("标准", systemImage: "square.grid.2x2").tag(PlatformGridDensity.standard)
+                Label("紧凑", systemImage: "square.grid.3x2").tag(PlatformGridDensity.compact)
+            }
+        } label: {
+            Label {
+                Text("卡片尺寸")
+            } icon: {
+                FullUIKubaiLineTemplateImages.shared.image(.layoutGrid, displayScale: displayScale)
+            }
+        }
+        .accessibilityLabel("卡片尺寸")
+        .accessibilityValue(Text(store.liveRoomDensity(for: densityIdiom).appearanceTitle))
+        .accessibilityIdentifier("liveroom.density.menu")
+    }
+}
+
+extension AppConstants.AspectRatio {
+    static func cardHeight(width: CGFloat, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return cardHeight(width: width, traitCollection: traits)
+    }
+}
+
 /// 卡片点击时的直播状态检查策略
 enum LiveCheckMode {
     /// 直接进入，不判断（房间列表 — 都是在播的）
@@ -28,6 +66,8 @@ struct LiveRoomCard: View {
 
     let room: LiveModel
     let width: CGFloat?
+    /// 用于选择信息布局。UIKit 宿主仍由 cell 的四边约束决定实际尺寸。
+    let referenceWidth: CGFloat?
     let liveCheckMode: LiveCheckMode
     let category: RoomSwitcherCategory
     let showsCoverBadge: Bool
@@ -50,7 +90,7 @@ struct LiveRoomCard: View {
     /// 正在查询直播状态中
     @State private var isCheckingLiveState = false
 
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.presentToast) private var presentToast
     /// 外部导航状态 - 用于解决 PiP 导航状态丢失问题
@@ -65,6 +105,15 @@ struct LiveRoomCard: View {
 
     private var resolvedTransitionSourceID: String {
         transitionSourceID ?? room.id
+    }
+
+    private var isCompactLayout: Bool {
+        presentation == .standard
+            && (referenceWidth ?? width ?? 200) < AppConstants.AspectRatio.compactCardWidthThreshold
+    }
+
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: isCompactLayout ? 10 : AppConstants.CornerRadius.lg, style: .continuous)
     }
 
     /// 是否使用外部导航（外部状态存在时使用外部导航）
@@ -91,6 +140,7 @@ struct LiveRoomCard: View {
     init(
         room: LiveModel,
         width: CGFloat? = nil,
+        referenceWidth: CGFloat? = nil,
         liveCheckMode: LiveCheckMode = .local,
         category: RoomSwitcherCategory = .init(),
         showsCoverBadge: Bool = false,
@@ -102,6 +152,7 @@ struct LiveRoomCard: View {
     ) {
         self.room = room
         self.width = width
+        self.referenceWidth = referenceWidth
         self.liveCheckMode = liveCheckMode
         self.category = category
         self.showsCoverBadge = showsCoverBadge
@@ -160,7 +211,7 @@ struct LiveRoomCard: View {
                 .overlay {
                     if isCheckingLiveState {
                         ZStack {
-                            RoundedRectangle(cornerRadius: AppConstants.CornerRadius.lg)
+                            cardShape
                                 .fill(.black.opacity(0.3))
                             ProgressView()
                                 .tint(.white)
@@ -239,65 +290,92 @@ struct LiveRoomCard: View {
         }
     }
 
+    @ViewBuilder
     private var cardContent: some View {
-        VStack {
-            // 封面图（带可靠的兜底占位）
-            coverView
-                .frame(height: presentation == .home ? width.map { $0 / AppConstants.AspectRatio.pic } : nil)
-                // TODO: 平台图标和直播状态暂时隐藏，待重新设计后恢复
-//                .overlay(alignment: .topTrailing) {
-//                    if showsCoverBadge {
-//                        coverInfoBadge
-//                            .padding(6)
-//                    }
-//                }
-                .cornerRadius(AppConstants.CornerRadius.lg)
-                .clipped()
-                .background {
-                    if #available(iOS 18.0, *) {
-                        RoomPlayerZoomSource(id: resolvedTransitionSourceID, namespace: namespace)
-                            .accessibilityHidden(true)
-                    }
-                }
+        if presentation == .home {
+            VStack {
+                cardCover
+                roomInfo
+            }
+            .frame(width: width, alignment: .topLeading)
+        } else {
+            VStack(alignment: .leading, spacing: isCompactLayout ? 6 : 8) {
+                cardCover
+                roomInfo
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(
+                width: width,
+                height: width.map { AppConstants.AspectRatio.cardHeight(width: $0, dynamicTypeSize: dynamicTypeSize) },
+                alignment: .topLeading
+            )
+        }
+    }
 
-            // 主播信息
-            HStack(alignment: presentation == .home ? .top : .center, spacing: 8) {
+    private var cardCover: some View {
+        Group {
+            if presentation == .home {
+                coverView
+                    .frame(height: width.map { $0 / AppConstants.AspectRatio.pic })
+                    .cornerRadius(AppConstants.CornerRadius.lg)
+                    .clipped()
+            } else {
+                coverView
+                    .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
+                    .clipShape(cardShape)
+            }
+        }
+        // TODO: 平台图标和直播状态暂时隐藏，待重新设计后恢复
+//        .overlay(alignment: .topTrailing) {
+//            if showsCoverBadge {
+//                coverInfoBadge
+//                    .padding(6)
+//            }
+//        }
+        .background {
+            if #available(iOS 18.0, *) {
+                RoomPlayerZoomSource(id: resolvedTransitionSourceID, namespace: namespace)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var roomInfo: some View {
+        HStack(alignment: presentation == .home ? .top : .center, spacing: 8) {
+            if !isCompactLayout {
                 avatarView
                     .frame(width: 32, height: 32)
                     .clipShape(Circle())
+            }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    TranslatedRoomTitle(room.roomTitle.orDash)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(AppConstants.Colors.primaryText)
-                        .lineLimit(presentation == .home ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: presentation == .home)
+            VStack(alignment: .leading, spacing: 2) {
+                TranslatedRoomTitle(room.roomTitle.orDash)
+                    .font(isCompactLayout ? .caption.weight(.semibold) : .subheadline.bold())
+                    .foregroundStyle(AppConstants.Colors.primaryText)
+                    .lineLimit(presentation == .home ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: presentation == .home)
 
-                    Text(presentation == .home ? room.userName.orDash : displaySubtitle)
+                Text(presentation == .home ? room.userName.orDash : displaySubtitle)
+                    .font(isCompactLayout ? .caption2 : .caption)
+                    .foregroundStyle(AppConstants.Colors.secondaryText)
+                    .lineLimit(1)
+
+                if presentation == .home,
+                   let reason = recommendationReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !reason.isEmpty, reason != room.userName {
+                    Text(reason)
                         .font(.caption)
                         .foregroundStyle(AppConstants.Colors.secondaryText)
-                        .lineLimit(1)
-
-                    if presentation == .home,
-                       let reason = recommendationReason?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !reason.isEmpty, reason != room.userName {
-                        Text(reason)
-                            .font(.caption)
-                            .foregroundStyle(AppConstants.Colors.secondaryText)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            .frame(maxWidth: presentation == .home ? nil : .infinity, alignment: .leading)
 
+            if presentation == .home {
                 Spacer()
             }
         }
-        .frame(
-            width: width,
-            height: presentation == .home ? nil : width.map { $0 / AppConstants.AspectRatio.card(width: $0) },
-            alignment: .topLeading
-        )
-        .contentShape(Rectangle())
     }
 
     private var displaySubtitle: String {

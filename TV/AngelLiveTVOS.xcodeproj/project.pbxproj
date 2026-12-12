@@ -253,6 +253,7 @@
 			knownRegions = (
 				en,
 				Base,
+				"zh-Hans",
 			);
 			mainGroup = 4FC3DCD12A49382F00CA36B9;
 			packageReferences = (

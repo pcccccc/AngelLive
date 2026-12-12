@@ -1,6 +1,8 @@
 import SwiftUI
 
 public struct PlatformAppearanceCard: View {
+    private static let lightCardInk = Color(.sRGB, red: 0.09, green: 0.09, blue: 0.11, opacity: 1)
+
     private let pluginID: String
     private let title: String
     private let liveType: LiveType
@@ -87,6 +89,8 @@ public struct PlatformAppearanceCard: View {
                 .blur(radius: isFocused ? 8 : 0)
 
                 foreground(in: size)
+                    // Composite the badge and title together so their effects leave the backdrop edge unchanged.
+                    .compositingGroup()
                     .opacity(idiom == .tv && isFocused ? 0 : 1)
             }
             .frame(width: size.width, height: size.height)
@@ -112,7 +116,7 @@ public struct PlatformAppearanceCard: View {
                 .artwork(
                     pluginID: pluginID,
                     liveType: liveType,
-                    dark: colorScheme == .dark,
+                    dark: usesLightArtwork,
                     revision: catalogRevision,
                     includesWordmark: true
                 )
@@ -172,16 +176,13 @@ public struct PlatformAppearanceCard: View {
             }
 
             if showsTitle {
+                let colors = titleColors
                 Text(verbatim: title)
                     .font(idiom == .tv ? .headline : .subheadline.weight(.semibold))
-                    .foregroundStyle(prefersWhiteTitle ? Color.white : .primary)
+                    .foregroundStyle(colors.foreground)
                     .lineLimit(1)
                     .frame(width: width, height: titleHeight)
-                    .shadow(
-                        color: prefersWhiteTitle ? .black.opacity(0.4) : .clear,
-                        radius: 2,
-                        y: 1
-                    )
+                    .shadow(color: colors.shadow, radius: 2, y: 1)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -196,7 +197,30 @@ public struct PlatformAppearanceCard: View {
         )
     }
 
-    private var usesLightArtwork: Bool { colorScheme == .dark || prefersWhiteTitle }
+    private var usesLightArtwork: Bool {
+        switch backgroundStyle {
+        case .customColor(let hex):
+            PlatformRGBAColor.cardColor(hex: hex)
+                .prefersLightForeground(increasedContrast: colorSchemeContrast == .increased)
+        case .preset: true
+        case .customImage: (backgroundImage != nil && scrim) || colorScheme == .dark
+        default: colorScheme == .dark
+        }
+    }
+
+    private var titleColors: (foreground: Color, shadow: Color) {
+        switch backgroundStyle {
+        case .customColor:
+            let lightForeground = usesLightArtwork
+            return (lightForeground ? .white : Self.lightCardInk, lightForeground ? .black.opacity(0.22) : .clear)
+        case .preset:
+            return (.white, .black.opacity(0.32))
+        case .customImage where backgroundImage != nil && scrim:
+            return (.white, .black.opacity(0.4))
+        default:
+            return (.primary, .clear)
+        }
+    }
 
     private var borderColor: Color? {
         #if os(tvOS)
@@ -204,25 +228,21 @@ public struct PlatformAppearanceCard: View {
         #else
         guard idiom != .tv else { return nil }
         if colorSchemeContrast == .increased { return .primary.opacity(0.22) }
-        if colorScheme == .dark {
-            return switch backgroundStyle {
-            case .preset, .customImage: .white.opacity(0.10)
-            case .defaultAsset, .dominantIconAura, .systemSurface: .white.opacity(0.08)
-            }
-        }
-        return switch backgroundStyle {
-        case .systemSurface, .customImage: .black.opacity(0.06)
-        case .defaultAsset, .dominantIconAura, .preset: nil
+        switch backgroundStyle {
+        case .customColor(let hex):
+            let luminance = PlatformRGBAColor.cardColor(hex: hex).derivedCardGradient.midSample.relativeLuminance
+            if colorScheme == .dark { return .white.opacity(luminance < 0.12 ? 0.10 : 0.08) }
+            return luminance > 0.78 ? .black.opacity(0.08) : nil
+        case .preset:
+            return colorScheme == .dark ? .white.opacity(0.10) : nil
+        case .customImage:
+            return colorScheme == .dark ? .white.opacity(0.10) : .black.opacity(0.06)
+        case .systemSurface:
+            return colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.06)
+        case .defaultAsset, .dominantIconAura:
+            return colorScheme == .dark ? .white.opacity(0.08) : nil
         }
         #endif
-    }
-
-    private var prefersWhiteTitle: Bool {
-        switch backgroundStyle {
-        case .preset: true
-        case .customImage: backgroundImage != nil && scrim
-        default: false
-        }
     }
 
     private func load(_ id: String?) async -> LoadedImage? {
@@ -250,6 +270,10 @@ private struct LoadedImage {
 }
 
 extension PlatformRGBAColor {
+    fileprivate static func cardColor(hex: String) -> Self {
+        PlatformRGBAColor(hex: hex) ?? .init(red: 0.21, green: 0.36, blue: 0.32)
+    }
+
     var swiftUIColor: Color {
         Color(
             .sRGB,
@@ -296,6 +320,13 @@ struct PlatformAppearanceBackdrop: View {
             let colors = preset.colors
             LinearGradient(
                 colors: [colors.0.swiftUIColor, colors.1.swiftUIColor],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        case .customColor(let hex):
+            let colors = PlatformRGBAColor.cardColor(hex: hex).derivedCardGradient
+            LinearGradient(
+                colors: [colors.topLeading.swiftUIColor, colors.bottomTrailing.swiftUIColor],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )

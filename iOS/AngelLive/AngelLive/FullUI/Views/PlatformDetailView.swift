@@ -13,6 +13,7 @@ import AngelLiveDependencies
 struct PlatformDetailView: View {
     @Environment(PlatformDetailViewModel.self) private var viewModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var dragProgress: CGFloat = 0.0  // 拖动进度
     @State private var navigationState = LiveRoomNavigationState()
     @Namespace private var roomNamespace
@@ -118,9 +119,14 @@ struct PlatformDetailView: View {
         let isLoading = viewModel.isLoadingRooms(mainCategoryIndex: mainIndex, subCategoryIndex: index)
 
         GeometryReader { geometry in
+            let traits = UITraitCollection {
+                $0.horizontalSizeClass = UIUserInterfaceSizeClass(horizontalSizeClass)
+                $0.preferredContentSizeCategory = UIContentSizeCategory(dynamicTypeSize)
+            }
+            let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits)
             switch phase {
             case .skeleton:
-                loadingSkeletonView(geometry: geometry)
+                metrics.skeletonGrid(compatibleWith: traits)
             case .failure:
                 if let error = viewModel.roomError(mainCategoryIndex: mainIndex, subCategoryIndex: index) {
                     ErrorView(
@@ -148,7 +154,7 @@ struct PlatformDetailView: View {
             case .empty:
                 roomEmptyView(mainIndex: mainIndex, subIndex: index, isRetrying: isLoading)
             case .content:
-                roomGridView(geometry: geometry, rooms: rooms, mainIndex: mainIndex, pageIndex: index)
+                roomGridView(metrics: metrics, traits: traits, rooms: rooms, mainIndex: mainIndex, pageIndex: index)
             }
         }
     }
@@ -202,29 +208,6 @@ struct PlatformDetailView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 加载骨架屏
-
-    @ViewBuilder
-    private func loadingSkeletonView(geometry: GeometryProxy) -> some View {
-        let columns = horizontalSizeClass == .regular ? 3 : 2
-        let horizontalSpacing: CGFloat = 15
-        let verticalSpacing: CGFloat = 24
-        let horizontalPadding: CGFloat = 20
-        let screenWidth = geometry.size.width
-
-        let totalHorizontalSpacing = horizontalPadding * 2 + horizontalSpacing * CGFloat(columns - 1)
-        let cardWidth = (screenWidth - totalHorizontalSpacing) / CGFloat(columns)
-        let cardHeight = cardWidth / AppConstants.AspectRatio.card(width: cardWidth)
-
-        RoomListSkeletonGrid(
-            cardSize: CGSize(width: cardWidth, height: cardHeight),
-            columns: columns,
-            horizontalSpacing: horizontalSpacing,
-            verticalSpacing: verticalSpacing,
-            horizontalPadding: horizontalPadding
-        )
-    }
-
     // MARK: - 空状态视图
 
     @ViewBuilder
@@ -261,28 +244,29 @@ struct PlatformDetailView: View {
     }
 
     @ViewBuilder
-    private func roomGridView(geometry: GeometryProxy, rooms: [LiveModel], mainIndex: Int, pageIndex: Int) -> some View {
+    private func roomGridView(
+        metrics: LiveRoomGridMetrics,
+        traits: UITraitCollection,
+        rooms: [LiveModel],
+        mainIndex: Int,
+        pageIndex: Int
+    ) -> some View {
         let category = viewModel.switcherCategory(mainCategoryIndex: mainIndex, subCategoryIndex: pageIndex, rooms: rooms)
-        let columns = horizontalSizeClass == .regular ? 3 : 2
-        let horizontalSpacing: CGFloat = 15
-        let verticalSpacing: CGFloat = 24
-        let horizontalPadding: CGFloat = 20
-        let screenWidth = geometry.size.width
-
-        let totalHorizontalSpacing = horizontalPadding * 2 + horizontalSpacing * CGFloat(columns - 1)
-        let cardWidth = (screenWidth - totalHorizontalSpacing) / CGFloat(columns)
-        let cardHeight = cardWidth / AppConstants.AspectRatio.card(width: cardWidth)
+        let cardSize = metrics.itemSize(compatibleWith: traits)
 
         ScrollView {
             LazyVGrid(
-                columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: horizontalSpacing), count: columns),
-                spacing: verticalSpacing
+                columns: Array(
+                    repeating: GridItem(.fixed(cardSize.width), spacing: metrics.interitemSpacing),
+                    count: metrics.columns
+                ),
+                spacing: metrics.lineSpacing
             ) {
                 ForEach(rooms, id: \.id) { room in
-                    LiveRoomCard(room: room, liveCheckMode: .none, category: category)
+                    LiveRoomCard(room: room, referenceWidth: cardSize.width, liveCheckMode: .none, category: category)
                         .environment(\.liveRoomNavigationState, navigationState)
                         .environment(\.roomTransitionNamespace, roomNamespace)
-                        .frame(width: cardWidth, height: cardHeight)
+                        .frame(width: cardSize.width, height: cardSize.height)
                         .onAppear {
                             guard viewModel.selectedSubCategoryIndex == pageIndex,
                                   room.roomId == rooms.last?.roomId else { return }
@@ -303,7 +287,7 @@ struct PlatformDetailView: View {
                         .controlSize(.small)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, AppConstants.Spacing.md)
-                        .gridCellColumns(columns)
+                        .gridCellColumns(metrics.columns)
                 } else if !viewModel.canLoadMoreRooms(
                     mainCategoryIndex: viewModel.selectedMainCategoryIndex,
                     subCategoryIndex: pageIndex
@@ -313,11 +297,11 @@ struct PlatformDetailView: View {
                         .foregroundStyle(AppConstants.Colors.secondaryText)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, AppConstants.Spacing.md)
-                        .gridCellColumns(columns)
+                        .gridCellColumns(metrics.columns)
                 }
             }
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, AppConstants.Spacing.lg)
+            .padding(.horizontal, metrics.horizontalPadding)
+            .padding(.vertical, AppConstants.Spacing.xl)
         }
     }
 }

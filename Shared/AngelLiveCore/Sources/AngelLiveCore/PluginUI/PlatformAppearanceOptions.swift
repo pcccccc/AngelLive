@@ -24,7 +24,7 @@ public extension PlatformCardAspectPreset {
 
 public extension PlatformBackgroundStyle {
     static var appearancePresets: [Self] {
-        [.defaultAsset, .dominantIconAura, .systemSurface] + PlatformBackgroundPreset.allCases.map(Self.preset)
+        [.defaultAsset, .systemSurface, .dominantIconAura, .preset(.graphite), .preset(.ocean)]
     }
 
     var appearanceTitle: LocalizedStringKey {
@@ -37,6 +37,7 @@ public extension PlatformBackgroundStyle {
         case .preset(.dusk): "暗夜紫灰"
         case .preset(.forest): "松影深绿"
         case .preset(.ember): "暖褐暗调"
+        case .customColor: "自定义颜色"
         case .customImage: "自定义图片"
         }
     }
@@ -122,15 +123,25 @@ public enum PlatformAppearanceOptions {
         public let title: LocalizedStringResource
     }
 
+    public static let customBackgroundColors: [Accent] = [
+        .init(id: "#365B51", title: "松影深绿"),
+        .init(id: "#784B45", title: "暖陶暗棕"),
+        .init(id: "#4B4676", title: "雾夜靛紫"),
+        .init(id: "#1F5E6B", title: "深海青蓝"),
+        .init(id: "#4A5568", title: "岩灰石板"),
+        .init(id: "#EAE4DA", title: "暖米柔白"),
+        .init(id: "#DCE8E6", title: "薄荷雾青")
+    ]
+
     public static let accents: [Accent] = [
         .init(id: "#3B6E8C", title: "雾蓝"),
         .init(id: "#C85A3B", title: "赤陶"),
         .init(id: "#4D7C6F", title: "松绿"),
         .init(id: "#575989", title: "靛灰"),
         .init(id: "#9C6B3B", title: "琥珀"),
+        .init(id: "#007AFF", title: "系统蓝"),
         .init(id: "#6D597A", title: "烟紫"),
-        .init(id: "#4B5563", title: "石板灰"),
-        .init(id: "#007AFF", title: "系统蓝")
+        .init(id: "#4B5563", title: "石板灰")
     ]
 }
 

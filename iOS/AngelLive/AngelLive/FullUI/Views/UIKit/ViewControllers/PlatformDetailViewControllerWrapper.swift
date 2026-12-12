@@ -41,6 +41,8 @@ struct PlatformDetailViewControllerWrapper: View {
                         .accessibilityLabel(searchKinds.contains(.share) ? "搜索直播间" : "搜索主播和直播间")
                     }
 
+                    LiveRoomDensityToolbarMenu()
+
                     Button {
                         showCapabilitySheet = true
                     } label: {

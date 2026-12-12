@@ -6,6 +6,8 @@
 //
 
 import SwiftUI
+import UIKit
+import AngelLiveCore
 
 /// 应用全局常量定义
 enum AppConstants {
@@ -162,26 +164,23 @@ enum AppConstants {
     
     enum AspectRatio {
         static let pic = 16.0 / 9.0
+        static let compactCardWidthThreshold: CGFloat = 136
 
-        /// 根据卡片宽度和设备类型计算合适的宽高比
-        /// - Parameters:
-        ///   - cardWidth: 卡片宽度
-        /// - Returns: 卡片的宽高比
+        /// 封面与两行信息的高度使用卡片实际宽度和所在容器的动态字体。
+        static func cardHeight(width cardWidth: CGFloat, traitCollection: UITraitCollection? = nil) -> CGFloat {
+            func lineHeight(_ style: UIFont.TextStyle) -> CGFloat {
+                UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection).lineHeight
+            }
+            if cardWidth < compactCardWidthThreshold {
+                let infoHeight = max(30, ceil(lineHeight(.caption1) + 2 + lineHeight(.caption2)))
+                return ceil(cardWidth / pic + 6 + infoHeight)
+            }
+            let infoHeight = max(36, ceil(lineHeight(.subheadline) + 2 + lineHeight(.caption1)))
+            return ceil(cardWidth / pic + 8 + infoHeight)
+        }
+
         static func card(width cardWidth: CGFloat) -> CGFloat {
-            // 封面图高度 = 宽度 / (16/9)
-            let coverHeight = cardWidth / pic
-
-            // 主播信息区域高度：头像(32)
-            let infoHeight: CGFloat = 32
-
-            // 内边距
-            let padding: CGFloat = 8
-
-            // 总高度
-            let totalHeight = coverHeight + infoHeight + padding
-
-            // 返回宽高比 (宽度/高度)
-            return cardWidth / totalHeight
+            cardWidth / cardHeight(width: cardWidth)
         }
     }
 
@@ -203,6 +202,76 @@ enum AppConstants {
         static var isTV: Bool {
             UIDevice.current.userInterfaceIdiom == .tv
         }
+    }
+}
+
+/// FullUI 房间网格和收藏横向列表共用的尺寸。传入宽度已扣除左右安全区。
+struct LiveRoomGridMetrics: Equatable {
+    let columns: Int
+    let horizontalPadding: CGFloat
+    let interitemSpacing: CGFloat
+    let lineSpacing: CGFloat
+    let horizontalRailVisibleItems: CGFloat
+    let itemWidth: CGFloat
+    let horizontalRailItemWidth: CGFloat
+
+    // 即使列数相同，切换密度或宽度类型也需要重新配置现有卡片。
+    private let horizontalSizeClass: UIUserInterfaceSizeClass
+    private let density: PlatformGridDensity
+
+    init(
+        containerWidth: CGFloat,
+        horizontalSizeClass: UIUserInterfaceSizeClass,
+        density: PlatformGridDensity,
+        isAccessibilityCategory: Bool
+    ) {
+        self.horizontalSizeClass = horizontalSizeClass
+        self.density = density
+        let layout: (columns: Int, padding: CGFloat, gap: CGFloat, line: CGFloat, visible: CGFloat)
+        if horizontalSizeClass != .regular {
+            layout = switch density {
+            case .comfortable: (1, 20, 14, 22, 1.18)
+            case .compact where !isAccessibilityCategory: (3, 16, 10, 16, 3.20)
+            case .standard, .compact: (2, 20, 15, 22, 2.20)
+            }
+        } else if containerWidth < 720 {
+            layout = switch density {
+            case .comfortable: (2, 20, 16, 24, 2.15)
+            case .standard: (2, 20, 16, 24, 2.20)
+            case .compact: (3, 16, 12, 18, 3.20)
+            }
+        } else {
+            layout = switch density {
+            case .comfortable: (2, 20, 16, 24, 2.20)
+            case .standard: (3, 20, 16, 24, 3.20)
+            case .compact: (containerWidth >= 1100 ? 5 : 4, 20, 14, 20, 4.20)
+            }
+        }
+        horizontalPadding = layout.padding
+        interitemSpacing = layout.gap
+        lineSpacing = layout.line
+        horizontalRailVisibleItems = layout.visible
+
+        let availableWidth = max(0, containerWidth - 2 * layout.padding)
+        var count = layout.columns
+        while count > 1 && availableWidth <= layout.gap * CGFloat(count - 1) {
+            count -= 1
+        }
+        columns = count
+        itemWidth = (availableWidth - layout.gap * CGFloat(count - 1)) / CGFloat(count)
+        let railGaps = ceil(layout.visible) - 1
+        horizontalRailItemWidth = max(0, (availableWidth - layout.gap * railGaps) / layout.visible)
+    }
+
+    @MainActor
+    init(containerWidth: CGFloat, traitCollection: UITraitCollection) {
+        let sizeClass = traitCollection.horizontalSizeClass
+        self.init(
+            containerWidth: containerWidth,
+            horizontalSizeClass: sizeClass,
+            density: PlatformAppearanceStore.shared.liveRoomDensity(for: sizeClass == .regular ? .pad : .phone),
+            isAccessibilityCategory: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        )
     }
 }
 

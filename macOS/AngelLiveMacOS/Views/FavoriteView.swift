@@ -13,6 +13,7 @@ import AngelLiveDependencies
 struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.usesFullUI) private var usesFullUI
     @State private var isRefreshing = false
     @State private var rotationAngle: Double = 0
     @State private var searchText = ""
@@ -20,6 +21,11 @@ struct FavoriteView: View {
     @State private var contentWidth: CGFloat = 900
     private static var lastLeaveTimestamp: Date?
     private static var hasPerformedInitialSync = false
+
+    private var gridLayout: FavoriteGridLayout {
+        let density = usesFullUI ? PlatformAppearanceStore.shared.liveRoomDensity(for: .mac) : .standard
+        return FavoriteGridLayout(containerWidth: contentWidth, density: density)
+    }
 
     // 过滤后的房间列表
     private var filteredGroupedRoomList: [FavoriteLiveSectionModel] {
@@ -53,7 +59,7 @@ struct FavoriteView: View {
             } else if viewModel.roomList.isEmpty {
                 emptyStateView()
             } else {
-                favoriteContentView(containerWidth: contentWidth)
+                favoriteContentView()
             }
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -84,6 +90,10 @@ struct FavoriteView: View {
         .navigationTitle("收藏")
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
+                if usesFullUI {
+                    MacLiveRoomDensityMenu()
+                }
+
                 // 刷新按钮
                 Button(action: {
                     refreshContent()
@@ -255,12 +265,25 @@ struct FavoriteView: View {
                 .frame(width: 120, height: 24)
                 .padding(.horizontal, 20)
 
-            LiveRoomSkeletonGrid(count: 8)
+            if usesFullUI {
+                let layout = gridLayout
+                // 收藏按最大宽度确定列数，骨架沿用这一列宽，避免自适应网格额外排入一列。
+                LiveRoomSkeletonGrid(
+                    count: 8,
+                    minCardWidth: layout.cardWidth.rounded(.down),
+                    maxCardWidth: layout.maximumCardWidth,
+                    horizontalSpacing: layout.horizontalSpacing,
+                    verticalSpacing: layout.verticalSpacing,
+                    horizontalPadding: layout.horizontalPadding
+                )
+            } else {
+                LiveRoomSkeletonGrid(count: 8)
+            }
         }
     }
 
     @ViewBuilder
-    private func favoriteContentView(containerWidth: CGFloat) -> some View {
+    private func favoriteContentView() -> some View {
         let displayList = mergedSections(filteredGroupedRoomList)
 
         if displayList.isEmpty && !searchText.isEmpty {
@@ -272,7 +295,7 @@ struct FavoriteView: View {
                 tint: .secondary
             )
         } else {
-            let layout = FavoriteGridLayout(containerWidth: containerWidth)
+            let layout = gridLayout
             let elements = layout.elements(for: displayList)
 
             // 只使用一个懒加载容器。每行高度由固定卡片宽度和 16:9 封面决定，
@@ -358,6 +381,7 @@ struct FavoriteView: View {
                         // 收藏页卡片不再观察整份收藏数组，减少任意房间更新造成的全屏重算。
                         LiveRoomCard(
                             room: room,
+                            maximumCardWidth: layout.maximumCardWidth,
                             showsCoverBadge: true,
                             isFavoritedOverride: true
                         )
@@ -378,14 +402,16 @@ private struct FavoriteGridLayout {
     let horizontalPadding: CGFloat
     let horizontalSpacing: CGFloat
     let verticalSpacing: CGFloat
+    let maximumCardWidth: CGFloat
     let cardWidth: CGFloat
     let columnCount: Int
 
-    init(containerWidth: CGFloat) {
+    init(containerWidth: CGFloat, density: PlatformGridDensity) {
         let horizontalPadding: CGFloat = 20
         let horizontalSpacing: CGFloat = 15
-        let minimumCardWidth: CGFloat = 180
-        let maximumCardWidth: CGFloat = 260
+        let cardWidths = density.macLiveRoomCardWidths
+        let minimumCardWidth = cardWidths.lowerBound
+        let maximumCardWidth = cardWidths.upperBound
         let availableWidth = max(containerWidth - horizontalPadding * 2, minimumCardWidth)
         let columnsNeededForMaximumWidth = max(
             1,
@@ -399,6 +425,7 @@ private struct FavoriteGridLayout {
 
         self.horizontalPadding = horizontalPadding
         self.horizontalSpacing = horizontalSpacing
+        self.maximumCardWidth = maximumCardWidth
         verticalSpacing = 24
         self.columnCount = columnCount
         cardWidth = max(

@@ -126,6 +126,8 @@ struct ContentView: View {
     // 创建局部 ViewModels
     @State private var platformViewModel = PlatformViewModel()
     @State private var platformSidebarIcons = PlatformAppearanceSidebarIcons()
+    @State private var themeFlow = PlatformAppearanceThemeFlow()
+    @State private var themeGridWidth: CGFloat = 0
     @Environment(\.colorScheme) private var platformColorScheme
     @Environment(\.displayScale) private var platformDisplayScale
     @State private var searchViewModel = SearchViewModel()
@@ -196,6 +198,7 @@ struct ContentView: View {
                             if pluginAvailability.hasAvailablePlugins {
                                 Tab(value: TabSelection.allPlatforms) {
                                     PlatformView { selectedTab = .platform($0.pluginId) }
+                                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { themeGridWidth = $0 }
                                 } label: {
                                     Label("全部配置", systemImage: "square.grid.2x2.fill")
                                 }
@@ -292,6 +295,12 @@ struct ContentView: View {
         .platformAPICredentialLifecycle(enabled: pluginAvailability.hasAvailablePlugins)
         .roomTitleTranslationHost(enabled: pluginAvailability.hasAvailablePlugins)
         .supportDiagnosticsHost(enabled: pluginAvailability.hasAvailablePlugins)
+        .platformAppearanceThemes(
+            themeFlow, platforms: platformViewModel.platformInfo, idiom: .mac,
+            defaultBackground: .shared("platform-bg"), catalogRevision: pluginAvailability.catalogRevision,
+            referenceGridWidth: themeGridWidth, gridSpacing: 16, gridPadding: 20,
+            isEnabled: pluginAvailability.hasAvailablePlugins
+        )
         .onChange(of: pluginAvailability.hasAvailablePlugins && !showHomeRecommendation, initial: true) { _, hidesHome in
             if hidesHome, selectedTab == .home {
                 selectedTab = .favorite
@@ -412,6 +421,11 @@ struct ContentView: View {
             Text(consentService.alertMessage)
         }
         .onOpenURL { url in
+            if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension,
+               pluginAvailability.hasAvailablePlugins {
+                themeFlow.open(url)
+                return
+            }
             guard let link = AngelLiveDeepLink.parse(url) else { return }
             Task { await handleDeepLink(link) }
         }

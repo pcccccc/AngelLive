@@ -152,18 +152,13 @@ final class HistoryContentListViewController: UIViewController {
     private let navigationState: LiveRoomNavigationState
     private let namespace: Namespace.ID
     private weak var favoriteModel: AppFavoriteModel?
-    private var lastKnownCollectionWidth: CGFloat = 0
-    private var lastKnownHorizontalSizeClass: UIUserInterfaceSizeClass?
+    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView)
 
-    private var effectiveCollectionWidth: CGFloat {
-        max(0, collectionView.bounds.width - collectionView.adjustedContentInset.left - collectionView.adjustedContentInset.right)
-    }
     /// 由 SwiftUI wrapper 注入,用来弹 swiftui-toasts 的 toast。
     var toastPresenter: ((ToastValue) -> Void)?
 
     private lazy var collectionView: UICollectionView = {
-        let layout = createLayout()
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: RoomListFlowLayout())
         FullUINavigationStyle.configure(cv)
         cv.backgroundColor = .clear
         cv.delegate = self
@@ -202,11 +197,13 @@ final class HistoryContentListViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         setupUI()
+        gridLayout.observeChanges(in: view)
         updateViewState()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        view.setNeedsLayout()
         navigationController?.navigationBar.prefersLargeTitles = true
     }
 
@@ -223,14 +220,7 @@ final class HistoryContentListViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-
-        let currentWidth = effectiveCollectionWidth
-        let currentHorizontalSizeClass = traitCollection.horizontalSizeClass
-        if abs(currentWidth - lastKnownCollectionWidth) > 1 || currentHorizontalSizeClass != lastKnownHorizontalSizeClass {
-            lastKnownCollectionWidth = currentWidth
-            lastKnownHorizontalSizeClass = currentHorizontalSizeClass
-            collectionView.collectionViewLayout.invalidateLayout()
-        }
+        gridLayout.updateIfNeeded()
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -239,7 +229,7 @@ final class HistoryContentListViewController: UIViewController {
         coordinator.animate(alongsideTransition: { [weak self] _ in
             self?.collectionView.collectionViewLayout.invalidateLayout()
         }, completion: { [weak self] _ in
-            self?.collectionView.reloadData()
+            self?.view.setNeedsLayout()
         })
     }
 
@@ -255,50 +245,6 @@ final class HistoryContentListViewController: UIViewController {
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-    }
-
-    private func createLayout() -> UICollectionViewLayout {
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .vertical
-        layout.minimumInteritemSpacing = 15
-        layout.minimumLineSpacing = 24
-        layout.sectionInset = UIEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        return layout
-    }
-
-    private func calculateItemSize(for width: CGFloat) -> CGSize {
-        guard let flowLayout = collectionView.collectionViewLayout as? UICollectionViewFlowLayout else {
-            return .zero
-        }
-
-        var columns: CGFloat = traitCollection.horizontalSizeClass == .regular ? 3 : 2
-        let horizontalSpacing = flowLayout.minimumInteritemSpacing
-        let insets = flowLayout.sectionInset
-
-        let availableWidth = max(0, width - insets.left - insets.right)
-
-        while columns > 1 {
-            let totalSpacing = horizontalSpacing * (columns - 1)
-            let remainingWidth = availableWidth - totalSpacing
-            if remainingWidth > 0 {
-                break
-            }
-            columns -= 1
-        }
-
-        columns = max(1, columns)
-
-        let totalSpacing = horizontalSpacing * max(0, columns - 1)
-        let itemWidth = (availableWidth - totalSpacing) / columns
-        let normalizedItemWidth = max(0, itemWidth)
-
-        guard normalizedItemWidth > 0 else {
-            return .zero
-        }
-
-        let itemHeight = normalizedItemWidth / AppConstants.AspectRatio.card(width: normalizedItemWidth)
-
-        return CGSize(width: normalizedItemWidth, height: itemHeight)
     }
 
     // MARK: - Data
@@ -382,12 +328,13 @@ extension HistoryContentListViewController: UICollectionViewDataSource {
         }
 
         guard indexPath.item < itemCount, let favoriteModel else { return cell }
+        let cardWidth = gridLayout.metrics.itemWidth
         if isShortDrama {
             let entry = progressStore.historyEntries[indexPath.item]
             cell.accessibilityIdentifier = "history.item.drama.\(entry.key.pluginID).\(entry.key.roomID)"
             cell.configure(with: entry.historyDisplayRoom, favoriteModel: favoriteModel,
                            navigationState: navigationState, namespace: namespace,
-                           subtitle: entry.historySubtitle)
+                           subtitle: entry.historySubtitle, cardWidth: cardWidth)
         } else {
             let room = liveRooms[indexPath.item]
             cell.accessibilityIdentifier = "history.item.live.\(room.liveType.rawValue).\(room.roomId)"
@@ -396,7 +343,7 @@ extension HistoryContentListViewController: UICollectionViewDataSource {
                 self?.historyModel.removeHistories(ids: [room.id])
                 self?.liveRooms.removeAll { $0.id == room.id }
                 self?.updateViewState()
-            }, showsCoverBadge: true)
+            }, showsCoverBadge: true, cardWidth: cardWidth)
         }
         cell.attachHostingController(to: self)
 
@@ -562,13 +509,14 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
 
 extension HistoryContentListViewController: UICollectionViewDelegateFlowLayout {
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        return calculateItemSize(for: effectiveCollectionWidth)
+        gridLayout.metrics.itemSize(compatibleWith: collectionView.traitCollection)
     }
 }
 
 
 extension HistoryContentListViewController: JXSegmentedListContainerViewListDelegate {
     func listView() -> UIView { view }
+    func listWillAppear() { view.setNeedsLayout() }
     func listWillDisappear() { cancelPendingNavigation() }
 }
 

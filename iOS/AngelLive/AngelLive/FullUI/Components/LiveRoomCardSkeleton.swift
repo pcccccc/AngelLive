@@ -9,6 +9,7 @@ import SwiftUI
 import AngelLiveDependencies
 
 struct LiveRoomCardSkeleton: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let width: CGFloat
     var shimmers: Bool
 
@@ -18,33 +19,49 @@ struct LiveRoomCardSkeleton: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isCompactLayout = width < AppConstants.AspectRatio.compactCardWidthThreshold
+        VStack(alignment: .leading, spacing: isCompactLayout ? 6 : 8) {
             // 封面图骨架（与 LiveRoomCard 保持一致的比例）
             Rectangle()
                 .fill(Color.gray.opacity(0.3))
                 .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: AppConstants.CornerRadius.lg))
+                .clipShape(RoundedRectangle(
+                    cornerRadius: isCompactLayout ? 10 : AppConstants.CornerRadius.lg,
+                    style: .continuous
+                ))
 
             // 主播信息骨架
             HStack(spacing: 8) {
-                Circle()
-                    .fill(Color.gray.opacity(0.3))
-                    .frame(width: 32, height: 32)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    RoundedRectangle(cornerRadius: 4)
+                if !isCompactLayout {
+                    Circle()
                         .fill(Color.gray.opacity(0.3))
-                        .frame(width: min(width * 0.6, 180), height: 14)
-
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.gray.opacity(0.3))
-                        .frame(width: min(width * 0.4, 120), height: 12)
+                        .frame(width: 32, height: 32)
                 }
-                Spacer()
+
+                VStack(alignment: .leading, spacing: 2) {
+                    textPlaceholder(
+                        width: min(width * 0.6, 180),
+                        font: isCompactLayout ? .caption.weight(.semibold) : .subheadline.bold()
+                    )
+                    textPlaceholder(width: min(width * 0.4, 120), font: isCompactLayout ? .caption2 : .caption)
+                }
             }
         }
-        .frame(width: width)
+        .frame(
+            width: width,
+            height: AppConstants.AspectRatio.cardHeight(width: width, dynamicTypeSize: dynamicTypeSize),
+            alignment: .topLeading
+        )
         .fullUIShimmering(active: shimmers)
+    }
+
+    /// 由实际文字样式决定占位条的行高，随动态字体同步变化。
+    private func textPlaceholder(width: CGFloat, font: Font) -> some View {
+        Text(verbatim: " ")
+            .font(font)
+            .frame(width: width)
+            .background(Color.gray.opacity(0.3), in: RoundedRectangle(cornerRadius: 4))
+            .accessibilityHidden(true)
     }
 }
 
@@ -72,7 +89,7 @@ struct RoomListSkeletonGrid: View {
                 }
             }
             .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, 20)
+            .padding(.vertical, AppConstants.Spacing.xl)
         }
         .fullUIShimmering()
         .accessibilityElement(children: .ignore)

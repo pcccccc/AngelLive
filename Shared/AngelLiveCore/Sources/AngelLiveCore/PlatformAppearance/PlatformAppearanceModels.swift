@@ -100,14 +100,20 @@ public enum PlatformBackgroundStyle: Codable, Equatable, Sendable, Hashable {
     case dominantIconAura
     case systemSurface
     case preset(PlatformBackgroundPreset)
+    case customColor(hex: String)
     case customImage(assetID: String, focalY: Double)
 
     var normalized: Self {
-        if case let .customImage(id, focalY) = self {
+        switch self {
+        case .defaultAsset, .dominantIconAura, .systemSurface, .preset:
+            return self
+        case let .customColor(hex):
+            guard let color = PlatformRGBAColor(hex: hex) else { return .defaultAsset }
+            return .customColor(hex: color.hexRGBString)
+        case let .customImage(id, focalY):
             guard PlatformAppearanceAssetCache.isValidID(id) else { return .defaultAsset }
             return .customImage(assetID: id, focalY: (0...1).clamping(focalY, fallback: 0.5))
         }
-        return self
     }
 
     public var assetID: String? {
@@ -138,8 +144,7 @@ public enum PlatformLogoMode: Codable, Equatable, Sendable, Hashable {
     }
 
     private static func validTint(_ tint: String?) -> String? {
-        guard let tint, PlatformRGBAColor(hex: tint) != nil else { return nil }
-        return tint
+        tint.flatMap { PlatformRGBAColor(hex: $0)?.hexRGBString }
     }
 
     public var assetID: String? {
@@ -220,13 +225,46 @@ public struct PlatformAppearanceSnapshot: Codable, Equatable, Sendable {
     public var globalUpdatedAt: Date = .distantPast
     public var idiomMetrics: [PlatformDeviceIdiom: PlatformIdiomCustomMetrics] = [:]
     public var idiomUpdatedAt: [PlatformDeviceIdiom: Date] = [:]
+    public var liveRoomDensities: [PlatformDeviceIdiom: PlatformGridDensity] = [:]
+    public var liveRoomDensityUpdatedAt: [PlatformDeviceIdiom: Date] = [:]
     public var orderedPluginIds: [String] = []
     public var orderUpdatedAt: Date = .distantPast
+    // Undo can restore a shorter or empty order. Older orders must not append the removed IDs again.
+    var orderResetAt: Date?
     public var cardOverrides: [String: PlatformCardAppearanceOverride] = [:]
     public var resetTombstones: [String: Date] = [:]
     var allCardsResetAt: Date?
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        globalBackground = try container.decode(PlatformBackgroundStyle.self, forKey: .globalBackground)
+        backgroundBlurRadius = try container.decode(Double.self, forKey: .backgroundBlurRadius)
+        contrastScrimEnabled = try container.decode(Bool.self, forKey: .contrastScrimEnabled)
+        gridDensity = try container.decode(PlatformGridDensity.self, forKey: .gridDensity)
+        cardAspect = try container.decode(PlatformCardAspectPreset.self, forKey: .cardAspect)
+        globalUpdatedAt = try container.decode(Date.self, forKey: .globalUpdatedAt)
+        idiomMetrics = try container.decode([PlatformDeviceIdiom: PlatformIdiomCustomMetrics].self, forKey: .idiomMetrics)
+        idiomUpdatedAt = try container.decode([PlatformDeviceIdiom: Date].self, forKey: .idiomUpdatedAt)
+        liveRoomDensities = try container.decodeIfPresent(
+            [PlatformDeviceIdiom: PlatformGridDensity].self, forKey: .liveRoomDensities
+        ) ?? [:]
+        liveRoomDensityUpdatedAt = try container.decodeIfPresent(
+            [PlatformDeviceIdiom: Date].self, forKey: .liveRoomDensityUpdatedAt
+        ) ?? [:]
+        orderedPluginIds = try container.decode([String].self, forKey: .orderedPluginIds)
+        orderUpdatedAt = try container.decode(Date.self, forKey: .orderUpdatedAt)
+        orderResetAt = try container.decodeIfPresent(Date.self, forKey: .orderResetAt)
+        cardOverrides = try container.decode([String: PlatformCardAppearanceOverride].self, forKey: .cardOverrides)
+        resetTombstones = try container.decode([String: Date].self, forKey: .resetTombstones)
+        allCardsResetAt = try container.decodeIfPresent(Date.self, forKey: .allCardsResetAt)
+    }
+
+    public func liveRoomDensity(for idiom: PlatformDeviceIdiom) -> PlatformGridDensity {
+        liveRoomDensities[idiom] ?? .standard
+    }
 
     public func metrics(for idiom: PlatformDeviceIdiom) -> PlatformIdiomCustomMetrics {
         idiomMetrics[idiom]?.clamped(for: idiom) ?? idiom.defaultMetrics
@@ -329,6 +367,60 @@ public struct PlatformRGBAColor: Equatable, Sendable, Hashable {
         } else {
             self.init(rgb: number)
         }
+    }
+
+    private var clampedRGB: (red: Double, green: Double, blue: Double) {
+        ((0...1).clamping(red, fallback: 0),
+         (0...1).clamping(green, fallback: 0),
+         (0...1).clamping(blue, fallback: 0))
+    }
+
+    public var hexRGBString: String {
+        func byte(_ channel: Double) -> UInt32 {
+            UInt32((channel * 255).rounded())
+        }
+        let rgb = clampedRGB
+        return String(format: "#%02X%02X%02X", byte(rgb.red), byte(rgb.green), byte(rgb.blue))
+    }
+
+    public var relativeLuminance: Double {
+        func linear(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        let rgb = clampedRGB
+        return 0.2126 * linear(rgb.red) + 0.7152 * linear(rgb.green) + 0.0722 * linear(rgb.blue)
+    }
+
+    public var derivedCardGradient: (topLeading: PlatformRGBAColor, bottomTrailing: PlatformRGBAColor, midSample: PlatformRGBAColor) {
+        let (red, green, blue) = clampedRGB
+        let brightness = max(red, green, blue)
+        let minimum = min(red, green, blue)
+        let chroma = brightness - minimum
+        let saturation = brightness > 0 ? chroma / brightness : 0
+        let effectiveSaturation = brightness > 0.72 ? min(saturation, 0.78) : saturation
+
+        // Both HSB stops keep the same hue, represented by its fully saturated RGB components.
+        func hueComponent(_ channel: Double) -> Double {
+            chroma > 0 ? (channel - minimum) / chroma : 0
+        }
+        let hue = (red: hueComponent(red), green: hueComponent(green), blue: hueComponent(blue))
+        func stop(saturation: Double, brightness: Double) -> PlatformRGBAColor {
+            let base = brightness * (1 - saturation)
+            let chroma = brightness * saturation
+            return .init(red: base + chroma * hue.red,
+                         green: base + chroma * hue.green,
+                         blue: base + chroma * hue.blue)
+        }
+        let top = stop(saturation: max(0, effectiveSaturation * 0.96), brightness: min(1, brightness + 0.05))
+        let bottom = stop(saturation: min(1, effectiveSaturation * 1.03), brightness: max(0, brightness - 0.09))
+        let mid = PlatformRGBAColor(red: (top.red + bottom.red) / 2,
+                                    green: (top.green + bottom.green) / 2,
+                                    blue: (top.blue + bottom.blue) / 2)
+        return (top, bottom, mid)
+    }
+
+    public func prefersLightForeground(increasedContrast: Bool = false) -> Bool {
+        derivedCardGradient.midSample.relativeLuminance <= (increasedContrast ? 0.18 : 0.36)
     }
 }
 

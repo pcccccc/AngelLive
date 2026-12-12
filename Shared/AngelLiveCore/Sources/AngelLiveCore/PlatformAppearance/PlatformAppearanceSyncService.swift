@@ -10,17 +10,28 @@ public enum PlatformAppearanceSyncMerge {
         let orderIsRemote = remote.orderUpdatedAt >= local.orderUpdatedAt
         let primary = orderIsRemote ? remote : local
         let secondary = orderIsRemote ? local : remote
-        merged.orderedPluginIds = (primary.orderedPluginIds + secondary.orderedPluginIds).preservingFirstOccurrence
+        merged.orderResetAt = [local.orderResetAt, remote.orderResetAt].compactMap { $0 }.max()
+        let appendSecondary = secondary.orderUpdatedAt >= (merged.orderResetAt ?? .distantPast)
+        merged.orderedPluginIds = (primary.orderedPluginIds + (appendSecondary ? secondary.orderedPluginIds : []))
+            .preservingFirstOccurrence
         merged.orderUpdatedAt = primary.orderUpdatedAt
 
         merged.idiomMetrics = [:]
         merged.idiomUpdatedAt = [:]
+        merged.liveRoomDensities = [:]
+        merged.liveRoomDensityUpdatedAt = [:]
         for idiom in PlatformDeviceIdiom.allCases {
             let localDate = local.idiomUpdatedAt[idiom] ?? .distantPast
             let remoteDate = remote.idiomUpdatedAt[idiom] ?? .distantPast
             let winner = remoteDate >= localDate ? remote : local
             merged.idiomMetrics[idiom] = winner.idiomMetrics[idiom]
             merged.idiomUpdatedAt[idiom] = winner.idiomUpdatedAt[idiom]
+
+            let localDensityDate = local.liveRoomDensityUpdatedAt[idiom] ?? .distantPast
+            let remoteDensityDate = remote.liveRoomDensityUpdatedAt[idiom] ?? .distantPast
+            let densityWinner = remoteDensityDate >= localDensityDate ? remote : local
+            merged.liveRoomDensities[idiom] = densityWinner.liveRoomDensities[idiom]
+            merged.liveRoomDensityUpdatedAt[idiom] = densityWinner.liveRoomDensityUpdatedAt[idiom]
         }
 
         merged.cardOverrides = local.cardOverrides.merging(remote.cardOverrides) {

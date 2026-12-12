@@ -36,6 +36,7 @@ struct SearchView: View {
     @Environment(SearchViewModel.self) private var viewModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchRequest = SearchRequestModel.makeLiveModel()
     @State private var selectedSearchPluginID: String?
     @State private var searchPlatformOptions: [LiveParseJSPlatform] = []
@@ -340,7 +341,7 @@ struct SearchView: View {
         let screenWidth = geometry.size.width
         let totalHorizontalSpacing = horizontalPadding * 2 + horizontalSpacing * CGFloat(columns - 1)
         let cardWidth = (screenWidth - totalHorizontalSpacing) / CGFloat(columns)
-        let cardHeight = cardWidth / AppConstants.AspectRatio.card(width: cardWidth)
+        let cardHeight = AppConstants.AspectRatio.cardHeight(width: cardWidth, dynamicTypeSize: dynamicTypeSize)
 
         return VStack(spacing: 0) {
             if !searchRequest.authenticationRequiredPluginIDs.isEmpty {
@@ -366,7 +367,7 @@ struct SearchView: View {
                     spacing: verticalSpacing
                 ) {
                     ForEach(searchRequest.rooms, id: \.id) { room in
-                        LiveRoomCard(room: room, showsCoverBadge: true)
+                        LiveRoomCard(room: room, referenceWidth: cardWidth, showsCoverBadge: true)
                             .environment(\.liveRoomNavigationState, navigationState)
                             .environment(\.roomTransitionNamespace, roomTransitionNamespace)
                             .frame(width: cardWidth, height: cardHeight)

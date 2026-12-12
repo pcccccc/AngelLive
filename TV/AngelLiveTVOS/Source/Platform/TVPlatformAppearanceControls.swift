@@ -356,9 +356,21 @@ struct TVPlatformAppearanceControls: View {
             ForEach(PlatformBackgroundStyle.appearancePresets, id: \.self) { style in
                 choice(style.appearanceTitle, selected: style == selection) { change(style) }
             }
+            ForEach(PlatformAppearanceOptions.customBackgroundColors) { color in
+                let style = PlatformBackgroundStyle.customColor(hex: color.id)
+                choice(text: Text(color.title), selected: style == selection) { change(style) }
+            }
         } label: {
-            TVAppearanceControlLabel(title, value: Text(selection?.appearanceTitle ?? "跟随全局"))
+            TVAppearanceControlLabel(title, value: backgroundTitle(selection))
         }
+    }
+
+    private func backgroundTitle(_ selection: PlatformBackgroundStyle?) -> Text {
+        if case let .customColor(hex) = selection,
+           let color = PlatformAppearanceOptions.customBackgroundColors.first(where: { $0.id == hex }) {
+            return Text(color.title)
+        }
+        return Text(selection?.appearanceTitle ?? "跟随全局")
     }
 
     private func accentMenu(_ tint: String?, change: @escaping (String?) -> Void) -> some View {
@@ -376,7 +388,7 @@ struct TVPlatformAppearanceControls: View {
                 "主题色",
                 value:
                     PlatformAppearanceOptions.accents.first { $0.id == tint }.map { Text($0.title) }
-                    ?? Text("自动")
+                    ?? Text(tint == nil ? "自动" : "自定义")
             )
         }
     }
@@ -401,8 +413,16 @@ struct TVPlatformAppearanceControls: View {
         selected: Bool,
         action: @escaping () -> Void
     ) -> some View {
+        choice(text: Text(title), selected: selected, action: action)
+    }
+
+    private func choice(text: Text, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            if selected { Label(title, systemImage: "checkmark") } else { Text(title) }
+            if selected {
+                Label { text } icon: { Image(systemName: "checkmark") }
+            } else {
+                text
+            }
         }
     }
 

@@ -39,17 +39,22 @@ struct MacPlatformAppearancePopover: View {
 // MARK: - Settings
 
 struct MacPlatformAppearancePage: View {
+    var gridWidth: CGFloat = 0
     let openCard: (Platformdescription) -> Void
     @Environment(PlatformViewModel.self) private var platforms
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @State private var confirmsReset = false
+    @State private var themeFlow = PlatformAppearanceThemeFlow()
     @Environment(\.platformAppearanceLibrary) private var library
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
     private let background = Image.shared("platform-bg")
+    private let gridSpacing: CGFloat = 16
+    private let gridPadding: CGFloat = 20
 
-    var body: some View {
+    private var settingsForm: some View {
         let ordered = store.orderedPlatforms(platforms.platformInfo)
         let ids = ordered.map(\.pluginId)
-        Form {
+        return Form {
             PlatformAppearancePageSections(idiom: .mac, defaultBackground: background)
             if !ordered.isEmpty {
                 Section("平台顺序与单卡管理") {
@@ -92,21 +97,52 @@ struct MacPlatformAppearancePage: View {
             if library == nil {
                 Section("iCloud 外观同步") { MacPlatformAppearanceSyncRows() }
             }
+            Section("外观主题") {
+                Button("导出外观主题…", systemImage: "square.and.arrow.up") {
+                    themeFlow.presentExport()
+                }
+                Button("从文件导入…", systemImage: "square.and.arrow.down") {
+                    themeFlow.chooseImport()
+                }
+                if store.hasPreImportBackup {
+                    Button("恢复导入前的外观", systemImage: "arrow.uturn.backward") {
+                        themeFlow.restore(using: store)
+                    }
+                }
+            }
             Section {
                 Button("恢复全部默认", role: .destructive) { confirmsReset = true }
             }
         }
         .formStyle(.grouped)
         .modifier(MacFullUIFormControls(usesFullUI: true))
-        .disabled(!store.isReady)
-        .overlay {
-            if !store.isReady {
-                if store.persistenceFailed {
-                    FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .overlay,
-                                         title: "无法读取外观设置")
-                } else {
-                    ProgressView()
-                }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PlatformAppearanceGridPreviewStage(
+                platforms: platforms.platformInfo,
+                idiom: .mac,
+                defaultBackground: background,
+                catalogRevision: pluginAvailability.catalogRevision,
+                referenceGridWidth: gridWidth,
+                gridSpacing: gridSpacing,
+                gridPadding: gridPadding
+            )
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .bottom) { Divider().accessibilityHidden(true) }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if store.isReady {
+                settingsForm
+            } else if store.persistenceFailed {
+                FullUIEmptyStateView(
+                    icon: .triangleAlert, tone: .warning, surface: .overlay, title: "无法读取外观设置"
+                )
+            } else {
+                ProgressView("正在读取外观设置")
             }
         }
         .confirmationDialog(
@@ -119,6 +155,16 @@ struct MacPlatformAppearancePage: View {
             }
             Button("取消", role: .cancel) {}
         }
+        .platformAppearanceThemes(
+            themeFlow,
+            platforms: platforms.platformInfo,
+            idiom: .mac,
+            defaultBackground: background,
+            catalogRevision: pluginAvailability.catalogRevision,
+            referenceGridWidth: gridWidth,
+            gridSpacing: gridSpacing,
+            gridPadding: gridPadding
+        )
     }
 }
 
@@ -127,7 +173,7 @@ struct MacPlatformAppearanceSettingsSheet: View {
     @State private var selected: Platformdescription?
 
     var body: some View {
-        MacPlatformAppearancePage { selected = $0 }
+        MacPlatformAppearancePage(gridWidth: gridWidth) { selected = $0 }
             .sheet(
                 isPresented: Binding(
                     get: { selected != nil },

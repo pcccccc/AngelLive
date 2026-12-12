@@ -26,6 +26,15 @@ private enum HomeRecommendationAvailability {
     case unavailable
 }
 
+private extension EnvironmentValues {
+    var hasVerticalToolbar: Bool {
+        if #available(iOS 27.1, *) {
+            return toolbarVerticalEdge != nil
+        }
+        return false
+    }
+}
+
 struct ContentView: View {
     @State private var selectedTab: TabSelection = .home
     @State private var homeRecommendationAvailability = HomeRecommendationAvailability.unconfirmed
@@ -59,6 +68,10 @@ struct ContentView: View {
     // 创建全局 ViewModels
     @State private var platformViewModel = PlatformViewModel()
     @State private var platformSidebarIcons = PlatformAppearanceSidebarIcons()
+    @State private var themeFlow = PlatformAppearanceThemeFlow()
+    @State private var themeGridWidth: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.hasVerticalToolbar) private var hasVerticalToolbar
     @Environment(\.colorScheme) private var platformColorScheme
     @Environment(\.displayScale) private var platformDisplayScale
     @Environment(AppFavoriteModel.self) private var favoriteViewModel
@@ -193,9 +206,18 @@ struct ContentView: View {
         }
     }
 
+    private var themeOverlayBottomPadding: CGFloat {
+        if AppConstants.Device.isIPad { return AppConstants.Spacing.sm }
+        if hasVerticalToolbar { return AppConstants.Spacing.md }
+        // 根视图的安全区不包含 TabView 内部的悬浮标签栏。
+        return horizontalSizeClass == .compact ? 68 : AppConstants.Spacing.sm
+    }
+
     var body: some View {
         @Bindable var manager = welcomeManager
         @Bindable var installation = pluginInstallation
+        let themeIdiom: PlatformDeviceIdiom = horizontalSizeClass == .regular ? .pad : .phone
+        let usesFullUI = pluginAvailability.hasAvailablePlugins
 
         Group {
             if #available(iOS 18.0, *) {
@@ -223,6 +245,15 @@ struct ContentView: View {
         .platformAPICredentialLifecycle(enabled: pluginAvailability.hasAvailablePlugins)
         .roomTitleTranslationHost(enabled: pluginAvailability.hasAvailablePlugins)
         .supportDiagnosticsHost(enabled: pluginAvailability.hasAvailablePlugins)
+        .onGeometryChange(for: CGFloat.self) { usesFullUI ? $0.size.width : 0 } action: { themeGridWidth = $0 }
+        .platformAppearanceThemes(
+            themeFlow, platforms: platformViewModel.platformInfo, idiom: themeIdiom,
+            defaultBackground: .shared("platform-bg"), catalogRevision: pluginAvailability.catalogRevision,
+            referenceGridWidth: themeGridWidth, gridSpacing: AppConstants.Spacing.lg,
+            gridPadding: themeIdiom == .pad ? AppConstants.Spacing.xl : AppConstants.Spacing.lg,
+            bottomOverlayPadding: usesFullUI ? themeOverlayBottomPadding : 0,
+            isEnabled: usesFullUI
+        )
         .environment(bookmarkService)
         .environment(pluginSourceManager)
         .environment(pluginInstallation)
@@ -341,6 +372,11 @@ struct ContentView: View {
             .environment(consentService)
         }
         .onOpenURL { url in
+            if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension,
+               pluginAvailability.hasAvailablePlugins {
+                themeFlow.open(url)
+                return
+            }
             guard let link = AngelLiveDeepLink.parse(url) else { return }
             handleDeepLink(link)
         }

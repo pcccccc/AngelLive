@@ -2,6 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>AngelLive 外观主题</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>dev.igod.angellive.theme</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -26,5 +41,27 @@
 	<string>https://raw.githubusercontent.com/pcccccc/AngelLive/main/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>8hoZllQiDUeF689sC3DSHWnFNQSCVhwW4MSIp7tNZy0=</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.igod.angellive.theme</string>
+			<key>UTTypeDescription</key>
+			<string>AngelLive 外观主题</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+				<string>com.pkware.zip-archive</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>angellivetheme</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

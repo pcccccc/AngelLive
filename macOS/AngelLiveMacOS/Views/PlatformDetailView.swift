@@ -134,6 +134,10 @@ struct PlatformDetailView: View {
             }
             
             ToolbarItemGroup() {
+                if usesFullUI {
+                    MacLiveRoomDensityMenu()
+                }
+
                 Button {
                     showCapabilityPopover.toggle()
                 } label: {
@@ -279,7 +283,8 @@ struct PlatformDetailView: View {
     @ViewBuilder
     private var roomListView: some View {
         let rooms = viewModel.roomList
-        let cardWidths: ClosedRange<CGFloat> = 180...260
+        let density = usesFullUI ? PlatformAppearanceStore.shared.liveRoomDensity(for: .mac) : .standard
+        let cardWidths = density.macLiveRoomCardWidths
         let gridSpacing: CGFloat = 16
 
         switch viewModel.roomListPhase {
@@ -349,7 +354,7 @@ struct PlatformDetailView: View {
                                 categoryRooms: viewModel.currentRoomListModel
                             )
                         } label: {
-                            LiveRoomCard(room: room)
+                            LiveRoomCard(room: room, maximumCardWidth: cardWidths.upperBound)
                         }
                         .buttonStyle(MacRoomCardButtonStyle())
                         .macRoomCardHoverEffect()
@@ -397,10 +402,47 @@ struct PlatformDetailView: View {
 
 }
 
+// MARK: - 直播间卡片尺寸
+
+extension PlatformGridDensity {
+    var macLiveRoomCardWidths: ClosedRange<CGFloat> {
+        switch self {
+        case .comfortable: 260...360
+        case .standard: 180...260
+        case .compact: 146...196
+        }
+    }
+}
+
+struct MacLiveRoomDensityMenu: View {
+    private var densityBinding: Binding<PlatformGridDensity> {
+        Binding(
+            get: { PlatformAppearanceStore.shared.liveRoomDensity(for: .mac) },
+            set: { PlatformAppearanceStore.shared.updateLiveRoomDensity($0, for: .mac) }
+        )
+    }
+
+    var body: some View {
+        Menu {
+            Picker("卡片尺寸", selection: densityBinding) {
+                Label("舒展", systemImage: "rectangle.grid.1x2").tag(PlatformGridDensity.comfortable)
+                Label("标准", systemImage: "square.grid.2x2").tag(PlatformGridDensity.standard)
+                Label("紧凑", systemImage: "square.grid.3x2").tag(PlatformGridDensity.compact)
+            }
+        } label: {
+            Label("卡片尺寸", systemImage: "square.grid.2x2")
+        }
+        .help("卡片尺寸")
+        .accessibilityLabel("卡片尺寸")
+        .accessibilityIdentifier("liveroom.density.menu")
+    }
+}
+
 // MARK: - 直播间卡片
 struct LiveRoomCard: View {
     let room: LiveModel
     let showsCoverBadge: Bool
+    private let maximumCardWidth: CGFloat
     private let isFavoritedOverride: Bool?
     private let onRemoveFromHistory: (@MainActor () -> Void)?
     private let subtitle: String?
@@ -415,6 +457,7 @@ struct LiveRoomCard: View {
 
     init(
         room: LiveModel,
+        maximumCardWidth: CGFloat = PlatformGridDensity.standard.macLiveRoomCardWidths.upperBound,
         showsCoverBadge: Bool = false,
         isFavoritedOverride: Bool? = nil,
         onRemoveFromHistory: (@MainActor () -> Void)? = nil,
@@ -422,6 +465,7 @@ struct LiveRoomCard: View {
         allowsFavoriteActions: Bool = true
     ) {
         self.room = room
+        self.maximumCardWidth = maximumCardWidth
         self.showsCoverBadge = showsCoverBadge
         self.isFavoritedOverride = isFavoritedOverride
         self.onRemoveFromHistory = onRemoveFromHistory
@@ -627,7 +671,6 @@ struct LiveRoomCard: View {
     }
 
     private var coverDownsampleSize: CGSize {
-        let maximumCardWidth: CGFloat = 260
         let headroom: CGFloat = 1.25
         return CGSize(
             width: maximumCardWidth * headroom,

@@ -100,7 +100,7 @@ struct PlatformAppearanceIcon: View {
         .foregroundStyle(ink(for: tint))
         .frame(width: side, height: side)
         .overlay {
-            shape.strokeBorder(border, lineWidth: 1 / displayScale)
+            shape.strokeBorder(border, lineWidth: 1 / max(displayScale, 1))
         }
         .shadow(
             color: .black.opacity(dark ? 0.12 : 0.08),

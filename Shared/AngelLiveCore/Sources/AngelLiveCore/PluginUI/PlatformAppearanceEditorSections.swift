@@ -31,6 +31,7 @@ public struct PlatformAppearancePageSections: View {
 public struct PlatformAppearanceBackgroundControls: View {
     let defaultBackground: Image
     @Environment(\.platformAppearanceLibrary) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
     public init(defaultBackground: Image) {
@@ -46,8 +47,18 @@ public struct PlatformAppearanceBackgroundControls: View {
             defaultBackground: defaultBackground
         )
 
-        AppearancePhotoPicker(kind: .background, title: "选择背景图片") { id in
-            store.updateGlobal(\.globalBackground, to: .customImage(assetID: id, focalY: 0.5))
+        HStack(alignment: .firstTextBaseline) {
+            AppearancePhotoPicker(kind: .background, title: "选择背景图片") { id in
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                    store.updateGlobal(\.globalBackground, to: .customImage(assetID: id, focalY: 0.5))
+                }
+            }
+            if case .customImage = store.snapshot.globalBackground {
+                Spacer()
+                Text("已使用")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
         }
 
         if case let .customImage(id, focalY) = store.snapshot.globalBackground {
@@ -65,31 +76,32 @@ public struct PlatformAppearanceBackgroundControls: View {
                 range: 0...100,
                 unit: "%"
             )
-        }
 
-        AppearanceSlider(
-            title: "背景柔化",
-            value: Binding(
-                get: { store.snapshot.backgroundBlurRadius },
-                set: { store.updateGlobal(\.backgroundBlurRadius, to: $0.rounded()) }
-            ),
-            range: 0...20,
-            unit: "pt"
-        )
-
-        Toggle(
-            "背景对比度保护",
-            isOn: Binding(
-                get: { store.snapshot.contrastScrimEnabled },
-                set: { store.updateGlobal(\.contrastScrimEnabled, to: $0) }
+            AppearanceSlider(
+                title: "背景柔化",
+                value: Binding(
+                    get: { store.snapshot.backgroundBlurRadius },
+                    set: { store.updateGlobal(\.backgroundBlurRadius, to: $0.rounded()) }
+                ),
+                range: 0...20,
+                unit: "pt"
             )
-        )
+
+            Toggle(
+                "背景对比度保护",
+                isOn: Binding(
+                    get: { store.snapshot.contrastScrimEnabled },
+                    set: { store.updateGlobal(\.contrastScrimEnabled, to: $0) }
+                )
+            )
+        }
     }
 }
 
 public struct PlatformAppearanceGridControls: View {
     let idiom: PlatformDeviceIdiom
     @Environment(\.platformAppearanceLibrary) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
     public init(idiom: PlatformDeviceIdiom) {
@@ -105,7 +117,11 @@ public struct PlatformAppearanceGridControls: View {
             "自定义本机尺寸",
             isOn: Binding(
                 get: { metrics.useCustomMetrics },
-                set: { value in updateMetrics { $0.useCustomMetrics = value } }
+                set: { value in
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                        updateMetrics { $0.useCustomMetrics = value }
+                    }
+                }
             )
         )
 
@@ -215,6 +231,7 @@ public struct PlatformAppearanceCardSections: View {
 
     @State private var logoChoice: LogoChoice?
     @Environment(\.platformAppearanceLibrary) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
     private enum LogoChoice: String, CaseIterable, Hashable {
@@ -263,7 +280,11 @@ public struct PlatformAppearanceCardSections: View {
                 "图标样式",
                 selection: Binding(
                     get: { logoChoice ?? LogoChoice(appearance.logoMode) },
-                    set: setLogoChoice
+                    set: { choice in
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                            setLogoChoice(choice)
+                        }
+                    }
                 )
             ) {
                 ForEach(LogoChoice.allCases, id: \.self) {
@@ -325,23 +346,21 @@ public struct PlatformAppearanceCardSections: View {
     }
 
     private var tintPicker: some View {
-        Picker("主题色", selection: tintBinding) {
-            Text("自动")
-                .tag(String?.none)
-            if let tint = tintBinding.wrappedValue, !PlatformAppearanceOptions.accents.contains(where: { $0.id == tint }) {
-                Text("当前主题色")
-                    .tag(Optional(tint))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("主题色")
+                Spacer()
+                Text(tintStatusLabel)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
-            ForEach(PlatformAppearanceOptions.accents) { accent in
-                Label {
-                    Text(accent.title)
-                } icon: {
-                    Image(systemName: "circle.fill")
-                        .foregroundStyle(PlatformRGBAColor(hex: accent.id)?.swiftUIColor ?? .primary)
-                }
-                .tag(Optional(accent.id))
-            }
+            AppearanceColorBar(palette: .tint, selection: tintBinding)
         }
+    }
+
+    private var tintStatusLabel: LocalizedStringResource {
+        guard let hex = tintBinding.wrappedValue else { return "自动" }
+        return PlatformAppearanceOptions.accents.first(where: { $0.id == hex })?.title ?? "自定义"
     }
 
     private var backgroundSection: some View {
@@ -355,8 +374,10 @@ public struct PlatformAppearanceCardSections: View {
                 defaultBackground: defaultBackground
             )
             AppearancePhotoPicker(kind: .background, title: "选择专属背景图片") { id in
-                store.updateCard(platform.pluginId) {
-                    $0.backgroundOverride = .customImage(assetID: id, focalY: 0.5)
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                    store.updateCard(platform.pluginId) {
+                        $0.backgroundOverride = .customImage(assetID: id, focalY: 0.5)
+                    }
                 }
             }
             if case let .customImage(id, focalY) = appearance.backgroundOverride {
@@ -471,10 +492,92 @@ public struct PlatformAppearanceCardSections: View {
     }
 }
 
+// MARK: - Color Bar
+
+private struct AppearanceColorBar: View {
+    enum Palette { case background, tint }
+
+    let palette: Palette
+    @Binding var selection: String?
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.self) private var environment
+
+    var body: some View {
+        let slots = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 0), count: 8)
+        LazyVGrid(columns: slots, spacing: 0) {
+            switch palette {
+            case .background:
+                ForEach(PlatformAppearanceOptions.customBackgroundColors) { colorButton($0) }
+            case .tint:
+                colorButton(nil)
+                ForEach(PlatformAppearanceOptions.accents.prefix(6)) { colorButton($0) }
+            }
+
+            ColorPicker(pickerTitle, selection: customColorBinding, supportsOpacity: false)
+                .labelsHidden()
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .contentShape(Rectangle())
+        }
+    }
+
+    private var pickerTitle: LocalizedStringKey {
+        palette == .background ? "自定义颜色" : "自定义主题色"
+    }
+
+    private var customColorBinding: Binding<Color> {
+        Binding(
+            get: { selection.flatMap(PlatformRGBAColor.init(hex:))?.swiftUIColor ?? .accentColor },
+            set: { color in
+                let resolved = color.resolve(in: environment)
+                selection = PlatformRGBAColor(
+                    red: Double(resolved.red),
+                    green: Double(resolved.green),
+                    blue: Double(resolved.blue)
+                ).hexRGBString
+            }
+        )
+    }
+
+    private func colorButton(_ color: PlatformAppearanceOptions.Accent?) -> some View {
+        let selected = selection == color?.id
+        let fill = color.flatMap { PlatformRGBAColor(hex: $0.id)?.swiftUIColor } ?? .secondary.opacity(0.16)
+        let title = Text(color?.title ?? "自动")
+        return Button {
+            selection = color?.id
+        } label: {
+            Circle()
+                .fill(fill)
+                .frame(width: 24, height: 24)
+                .overlay {
+                    Circle().strokeBorder(.primary.opacity(0.16), lineWidth: 1 / max(displayScale, 1))
+                    if color == nil {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .overlay {
+                    if selected {
+                        Circle().strokeBorder(Color.accentColor, lineWidth: 2)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(title)
+    }
+}
+
 // MARK: - Background Swatches
 
 private struct PlatformAppearanceBackgroundChoices: View {
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rememberedCustomHex: String
     let selection: Binding<PlatformBackgroundStyle?>
     let platform: Platformdescription?
     let defaultBackground: Image
@@ -487,6 +590,7 @@ private struct PlatformAppearanceBackgroundChoices: View {
         self.selection = selection
         self.platform = platform
         self.defaultBackground = defaultBackground
+        _rememberedCustomHex = State(initialValue: Self.customHex(for: selection.wrappedValue) ?? "#365B51")
     }
 
     @Environment(\.platformAppearanceLibrary) private var library
@@ -498,9 +602,43 @@ private struct PlatformAppearanceBackgroundChoices: View {
 
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
+    private static func customHex(for style: PlatformBackgroundStyle?) -> String? {
+        switch style {
+        case .customColor(let hex): hex
+        case .preset(let preset) where preset == .forest || preset == .ember || preset == .dusk:
+            preset.colors.0.hexRGBString
+        default: nil
+        }
+    }
+
+    private var activeCustomHex: String {
+        Self.customHex(for: selection.wrappedValue) ?? rememberedCustomHex
+    }
+
+    private var backgroundColorStatusLabel: Text {
+        let hex = activeCustomHex.uppercased()
+        if let matched = PlatformAppearanceOptions.customBackgroundColors.first(where: { $0.id == hex }) {
+            return Text(matched.title)
+        }
+        return Text(verbatim: hex)
+    }
+
+    private var customHexBinding: Binding<String?> {
+        Binding(
+            get: { activeCustomHex },
+            set: { hex in
+                guard let hex else { return }
+                rememberedCustomHex = hex
+                selection.wrappedValue = .customColor(hex: hex)
+            }
+        )
+    }
+
     private var options: [PlatformBackgroundStyle?] {
-        let first: [PlatformBackgroundStyle?] = platform == nil ? [.defaultAsset, .systemSurface] : [nil, .defaultAsset]
-        return first + [.dominantIconAura, .preset(.graphite), .preset(.ocean), .preset(.forest)]
+        let presets: [PlatformBackgroundStyle?] = platform == nil
+            ? PlatformBackgroundStyle.appearancePresets
+            : [nil, .defaultAsset, .systemSurface, .dominantIconAura, .preset(.graphite)]
+        return presets + [.customColor(hex: activeCustomHex)]
     }
 
     private var tint: PlatformRGBAColor {
@@ -514,13 +652,17 @@ private struct PlatformAppearanceBackgroundChoices: View {
     }
 
     var body: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 3)
         let assetID = platform == nil ? nil : store.snapshot.globalBackground.assetID
         let artworkRequest = platform.map {
             ArtworkRequest(dark: colorScheme == .dark, revision: catalog.catalogRevision, liveType: $0.liveType)
         }
+        let styles = options
         LazyVGrid(columns: columns, spacing: 12) {
-            ForEach(options, id: \.self) { swatch($0) }
+            ForEach(styles.indices, id: \.self) { index in swatch(styles[index]) }
+        }
+        .onChange(of: selection.wrappedValue) { _, style in
+            if let hex = Self.customHex(for: style) { rememberedCustomHex = hex }
         }
         .task(id: AssetRequest(id: assetID, revision: store.assetsRevision)) {
             guard let assetID else {
@@ -544,6 +686,19 @@ private struct PlatformAppearanceBackgroundChoices: View {
             )
             if !Task.isCancelled { dominantColor = artwork.dominantColor }
         }
+
+        if case .customColor = selection.wrappedValue {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("卡片底色")
+                    Spacer()
+                    backgroundColorStatusLabel
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                AppearanceColorBar(palette: .background, selection: customHexBinding)
+            }
+        }
     }
 
     private func swatch(_ style: PlatformBackgroundStyle?) -> some View {
@@ -552,7 +707,9 @@ private struct PlatformAppearanceBackgroundChoices: View {
         let title = style?.appearanceTitle ?? "跟随全局"
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return Button {
-            selection.wrappedValue = style
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                selection.wrappedValue = style
+            }
         } label: {
             VStack(spacing: 6) {
                 Color.clear
@@ -571,7 +728,17 @@ private struct PlatformAppearanceBackgroundChoices: View {
                         }
                     }
                     .clipShape(shape)
-                    .overlay { shape.strokeBorder(.primary.opacity(0.10), lineWidth: 1 / displayScale) }
+                    .overlay { shape.strokeBorder(.primary.opacity(0.10), lineWidth: 1 / max(displayScale, 1)) }
+                    .overlay(alignment: .bottomTrailing) {
+                        if case .customColor = style {
+                            Image(systemName: "eyedropper")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 16, height: 16)
+                                .background(.black.opacity(0.28), in: Circle())
+                                .padding(5)
+                        }
+                    }
                     .padding(3)
                     .overlay {
                         if selected {
@@ -583,8 +750,10 @@ private struct PlatformAppearanceBackgroundChoices: View {
                 Text(title)
                     .font(selected ? .caption.weight(.semibold) : .caption)
                     .foregroundStyle(selected ? Color.primary : .secondary)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(title))
@@ -594,12 +763,24 @@ private struct PlatformAppearanceBackgroundChoices: View {
 
 // MARK: - Live Preview
 
+extension PlatformDeviceIdiom {
+    var appearancePreviewGridWidth: CGFloat {
+        switch self {
+        case .phone: 393
+        case .pad, .tv: 820
+        case .mac: 760
+        }
+    }
+}
+
 public struct PlatformAppearancePreview: View {
     let platform: Platformdescription
     let idiom: PlatformDeviceIdiom
     let defaultBackground: Image
     let catalogRevision: UInt
-    @Environment(\.displayScale) private var displayScale
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
     @State private var availableWidth: CGFloat = 0
     let width: CGFloat
     let gridWidth: CGFloat
@@ -628,12 +809,11 @@ public struct PlatformAppearancePreview: View {
         self.gridPadding = gridPadding
     }
 
-    private var stageColor: Color {
+    private var maximumCardHeight: CGFloat {
         #if os(iOS)
-        Color(uiColor: .secondarySystemGroupedBackground)
-        #else
-        Color(nsColor: .controlBackgroundColor)
+        if verticalSizeClass == .compact { return 104 }
         #endif
+        return 252
     }
 
     public var body: some View {
@@ -647,17 +827,18 @@ public struct PlatformAppearancePreview: View {
             spacing: gridSpacing,
             horizontalPadding: gridPadding
         )
-        let stageShape = RoundedRectangle(cornerRadius: idiom == .mac ? 12 : 20, style: .continuous)
-        let fallbackColumns = CGFloat(idiom.defaultMetrics.columns)
-        let fallbackUnitWidth = max(width, idiom == .mac ? 220 : 188)
-        let fallbackWidth = fallbackColumns * fallbackUnitWidth + 2 * gridPadding + max(0, fallbackColumns - 1) * gridSpacing
-        let laneWidth = gridWidth > 0 ? gridWidth : fallbackWidth
-        let planner = layout.planner(for: laneWidth)
-        let cardWidth = planner.placements(spansTwoColumns: [appearance.spansTwoColumns]).first?.width ?? width
+        let planner = layout.planner(for: gridWidth > 0 ? gridWidth : idiom.appearancePreviewGridWidth)
+        let placement = planner.placements(spansTwoColumns: [appearance.spansTwoColumns]).first
+        let cardWidth = placement?.width ?? width
         let height = layout.cardHeight(unitWidth: planner.unitWidth)
-        let preferredWidth = appearance.spansTwoColumns && idiom != .mac ? CGFloat(320) : width
-        let previewWidth = min(preferredWidth, availableWidth > 0 ? availableWidth : width)
-        let scale = min(previewWidth / max(1, cardWidth), 252 / height)
+        let previewWidth = availableWidth > 0 ? availableWidth : width
+        let scale = min(1, previewWidth / max(1, cardWidth), maximumCardHeight / height)
+        let sizeLabel = layout.metrics.useCustomMetrics || placement?.span == 2
+            ? Text("\(Int(height.rounded())) pt")
+            : Text(snapshot.cardAspect.appearanceTitle)
+        let caption = placement?.span == 2
+            ? Text("实时预览 · \(planner.columnCount) 列 · 跨两列 · \(sizeLabel)")
+            : Text("实时预览 · \(planner.columnCount) 列 · \(sizeLabel)")
         VStack(spacing: 10) {
             PlatformAppearanceCard(
                 pluginID: platform.pluginId,
@@ -674,27 +855,18 @@ public struct PlatformAppearancePreview: View {
             .frame(width: cardWidth * scale, height: height * scale)
             .accessibilityHidden(true)
 
-            HStack(spacing: 4) {
-                Text("实时预览 · \(planner.columnCount) 列 ·")
-                if snapshot.metrics(for: idiom).useCustomMetrics {
-                    Text("\(Int(height)) pt")
-                } else {
-                    Text(snapshot.cardAspect.appearanceTitle)
-                }
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
+            caption
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(Text("\(platform.title) · \(caption)"))
         }
-        .frame(maxWidth: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) {
             $0.size.width
         } action: {
             availableWidth = $0
-        }
-        .padding(16)
-        .background(stageColor, in: stageShape)
-        .overlay {
-            stageShape.strokeBorder(.primary.opacity(0.06), lineWidth: 1 / displayScale)
         }
     }
 }

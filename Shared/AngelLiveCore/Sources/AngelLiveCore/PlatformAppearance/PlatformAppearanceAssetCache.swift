@@ -24,10 +24,16 @@ public actor PlatformAppearanceAssetCache {
 
     static let maximumBytes = 1_500_000
     private let directory: URL
+    private let previewAssets: [String: Data]
     private let decodedImages = NSCache<NSString, CGImage>()
 
     public init(directory: URL) {
+        self.init(directory: directory, previewAssets: [:])
+    }
+
+    init(directory: URL, previewAssets: [String: Data]) {
         self.directory = directory
+        self.previewAssets = previewAssets
         decodedImages.totalCostLimit = 24 * 1024 * 1024
     }
 
@@ -54,8 +60,9 @@ public actor PlatformAppearanceAssetCache {
             guard let image = Self.thumbnail(source, dimension: dimension) else { throw AssetError.invalidImage }
             let hasAlpha = [.premultipliedFirst, .premultipliedLast, .first, .last, .alphaOnly].contains(image.alphaInfo)
             let format: UTType = kind == .logo || hasAlpha ? .png : .jpeg
-            let data = try Self.encode(image, as: format)
-            if data.count <= Self.maximumBytes {
+            let encoded = try Self.encode(image, as: format)
+            if encoded.count <= Self.maximumBytes {
+                let data = try Self.stripMetadataIfNeeded(encoded)
                 let id = Self.assetID(for: data)
                 try write(data, id: id)
                 return id
@@ -66,12 +73,13 @@ public actor PlatformAppearanceAssetCache {
     }
 
     func storeDownloaded(_ data: Data, assetID: String) throws {
-        try validate(data, assetID: assetID)
+        try Self.validate(data, assetID: assetID)
         try write(data, id: assetID)
     }
 
     func data(for assetID: String) throws -> Data? {
         guard let url = fileURL(for: assetID) else { throw AssetError.invalidIdentifier }
+        if let data = previewAssets[assetID] { return data }
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try Self.readBoundedFile(url)
         guard Self.assetID(for: data) == assetID else { throw AssetError.integrityMismatch }
@@ -81,9 +89,7 @@ public actor PlatformAppearanceAssetCache {
     public func image(for assetID: String) -> CGImage? {
         let key = assetID as NSString
         if let image = decodedImages.object(forKey: key) { return image }
-        guard let data = try? data(for: assetID),
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = Self.thumbnail(source, dimension: Kind.background.maximumDimension) else { return nil }
+        guard let data = try? data(for: assetID), let image = Self.displayImage(data) else { return nil }
         decodedImages.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
@@ -101,7 +107,7 @@ public actor PlatformAppearanceAssetCache {
         }
     }
 
-    private func validate(_ data: Data, assetID: String) throws {
+    static func validate(_ data: Data, assetID: String) throws {
         guard Self.isValidID(assetID) else { throw AssetError.invalidIdentifier }
         guard data.count <= Self.maximumBytes else { throw AssetError.exceedsSizeLimit }
         guard Self.assetID(for: data) == assetID else { throw AssetError.integrityMismatch }
@@ -113,8 +119,82 @@ public actor PlatformAppearanceAssetCache {
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (1...Kind.background.maximumDimension).contains(width),
               (1...Kind.background.maximumDimension).contains(height),
-              Self.thumbnail(source, dimension: Kind.background.maximumDimension) != nil
+              thumbnail(source, dimension: Kind.background.maximumDimension) != nil,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
         else { throw AssetError.invalidImage }
+    }
+
+    static func containsSensitiveImageMetadata(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return true }
+        let keys = [kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary,
+                    kCGImagePropertyTIFFDictionary, kCGImagePropertyExifAuxDictionary,
+                    kCGImagePropertyIPTCDictionary]
+        if keys.contains(where: { properties[$0] != nil }) { return true }
+        // Also catch EXIF or XMP blocks that ImageIO didn't expose as properties.
+        if CGImageSourceGetType(source) as String? == UTType.jpeg.identifier {
+            return data.range(of: Data([0xff, 0xe1])) != nil
+        }
+        return ["eXIf", "iTXt", "tEXt", "zTXt"].contains { data.range(of: Data($0.utf8)) != nil }
+    }
+
+    static func stripMetadataIfNeeded(_ data: Data) throws -> Data {
+        guard containsSensitiveImageMetadata(data) else { return data }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source) as String? else { throw AssetError.invalidImage }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        var pixels = data
+        if let orientation = properties?[kCGImagePropertyOrientation] as? Int, orientation != 1 {
+            // Bake the display transform into the pixels before removing the orientation tag.
+            guard let image = displayImage(data) else { throw AssetError.invalidImage }
+            pixels = try encode(image, as: identifier == UTType.png.identifier ? .png : .jpeg)
+        }
+        let clean: Data
+        switch identifier {
+        case UTType.jpeg.identifier:
+            // Even a new bitmap destination can write EXIF pixel dimensions. Replace the
+            // metadata without recompressing the JPEG or changing the cached original.
+            let output = NSMutableData()
+            let options: [CFString: Any] = [
+                kCGImageDestinationMetadata: CGImageMetadataCreateMutable(),
+                kCGImageMetadataShouldExcludeGPS: true,
+                kCGImageMetadataShouldExcludeXMP: true
+            ]
+            guard let input = CGImageSourceCreateWithData(pixels as CFData, nil),
+                  let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil),
+                  CGImageDestinationCopyImageSource(destination, input, options as CFDictionary, nil)
+            else { throw AssetError.invalidImage }
+            clean = output as Data
+        case UTType.png.identifier:
+            clean = try strippingPNGMetadata(pixels)
+        default:
+            throw AssetError.invalidImage
+        }
+        guard clean.count <= maximumBytes else { throw AssetError.exceedsSizeLimit }
+        guard !containsSensitiveImageMetadata(clean) else { throw AssetError.invalidImage }
+        return clean
+    }
+
+    // ImageIO's metadata replacement can preserve a PNG eXIf chunk. Each PNG chunk
+    // has its own checksum, so the pixel and color chunks can be copied unchanged.
+    private static func strippingPNGMetadata(_ data: Data) throws -> Data {
+        var result = Data(data.prefix(8))
+        var offset = data.startIndex + 8
+        while offset + 12 <= data.endIndex {
+            let length = data.withUnsafeBytes {
+                Int(UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset - data.startIndex, as: UInt32.self)))
+            }
+            let end = offset + 12 + length
+            guard end <= data.endIndex else { throw AssetError.invalidImage }
+            let type = String(decoding: data[(offset + 4)..<(offset + 8)], as: UTF8.self)
+            if !["eXIf", "iTXt", "tEXt", "zTXt"].contains(type) {
+                result.append(data[offset..<end])
+            }
+            if type == "IEND" { return result }
+            offset = end
+        }
+        throw AssetError.invalidImage
     }
 
     private func write(_ data: Data, id: String) throws {
@@ -146,6 +226,11 @@ public actor PlatformAppearanceAssetCache {
         let data = try Data(contentsOf: url)
         guard data.count <= maximumBytes else { throw AssetError.exceedsSizeLimit }
         return data
+    }
+
+    private static func displayImage(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return thumbnail(source, dimension: Kind.background.maximumDimension)
     }
 
     private static func thumbnail(_ source: CGImageSource, dimension: Int) -> CGImage? {

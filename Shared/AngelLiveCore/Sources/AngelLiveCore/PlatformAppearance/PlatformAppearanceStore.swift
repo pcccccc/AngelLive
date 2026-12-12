@@ -26,8 +26,12 @@ public final class PlatformAppearanceStore {
     public private(set) var assetsRevision = 0
     public private(set) var profileRevision = 0
     public private(set) var persistenceFailed = false
+    public private(set) var hasPreImportBackup = false
 
     @ObservationIgnored private let disk: PlatformAppearanceDisk
+    @ObservationIgnored private let useHostDefaults: Bool
+    @ObservationIgnored private var pendingDensities: [PlatformDeviceIdiom: PlatformGridDensity] = [:]
+    @ObservationIgnored private var changingTheme = false
     @ObservationIgnored private var scope: String?
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -38,13 +42,26 @@ public final class PlatformAppearanceStore {
     }
 
     init(directory: URL, useHostDefaults: Bool, initialSnapshot: PlatformAppearanceSnapshot = .init()) {
+        self.useHostDefaults = useHostDefaults
         disk = PlatformAppearanceDisk(directory: directory, useHostDefaults: useHostDefaults)
         loadTask = Task { [weak self, disk] in
             do {
-                let (scope, snapshot) = try await disk.loadActive(fallback: initialSnapshot)
-                self?.scope = scope
-                self?.snapshot = snapshot
-                self?.isReady = true
+                let (scope, snapshot, hasBackup) = try await disk.loadActive(fallback: initialSnapshot)
+                guard let self else { return }
+                self.scope = scope
+                self.hasPreImportBackup = hasBackup
+                var loaded = snapshot
+                for (idiom, density) in pendingDensities {
+                    setDensity(density, for: idiom, in: &loaded)
+                }
+                pendingDensities.removeAll()
+                self.isReady = true
+                if loaded != snapshot {
+                    commit(loaded, source: .local)
+                } else {
+                    self.snapshot = loaded
+                    mirrorDensities()
+                }
             } catch {
                 self?.persistenceFailed = true
             }
@@ -52,6 +69,47 @@ public final class PlatformAppearanceStore {
     }
 
     public func ready() async { await loadTask?.value }
+
+    private func densityKey(_ idiom: PlatformDeviceIdiom) -> String {
+        "SimpleLive.Setting.LiveRoomCardDensity.\(idiom.rawValue)"
+    }
+
+    public func liveRoomDensity(for idiom: PlatformDeviceIdiom) -> PlatformGridDensity {
+        if !isReady, useHostDefaults {
+            return UserDefaults.shared.string(forKey: densityKey(idiom)).flatMap(PlatformGridDensity.init(rawValue:))
+                ?? .standard
+        }
+        return snapshot.liveRoomDensity(for: idiom)
+    }
+
+    public func updateLiveRoomDensity(_ density: PlatformGridDensity, for idiom: PlatformDeviceIdiom) {
+        guard isReady else {
+            pendingDensities[idiom] = density
+            if useHostDefaults { UserDefaults.shared.set(density.rawValue, forKey: densityKey(idiom)) }
+            return
+        }
+        var next = snapshot
+        setDensity(density, for: idiom, in: &next)
+        if next != snapshot { commit(next, source: .local) }
+    }
+
+    private func setDensity(
+        _ density: PlatformGridDensity, for idiom: PlatformDeviceIdiom, in value: inout PlatformAppearanceSnapshot
+    ) {
+        guard value.liveRoomDensity(for: idiom) != density else { return }
+        value.liveRoomDensities[idiom] = density
+        value.liveRoomDensityUpdatedAt[idiom] = timestamp(after: value.liveRoomDensityUpdatedAt[idiom] ?? .distantPast)
+    }
+
+    private func mirrorDensities() {
+        guard useHostDefaults else { return }
+        let defaults = UserDefaults.shared
+        for idiom in PlatformDeviceIdiom.allCases {
+            let key = densityKey(idiom)
+            let rawValue = snapshot.liveRoomDensity(for: idiom).rawValue
+            if defaults.string(forKey: key) != rawValue { defaults.set(rawValue, forKey: key) }
+        }
+    }
 
     public func orderedPlatforms(_ platforms: [Platformdescription]) -> [Platformdescription] {
         snapshot.ordered(platforms, id: \.pluginId)
@@ -131,19 +189,104 @@ public final class PlatformAppearanceStore {
     public func resetAll(defaultOrder: [String]) {
         guard isReady else { return }
         var next = PlatformAppearanceSnapshot()
-        next.globalUpdatedAt = timestamp(after: snapshot.globalUpdatedAt)
         next.orderedPluginIds = (defaultOrder + snapshot.orderedPluginIds).preservingFirstOccurrence
-        next.orderUpdatedAt = timestamp(after: snapshot.orderUpdatedAt)
-        for idiom in PlatformDeviceIdiom.allCases {
-            next.idiomUpdatedAt[idiom] = timestamp(after: snapshot.idiomUpdatedAt[idiom] ?? .distantPast)
+        next.orderResetAt = snapshot.orderResetAt
+        commit(replacingConfiguration(with: next), source: .local)
+    }
+
+    public func applyImportedTheme(
+        _ package: PlatformAppearanceThemePackage, installedPluginIds: [String],
+        keepCurrentOrder: Bool = true, applyCardOverrides: Bool = true,
+        assets: PlatformAppearanceAssetCache? = nil
+    ) async throws {
+        await ready()
+        guard isReady else { throw CocoaError(.fileReadCorruptFile) }
+        guard !changingTheme else { throw PlatformAppearanceStorageError.unresolvedConflict }
+        changingTheme = true
+        defer { changingTheme = false }
+
+        let account = scope
+        let priorBackup = hasPreImportBackup ? try await disk.preImportBackup(scope: account) : nil
+        try Task.checkCancellation()
+        guard scope == account else { throw PlatformAppearanceStorageError.accountChanged }
+        let original = snapshot
+        try await disk.savePreImportBackup(original, scope: account)
+        do {
+            guard scope == account else { throw PlatformAppearanceStorageError.accountChanged }
+            hasPreImportBackup = true
+            try await package.storeAssets(in: assets ?? .shared, installedPluginIds: Set(installedPluginIds))
+            try Task.checkCancellation()
+            guard scope == account else { throw PlatformAppearanceStorageError.accountChanged }
+            guard snapshot == original else { throw PlatformAppearanceStorageError.unresolvedConflict }
+        } catch {
+            // A failed second import must not consume the first import's undo point.
+            if let priorBackup {
+                try await disk.savePreImportBackup(priorBackup, scope: account)
+            } else {
+                try await disk.clearPreImportBackup(scope: account)
+            }
+            if scope == account { hasPreImportBackup = priorBackup != nil }
+            throw error
         }
-        // A global reset also covers older overrides this device has never downloaded.
-        next.allCardsResetAt = timestamp(after: max(
-            snapshot.allCardsResetAt ?? .distantPast,
-            snapshot.cardOverrides.values.map(\.updatedAt).max() ?? .distantPast,
-            snapshot.resetTombstones.values.max() ?? .distantPast
-        ))
+        let next = package.manifest.snapshot.applying(
+            to: snapshot, installedPluginIds: installedPluginIds,
+            keepCurrentOrder: keepCurrentOrder, applyCardOverrides: applyCardOverrides, now: .now
+        )
+        assetsRevision += 1
         commit(next, source: .local)
+        try await flush()
+    }
+
+    @discardableResult
+    public func restorePreImportBackup() async throws -> Bool {
+        await ready()
+        guard isReady else { return false }
+        guard !changingTheme else { throw PlatformAppearanceStorageError.unresolvedConflict }
+        changingTheme = true
+        defer { changingTheme = false }
+
+        let account = scope
+        let backup = try await disk.preImportBackup(scope: account)
+        try Task.checkCancellation()
+        guard scope == account else { throw PlatformAppearanceStorageError.accountChanged }
+        guard let backup else {
+            hasPreImportBackup = false
+            return false
+        }
+        var restored = replacingConfiguration(with: backup)
+        restored.orderResetAt = restored.orderUpdatedAt
+        assetsRevision += 1
+        commit(restored, source: .local)
+        // Keep undo available if the restored profile could not be persisted.
+        try await flush()
+        guard scope == account else { throw PlatformAppearanceStorageError.accountChanged }
+        try await disk.clearPreImportBackup(scope: account)
+        if scope == account { hasPreImportBackup = false }
+        return true
+    }
+
+    private func replacingConfiguration(with value: PlatformAppearanceSnapshot) -> PlatformAppearanceSnapshot {
+        var next = value
+        next.liveRoomDensities = snapshot.liveRoomDensities
+        next.liveRoomDensityUpdatedAt = snapshot.liveRoomDensityUpdatedAt
+        next.globalUpdatedAt = timestamp(after: max(snapshot.globalUpdatedAt, value.globalUpdatedAt))
+        next.orderUpdatedAt = timestamp(after: max(snapshot.orderUpdatedAt, value.orderUpdatedAt))
+        for idiom in PlatformDeviceIdiom.allCases {
+            next.idiomUpdatedAt[idiom] = timestamp(after: max(snapshot.idiomUpdatedAt[idiom] ?? .distantPast,
+                                                            value.idiomUpdatedAt[idiom] ?? .distantPast))
+        }
+        // Remove imported-only cards on other devices, then recreate the backed-up cards after that reset.
+        func lastCardChange(_ profile: PlatformAppearanceSnapshot) -> Date {
+            max(profile.allCardsResetAt ?? .distantPast,
+                profile.cardOverrides.values.map(\.updatedAt).max() ?? .distantPast,
+                profile.resetTombstones.values.max() ?? .distantPast)
+        }
+        let reset = timestamp(after: max(lastCardChange(snapshot), lastCardChange(value)))
+        next.allCardsResetAt = reset
+        next.resetTombstones.removeAll()
+        let restoredAt = timestamp(after: reset)
+        for id in next.cardOverrides.keys { next.cardOverrides[id]?.updatedAt = restoredAt }
+        return next
     }
 
     func bind(to newScope: String) async throws {
@@ -154,12 +297,13 @@ public final class PlatformAppearanceStore {
             try await disk.setActiveScope(newScope)
             return
         }
-        let stored = try await disk.load(scope: newScope)
+        let (stored, hasBackup) = try await disk.loadProfile(scope: newScope)
         try Task.checkCancellation()
         let previousScope = scope
         let next = stored ?? (previousScope == nil ? snapshot : PlatformAppearanceSnapshot())
         // Keep edits made while loading under the previous account's disk path.
         scope = newScope
+        hasPreImportBackup = hasBackup
         if previousScope != nil || stored != nil { profileRevision += 1 }
         commit(next, source: .sync)
         try await flush()
@@ -178,10 +322,12 @@ public final class PlatformAppearanceStore {
     }
 
     func flush() async throws {
-        await saveTask?.value
+        let value = snapshot
+        let account = scope
         let revision = revision
+        await saveTask?.value
         do {
-            try await disk.save(snapshot, scope: scope, revision: revision)
+            try await disk.save(value, scope: account, revision: revision)
             if revision == self.revision { persistenceFailed = false }
         } catch {
             if revision == self.revision { persistenceFailed = true }
@@ -196,6 +342,7 @@ public final class PlatformAppearanceStore {
 
     private func commit(_ value: PlatformAppearanceSnapshot, source: ChangeSource) {
         snapshot = value
+        mirrorDensities()
         revision += 1
         let revision = revision
         let scope = scope
@@ -226,6 +373,7 @@ private actor PlatformAppearanceDisk {
     private var writtenRevisions: [String: Int] = [:]
     private var activeScope: String?
     private static let name = "platform-appearance-v1"
+    private static let preImportName = "platform-appearance-preimport-v1"
     private static let scopeKey = "SimpleLive.Setting.PlatformAppearanceAccountScope"
     private static let backupKey = "SimpleLive.Setting.PlatformAppearanceBackups"
 
@@ -234,7 +382,7 @@ private actor PlatformAppearanceDisk {
         self.useHostDefaults = useHostDefaults
     }
 
-    func loadActive(fallback: PlatformAppearanceSnapshot) throws -> (String?, PlatformAppearanceSnapshot) {
+    func loadActive(fallback: PlatformAppearanceSnapshot) throws -> (String?, PlatformAppearanceSnapshot, Bool) {
         #if os(tvOS)
         if useHostDefaults {
             activeScope = UserDefaults.standard.string(forKey: Self.scopeKey)
@@ -245,17 +393,36 @@ private actor PlatformAppearanceDisk {
         activeScope = try readScopeMarker()
         #endif
         if let activeScope, !Self.isScope(activeScope) { throw CocoaError(.fileReadCorruptFile) }
-        return (activeScope, try load(scope: activeScope) ?? fallback)
+        let (snapshot, hasBackup) = try loadProfile(scope: activeScope)
+        return (activeScope, snapshot ?? fallback, hasBackup)
     }
 
-    func load(scope: String?) throws -> PlatformAppearanceSnapshot? {
+    func loadProfile(scope: String?) throws -> (PlatformAppearanceSnapshot?, Bool) {
         let url = fileURL(scope: scope)
+        let hasBackup = FileManager.default.fileExists(atPath: fileURL(scope: scope, name: Self.preImportName).path)
         #if os(tvOS)
         if useHostDefaults,
            let data = UserDefaults.standard.dictionary(forKey: Self.backupKey)?[url.lastPathComponent] as? Data {
-            return try PlatformAppearanceSnapshot.decode(data).normalized
+            return (try PlatformAppearanceSnapshot.decode(data).normalized, hasBackup)
         }
         #endif
+        return (try load(url), hasBackup)
+    }
+
+    func savePreImportBackup(_ snapshot: PlatformAppearanceSnapshot, scope: String?) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(snapshot).write(to: fileURL(scope: scope, name: Self.preImportName), options: .atomic)
+    }
+
+    func preImportBackup(scope: String?) throws -> PlatformAppearanceSnapshot? {
+        try load(fileURL(scope: scope, name: Self.preImportName))
+    }
+
+    func clearPreImportBackup(scope: String?) throws {
+        try FileManager.default.removeItem(at: fileURL(scope: scope, name: Self.preImportName))
+    }
+
+    private func load(_ url: URL) throws -> PlatformAppearanceSnapshot? {
         do {
             return try PlatformAppearanceSnapshot.decode(Data(contentsOf: url)).normalized
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -305,14 +472,15 @@ private actor PlatformAppearanceDisk {
         #endif
         guard FileManager.default.fileExists(atPath: directory.path) else { return result }
         for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        where url.lastPathComponent.hasPrefix(Self.name) && url.pathExtension == "json" {
+        where url.pathExtension == "json" &&
+            (url.lastPathComponent.hasPrefix(Self.name) || url.lastPathComponent.hasPrefix(Self.preImportName)) {
             result.formUnion(try PlatformAppearanceSnapshot.decode(Data(contentsOf: url)).referencedAssetIDs)
         }
         return result
     }
 
-    private func fileURL(scope: String?) -> URL {
-        let base = scope.map { "\(Self.name)-\($0)" } ?? Self.name
+    private func fileURL(scope: String?, name: String = PlatformAppearanceDisk.name) -> URL {
+        let base = scope.map { "\(name)-\($0)" } ?? name
         return directory.appendingPathComponent(base).appendingPathExtension("json")
     }
 
