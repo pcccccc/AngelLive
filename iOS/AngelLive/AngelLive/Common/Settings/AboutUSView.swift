@@ -9,8 +9,10 @@ import SwiftUI
 import AngelLiveCore
 
 struct AboutUSView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private static let qrGridColumns = [
-        GridItem(.adaptive(minimum: 140), spacing: AppConstants.Spacing.lg)
+        GridItem(.adaptive(minimum: AboutQRCodeCard.imageSide), spacing: AppConstants.Spacing.lg)
     ]
 
     private var appVersion: String {
@@ -26,14 +28,15 @@ struct AboutUSView: View {
             VStack(spacing: AppConstants.Spacing.xl) {
                 // 应用图标和名称
                 VStack(spacing: AppConstants.Spacing.md) {
-                    Image("about-collaboration")
+                    Image("icon")
                         .resizable()
                         .scaledToFit()
                         .frame(width: 120, height: 120)
                         .cornerRadius(AppConstants.CornerRadius.xl)
                         .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 5)
+                        .accessibilityHidden(true)
 
-                    Text("AngelLive x 小声逼逼")
+                    Text("AngelLive")
                         .font(.title.bold())
                         .foregroundStyle(AppConstants.Colors.primaryText)
                         .multilineTextAlignment(.center)
@@ -53,7 +56,10 @@ struct AboutUSView: View {
                         .foregroundStyle(AppConstants.Colors.primaryText)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                    LazyVGrid(columns: Self.qrGridColumns, spacing: AppConstants.Spacing.lg) {
+                    LazyVGrid(
+                        columns: dynamicTypeSize.isAccessibilitySize ? [GridItem(.flexible())] : Self.qrGridColumns,
+                        spacing: AppConstants.Spacing.lg
+                    ) {
                         AboutQRCodeCard(
                             imageName: "qrcode-telegram",
                             title: "Telegram",
@@ -62,19 +68,13 @@ struct AboutUSView: View {
                         )
 
                         AboutQRCodeCard(
-                            imageName: "qrcode-community",
-                            title: "小声逼逼",
-                            buttonTitle: "访问小声逼逼",
-                            url: URL(string: "https://t.me/me888888888888/")!
+                            imageName: "qrcode-github",
+                            title: "GitHub",
+                            buttonTitle: "访问项目",
+                            url: URL(string: "https://github.com/pcccccc/AngelLive")!
                         )
                     }
-
-                    Link(destination: URL(string: "https://github.com/pcccccc/AngelLive")!) {
-                        Label("GitHub 项目与反馈", systemImage: "arrow.up.right")
-                            .font(.caption)
-                            .foregroundStyle(AppConstants.Colors.link)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
+                    .frame(maxWidth: 2 * AboutQRCodeCard.imageSide + AppConstants.Spacing.lg)
                 }
                 .padding()
                 .background(AppConstants.Colors.materialBackground)
@@ -117,6 +117,8 @@ struct AboutUSView: View {
 }
 
 private struct AboutQRCodeCard: View {
+    static let imageSide: CGFloat = 140
+
     @Environment(\.openURL) private var openURL
 
     let imageName: String
@@ -130,7 +132,7 @@ private struct AboutQRCodeCard: View {
                 .resizable()
                 .interpolation(.none)
                 .scaledToFit()
-                .frame(width: 140, height: 140)
+                .frame(width: Self.imageSide, height: Self.imageSide)
                 .background(Color.white)
                 .clipShape(.rect(cornerRadius: AppConstants.CornerRadius.md))
                 .shadow(color: .black.opacity(0.1), radius: 5, x: 0, y: 2)

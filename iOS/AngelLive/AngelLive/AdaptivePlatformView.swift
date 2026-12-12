@@ -22,12 +22,11 @@ struct AdaptivePlatformView: View {
                 if pluginAvailability.hasAvailablePlugins {
                     IOSPlatformPage(open: { navigationPath.append(.platform($0)) }, addContent: { showAddSheet = true })
                         .sheet(isPresented: $showAddSheet, onDismiss: openPendingPluginSources) {
-                            AddContentSheet { sourceURLs in
-                                pendingPluginSourceURLs = sourceURLs
-                                showAddSheet = false
+                            NavigationStack {
+                                PluginSourceAddView { sourceURLs in
+                                    pendingPluginSourceURLs = sourceURLs
+                                }
                             }
-                            .presentationDetents([.medium, .large])
-                            .presentationDragIndicator(.visible)
                         }
                 } else {
                     ShellConfigView(onOpenPluginSources: openPluginSources)
@@ -108,7 +107,7 @@ struct IOSPlatformPage: View {
                     Button(action: addContent) {
                         FullUIKubaiLineTemplateImages.shared.image(.plus, strokeWidth: 2.2, displayScale: displayScale)
                     }
-                    .accessibilityLabel("添加视频或订阅")
+                    .accessibilityLabel("添加来源")
                     .accessibilityIdentifier("platform.add")
                 }
             }
@@ -126,117 +125,6 @@ struct IOSPlatformPage: View {
                 )
             }
             .presentationDragIndicator(.visible)
-        }
-    }
-}
-
-// MARK: - 添加内容 Sheet
-
-private struct AddContentSheet: View {
-    @Environment(StreamBookmarkService.self) private var bookmarkService
-    @Environment(PluginSourceManager.self) private var pluginSourceManager
-    @Environment(\.dismiss) private var dismiss
-
-    let onOpenPluginSources: ([String]) -> Void
-
-    @State private var inputURL = ""
-    @State private var inputTitle = ""
-    @State private var isProcessing = false
-
-    private var trimmedURL: String {
-        inputURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var isSubscriptionURL: Bool {
-        guard !trimmedURL.isEmpty else { return false }
-        if let url = URL(string: trimmedURL) {
-            return url.pathExtension.lowercased() == "json"
-        }
-        return trimmedURL.lowercased().hasSuffix(".json")
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    TextField("标题（可选）", text: $inputTitle)
-
-                    TextField("输入地址", text: $inputURL)
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .autocapitalization(.none)
-
-                    Button {
-                        handleAdd()
-                    } label: {
-                        HStack {
-                            if isProcessing {
-                                ProgressView()
-                                    .scaleEffect(0.8)
-                            } else {
-                                FullUISettingRowKubaiIcon(.circlePlus, palette: .messageGreen, size: 22, frameWidth: 24)
-                            }
-                            Text("添加")
-                        }
-                    }
-                    .disabled(trimmedURL.isEmpty || isProcessing)
-
-                    if let error = pluginSourceManager.errorMessage {
-                        PluginSourceErrorCard(title: "插件源异常", message: error)
-                    }
-                } header: {
-                    Text("添加视频或订阅")
-                } footer: {
-                    Text("输入视频地址添加到收藏，可在收藏页直接播放")
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("添加")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .disabled(isProcessing)
-                }
-            }
-        }
-        .interactiveDismissDisabled(isProcessing)
-    }
-
-    private func handleAdd() {
-        let url = trimmedURL
-        let title = inputTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shouldTreatAsSubscription = isSubscriptionURL
-        guard !url.isEmpty else { return }
-
-        isProcessing = true
-        Task {
-            if shouldTreatAsSubscription {
-                let addedURLs = await pluginSourceManager.addSourceFromInput(url)
-                if !addedURLs.isEmpty {
-                    inputURL = ""
-                    inputTitle = ""
-                    isProcessing = false
-                    onOpenPluginSources(addedURLs)
-                    dismiss()
-                    return
-                }
-            } else {
-                let addedURLs = await pluginSourceManager.addSourceWithKeyResolution(url)
-                if !addedURLs.isEmpty {
-                    inputURL = ""
-                    inputTitle = ""
-                    isProcessing = false
-                    onOpenPluginSources(addedURLs)
-                    dismiss()
-                    return
-                } else if pluginSourceManager.errorMessage == nil {
-                    await bookmarkService.add(title: title.isEmpty ? url : title, url: url)
-                    inputURL = ""
-                    inputTitle = ""
-                }
-            }
-            isProcessing = false
         }
     }
 }

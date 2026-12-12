@@ -53,13 +53,14 @@ private struct TVFullUIAboutView: View {
     var body: some View {
         VStack(spacing: 16) {
             VStack(spacing: 8) {
-                Image("about-collaboration")
+                Image("icon")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 96, height: 96)
                     .clipShape(.rect(cornerRadius: 20))
+                    .accessibilityHidden(true)
 
-                Text("AngelLive x 小声逼逼")
+                Text("AngelLive")
                     .font(.title)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -75,17 +76,7 @@ private struct TVFullUIAboutView: View {
 
             HStack(alignment: .top, spacing: 40) {
                 TVAboutQRCodeCard(imageName: "qrcode-telegram", title: "Telegram")
-                TVAboutQRCodeCard(imageName: "qrcode-community", title: "小声逼逼")
-            }
-            .padding(.top, 8)
-
-            VStack(spacing: 4) {
-                Text("GitHub 项目与反馈")
-                    .font(.caption)
-
-                Text("github.com/pcccccc/AngelLive")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                TVAboutQRCodeCard(imageName: "qrcode-github", title: "GitHub")
             }
             .padding(.top, 8)
 

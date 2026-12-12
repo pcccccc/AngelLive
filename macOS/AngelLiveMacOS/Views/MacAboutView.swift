@@ -8,7 +8,6 @@ import SwiftUI
 
 struct MacAboutView: View {
     private static let telegramURL = URL(string: "https://t.me/angelliveapp")!
-    private static let communityURL = URL(string: "https://t.me/me888888888888/")!
     private static let githubURL = URL(string: "https://github.com/pcccccc/AngelLive")!
 
     private var appVersion: String {
@@ -26,14 +25,14 @@ struct MacAboutView: View {
     var body: some View {
         VStack(spacing: 16) {
             VStack(spacing: 8) {
-                Image("about-collaboration")
+                Image("icon")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 96, height: 96)
                     .clipShape(.rect(cornerRadius: 20))
                     .accessibilityHidden(true)
 
-                Text("AngelLive x 小声逼逼")
+                Text("AngelLive")
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
 
@@ -55,18 +54,12 @@ struct MacAboutView: View {
                     )
 
                     MacAboutQRCodeCard(
-                        imageName: "qrcode-community",
-                        title: "小声逼逼",
-                        linkTitle: "访问小声逼逼",
-                        destination: Self.communityURL
+                        imageName: "qrcode-github",
+                        title: "GitHub",
+                        linkTitle: "访问项目",
+                        destination: Self.githubURL
                     )
                 }
-            }
-
-            Link(destination: Self.githubURL) {
-                Label("GitHub 项目与反馈", systemImage: "arrow.up.right")
-                    .font(.subheadline)
-                    .frame(minHeight: 24)
             }
 
             Text("本软件完全免费，仅用于学习交流编程技术，严禁将本项目用于商业目的。如有任何商业行为，均与本项目无关！")
