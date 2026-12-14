@@ -16,6 +16,7 @@ nonisolated enum DanmakuPlayerCoordinateSpace: Hashable, Sendable {
 
 struct DanmakuPlaybackOverlay: View {
     @Environment(RoomInfoViewModel.self) private var viewModel
+    @Environment(\.fullUIPlayerIsFullscreen) private var isFullscreen
     @Environment(\.fullUILandscapePlayerLayout) private var landscapeLayout
 
     let avoidance: DanmakuSmartAvoidanceController?
@@ -50,9 +51,11 @@ struct DanmakuPlaybackOverlay: View {
             )
             .frame(width: geometry.size.width, height: height)
             .position(x: geometry.size.width / 2, y: yOffset + height / 2)
-            .allowsHitTesting(false)
             .clipped()
         }
+        // 横向与全屏视频对齐，纵向保留安全区供控制条避让计算。
+        .ignoresSafeArea(isFullscreen ? .container : [], edges: .horizontal)
+        .allowsHitTesting(false)
     }
 
     private func protectedZones(in geometry: GeometryProxy, yOffset: CGFloat, height: CGFloat) -> [DanmakuProtectedZone] {
