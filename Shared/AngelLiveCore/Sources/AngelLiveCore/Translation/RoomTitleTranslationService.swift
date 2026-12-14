@@ -21,6 +21,7 @@ public final class RoomTitleTranslationService {
     private let coordinator: TranslationWorkCoordinator
     private let danmakuBroker: DanmakuTranslationBroker
     private let displayCacheCapacity: Int
+    private let testTranslationTimeout: Duration
     private var displayedTranslations: [RoomTranslationRequestIdentity: String] = [:]
     private var displayCacheOrder: [RoomTranslationRequestIdentity] = []
 
@@ -40,7 +41,8 @@ public final class RoomTitleTranslationService {
         llmProvider: any RoomTranslationProvider,
         coordinator: TranslationWorkCoordinator = TranslationWorkCoordinator(),
         danmakuBroker: DanmakuTranslationBroker = .shared,
-        displayCacheCapacity: Int = 200
+        displayCacheCapacity: Int = 200,
+        testTranslationTimeout: Duration = .seconds(30)
     ) {
         self.settings = settings
         self.languageDetector = languageDetector
@@ -49,6 +51,7 @@ public final class RoomTitleTranslationService {
         self.coordinator = coordinator
         self.danmakuBroker = danmakuBroker
         self.displayCacheCapacity = max(1, displayCacheCapacity)
+        self.testTranslationTimeout = testTranslationTimeout
     }
 
     public func displayTitle(for original: String) -> String {
@@ -117,14 +120,12 @@ public final class RoomTitleTranslationService {
             if let retrying = provider as? any RoomTranslationRetrying {
                 await retrying.prepareForExplicitRetry()
             }
-            let result = try await withThrowingTaskGroup(of: String.self) { group in
-                group.addTask { try await provider.translate(request) }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(30))
-                    throw RoomTranslationError.unavailable
-                }
-                defer { group.cancelAll() }
-                return try await group.next()!
+            let timeout = testTranslationTimeout
+            let result = try await AsyncDeadline.run(
+                timeout: timeout,
+                timeoutError: RoomTranslationError.unavailable
+            ) {
+                try await provider.translate(request)
             }
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !result.isEmpty else { throw RoomTranslationError.invalidResponse }

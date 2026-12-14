@@ -1002,14 +1002,11 @@ public actor PlatformSessionManager {
         try await store.seedPersistedSessionHeader(
             pluginId: owner, transactionId: transactionId, cookieHeader: originalCookie, domains: domains
         )
-        let refresh = try await withThrowingTaskGroup(of: LiveParsePluginManager.CredentialRefreshResult.self) { group in
-            group.addTask { try await pluginManager.callOptionalRefreshCredential(using: lease, transactionId: transactionId) }
-            group.addTask {
-                try await Task.sleep(for: .seconds(15))
-                throw URLError(.timedOut)
-            }
-            defer { group.cancelAll() }
-            return try await group.next() ?? .expired
+        let refresh = try await AsyncDeadline.run(
+            timeout: .seconds(15),
+            timeoutError: URLError(.timedOut)
+        ) {
+            try await pluginManager.callOptionalRefreshCredential(using: lease, transactionId: transactionId)
         }
         let needsProbe: Bool
         var uid: String?
@@ -1191,19 +1188,10 @@ public actor PlatformSessionManager {
     private static func fetchCredentialStatusFromPlugin(
         pluginId: String, pluginManager: LiveParsePluginManager
     ) async -> CredentialStatus? {
-        await withTaskGroup(of: CredentialStatus?.self) { group in
-            group.addTask {
-                try? await pluginManager.callDecodable(
-                    pluginId: pluginId, function: "validateCredential", payload: ["credentialAvailable": true]
-                )
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(5))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        try? await AsyncDeadline.run(timeout: .seconds(5)) {
+            try await pluginManager.callDecodable(
+                pluginId: pluginId, function: "validateCredential", payload: ["credentialAvailable": true]
+            )
         }
     }
 
@@ -1290,6 +1278,8 @@ public actor PlatformSessionManager {
         }
     }
 
+    private struct CookieValidationTimeoutError: Error {}
+
     private func validateCookie(
         pluginId: String,
         cookie: String,
@@ -1300,8 +1290,11 @@ public actor PlatformSessionManager {
         pluginManager: LiveParsePluginManager = LiveParsePlugins.shared,
         timeout: Duration
     ) async -> PlatformSessionValidationResult {
-        await withTaskGroup(of: PlatformSessionValidationResult.self) { group in
-            group.addTask {
+        do {
+            return try await AsyncDeadline.run(
+                timeout: timeout,
+                timeoutError: CookieValidationTimeoutError()
+            ) {
                 await self.validateCookie(
                     pluginId: pluginId,
                     cookie: cookie,
@@ -1312,17 +1305,12 @@ public actor PlatformSessionManager {
                     pluginManager: pluginManager
                 )
             }
-            group.addTask {
-                do {
-                    try await Task.sleep(for: timeout)
-                } catch {
-                    return .networkError("扫码凭据校验已取消")
-                }
-                return .networkError("扫码凭据校验超时")
-            }
-            let first = await group.next() ?? .networkError("扫码凭据校验失败")
-            group.cancelAll()
-            return first
+        } catch is CancellationError {
+            return .networkError("扫码凭据校验已取消")
+        } catch is CookieValidationTimeoutError {
+            return .networkError("扫码凭据校验超时")
+        } catch {
+            return .networkError("扫码凭据校验失败")
         }
     }
 

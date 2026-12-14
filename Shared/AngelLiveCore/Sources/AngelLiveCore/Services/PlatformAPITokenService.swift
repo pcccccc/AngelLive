@@ -13,10 +13,14 @@ public final class PlatformAPITokenService {
     public private(set) var contentRevision = 0
     public private(set) var revisions: [String: Int] = [:]
     private let manager: LiveParsePluginManager
+    private let validationTimeout: Duration
     private var attempts: [String: UUID] = [:]
 
     public convenience init() { self.init(manager: LiveParsePlugins.shared) }
-    init(manager: LiveParsePluginManager) { self.manager = manager }
+    init(manager: LiveParsePluginManager, validationTimeout: Duration = .seconds(30)) {
+        self.manager = manager
+        self.validationTimeout = validationTimeout
+    }
 
     public func statusText(pluginId: String) -> String {
         guard let status = statuses[pluginId] else { return "未配置" }
@@ -59,21 +63,17 @@ public final class PlatformAPITokenService {
         let baseline = try await manager.apiTokenVault.snapshot(pluginId: pluginId)
         let lease = try manager.runtimeLease(pluginId: pluginId)
         guard lease.credentialKinds.contains(candidate.kind.rawValue) else { throw APITokenError.invalid }
+        let timeout = validationTimeout
         let status: CredentialStatus
         do {
-            status = try await withThrowingTaskGroup(of: CredentialStatus.self) { group in
-                group.addTask { [manager] in
-                    try await manager.callDecodableUsingIsolatedCredential(
-                        pluginId: pluginId, function: "validateCredential",
-                        payload: candidate.payload, cookie: "", uid: nil, runtimeLease: lease
-                    )
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(30))
-                    throw LiveParsePluginError.standardized(.init(code: .timeout, message: "校验超时"))
-                }
-                defer { group.cancelAll() }
-                return try await group.next()!
+            status = try await AsyncDeadline.run(
+                timeout: timeout,
+                timeoutError: LiveParsePluginError.standardized(.init(code: .timeout, message: "校验超时"))
+            ) { [manager] in
+                try await manager.callDecodableUsingIsolatedCredential(
+                    pluginId: pluginId, function: "validateCredential",
+                    payload: candidate.payload, cookie: "", uid: nil, runtimeLease: lease
+                )
             }
         } catch { throw APITokenCallPolicy.safeError(error) }
         try Task.checkCancellation()
@@ -113,16 +113,12 @@ public final class PlatformAPITokenService {
                 failures[pluginId] = nil
                 return
             }
-            let status: CredentialStatus = try await withThrowingTaskGroup(of: CredentialStatus.self) { group in
-                group.addTask { [manager] in
-                    try await manager.callDecodable(pluginId: pluginId, function: "getCredentialStatus", sensitive: true)
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(30))
-                    throw LiveParsePluginError.standardized(.init(code: .timeout, message: "校验超时"))
-                }
-                defer { group.cancelAll() }
-                return try await group.next()!
+            let timeout = validationTimeout
+            let status: CredentialStatus = try await AsyncDeadline.run(
+                timeout: timeout,
+                timeoutError: LiveParsePluginError.standardized(.init(code: .timeout, message: "校验超时"))
+            ) { [manager] in
+                try await manager.callDecodable(pluginId: pluginId, function: "getCredentialStatus", sensitive: true)
             }
             try await manager.apiTokenVault.check(pluginId: pluginId, generation: snapshot.generation)
             guard ["valid", "invalid", "expired", "missing"].contains(status.state) else { throw APITokenError.invalid }

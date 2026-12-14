@@ -398,22 +398,15 @@ public actor PlaylistPlatformService {
 
     private func playbackPayload(for channel: M3UPlaylistChannel, roomId: String, liveType: String) async -> [[String: Any]] {
         let fetcher = self.fetcher
-        let expanded = await withTaskGroup(of: (Int, [PlaybackQuality]).self) { group in
-            for (index, line) in channel.lines.enumerated() {
-                group.addTask {
-                    (index, await Self.qualities(for: line, fetcher: fetcher))
-                }
-            }
-            var result: [Int: [PlaybackQuality]] = [:]
-            for await (index, qualities) in group {
-                result[index] = qualities
-            }
-            return result
+        let expanded = await AsyncDeadline.map(channel.lines) { line in
+            await Self.qualities(for: line, fetcher: fetcher)
         }
 
         return channel.lines.indices.map { index in
             let line = channel.lines[index]
-            let qualities = expanded[index] ?? [PlaybackQuality(title: "默认", url: line.url, qn: 0, codeType: Self.codeType(forURL: line.url))]
+            let qualities = index < expanded.count
+                ? expanded[index]
+                : [PlaybackQuality(title: "默认", url: line.url, qn: 0, codeType: Self.codeType(forURL: line.url))]
             return [
                 "cdn": "线路 \(index + 1)",
                 "qualitys": qualities.map { quality in

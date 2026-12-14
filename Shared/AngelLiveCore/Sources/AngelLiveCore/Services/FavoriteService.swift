@@ -196,23 +196,11 @@ public final class FavoriteService: NSObject {
     
     // 添加超时保护的辅助方法
     private static func withTimeout<T: Sendable>(seconds: TimeInterval, operation: @escaping @Sendable () async throws -> T) async throws -> T {
-        return try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { @Sendable in
-                try await operation()
-            }
-
-            group.addTask { @Sendable in
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw CancellationError()
-            }
-
-            guard let result = try await group.next() else {
-                throw CancellationError()
-            }
-
-            group.cancelAll()
-            return result
-        }
+        try await AsyncDeadline.run(
+            timeout: .nanoseconds(Int64(max(0, seconds) * 1_000_000_000)),
+            timeoutError: CancellationError(),
+            operation: operation
+        )
     }
     
     /// 将任意错误转成可展示文案(人话 + 建议 + 错误码)。

@@ -18,7 +18,7 @@ class ContentProvider: TVTopShelfContentProvider {
     /// 整体超时时间（秒）
     private let totalTimeout: TimeInterval = 20
     /// 单个请求超时时间（秒）
-    private static let singleRequestTimeout: TimeInterval = 8
+    private nonisolated static let singleRequestTimeout: TimeInterval = 8
 
     private static let appGroupIdentifier = "group.dev.idog.angellivetvos"
 
@@ -143,47 +143,23 @@ class ContentProvider: TVTopShelfContentProvider {
 
     /// 带超时保护的并行获取直播状态
     private static func fetchLiveStatusWithTimeout(favorites: [LiveModel]) async -> [LiveModel] {
-        await withTaskGroup(of: LiveModel?.self) { group in
-            // 为每个收藏添加任务
-            for favorite in favorites {
-                group.addTask {
-                    await fetchSingleLiveStatus(favorite: favorite)
-                }
-            }
-
-            var liveStreamers: [LiveModel] = []
-
-            // 收集结果
-            for await result in group {
-                if let streamer = result, streamer.liveState == "1" {
-                    liveStreamers.append(streamer)
-                }
-            }
-
-            return liveStreamers
+        let results = await AsyncDeadline.map(favorites) { favorite in
+            await fetchSingleLiveStatus(favorite: favorite)
+        }
+        return results.compactMap { streamer in
+            guard let streamer, streamer.liveState == "1" else { return nil }
+            return streamer
         }
     }
 
     /// 获取单个主播的直播状态
-    private static func fetchSingleLiveStatus(favorite: LiveModel) async -> LiveModel? {
+    private nonisolated static func fetchSingleLiveStatus(favorite: LiveModel) async -> LiveModel? {
         do {
-            // 带单个请求超时
-            return try await withThrowingTaskGroup(of: LiveModel.self) { group in
-                group.addTask {
-                    try await ApiManager.fetchLastestLiveInfo(liveModel: favorite)
-                }
-
-                group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64(singleRequestTimeout * 1_000_000_000))
-                    throw CancellationError()
-                }
-
-                guard let result = try await group.next() else {
-                    throw CancellationError()
-                }
-
-                group.cancelAll()
-                return result
+            return try await AsyncDeadline.run(
+                timeout: .nanoseconds(Int64(singleRequestTimeout * 1_000_000_000)),
+                timeoutError: CancellationError()
+            ) {
+                try await ApiManager.fetchLastestLiveInfo(liveModel: favorite)
             }
         } catch {
             Logger.warning("[TopShelf] Failed to fetch status for \(favorite.userName): \(error)", category: .app)

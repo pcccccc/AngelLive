@@ -1313,23 +1313,18 @@ public final class LiveParsePluginManager: @unchecked Sendable {
     func callDeviceAuth<T: Decodable & Sendable>(using lease: LiveParsePluginRuntimeLease, function: String, payload: [String: Any]) async throws -> T {
         let data = try JSONSerialization.data(withJSONObject: payload)
         do {
-            return try await withThrowingTaskGroup(of: Data.self) { group in
-                group.addTask {
-                    await lease.plugin.runtime.beginSensitiveLoggingSuppression(apiTokenSession: true, deviceAuthSession: true)
-                    try await lease.plugin.load()
-                    let input = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-                    let result = try await lease.plugin.runtime.callPluginFunction(name: function, payload: input, checkSynchronousException: true)
-                    guard JSONSerialization.isValidJSONObject(result) else { throw APITokenError.invalid }
-                    return try JSONSerialization.data(withJSONObject: result)
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(30))
-                    throw LiveParsePluginError.standardized(.init(code: .timeout, message: "授权请求超时。"))
-                }
-                defer { group.cancelAll() }
-                guard let result = try await group.next() else { throw APITokenError.invalid }
-                return try JSONDecoder().decode(T.self, from: result)
+            let result = try await AsyncDeadline.run(
+                timeout: .seconds(30),
+                timeoutError: LiveParsePluginError.standardized(.init(code: .timeout, message: "授权请求超时。"))
+            ) {
+                await lease.plugin.runtime.beginSensitiveLoggingSuppression(apiTokenSession: true, deviceAuthSession: true)
+                try await lease.plugin.load()
+                let input = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                let result = try await lease.plugin.runtime.callPluginFunction(name: function, payload: input, checkSynchronousException: true)
+                guard JSONSerialization.isValidJSONObject(result) else { throw APITokenError.invalid }
+                return try JSONSerialization.data(withJSONObject: result)
             }
+            return try JSONDecoder().decode(T.self, from: result)
         } catch { throw APITokenCallPolicy.safeError(error) }
     }
 

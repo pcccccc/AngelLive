@@ -315,6 +315,46 @@ struct PlatformAPITokenTests {
         let result: TokenProbe = try await fixture.manager.callDecodable(pluginId: fixture.pluginId, function: function)
         #expect(result.received == nil)
     }
+
+    @Test @MainActor
+    func pendingValidationAndRefreshRespectDeadlineAndCancellationWithoutMutatingVault() async throws {
+        let fixture = try TokenFixture()
+        defer { fixture.remove() }
+        await fixture.enable()
+        try await fixture.store("fixture-secret-a")
+
+        let fastTimeoutService = PlatformAPITokenService(
+            manager: fixture.manager,
+            validationTimeout: .milliseconds(50)
+        )
+        do {
+            try await fastTimeoutService.validateAndSave(pluginId: fixture.pluginId, token: "pending")
+            Issue.record("Timed-out credential validation must throw standardized timeout error")
+        } catch let LiveParsePluginError.standardized(value) {
+            #expect(value.code == .timeout)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(try await fixture.vault.record(pluginId: fixture.pluginId)?.token == "fixture-secret-a")
+
+        let slowService = PlatformAPITokenService(
+            manager: fixture.manager,
+            validationTimeout: .seconds(10)
+        )
+        let validateTask = Task { @MainActor in
+            try await slowService.validateAndSave(pluginId: fixture.pluginId, token: "pending")
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        validateTask.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await validateTask.value
+        }
+        #expect(try await fixture.vault.record(pluginId: fixture.pluginId)?.token == "fixture-secret-a")
+
+        try await fixture.store("pending")
+        await fastTimeoutService.refresh(pluginId: fixture.pluginId)
+        #expect(fastTimeoutService.failures[fixture.pluginId] == "校验失败，请稍后重试；已保存的凭据仍保留。")
+    }
 }
 
 private struct TokenProbe: Decodable {

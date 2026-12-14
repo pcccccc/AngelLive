@@ -93,6 +93,46 @@ struct RoomTitleTranslationTests {
     }
 
     @Test @MainActor
+    func explicitTestTranslationDeadlineAndCallerCancellation() async throws {
+        let fixture = SettingsFixture()
+        fixture.settings.isEnabled = true
+        fixture.settings.engine = .apple
+
+        let hungProvider = ManualTranslationProvider()
+        defer {
+            Task { await hungProvider.resumeAll(throwing: CancellationError()) }
+        }
+        let timedService = makeService(
+            fixture: fixture,
+            provider: hungProvider,
+            testTranslationTimeout: .milliseconds(50)
+        )
+        await #expect(throws: RoomTranslationError.unavailable) {
+            _ = try await timedService.testTranslation()
+        }
+        #expect(timedService.lastErrorMessage == RoomTranslationError.unavailable.recoveryMessage(for: .apple))
+
+        let cancelProvider = ManualTranslationProvider()
+        defer {
+            Task { await cancelProvider.resumeAll(throwing: CancellationError()) }
+        }
+        let cancelService = makeService(
+            fixture: fixture,
+            provider: cancelProvider,
+            testTranslationTimeout: .seconds(10)
+        )
+        let task = Task { @MainActor in
+            try await cancelService.testTranslation()
+        }
+        await cancelProvider.waitForCallCount(1)
+        task.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+        #expect(cancelService.lastErrorMessage == nil)
+    }
+
+    @Test @MainActor
     func cloudAvailabilitySeparatesConfigurationCredentialsAndSecureStorage() throws {
         let fixture = SettingsFixture()
         fixture.settings.engine = .llm
@@ -964,13 +1004,16 @@ private final class TranslationURLProtocol: URLProtocol {
 @MainActor
 private func makeService(
     fixture: SettingsFixture,
-    provider: any RoomTranslationProvider
+    provider: any RoomTranslationProvider,
+    testTranslationTimeout: Duration = .seconds(30)
 ) -> RoomTitleTranslationService {
     RoomTitleTranslationService(
         settings: fixture.settings,
         languageDetector: FixedLanguageDetector(language: "en"),
         appleProvider: provider,
-        llmProvider: provider
+        llmProvider: provider,
+        danmakuBroker: DanmakuTranslationBroker(cloudMinimumRequestInterval: .zero),
+        testTranslationTimeout: testTranslationTimeout
     )
 }
 
