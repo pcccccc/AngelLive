@@ -6,6 +6,26 @@
         <description>Angel Live macOS 应用更新</description>
         <language>zh-cn</language>
         <item>
+            <title>Angel Live 2.4.0 (Build 38)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0</link>
+            <sparkle:version>38</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>优化桌面播放与控制体验：支持 DLNA 与 AirPlay 投屏、弹幕显示避让、定时关闭及视频信息查看，统一播放器控制栏图标视觉尺寸。</li>
+                    <li>外观自定义与主题同步：支持界面外观自定义、主题导入导出、iCloud 同步及跨页面卡片密度切换。</li>
+                    <li>新增列表卡片右键菜单「复制链接」及启动默认页面偏好设置。</li>
+                    <li>优化播放帧率、清晰度优选与弹幕清晰度，修复新系统版本下的并发竞速闪退，提升缩略图缓存与 iCloud 同步可靠性。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Mon, 14 Dec 2026 16:08:43 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0/Angel.Live.2.4.0.Universal.Build38.dmg"
+                       sparkle:edSignature="Ts64qEb8AaterINsOLrS671nH2U+XihSslJOxoyU+h5TzXLNxzmRBdBaOy2N2dyyVeBW9igIDurE5FLAxHaSDg=="
+                       length="91642192"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Angel Live 2.4.0 Beta 4 (Build 36)</title>
             <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta4</link>
             <sparkle:channel>beta</sparkle:channel>
