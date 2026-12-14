@@ -14,25 +14,18 @@ import Darwin
 import AngelLiveDependencies
 import AngelLiveCore
 
-private enum TVHomeRecommendationAvailability {
-    case unconfirmed
-    case available
-    case unavailable
-}
-
 struct ContentView: View {
     
     var appViewModel: AppState
     @State private var searchLiveViewModel: LiveViewModel
     var favoriteLiveViewModel: LiveViewModel
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("SimpleLive.Setting.ShowHomeRecommendation") private var showHomeRecommendation = true
 
     @State private var showPluginSyncPrompt = false
     @State private var showUpdateToast = false
     @State private var updateToastTitle = ""
     @State private var updateToastSuccess = true
-    @State private var homeRecommendationAvailability = TVHomeRecommendationAvailability.unconfirmed
+    @State private var homeRecommendationAvailability = HomeStartupTabPolicy.Availability.unconfirmed
     @State private var hasLoadedTopShelfFavorites = false
     private var updateToastOptions: SimpleToastOptions {
         SimpleToastOptions(alignment: presentsFullUI ? .topTrailing : .topLeading, hideAfter: 2.0)
@@ -47,7 +40,7 @@ struct ContentView: View {
     }
 
     private var shouldShowHomeTab: Bool {
-        presentsFullUI && showHomeRecommendation && homeRecommendationAvailability != .unavailable
+        homeRecommendationAvailability.showsHomeTab(hasAvailablePlugins: presentsFullUI)
     }
 
     private var tabSelection: Binding<Int> {
@@ -104,10 +97,6 @@ struct ContentView: View {
             guard wasFullUI, !isFullUI else { return }
             hasLoadedTopShelfFavorites = false
             TopShelfManager.publish(favorites: [])
-        }
-        .onChange(of: presentsFullUI && !showHomeRecommendation, initial: true) { _, prefersFavorites in
-            guard prefersFavorites, appViewModel.selection == 4 else { return }
-            appViewModel.selection = 0
         }
         .onChange(of: appViewModel.favoriteViewModel.listVersion) { _, _ in
             guard presentsFullUI, hasLoadedTopShelfFavorites else { return }
@@ -402,13 +391,9 @@ struct ContentView: View {
                 PlatformCapability.supports(.homeFeed, for: platform.liveType)
             }
 
-        if supportsHomeFeed {
-            homeRecommendationAvailability = .available
-        } else {
-            if appViewModel.selection == 4 {
-                appViewModel.selection = 0
-            }
-            homeRecommendationAvailability = .unavailable
+        homeRecommendationAvailability = supportsHomeFeed ? .available : .unavailable
+        if homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: appViewModel.selection == 4) {
+            appViewModel.selection = 0
         }
     }
 

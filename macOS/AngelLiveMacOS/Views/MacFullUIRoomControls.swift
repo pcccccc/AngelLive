@@ -482,9 +482,9 @@ struct MacFullUIRoomControls: View {
                     refreshTrigger += 1
                     viewModel.refreshPlayback()
                 } label: {
-                    KubaiLineIcon(.rotateCw, trigger: refreshTrigger, size: 17, strokeWidth: 2, color: .white)
-                        .frame(width: MacPlayerChrome.controlSize, height: MacPlayerChrome.controlSize)
-                        .contentShape(Rectangle())
+                    macPlayerLineIcon { size, strokeWidth in
+                        KubaiLineIcon(.rotateCw, trigger: refreshTrigger, size: size, strokeWidth: strokeWidth, color: .white)
+                    }
                 }
                 .onHover { if $0 && !viewModel.isLoading { refreshTrigger += 1 } }
                 .accessibilityLabel("刷新")
@@ -559,14 +559,16 @@ struct MacFullUIRoomControls: View {
 
     private var favoriteButton: some View {
         Button { Task { await toggleFavorite() } } label: {
-            KubaiLineIcon(.heart, isActive: isFavorite, size: 17, strokeWidth: 2,
-                          variant: isFavorite ? .fill : .outline,
-                          color: isFavorite ? SharedAssets.Colors.appAccent : .white)
-                .scaleEffect(isFavoriteHovered && !reduceMotion ? 1.1 : 1)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFavoriteHovered)
-                .frame(width: MacPlayerChrome.controlSize, height: MacPlayerChrome.controlSize)
-                .contentShape(Rectangle())
-                .opacity(isFavoriteLoading ? 0.4 : 1)
+            macPlayerLineIcon { size, strokeWidth in
+                KubaiLineIcon(.heart, isActive: isFavorite, size: size, strokeWidth: strokeWidth,
+                              variant: isFavorite ? .fill : .outline,
+                              color: isFavorite ? SharedAssets.Colors.appAccent : .white)
+                    .scaleEffect(isFavoriteHovered && !reduceMotion ? 1.1 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFavoriteHovered)
+                    // @2x 下心形的可见中心比同组符号低约 2 px，只校正字形。
+                    .offset(y: -1)
+            }
+            .opacity(isFavoriteLoading ? 0.4 : 1)
         }
         .onHover { isFavoriteHovered = $0 }
         .disabled(isFavoriteLoading)

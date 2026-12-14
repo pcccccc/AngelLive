@@ -406,7 +406,7 @@ struct SettingView: View {
     }
 
     private var homeRecommendationRow: some View {
-        MacSettingsSwitchRow(title: "显示推荐首页", subtitle: "关闭后隐藏首页，默认进入收藏。",
+        MacSettingsSwitchRow(title: "默认进入推荐首页", subtitle: "关闭后保留首页栏目，启动时默认选中收藏。",
                              symbol: "house.fill", color: .blue, kubaiIcon: .home, palette: .systemBlue,
                              isOn: $showHomeRecommendation)
     }

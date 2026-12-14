@@ -10,6 +10,26 @@ enum HomeHeroScrollEvent {
 
 @MainActor
 final class HomeHeroScrollViewport {
+    @MainActor
+    struct Layout: Equatable {
+        let viewportWidth: CGFloat
+        let pageCount: Int
+
+        func centerX(in view: UIScrollView) -> CGFloat {
+            pageCount == 3 ? view.bounds.width : 0
+        }
+
+        func matchesSize(of view: UIScrollView) -> Bool {
+            let width = view.bounds.width
+            return width > 0 && abs(width - viewportWidth) < 0.5
+                && abs(view.contentSize.width - CGFloat(pageCount) * width) < 0.5
+        }
+
+        func isCentered(in view: UIScrollView) -> Bool {
+            abs(view.contentOffset.x - centerX(in: view)) < 0.5
+        }
+    }
+
     private enum PendingAlignment {
         case layoutChanged
         case verifyCenter
@@ -39,6 +59,7 @@ final class HomeHeroScrollViewport {
     private var isActive = false
 
     var isProgrammaticScrolling: Bool { turn != nil }
+    private var isAligningLayout: Bool { probe?.expectedLayout != nil && pendingAlignment != nil }
 
     fileprivate func attach(_ probe: HomeHeroScrollActivityView, to scrollView: UIScrollView) {
         self.probe = probe
@@ -52,6 +73,7 @@ final class HomeHeroScrollViewport {
         stopSampling()
         turn = nil
         interactionPage = nil
+        pendingAlignment = nil
         self.probe = nil
         scrollView = nil
     }
@@ -66,7 +88,9 @@ final class HomeHeroScrollViewport {
     }
 
     func startNextPage() -> Bool {
+        synchronizeLayout()
         guard isActive, let scrollView, scrollView.bounds.width > 0,
+              !isAligningLayout,
               !beginInteractionIfTouching(), !scrollView.isDecelerating,
               interactionPage == nil, !isProgrammaticScrolling,
               scrollView.contentSize.width > scrollView.bounds.width * 1.5 else { return false }
@@ -95,8 +119,24 @@ final class HomeHeroScrollViewport {
     }
 
     fileprivate func layoutDidChange() {
+        if probe?.expectedLayout != nil {
+            turn = nil
+            interactionPage = nil
+        }
         pendingAlignment = .layoutChanged
         startSampling()
+    }
+
+    // SwiftUI, the scroll bounds and the page stack can resize in different
+    // frames. UIKit can also restore the old offset after all three agree.
+    fileprivate func synchronizeLayout() {
+        guard isActive, let scrollView, let layout = probe?.expectedLayout else { return }
+        if pendingAlignment == nil {
+            let idle = turn == nil && interactionPage == nil && !isTouching(scrollView)
+            guard !layout.matchesSize(of: scrollView) || (idle && !layout.isCentered(in: scrollView)) else { return }
+            layoutDidChange()
+        }
+        UIView.performWithoutAnimation { alignCenter(in: scrollView) }
     }
 
     private func pageEdges(in view: UIScrollView) -> ClosedRange<CGFloat> {
@@ -122,6 +162,10 @@ final class HomeHeroScrollViewport {
     }
 
     private func alignCenter(in view: UIScrollView) {
+        if let layout = probe?.expectedLayout {
+            setOffset(layout.centerX(in: view), in: view)
+            return
+        }
         let edges = pageEdges(in: view)
         setOffset((edges.lowerBound + edges.upperBound) / 2, in: view)
     }
@@ -133,13 +177,14 @@ final class HomeHeroScrollViewport {
         previousOffset = view.contentOffset.x
     }
 
+    private func isTouching(_ scrollView: UIScrollView) -> Bool {
+        let pan = scrollView.panGestureRecognizer.state
+        return scrollView.isTracking || scrollView.isDragging || pan == .began || pan == .changed
+    }
+
     @discardableResult
     func beginInteractionIfTouching() -> Bool {
-        guard isActive, let scrollView else { return false }
-        let pan = scrollView.panGestureRecognizer.state
-        guard scrollView.isTracking || scrollView.isDragging || pan == .began || pan == .changed else {
-            return false
-        }
+        guard isActive, let scrollView, !isAligningLayout, isTouching(scrollView) else { return false }
         recordInteraction(in: scrollView)
         startSampling()
         return true
@@ -171,17 +216,23 @@ final class HomeHeroScrollViewport {
 
     fileprivate func sample() {
         guard let scrollView else { return }
+        synchronizeLayout()
         if beginInteractionIfTouching() { return }
 
         if let pendingAlignment {
             switch pendingAlignment {
             case .layoutChanged:
-                self.pendingAlignment = nil
+                self.pendingAlignment = probe?.expectedLayout == nil ? nil : .verifyCenter
                 probe?.onEvent(.layoutChanged)
             case .verifyCenter:
                 // On iOS 17.0–17.3 UIKit has no explicit deceleration stop.
                 // Keep the new window centered until the old momentum ends.
-                UIView.performWithoutAnimation { alignCenter(in: scrollView) }
+                if let layout = probe?.expectedLayout {
+                    guard layout.matchesSize(of: scrollView), layout.isCentered(in: scrollView),
+                          !isTouching(scrollView) else { return }
+                } else {
+                    UIView.performWithoutAnimation { alignCenter(in: scrollView) }
+                }
                 if !scrollView.isDecelerating {
                     self.pendingAlignment = nil
                     stopSampling()
@@ -208,10 +259,16 @@ final class HomeHeroScrollViewport {
             return
         }
 
-        if scrollView.isDecelerating {
+        if scrollView.isDecelerating && (interactionPage != nil || probe?.expectedLayout == nil) {
             recordInteraction(in: scrollView)
         } else if previousOffset != scrollView.contentOffset.x {
-            recordInteraction(in: scrollView)
+            if probe?.expectedLayout == nil {
+                recordInteraction(in: scrollView)
+            } else {
+                // A final native snap can follow deceleration. It is not a new drag.
+                previousOffset = scrollView.contentOffset.x
+                stationaryFrames = 0
+            }
         } else if interactionPage != nil {
             stationaryFrames += 1
             if stationaryFrames >= 4 {
@@ -229,14 +286,16 @@ final class HomeHeroScrollViewport {
 /// Observes native paging without taking over the SwiftUI scroll delegate.
 struct HomeHeroScrollActivityProbe: UIViewRepresentable {
     let viewport: HomeHeroScrollViewport
+    let expectedLayout: HomeHeroScrollViewport.Layout?
     let onEvent: (HomeHeroScrollEvent) -> Void
 
     func makeUIView(context: Context) -> HomeHeroScrollActivityView {
-        HomeHeroScrollActivityView(viewport: viewport, onEvent: onEvent)
+        HomeHeroScrollActivityView(viewport: viewport, expectedLayout: expectedLayout, onEvent: onEvent)
     }
 
     func updateUIView(_ uiView: HomeHeroScrollActivityView, context: Context) {
         uiView.onEvent = onEvent
+        uiView.expectedLayout = expectedLayout
     }
 
     static func dismantleUIView(_ uiView: HomeHeroScrollActivityView, coordinator: ()) {
@@ -246,15 +305,23 @@ struct HomeHeroScrollActivityProbe: UIViewRepresentable {
 
 final class HomeHeroScrollActivityView: UIView {
     var onEvent: (HomeHeroScrollEvent) -> Void
+    var expectedLayout: HomeHeroScrollViewport.Layout? {
+        didSet {
+            if expectedLayout != oldValue, scrollView != nil { viewport.layoutDidChange() }
+        }
+    }
     private let viewport: HomeHeroScrollViewport
     private weak var scrollView: UIScrollView?
     private var offsetObservation: NSKeyValueObservation?
     private var sizeObservation: NSKeyValueObservation?
+    private var boundsObservation: NSKeyValueObservation?
     private var originalBounces = true
     private var originalContentInsetAdjustmentBehavior: UIScrollView.ContentInsetAdjustmentBehavior = .automatic
 
-    init(viewport: HomeHeroScrollViewport, onEvent: @escaping (HomeHeroScrollEvent) -> Void) {
+    init(viewport: HomeHeroScrollViewport, expectedLayout: HomeHeroScrollViewport.Layout?,
+         onEvent: @escaping (HomeHeroScrollEvent) -> Void) {
         self.viewport = viewport
+        self.expectedLayout = expectedLayout
         self.onEvent = onEvent
         super.init(frame: .zero)
         isUserInteractionEnabled = false
@@ -281,6 +348,11 @@ final class HomeHeroScrollActivityView: UIView {
         }
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if scrollView != nil { viewport.synchronizeLayout() }
+    }
+
     private func startObserving(_ enclosing: UIScrollView) {
         guard enclosing !== scrollView else { return }
         stopObserving()
@@ -301,11 +373,18 @@ final class HomeHeroScrollActivityView: UIView {
             guard change.oldValue?.width != change.newValue?.width else { return }
             MainActor.assumeIsolated { self?.viewport.layoutDidChange() }
         }
+        if expectedLayout != nil {
+            boundsObservation = enclosing.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
+                guard change.oldValue?.width != change.newValue?.width else { return }
+                MainActor.assumeIsolated { self?.viewport.layoutDidChange() }
+            }
+        }
     }
 
     func stopObserving() {
         offsetObservation = nil
         sizeObservation = nil
+        boundsObservation = nil
         viewport.detach(self)
         if let scrollView {
             scrollView.panGestureRecognizer.removeTarget(self, action: #selector(panChanged))

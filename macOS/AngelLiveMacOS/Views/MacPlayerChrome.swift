@@ -236,6 +236,17 @@ func macPlayerIcon(_ symbol: String, color: Color = .white) -> some View {
         .contentShape(Rectangle())
 }
 
+func macPlayerLineIcon<Icon: View>(
+    _ icon: (_ size: CGFloat, _ strokeWidth: Double) -> Icon
+) -> some View {
+    // Kubai 的 24 单位画布包含留白。23.5 pt 使字形接近 18 pt 半粗体符号，反算描边以保持 2 pt。
+    let size: CGFloat = 23.5
+    let strokeWidth = 2 * 24 / Double(size)
+    return icon(size, strokeWidth)
+        .frame(width: MacPlayerChrome.controlSize, height: MacPlayerChrome.controlSize)
+        .contentShape(Rectangle())
+}
+
 func macPlayerText(_ title: String) -> some View {
     Text(title)
         .font(.system(size: 15, weight: .semibold))

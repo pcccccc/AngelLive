@@ -77,11 +77,11 @@ struct GeneralSettingView: View {
 
             if appViewModel.pluginAvailability.hasAvailablePlugins {
                 Toggle(isOn: $showHomeRecommendation) {
-                    Text("显示推荐页面")
+                    Text("默认进入推荐页面")
                         .foregroundColor(.primary)
                 }
                 .frame(height: 45)
-                .accessibilityHint("关闭后隐藏推荐页面，并在启动时显示收藏。")
+                .accessibilityHint("关闭后保留推荐页面，并在启动时默认选中收藏。")
 
                 Toggle(isOn: $generalSettingModel.vodAutoplayEnabled) {
                     Text("剧集自动连播")

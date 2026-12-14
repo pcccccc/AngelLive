@@ -63,7 +63,9 @@ class AppState {
         _ = playerSettingsViewModel
         _ = generalSettingsViewModel
         remoteInputService.start()
-        selection = pluginAvailability.hasAvailablePlugins ? 4 : 0
+        let stored = UserDefaults.standard.object(forKey: "SimpleLive.Setting.ShowHomeRecommendation") as? Bool
+        let policy = HomeStartupTabPolicy(prefersRecommendations: stored ?? true)
+        selection = policy.initialTab(hasAvailablePlugins: pluginAvailability.hasAvailablePlugins) == .recommendations ? 4 : 0
 
         // 注入插件安装确认请求器
         pluginSourceManager.consentRequester = consentService

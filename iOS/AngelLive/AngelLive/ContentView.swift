@@ -20,12 +20,6 @@ enum TabSelection: Hashable {
     case search
 }
 
-private enum HomeRecommendationAvailability {
-    case unconfirmed
-    case available
-    case unavailable
-}
-
 private extension EnvironmentValues {
     var hasVerticalToolbar: Bool {
         if #available(iOS 27.1, *) {
@@ -36,8 +30,13 @@ private extension EnvironmentValues {
 }
 
 struct ContentView: View {
-    @State private var selectedTab: TabSelection = .home
-    @State private var homeRecommendationAvailability = HomeRecommendationAvailability.unconfirmed
+    @State private var selectedTab: TabSelection = {
+        guard AppConstants.Device.isIPad else { return .home }
+        let stored = UserDefaults.shared.string(forKey: HomePagePreference.storageKey)
+        let policy = HomeStartupTabPolicy(prefersRecommendations: stored != HomePagePreference.favorites.rawValue)
+        return policy == .recommendations ? .home : .favorites
+    }()
+    @State private var homeRecommendationAvailability = HomeStartupTabPolicy.Availability.unconfirmed
     @AppStorage(HomePagePreference.storageKey, store: .shared)
     private var homePagePreference = HomePagePreference.recommendations
     @AppStorage(HomePagePreference.selectedPluginStorageKey, store: .shared)
@@ -79,6 +78,13 @@ struct ContentView: View {
 
     // 触觉反馈生成器
     private let hapticFeedback = UISelectionFeedbackGenerator()
+
+    private var shouldShowIPadHomeTab: Bool {
+        homeRecommendationAvailability.showsHomeTab(
+            hasAvailablePlugins: pluginAvailability.hasAvailablePlugins,
+            keepsUnavailableHome: true
+        )
+    }
 
     /// iPad 的首页仅存在于 FullUI；模式切换时始终给 TabView 一个有效选择。
     private var tabSelection: Binding<TabSelection> {
@@ -483,15 +489,10 @@ struct ContentView: View {
                 PlatformCapability.supports(.homeFeed, for: platform.liveType)
             }
 
-        if supportsRecommendations {
-            homeRecommendationAvailability = .available
-        } else {
-            // iPad 的首页和收藏是两个独立栏目。没有推荐能力时仍保留首页栏目，
-            // 但默认落到收藏，遵守“无推荐页时展示收藏”的产品规则。
-            if AppConstants.Device.isIPad, selectedTab == .home {
-                selectedTab = .favorites
-            }
-            homeRecommendationAvailability = .unavailable
+        homeRecommendationAvailability = supportsRecommendations ? .available : .unavailable
+        if AppConstants.Device.isIPad,
+           homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: selectedTab == .home) {
+            selectedTab = .favorites
         }
     }
 
@@ -540,7 +541,7 @@ struct ContentView: View {
                                            catalogRevision: pluginAvailability.catalogRevision, dark: platformColorScheme == .dark)
             : nil
         return TabView(selection: tabSelection) {
-            if pluginAvailability.hasAvailablePlugins {
+            if shouldShowIPadHomeTab {
                 Tab(value: TabSelection.home) {
                     HomeView(usesPersistedPlatformSelection: false)
                         .apiCredentialContentIdentity()
@@ -708,7 +709,7 @@ struct ContentView: View {
     // iPad iOS 17 TabView
     private var iOS17iPadTabView: some View {
         TabView(selection: tabSelection) {
-            if pluginAvailability.hasAvailablePlugins {
+            if shouldShowIPadHomeTab {
                 HomeView(usesPersistedPlatformSelection: false)
                     .apiCredentialContentIdentity()
                     .tabItem {

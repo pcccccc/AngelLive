@@ -1016,8 +1016,13 @@ private struct HomeHeroCarousel: View {
                 }
                 .scrollTargetLayout()
                 .background(alignment: .trailing) {
-                    HomeHeroScrollActivityProbe(viewport: scrollViewport, onEvent: scrollingChanged)
-                        .frame(width: 0, height: 0)
+                    HomeHeroScrollActivityProbe(
+                        viewport: scrollViewport,
+                        expectedLayout: AppConstants.Device.isIPad
+                            ? .init(viewportWidth: viewportWidth, pageCount: pages.count) : nil,
+                        onEvent: scrollingChanged
+                    )
+                    .frame(width: 0, height: 0)
                 }
             }
             .contentMargins(0, for: .scrollContent)

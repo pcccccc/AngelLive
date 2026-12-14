@@ -88,12 +88,6 @@ enum TabSelection: Hashable {
     case search
 }
 
-private enum HomeRecommendationAvailability {
-    case unconfirmed
-    case available
-    case unavailable
-}
-
 // 平台错误页「去登录」→ 跳转到设置 Tab 的通知（与 iOS 端同名同语义）
 extension Notification.Name {
     static let switchToSettings = Notification.Name("switchToSettings")
@@ -104,9 +98,12 @@ enum MacHomePagePreference {
 }
 
 struct ContentView: View {
-    @State private var selectedTab: TabSelection = .home
-    @State private var homeRecommendationAvailability = HomeRecommendationAvailability.unconfirmed
-    @AppStorage(MacHomePagePreference.showRecommendationsKey) private var showHomeRecommendation = true
+    @State private var selectedTab: TabSelection = {
+        let stored = UserDefaults.standard.object(forKey: MacHomePagePreference.showRecommendationsKey) as? Bool
+        let policy = HomeStartupTabPolicy(prefersRecommendations: stored ?? true)
+        return policy == .recommendations ? .home : .favorite
+    }()
+    @State private var homeRecommendationAvailability = HomeStartupTabPolicy.Availability.unconfirmed
     // 首次启动管理器
     @Environment(WelcomeManager.self) private var welcomeManager
     // 从环境获取全局 ViewModels
@@ -133,7 +130,7 @@ struct ContentView: View {
     @State private var searchViewModel = SearchViewModel()
 
     private var shouldShowHomeTab: Bool {
-        pluginAvailability.hasAvailablePlugins && showHomeRecommendation && homeRecommendationAvailability != .unavailable
+        homeRecommendationAvailability.showsHomeTab(hasAvailablePlugins: pluginAvailability.hasAvailablePlugins)
     }
 
     private var tabSelection: Binding<TabSelection> {
@@ -301,11 +298,6 @@ struct ContentView: View {
             referenceGridWidth: themeGridWidth, gridSpacing: 16, gridPadding: 20,
             isEnabled: pluginAvailability.hasAvailablePlugins
         )
-        .onChange(of: pluginAvailability.hasAvailablePlugins && !showHomeRecommendation, initial: true) { _, hidesHome in
-            if hidesHome, selectedTab == .home {
-                selectedTab = .favorite
-            }
-        }
         .onChange(of: selectedTab) { _, selection in
             guard pluginAvailability.hasAvailablePlugins else { return }
             switch selection {
@@ -503,13 +495,9 @@ struct ContentView: View {
                 PlatformCapability.supports(.homeFeed, for: platform.liveType)
             }
 
-        if supportsRecommendations {
-            homeRecommendationAvailability = .available
-        } else {
-            if selectedTab == .home {
-                selectedTab = .favorite
-            }
-            homeRecommendationAvailability = .unavailable
+        homeRecommendationAvailability = supportsRecommendations ? .available : .unavailable
+        if homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: selectedTab == .home) {
+            selectedTab = .favorite
         }
     }
 

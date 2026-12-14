@@ -37,7 +37,11 @@ struct GeneralSettingView: View {
             } header: {
                 Text("首页")
             } footer: {
-                Text("选择首页展示插件提供的推荐内容，或直接展示原来的收藏页面。")
+                if isFullUI && AppConstants.Device.isIPad {
+                    Text("选择启动时默认进入推荐首页，或默认选中收藏页面；首页栏目始终保留。")
+                } else {
+                    Text("选择首页展示插件提供的推荐内容，或直接展示原来的收藏页面。")
+                }
             }
 
             Section {
