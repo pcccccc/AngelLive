@@ -6,6 +6,27 @@
         <description>Angel Live macOS 应用更新</description>
         <language>zh-cn</language>
         <item>
+            <title>Angel Live 2.4.0 Beta 4 (Build 36)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta4</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>36</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>加固超时竞速与并发映射执行器，修复新系统版本下的并发任务组闪退问题。</li>
+                    <li>升级配置页外观 2.0，支持跨页房间卡片密度设置与外观主题导入导出。</li>
+                    <li>房间卡片右键菜单与主播信息浮层新增「复制原链接」，并统一迁移为 Kubai 线性图标。</li>
+                    <li>优化插件批量安装确认与进度展示，恢复「关于我们」原版图标与双二维码布局。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Mon, 14 Dec 2026 04:02:29 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0-beta4/Angel.Live.2.4.0.Beta4.Universal.Build36.dmg"
+                       sparkle:edSignature="F6wJkmLsoqesGYxyB8fybDjF+QVmpbgi+BBgOgCniZeYfSPu5LUaXydFW5jquhNnIRoRKxo+XJzqqVuC6HkFAg=="
+                       length="91641940"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Angel Live 2.4.0 Beta 3 (Build 35)</title>
             <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta3</link>
             <sparkle:channel>beta</sparkle:channel>
