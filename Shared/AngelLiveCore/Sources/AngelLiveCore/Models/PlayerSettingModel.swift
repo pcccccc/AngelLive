@@ -66,6 +66,8 @@ public final class PlayerSettingModel {
     public static let globalOpenExitPlayerViewWhenLiveEndSecondIndex = "SimpleLive.Setting.globalOpenExitPlayerViewWhenLiveEndSecondIndex"
     public static let globalEnableBackgroundAudio = "SimpleLive.Setting.EnableBackgroundAudio"
     public static let globalEnableAutoPiPOnBackground = "SimpleLive.Setting.EnableAutoPiPOnBackground"
+    public static let globalMixWithOtherAudio = "AngelLive.Setting.MixWithOtherAudio"
+    public static let mixWithOtherAudioDidChangeNotification = Notification.Name("AngelLive.Setting.MixWithOtherAudioDidChange")
     public static let globalPlayerKernel = "SimpleLive.Setting.PlayerKernel"
     public static let globalDefaultPlaybackQuality = "AngelLive.Setting.DefaultPlaybackQuality"
 
@@ -183,6 +185,27 @@ public final class PlayerSettingModel {
         set {
             changes.withMutation(of: self, keyPath: \.enableAutoPiPOnBackground) {
                 defaults.set(newValue, forKey: Self.globalEnableAutoPiPOnBackground, synchronize: true)
+            }
+        }
+    }
+
+    @ObservationIgnored
+    public var mixWithOtherAudio: Bool {
+        get {
+            changes.access(self, keyPath: \.mixWithOtherAudio)
+            return defaults.object(forKey: Self.globalMixWithOtherAudio) as? Bool ?? false
+        }
+        set {
+            let previous = defaults.object(forKey: Self.globalMixWithOtherAudio) as? Bool ?? false
+            changes.withMutation(of: self, keyPath: \.mixWithOtherAudio) {
+                defaults.set(newValue, forKey: Self.globalMixWithOtherAudio, synchronize: true)
+            }
+            if previous != newValue {
+                NotificationCenter.default.post(
+                    name: Self.mixWithOtherAudioDidChangeNotification,
+                    object: defaults,
+                    userInfo: ["enabled": newValue]
+                )
             }
         }
     }

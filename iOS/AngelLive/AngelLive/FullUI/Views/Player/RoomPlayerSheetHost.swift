@@ -77,6 +77,11 @@ struct RoomPlayerSheetHost: ViewModifier {
                 models.inject(into: request.content())
                     .roomPlayerSheetAppearance()
                     .playerSheetDetents(initial: request.initialDetent, selection: request.detentSelection)
+                    .background {
+                        RoomPlayerCoverSheetBoundary()
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     .onGeometryChange(for: CGFloat.self) {
                         $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom
                     } action: { sheets.sheetHeight = $0 }

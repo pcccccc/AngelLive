@@ -126,7 +126,7 @@ struct SettingsButton: View {
                 }
             }
         }
-        .roomPlayerSheet(isPresented: $showPlayerSettings, initialDetent: .height(320)) {
+        .roomPlayerSheet(isPresented: $showPlayerSettings, initialDetent: .height(430)) {
             PlayerSettingsSheet(
                 playerSettingModel: playerSettingModel,
                 onAutoPiPChanged: viewModel.updateAutoPictureInPicture
@@ -349,8 +349,12 @@ private struct PlayerSettingsSheet: View {
                             }
                             onAutoPiPChanged()
                         }
+                    Toggle("与其他应用同时播放", isOn: $playerSettingModel.mixWithOtherAudio)
+                        .onChange(of: playerSettingModel.mixWithOtherAudio) { _, _ in
+                            onAutoPiPChanged()
+                        }
                 } footer: {
-                    Text("开启自动画中画会同时启用后台播放")
+                    Text("开启自动画中画会同时启用后台播放；开启与其他应用同时播放后不会中断其他应用的音频，但锁屏媒体控制与画中画可能暂不可用。")
                 }
             }
             .tint(AppConstants.Colors.accent)

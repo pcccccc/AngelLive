@@ -22,7 +22,8 @@ struct ShortDramaPlayerView: View {
     @State private var playerController = KSShortDramaPlayerController()
     @StateObject private var playbackSession = KSPlayerPlaybackSession(
         role: .primary,
-        supportedGlobalCapabilities: [.audioFocus]
+        supportedGlobalCapabilities: [.audioFocus],
+        allowsAudioMixing: true
     )
     @State private var isPlaying = false
     @State private var currentTime = 0.0
@@ -199,6 +200,7 @@ struct ShortDramaPlayerView: View {
             }
         }
         .task {
+            playbackSession.activate()
             if model.episodes.isEmpty, !model.isLoading, model.errorMessage == nil {
                 await model.load()
             }

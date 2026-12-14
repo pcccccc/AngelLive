@@ -11,7 +11,8 @@ enum SupportDiagnosticEnvironment {
             "时区": TimeZone.current.identifier,
             "语言": Locale.current.identifier,
             "后台音频设置": settings.enableBackgroundAudio ? "开启" : "关闭",
-            "自动画中画设置": settings.enableAutoPiPOnBackground ? "开启" : "关闭"
+            "自动画中画设置": settings.enableAutoPiPOnBackground ? "开启" : "关闭",
+            "与其他应用同时播放": settings.mixWithOtherAudio ? "开启" : "关闭"
         ]
         #if targetEnvironment(simulator)
         values["运行环境"] = "模拟器"

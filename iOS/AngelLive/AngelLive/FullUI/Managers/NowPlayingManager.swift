@@ -35,6 +35,10 @@ enum NowPlayingManager {
     ///   - isPlaying: 是否正在播放
     static func update(room: LiveModel, isPlaying: Bool, surfaceID: PlaybackSurfaceID) {
         guard PlaybackSessionRegistry.shared.isOwner(surfaceID, of: .nowPlaying) else { return }
+        guard !PlayerSettingModel().mixWithOtherAudio else {
+            clear(surfaceID: surfaceID)
+            return
+        }
         let cover = room.roomCover
         currentCoverURL = cover
 
@@ -74,6 +78,10 @@ enum NowPlayingManager {
     /// 更新播放状态（不改变其他信息）
     static func updatePlaybackState(isPlaying: Bool, surfaceID: PlaybackSurfaceID) {
         guard PlaybackSessionRegistry.shared.isOwner(surfaceID, of: .nowPlaying) else { return }
+        guard !PlayerSettingModel().mixWithOtherAudio else {
+            clear(surfaceID: surfaceID)
+            return
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
     }
 

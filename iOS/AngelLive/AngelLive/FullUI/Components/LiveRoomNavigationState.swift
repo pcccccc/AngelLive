@@ -611,6 +611,165 @@ private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
     }
 }
 
+/// The zoom cover stays in the window to reveal the live list during a back swipe.
+/// Its UIKit controls and the system sheet (including the grabber) live in separate
+/// presentation containers, outside the reach of SwiftUI's room accessibility traits.
+struct RoomPlayerCoverSheetBoundary: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.restore()
+    }
+
+    final class Controller: UIViewController {
+        private var undoIsolation: (() -> Void)?
+        #if DEBUG
+        private var trace: TouchTrace?
+        #endif
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            var sheet: UIViewController = self
+            while let parent = sheet.parent { sheet = parent }
+            #if DEBUG
+            if trace == nil, ProcessInfo.processInfo.arguments.contains("-AngelLivePlayerSheetTrace") {
+                trace = TouchTrace(sheet: sheet)
+            }
+            #endif
+            guard undoIsolation == nil, let presentation = sheet.presentationController,
+                  let player = presentation.presentingViewController as? RoomPlayerCoverPresenter.PlayerHost,
+                  player.presentedViewController === sheet, let room = player.viewIfLoaded,
+                  let container = presentation.containerView, !container.isDescendant(of: room), !(container is UIWindow)
+            else { return }
+
+            // A sheet's transition container asks its presentation controller whether
+            // the current detent is modal. Override that decision for the lifetime of
+            // this sheet, including the system grabber outside the hosted content.
+            let restoreModal = overrideModality(of: presentation)
+
+            // Hide only the independent cover branch. A shared ancestor would also
+            // hide the sheet, and the live picture must remain visible underneath.
+            var background = room
+            if let cover = player.presentationController?.containerView, cover !== container,
+               let parent = container.superview, cover.superview === parent,
+               !(cover is UIWindow), room.isDescendant(of: cover) {
+                background = cover
+            }
+            let hidesBackground = !background.accessibilityElementsHidden
+            if hidesBackground { background.accessibilityElementsHidden = true }
+
+            // Keep the switcher's explicit, undimmed dismiss backdrop interactive.
+            let undimmed = (presentation as? UISheetPresentationController)?.largestUndimmedDetentIdentifier
+            let blocksTouches = undimmed == nil && room.isUserInteractionEnabled
+            if blocksTouches { room.isUserInteractionEnabled = false }
+            undoIsolation = { [weak room, weak background] in
+                if blocksTouches { room?.isUserInteractionEnabled = true }
+                if hidesBackground { background?.accessibilityElementsHidden = false }
+                restoreModal?()
+            }
+            #if DEBUG
+            trace?.report("cover undimmed=\(undimmed != nil)")
+            #endif
+            if UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
+        }
+
+        private func overrideModality(of presentation: UIPresentationController) -> (() -> Void)? {
+            // Some sheet controllers implement only the block setter. Clearing our
+            // override lets UIKit compute modality from the current detent again.
+            let blockSetter = #selector(setter: presentation.accessibilityViewIsModalBlock)
+            if presentation.responds(to: blockSetter) {
+                presentation.accessibilityViewIsModalBlock = { true }
+                return { [weak presentation] in
+                    guard let presentation, presentation.responds(to: blockSetter) else { return }
+                    presentation.accessibilityViewIsModalBlock = nil
+                }
+            }
+
+            let setter = #selector(setter: presentation.accessibilityViewIsModal)
+            guard presentation.responds(to: setter),
+                  presentation.responds(to: #selector(getter: presentation.accessibilityViewIsModal)) else { return nil }
+            let previous = presentation.accessibilityViewIsModal
+            presentation.accessibilityViewIsModal = true
+            return { [weak presentation] in
+                guard let presentation, presentation.responds(to: setter) else { return }
+                presentation.accessibilityViewIsModal = previous
+            }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            if isBeingDismissed || presentingViewController == nil { restore() }
+        }
+
+        func restore() {
+            undoIsolation?()
+            undoIsolation = nil
+            #if DEBUG
+            trace?.report("restored")
+            if let trace { trace.view?.removeGestureRecognizer(trace) }
+            trace = nil
+            #endif
+        }
+    }
+
+    #if DEBUG
+    /// Observe UIKit's original hit target without recognizing or delaying any touches.
+    private final class TouchTrace: UITapGestureRecognizer, UIGestureRecognizerDelegate {
+        private weak var sheet: UIView?
+        private weak var presenter: UIView?
+        private weak var presentation: UIPresentationController?
+        private weak var cover: UIView?
+
+        init(sheet: UIViewController) {
+            self.sheet = sheet.viewIfLoaded
+            presenter = sheet.presentingViewController?.viewIfLoaded
+            presentation = sheet.presentationController
+            cover = sheet.presentingViewController?.presentationController?.containerView
+            super.init(target: nil, action: nil)
+            delegate = self
+            sheet.viewIfLoaded?.window?.addGestureRecognizer(self)
+            report("observing attached=\(view != nil)")
+        }
+
+        func report(_ event: String) {
+            func flags(_ view: UIView?) -> String {
+                guard let view else { return "absent" }
+                return "modal=\(view.accessibilityViewIsModal),hidden=\(view.accessibilityElementsHidden),interactive=\(view.isUserInteractionEnabled)"
+            }
+            let container = presentation?.containerView
+            let siblings = container?.superview != nil && cover?.superview === container?.superview && cover !== container
+            print("[PlayerSheet] \(event) siblings=\(siblings) controllerModal=\(presentation?.accessibilityViewIsModal == true)"
+                  + " playerContainer(\(flags(cover))) room(\(flags(presenter)))"
+                  + " sheetContainer(\(flags(container))) sheet(\(flags(sheet)))")
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var target = touch.view
+            var foundSwitch = false
+            while let view = target {
+                if view is UISwitch { foundSwitch = true }
+                if view === sheet || view === presenter {
+                    let role = view === presenter ? "presenter" : (foundSwitch ? "switch" : "sheet")
+                    print("[PlayerSheet] hit=\(role)")
+                    return false
+                }
+                target = view.superview
+            }
+            print("[PlayerSheet] hit=outside")
+            return false
+        }
+    }
+    #endif
+}
+
 // MARK: - Namespace 环境值
 
 /// 用于在父视图和子视图之间共享 Namespace，实现 zoom 过渡动画

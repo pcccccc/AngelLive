@@ -10,7 +10,6 @@ import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 import Kingfisher
-internal import AVFoundation
 
 extension KFImage {
     static func fullUIDownsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
@@ -186,6 +185,11 @@ private struct ProductionAppRoot: View {
                 GeneralSettingModel().globalGeneralSettingFavoriteStyle = AngelLiveFavoriteStyle.liveState.rawValue
             }
             .fullUIArcLoadingStyle(isEnabled: models.pluginAvailability.hasAvailablePlugins)
+            .onChange(of: models.pluginAvailability.hasAvailablePlugins) { wasFullUI, isFullUI in
+                if wasFullUI, !isFullUI {
+                    PlaybackAudioSessionCoordinator.shared.restoreExclusiveCategoryAfterFullUI()
+                }
+            }
             .task(id: models.pluginAvailability.hasAvailablePlugins) {
                 let usesFullUI = models.pluginAvailability.hasAvailablePlugins
                 let memory = ImageCache.default.memoryStorage
@@ -281,14 +285,11 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
     /// 预配置音频会话类别，真正播放时再由系统激活会话。
     private func configureAudioSessionForPlayback() {
-        do {
-            let audioSession = AVAudioSession.sharedInstance()
-            // `.playback` 本身支持 AirPlay；`.allowAirPlay` 只用于需要显式放宽
-            // 路由的录放类别，在部分系统版本上与 playback 组合会返回 paramErr(-50)。
-            try audioSession.setCategory(.playback, mode: .moviePlayback)
-        } catch {
-            Logger.warning("配置音频会话失败: \(error)", category: .app)
-        }
+        let isFullUI = !SandboxPluginCatalog.installedPluginMap().isEmpty
+        PlaybackAudioSessionCoordinator.shared.configureForLaunch(
+            isFullUI: isFullUI,
+            mixWithOthers: isFullUI && PlayerSettingModel().mixWithOtherAudio
+        )
     }
 
     private func logPluginInstallLocation() {

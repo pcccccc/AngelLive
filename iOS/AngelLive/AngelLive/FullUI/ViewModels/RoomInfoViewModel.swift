@@ -1109,8 +1109,9 @@ final class RoomInfoViewModel {
         let ownsPictureInPicture = playbackSurfaceID.map {
             PlaybackSessionRegistry.shared.isOwner($0, of: .pictureInPicture)
         } ?? false
+        let settings = PlayerSettingModel()
         KSPlayerInlinePictureInPicture.update(
-            PlayerSettingModel().enableAutoPiPOnBackground && ownsPictureInPicture,
+            settings.enableAutoPiPOnBackground && !settings.mixWithOtherAudio && ownsPictureInPicture,
             on: layer
         )
         #endif

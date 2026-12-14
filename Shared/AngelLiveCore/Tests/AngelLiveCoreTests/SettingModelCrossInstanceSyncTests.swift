@@ -75,7 +75,7 @@ struct SettingModelCrossInstanceSyncTests {
             \.defaultPlaybackQuality, \.videoScaleMode, \.hasUserSetVideoScaleMode,
             \.openExitPlayerViewWhenLiveEnd, \.openExitPlayerViewWhenLiveEndSecond,
             \.openExitPlayerViewWhenLiveEndSecondIndex, \.enableBackgroundAudio,
-            \.enableAutoPiPOnBackground, \.playerKernel
+            \.enableAutoPiPOnBackground, \.mixWithOtherAudio, \.playerKernel
         ]
         try await check(make: make, paths: paths, \.defaultPlaybackQuality, key: Model.globalDefaultPlaybackQuality,
                         initial: .highest, write: .balanced, stored: DefaultPlaybackQuality.balanced.rawValue)
@@ -90,6 +90,8 @@ struct SettingModelCrossInstanceSyncTests {
         try await check(make: make, paths: paths, \.enableBackgroundAudio, key: Model.globalEnableBackgroundAudio,
                         initial: false, write: true, stored: true)
         try await check(make: make, paths: paths, \.enableAutoPiPOnBackground, key: Model.globalEnableAutoPiPOnBackground,
+                        initial: false, write: true, stored: true)
+        try await check(make: make, paths: paths, \.mixWithOtherAudio, key: Model.globalMixWithOtherAudio,
                         initial: false, write: true, stored: true)
     }
 

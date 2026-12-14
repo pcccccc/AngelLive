@@ -20,7 +20,6 @@ struct GeneralSettingView: View {
     private var selectedHomePluginId = ""
 
     var body: some View {
-        @Bindable var playerSettingModel = playerSettingModel
         @Bindable var appIconSettings = appIconSettings
         let isFullUI = pluginAvailability.hasAvailablePlugins
 
@@ -109,6 +108,11 @@ struct GeneralSettingView: View {
                         FullUISettingRowLabel("剧集自动连播", icon: .clapperboard, palette: .mintTeal)
                     }
                     .tint(AppConstants.Colors.accent)
+
+                    Toggle(isOn: $playerSettingModel.mixWithOtherAudio) {
+                        FullUISettingRowLabel("与其他应用同时播放", icon: .music, palette: .indigo)
+                    }
+                    .tint(AppConstants.Colors.accent)
                 }
 
                 Toggle(isOn: $generalSettingModel.enablePlayerGesture) {
@@ -119,7 +123,7 @@ struct GeneralSettingView: View {
                 Text("播放")
             } footer: {
                 if isFullUI {
-                    Text("进入直播间时按可用画质尽量匹配；网络较慢可选省流。\n开启后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
+                    Text("进入直播间时按可用画质尽量匹配；网络较慢可选省流。\n开启与其他应用同时播放后，播放不会中断其他应用的音频，但锁屏媒体控制与画中画可能暂不可用。\n开启滑动手势后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
                 } else {
                     Text("开启后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
                 }

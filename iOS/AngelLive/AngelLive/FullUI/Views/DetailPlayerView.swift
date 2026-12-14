@@ -131,7 +131,8 @@ struct LiveDetailPlayerView: View {
     @StateObject private var playerModel = KSVideoPlayerModel(title: "", config: KSVideoPlayer.Coordinator(), options: KSOptions(), url: nil)
     @StateObject private var playbackSession = KSPlayerPlaybackSession(
         role: .primary,
-        supportedGlobalCapabilities: [.audioFocus, .nowPlaying, .pictureInPicture, .remoteCommands]
+        supportedGlobalCapabilities: [.audioFocus, .nowPlaying, .pictureInPicture, .remoteCommands],
+        allowsAudioMixing: true
     )
 
     @State private var entryPhase = EntryPhase.waitingForSize
@@ -792,6 +793,21 @@ struct LiveDetailPlayerView: View {
             guard let notice else { return }
             viewModel.lockedQualityNotice = nil
             presentToast(ToastValue(icon: Image(systemName: "lock.fill"), message: notice))
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: PlayerSettingModel.mixWithOtherAudioDidChangeNotification,
+                object: UserDefaults.shared
+            )
+            .receive(on: RunLoop.main)
+        ) { _ in
+            viewModel.updateAutoPictureInPicture()
+            // The manager clears its information when audio mixing is enabled.
+            NowPlayingManager.update(
+                room: viewModel.currentRoom,
+                isPlaying: viewModel.isPlaying,
+                surfaceID: playbackSession.surfaceID
+            )
         }
         // 当前平台登录状态变化后重新取流，让被锁定的画质解锁
         .onReceive(

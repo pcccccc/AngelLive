@@ -23,7 +23,11 @@ struct VodLandscapePlayerView: View {
     @State var controller = KSOnDemandPlayerController()
     @State var settings = GeneralSettingModel()
     @State var seekPreview = SeekPreviewModel()
-    @StateObject private var playbackSession = KSPlayerPlaybackSession(role: .primary, supportedGlobalCapabilities: [.audioFocus])
+    @StateObject private var playbackSession = KSPlayerPlaybackSession(
+        role: .primary,
+        supportedGlobalCapabilities: [.audioFocus],
+        allowsAudioMixing: true
+    )
     @FocusState private var keyboardFocused: Bool
 
     @State var clock = PlaybackClock()
@@ -114,6 +118,7 @@ struct VodLandscapePlayerView: View {
             }
             .onChange(of: scenePhase) { _, phase in handleScenePhase(phase) }
             .task {
+                playbackSession.activate()
                 if let episode {
                     await model.selectEpisode(id: episode.id, sourceID: sourceID)
                 } else {
@@ -482,6 +487,7 @@ struct VodLandscapePlayerView: View {
         saveCurrentProgress()
         model.cancel()
         controller.stop()
+        playbackSession.invalidate()
     }
 
     private func saveCurrentProgress() {
