@@ -830,6 +830,7 @@ private struct HomeRoomSection<Trailing: View>: View {
             .environment(\.roomTransitionNamespace, namespace)
         }
         .buttonStyle(HomeCardButtonStyle())
+        .liveRoomCardContextMenu(for: item.room)
         .accessibilityLabel("\(RoomTitleTranslationService.shared.displayTitle(for: item.room.roomTitle))，\(item.room.userName)")
         .accessibilityHint("打开播放页")
     }
@@ -2181,6 +2182,7 @@ private struct HomeCategoryView: View {
                         .environment(\.roomTransitionNamespace, namespace)
                     }
                     .buttonStyle(HomeCardButtonStyle())
+                    .liveRoomCardContextMenu(for: room)
                     .onAppear {
                         loadMoreIfNeeded(after: room)
                     }

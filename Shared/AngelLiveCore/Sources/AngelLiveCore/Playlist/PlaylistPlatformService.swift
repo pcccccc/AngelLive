@@ -262,6 +262,17 @@ public actor PlaylistPlatformService {
 
     // MARK: 平台调用
 
+    /// 读取频道的第一条原始线路，不探测流内容或展开清晰度。
+    public func originalStreamURL(instanceID: UUID, roomId: String) async -> URL? {
+        guard let instance = store.instance(id: instanceID) else { return nil }
+        let roomId = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !roomId.isEmpty,
+              let channel = try? await channel(roomId: roomId, in: instance),
+              store.instance(id: instanceID)?.sourceURL == instance.sourceURL,
+              let line = channel.lines.first else { return nil }
+        return PlatformHostBehavior.validatedOriginalURL(line.url.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     /// 返回与插件同构的 JSON 数据。
     func handle(_ request: PlaylistPlatformRequest, instanceID: UUID) async throws -> Data {
         guard let instance = store.instance(id: instanceID) else {

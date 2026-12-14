@@ -634,41 +634,34 @@ extension RoomListViewController: UICollectionViewDelegate {
         navigationState?.navigate(to: room, category: category)
     }
 
-    /// 长按弹"收藏 / 取消收藏"菜单(UICollectionView 接管,因为 cell-based 路径下
-    /// hostingView 关掉了 isUserInteractionEnabled,SwiftUI .contextMenu 收不到事件)。
     func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfigurationForItemAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard let favoriteModel else { return nil }
+        let menu = RoomOriginalLinkMenu(displayScale: collectionView.traitCollection.displayScale)
         let currentRooms = rooms
         guard indexPath.item < currentRooms.count else { return nil }
         let room = currentRooms[indexPath.item]
 
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        return menu.configuration(for: room, toastPresenter: toastPresenter) { [weak self] in
+            guard let favoriteModel = self?.favoriteModel else { return [] }
             let isFavorited = Self.isFavorited(room: room, in: favoriteModel)
             let action: UIAction
             if isFavorited {
                 action = UIAction(
                     title: "取消收藏",
-                    image: UIImage(systemName: "heart.slash.fill"),
+                    image: menu.actionImage(.heart),
                     attributes: .destructive
                 ) { [weak self] _ in
                     let toastPresenter = self?.toastPresenter
                     Task { @MainActor in
                         do {
                             try await favoriteModel.removeFavoriteRoom(room: room)
-                            toastPresenter?(ToastValue(
-                                icon: Image(systemName: "heart.slash.fill"),
-                                message: "已取消收藏"
-                            ))
+                            toastPresenter?(menu.toast(.heart, message: "已取消收藏"))
                         } catch {
                             let detail = FavoriteService.formatErrorCode(error: error)
-                            toastPresenter?(ToastValue(
-                                icon: Image(systemName: "xmark.circle.fill"),
-                                message: "取消收藏失败:\(detail)"
-                            ))
+                            toastPresenter?(menu.toast(.circleAlert, message: "取消收藏失败:\(detail)"))
                             Logger.warning("取消收藏失败: \(error)", category: .favorite)
                         }
                     }
@@ -676,32 +669,26 @@ extension RoomListViewController: UICollectionViewDelegate {
             } else {
                 action = UIAction(
                     title: "收藏",
-                    image: UIImage(systemName: "heart.fill")
+                    image: menu.actionImage(.heart, variant: .fill)
                 ) { [weak self] _ in
                     let toastPresenter = self?.toastPresenter
                     Task { @MainActor in
                         do {
                             try await favoriteModel.addFavorite(room: room)
-                            toastPresenter?(ToastValue(
-                                icon: Image(systemName: "heart.fill"),
-                                message: "收藏成功"
-                            ))
+                            toastPresenter?(menu.toast(.heart, variant: .fill, message: "收藏成功"))
                         } catch {
                             let detail = FavoriteService.formatErrorCode(error: error)
-                            toastPresenter?(ToastValue(
-                                icon: Image(systemName: "xmark.circle.fill"),
-                                message: "收藏失败:\(detail)"
-                            ))
+                            toastPresenter?(menu.toast(.circleAlert, message: "收藏失败:\(detail)"))
                             Logger.warning("收藏失败: \(error)", category: .favorite)
                         }
                     }
                 }
             }
-            return UIMenu(title: "", children: [action])
+            return [action]
         }
     }
 
-    /// 与 LiveRoomCard.isFavorited 同源:优先按 (liveType, userId) 匹配,空 userId 退回 roomId。
+    /// 与 LiveRoomCardContextMenu 一致，优先按 (liveType, userId) 匹配，空 userId 退回 roomId。
     private static func isFavorited(room: LiveModel, in favoriteModel: AppFavoriteModel) -> Bool {
         favoriteModel.roomList.contains { item in
             if !room.userId.isEmpty, !item.userId.isEmpty {

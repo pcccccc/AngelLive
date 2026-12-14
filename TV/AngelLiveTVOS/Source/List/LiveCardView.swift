@@ -5,6 +5,7 @@
 //  Created by pangchong on 2023/10/9.
 //
 
+import SharedAssets
 import SwiftUI
 import Observation
 import AngelLiveCore
@@ -31,7 +32,10 @@ struct LiveCardView: View {
     var historySelection: (() -> Void)? = nil
     var historyDeletion: (() -> Void)? = nil
     var historyFocusID: String? = nil
+    /// 短剧卡片的显示模型用标题和进度替代了原房间信息。
+    var historyOriginalRoom: LiveModel? = nil
     @State private var isLive: Bool = false
+    @State private var qrCodeSheetRoom: LiveModel?
     @State private var historyPlaybackTask: Task<Void, Never>?
     @FocusState private var internalFocusState: FocusableField?
     @State private var coverIsFocused = false
@@ -68,12 +72,20 @@ struct LiveCardView: View {
 
     var body: some View {
         if let room = displayedRoom {
-            VStack(alignment: .leading, spacing: 12) {
+            let card = VStack(alignment: .leading, spacing: 12) {
                 // 封面区域
                 coverSection(currentLiveModel: room)
 
                 // 主播信息区域
                 streamerInfoSection(currentLiveModel: room)
+            }
+            if usesFullUI {
+                card.fullScreenCover(item: $qrCodeSheetRoom, onDismiss: restoreCardFocus) { selected in
+                    TVRoomOriginalLinkQRCodeSheet(room: selected)
+                        .presentationBackground(.clear)
+                }
+            } else {
+                card
             }
         }
     }
@@ -393,6 +405,7 @@ struct LiveCardView: View {
     @ViewBuilder
     private func contextMenuContent(for room: LiveModel) -> some View {
         if historySelection != nil {
+            originalLinkQRCodeButton(for: historyOriginalRoom ?? room)
             if historyDeletion != nil {
                 historyDeleteButton
             }
@@ -404,7 +417,9 @@ struct LiveCardView: View {
     @ViewBuilder
     private func standardContextMenuContent(for room: LiveModel) -> some View {
         if usesFullUI {
-            CardFavoriteMenuButton(room: room, appViewModel: appViewModel, presentToast: presentToast)
+            CardFavoriteMenuButton(room: room, appViewModel: appViewModel, presentToast: presentToast) {
+                originalLinkQRCodeButton(for: room)
+            }
         } else if liveViewModel.currentRoomIsFavorited {
             Button {
                 Task {
@@ -446,8 +461,20 @@ struct LiveCardView: View {
             }
         }
 
-        if liveViewModel.roomListType == .history {
+        if liveViewModel.roomListType == .history || (usesFullUI && historyDeletion != nil) {
             historyDeleteButton
+        }
+    }
+
+    @ViewBuilder
+    private func originalLinkQRCodeButton(for room: LiveModel) -> some View {
+        if usesFullUI, room.liveType != .placeholder {
+            Button {
+                qrCodeSheetRoom = room
+            } label: {
+                Label("原链接二维码", kubaiMenuIcon: .qrCode, displayScale: displayScale)
+            }
+            .disabled(!PlatformHostBehavior.canResolveOriginalRoomURL(for: room))
         }
     }
 
@@ -459,7 +486,11 @@ struct LiveCardView: View {
                 liveViewModel.deleteHistory(index: index)
             }
         } label: {
-            Label("删除", systemImage: "trash")
+            if usesFullUI {
+                Label("删除", kubaiMenuIcon: .trash, displayScale: displayScale)
+            } else {
+                Label("删除", systemImage: "trash")
+            }
         }
         .accessibilityIdentifier("history.delete")
     }
@@ -504,6 +535,10 @@ struct LiveCardView: View {
         guard liveViewModel.shortDramaRoom != nil || liveViewModel.vodRoom != nil else { return }
         liveViewModel.shortDramaRoom = nil
         liveViewModel.vodRoom = nil
+        restoreCardFocus()
+    }
+
+    private func restoreCardFocus() {
         if let externalFocusState {
             externalFocusState.wrappedValue = focusValue
         } else {
@@ -684,15 +719,17 @@ private extension AppFavoriteModel {
 }
 
 /// 收藏成员变化只更新菜单项。操作使用打开菜单的房间，异步返回时焦点可以已移走。
-private struct CardFavoriteMenuButton: View {
+private struct CardFavoriteMenuButton<OriginalLinkButton: View>: View {
     let room: LiveModel
     let appViewModel: AppState
     let presentToast: @MainActor (Bool, String) -> Void
+    @ViewBuilder let originalLinkButton: () -> OriginalLinkButton
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let favorites = appViewModel.favoriteViewModel
         let isFavorite = favorites.indexOfFavorite(room, in: favorites.roomList) != nil
-        Button {
+        let favoriteButton = Button(role: isFavorite ? .destructive : nil) {
             Task {
                 do {
                     if isFavorite {
@@ -714,7 +751,11 @@ private struct CardFavoriteMenuButton: View {
                 }
             }
         } label: {
-            Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "heart.slash.fill" : "heart.fill")
+            Label(isFavorite ? "取消收藏" : "收藏", kubaiMenuIcon: .heart,
+                  variant: isFavorite ? .outline : .fill, displayScale: displayScale)
         }
+        if !isFavorite { favoriteButton }
+        originalLinkButton()
+        if isFavorite { favoriteButton }
     }
 }

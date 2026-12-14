@@ -17,6 +17,7 @@ struct StreamerInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.presentToast) private var presentToast
     @Environment(\.openURL) private var openURL
+    @Environment(\.displayScale) private var displayScale
     @State private var translationSettings = RoomTranslationSettings.shared
     @State private var translationService = RoomTitleTranslationService.shared
 
@@ -30,12 +31,19 @@ struct StreamerInfoSheet: View {
                 }
                 roomInfoSection
                 Section {
-                    Button("复制直播间链接", systemImage: "doc.on.doc", action: copyLink)
-                        .foregroundStyle(.primary)
-                    Button("在浏览器中打开", systemImage: "safari", action: openInBrowser)
-                        .foregroundStyle(.primary)
-                        .disabled(room.liveType.roomURL(roomId: room.roomId, userId: room.userId) == nil)
+                    Button(action: copyLink) {
+                        Label { Text("复制直播间链接") } icon: {
+                            KubaiLineIcon(.copy, progress: 0, size: 20, strokeWidth: 2.1)
+                        }
+                    }
+                    Button(action: openInBrowser) {
+                        Label { Text("在浏览器中打开") } icon: {
+                            KubaiLineIcon(.externalLink, progress: 0, size: 20, strokeWidth: 2.1)
+                        }
+                    }
                 }
+                .foregroundStyle(.primary)
+                .disabled(!PlatformHostBehavior.canResolveOriginalRoomURL(for: room))
             }
             .listStyle(.insetGrouped)
             .roomTitleTranslationTask(room.roomTitle)
@@ -125,23 +133,17 @@ struct StreamerInfoSheet: View {
 
     // MARK: - Actions
 
-    private func copyLink() {
-        guard let url = room.liveType.roomURL(roomId: room.roomId, userId: room.userId) else {
-            presentToast(ToastValue(icon: Image(systemName: "exclamationmark.triangle.fill"), message: "当前资源未提供外部链接"))
-            return
-        }
-        UIPasteboard.general.string = url.absoluteString
+    private var menu: RoomOriginalLinkMenu { RoomOriginalLinkMenu(displayScale: displayScale) }
 
-        let toast = ToastValue(
-            icon: Image(systemName: "checkmark.circle.fill"),
-            message: "链接已复制"
-        )
-        presentToast(toast)
+    private func copyLink() {
+        menu.copy(for: room) { presentToast($0) }
     }
 
     private func openInBrowser() {
-        if let url = room.liveType.roomURL(roomId: room.roomId, userId: room.userId) {
-            openURL(url)
+        Task {
+            if let url = await menu.resolve(for: room, presentToast: { presentToast($0) }) {
+                openURL(url)
+            }
         }
     }
 }
@@ -163,10 +165,6 @@ extension LiveType {
         return Color.generated(from: rawValue)
     }
 
-    /// 获取原平台直播间链接
-    func roomURL(roomId: String, userId: String) -> URL? {
-        PlatformHostBehavior.externalRoomURL(for: self, roomId: roomId, userId: userId)
-    }
 }
 
 private extension Color {

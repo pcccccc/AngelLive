@@ -5,6 +5,7 @@
 //  Created by pangchong on 5/25/26.
 //
 
+import SharedAssets
 import SwiftUI
 import AppKit
 import AngelLiveCore
@@ -162,26 +163,38 @@ struct StreamerInfoPopover: View {
             Button {
                 copyLink()
             } label: {
-                Label("复制直播间链接", systemImage: "doc.on.doc")
+                actionLabel("复制直播间链接", icon: .copy, shellIcon: "doc.on.doc")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
             }
             .controlSize(usesFullUI ? .regular : .large)
             .buttonStyle(.bordered)
             .tint(usesFullUI ? nil : Color.blue)
-            .disabled(externalURL == nil)
 
             Button {
                 openInBrowser()
             } label: {
-                Label("在浏览器中打开", systemImage: "safari")
+                actionLabel("在浏览器中打开", icon: .externalLink, shellIcon: "safari", color: .white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
             }
             .controlSize(usesFullUI ? .regular : .large)
             .buttonStyle(.borderedProminent)
             .tint(usesFullUI ? AppConstants.Colors.accent : room.liveType.platformColor)
-            .disabled(externalURL == nil)
+        }
+        .disabled(usesFullUI ? !PlatformHostBehavior.canResolveOriginalRoomURL(for: room) : externalURL == nil)
+    }
+
+    @ViewBuilder
+    private func actionLabel(
+        _ title: LocalizedStringKey, icon: KubaiLineName, shellIcon: String, color: Color = .primary
+    ) -> some View {
+        if usesFullUI {
+            Label { Text(title) } icon: {
+                KubaiLineIcon(icon, progress: 0, size: 16, strokeWidth: 2.1, color: color)
+            }
+        } else {
+            Label(title, systemImage: shellIcon)
         }
     }
 
@@ -192,6 +205,10 @@ struct StreamerInfoPopover: View {
     }
 
     private func copyLink() {
+        if usesFullUI {
+            MacRoomOriginalLink.copy(for: room, toastManager: toastManager)
+            return
+        }
         guard let url = externalURL else {
             toastManager?.show(icon: "exclamationmark.triangle.fill",
                                message: "当前资源未提供外部链接",
@@ -205,8 +222,39 @@ struct StreamerInfoPopover: View {
     }
 
     private func openInBrowser() {
-        if let url = externalURL {
+        if usesFullUI {
+            Task {
+                if let url = await MacRoomOriginalLink.resolve(for: room, toastManager: toastManager) {
+                    openURL(url)
+                }
+            }
+        } else if let url = externalURL {
             openURL(url)
+        }
+    }
+}
+
+@MainActor
+enum MacRoomOriginalLink {
+    static func resolve(for room: LiveModel, toastManager: ToastManager?) async -> URL? {
+        let url = await PlatformHostBehavior.resolveOriginalRoomURL(for: room)
+        guard !Task.isCancelled else { return nil }
+        if url == nil {
+            toastManager?.show(kubaiIcon: .triangleAlert, message: "当前资源未提供原链接", type: .error)
+        }
+        return url
+    }
+
+    static func copy(for room: LiveModel, toastManager: ToastManager?) {
+        Task {
+            guard let url = await resolve(for: room, toastManager: toastManager) else { return }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.setString(url.absoluteString, forType: .string) else {
+                toastManager?.show(kubaiIcon: .triangleAlert, message: "复制原链接失败", type: .error)
+                return
+            }
+            toastManager?.show(kubaiIcon: .circleCheck, message: "已复制原链接", type: .success)
         }
     }
 }

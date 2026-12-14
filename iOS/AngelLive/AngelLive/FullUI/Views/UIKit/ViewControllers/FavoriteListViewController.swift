@@ -476,13 +476,12 @@ extension FavoriteListViewController: UICollectionViewDelegate {
         }
     }
 
-    /// 长按弹"取消收藏"菜单(替代 SwiftUI 自带 contextMenu;cell-based 路径下 hostingView
-    /// 关掉了 isUserInteractionEnabled,SwiftUI 长按收不到事件,改由 UICollectionView 接管)。
     func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfigurationForItemAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
+        let menu = RoomOriginalLinkMenu(displayScale: collectionView.traitCollection.displayScale)
         let sections = filteredSections
         guard indexPath.section < sections.count else { return nil }
         let rooms = sections[indexPath.section].roomList
@@ -490,31 +489,25 @@ extension FavoriteListViewController: UICollectionViewDelegate {
         let room = rooms[indexPath.item]
         let viewModel = self.viewModel
 
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        return menu.configuration(for: room, toastPresenter: toastPresenter) { [weak self] in
             let unfavorite = UIAction(
                 title: "取消收藏",
-                image: UIImage(systemName: "heart.slash.fill"),
+                image: menu.actionImage(.heart),
                 attributes: .destructive
             ) { [weak self] _ in
                 let toastPresenter = self?.toastPresenter
                 Task { @MainActor in
                     do {
                         try await viewModel.removeFavoriteRoom(room: room)
-                        toastPresenter?(ToastValue(
-                            icon: Image(systemName: "heart.slash.fill"),
-                            message: "已取消收藏"
-                        ))
+                        toastPresenter?(menu.toast(.heart, message: "已取消收藏"))
                     } catch {
                         let detail = FavoriteService.formatErrorCode(error: error)
-                        toastPresenter?(ToastValue(
-                            icon: Image(systemName: "xmark.circle.fill"),
-                            message: "取消收藏失败:\(detail)"
-                        ))
+                        toastPresenter?(menu.toast(.circleAlert, message: "取消收藏失败:\(detail)"))
                         Logger.warning("取消收藏失败: \(error)", category: .favorite)
                     }
                 }
             }
-            return UIMenu(title: "", children: [unfavorite])
+            return [unfavorite]
         }
     }
 }

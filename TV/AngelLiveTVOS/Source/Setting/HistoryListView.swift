@@ -347,16 +347,18 @@ struct TVFullUIHistoryListView: View {
                     }
                 } else {
                     ForEach(Array(progressStore.historyEntries.enumerated()), id: \.element.id) { index, entry in
+                        let originalRoom = entry.room
                         LiveCardView(
                             index: index,
                             externalFocusState: $focus,
                             onMoveCommand: { moveFromCard($0, id: dramaFocusID(entry.id)) },
-                            currentLiveModel: dramaCardRoom(entry),
+                            currentLiveModel: dramaCardRoom(entry, originalRoom: originalRoom),
                             historySelection: { openDrama(entry) },
                             historyDeletion: {
                                 requestHistoryRemoval(.shortDrama(entry), id: dramaFocusID(entry.id))
                             },
-                            historyFocusID: dramaFocusID(entry.id)
+                            historyFocusID: dramaFocusID(entry.id),
+                            historyOriginalRoom: originalRoom
                         )
                         .frame(width: 370, height: 280)
                     }
@@ -368,16 +370,16 @@ struct TVFullUIHistoryListView: View {
         }
     }
 
-    private func dramaCardRoom(_ entry: ShortDramaHistoryEntry) -> LiveModel {
+    private func dramaCardRoom(_ entry: ShortDramaHistoryEntry, originalRoom: LiveModel?) -> LiveModel {
         let episode = entry.episodeNumber.map { "第\($0)集" } ?? entry.episodeTitle ?? "继续观看"
         let minutes = String(format: "%.0f", floor(entry.position / 60))
         let seconds = String(format: "%02.0f", floor(entry.position.truncatingRemainder(dividingBy: 60)))
         let progress = entry.completed ? "已看完" : "\(minutes):\(seconds)"
-        let subtitle = entry.room == nil ? "插件不可用" : "\(episode) · \(progress)"
+        let subtitle = originalRoom == nil ? "插件不可用" : "\(episode) · \(progress)"
         return LiveModel(
             userName: entry.title, roomTitle: subtitle, roomCover: entry.coverURL ?? "",
-            userHeadImg: entry.room?.userHeadImg ?? "", liveType: entry.room?.liveType ?? .placeholder,
-            liveState: nil, userId: entry.room?.userId ?? "", roomId: entry.key.roomID,
+            userHeadImg: originalRoom?.userHeadImg ?? "", liveType: originalRoom?.liveType ?? .placeholder,
+            liveState: nil, userId: originalRoom?.userId ?? "", roomId: entry.key.roomID,
             liveWatchedCount: nil
         )
     }

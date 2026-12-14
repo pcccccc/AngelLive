@@ -91,7 +91,6 @@ struct LiveRoomCard: View {
     @State private var isCheckingLiveState = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.presentToast) private var presentToast
     /// 外部导航状态 - 用于解决 PiP 导航状态丢失问题
     @Environment(\.liveRoomNavigationState) private var externalNavigationState
@@ -163,16 +162,6 @@ struct LiveRoomCard: View {
         self.transitionSourceID = transitionSourceID
     }
 
-    // 判断是否已收藏
-    private var isFavorited: Bool {
-        favoriteModel.roomList.contains(where: { item in
-            if !room.userId.isEmpty, !item.userId.isEmpty {
-                return item.liveType == room.liveType && item.userId == room.userId
-            }
-            return item.liveType == room.liveType && item.roomId == room.roomId
-        })
-    }
-
     // 判断是否正在直播
     // liveState 为 nil 或无法解析时视为在播（房间列表本身就是在播列表）
     // 只有明确为 close("0") 时才判定下播
@@ -220,25 +209,20 @@ struct LiveRoomCard: View {
                 }
                 .contentShape(Rectangle())
 
-            let tappable = Group {
-                if disableTapGesture {
-                    baseContent
-                } else {
-                    baseContent.onTapGesture { handleTap() }
-                }
-            }
-            .contextMenu {
-                favoriteContextMenu
-            }
-
-            // 外层 Button / UICollectionView 接管选择时不注册本地播放器 presentation。
-            // UIKit cell 的 UIHostingController 是独立 SwiftUI 根，不能继承应用的自定义环境。
-            if disableTapGesture || useExternalNavigation {
-                tappable
+            // 首页 Button 和 UICollectionView 同时接管点击与长按，卡片只提供内容。
+            if disableTapGesture {
+                baseContent
             } else {
-                tappable
-                    .roomPlayerPushDestination(localNavigationState, destination: localPlayer)
-                    .roomPlayerZoomCover(localNavigationState, namespace: namespace, destination: localPlayer)
+                let tappable = baseContent
+                    .onTapGesture { handleTap() }
+                    .liveRoomCardContextMenu(for: room, onDelete: onDelete)
+                if useExternalNavigation {
+                    tappable
+                } else {
+                    tappable
+                        .roomPlayerPushDestination(localNavigationState, destination: localPlayer)
+                        .roomPlayerZoomCover(localNavigationState, namespace: namespace, destination: localPlayer)
+                }
             }
         }
     }
@@ -559,23 +543,56 @@ struct LiveRoomCard: View {
         .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
     }
 
-    @ViewBuilder
-    private var favoriteContextMenu: some View {
-        if isFavorited {
-            Button(role: .destructive) {
-                Task {
-                    await removeFavorite()
-                }
-            } label: {
-                Label("取消收藏", systemImage: "heart.slash.fill")
+}
+
+extension View {
+    func liveRoomCardContextMenu(for room: LiveModel, onDelete: (() -> Void)? = nil) -> some View {
+        contextMenu {
+            LiveRoomCardContextMenu(room: room, onDelete: onDelete)
+        }
+        .menuOrder(.fixed)
+    }
+}
+
+private struct LiveRoomCardContextMenu: View {
+    let room: LiveModel
+    let onDelete: (() -> Void)?
+    @Environment(AppFavoriteModel.self) private var favoriteModel
+    @Environment(\.presentToast) private var presentToast
+    @Environment(\.displayScale) private var displayScale
+
+    private var menu: RoomOriginalLinkMenu { RoomOriginalLinkMenu(displayScale: displayScale) }
+
+    private var isFavorited: Bool {
+        favoriteModel.roomList.contains { item in
+            if !room.userId.isEmpty, !item.userId.isEmpty {
+                return item.liveType == room.liveType && item.userId == room.userId
             }
-        } else {
+            return item.liveType == room.liveType && item.roomId == room.roomId
+        }
+    }
+
+    var body: some View {
+        let saved = isFavorited
+        if !saved {
             Button {
                 Task {
                     await addFavorite()
                 }
             } label: {
-                Label("收藏", systemImage: "heart.fill")
+                Label("收藏", kubaiMenuIcon: .heart, variant: .fill, displayScale: displayScale)
+            }
+        }
+
+        menu.button(for: room) { presentToast($0) }
+
+        if saved {
+            Button(role: .destructive) {
+                Task {
+                    await removeFavorite()
+                }
+            } label: {
+                Label("取消收藏", kubaiMenuIcon: .heart, displayScale: displayScale)
             }
         }
 
@@ -584,7 +601,7 @@ struct LiveRoomCard: View {
             Button(role: .destructive) {
                 onDelete()
             } label: {
-                Label("删除记录", systemImage: "trash")
+                Label("删除记录", kubaiMenuIcon: .trash, displayScale: displayScale)
             }
         }
     }
@@ -596,21 +613,14 @@ struct LiveRoomCard: View {
 
             // 本地优先:收藏已成功;若云端同步失败,非阻塞提示原因+码。
             if favoriteModel.favoriteICloudSyncEnabled, let syncError = favoriteModel.lastSyncError {
-                presentToast(ToastValue(
-                    icon: Image(systemName: "icloud.slash"),
-                    message: "已收藏 · iCloud 同步失败：\(syncError.displayText)"
-                ))
+                presentToast(menu.toast(.cloud, message: "已收藏 · iCloud 同步失败：\(syncError.displayText)"))
             } else {
-                presentToast(ToastValue(icon: Image(systemName: "heart.fill"), message: "收藏成功"))
+                presentToast(menu.toast(.heart, variant: .fill, message: "收藏成功"))
             }
         } catch {
             // 显示失败提示
             let errorMessage = FavoriteService.formatErrorCode(error: error)
-            let toast = ToastValue(
-                icon: Image(systemName: "xmark.circle.fill"),
-                message: "收藏失败：\(errorMessage)"
-            )
-            presentToast(toast)
+            presentToast(menu.toast(.circleAlert, message: "收藏失败：\(errorMessage)"))
             Logger.warning("收藏失败: \(error)", category: .favorite)
         }
     }
@@ -621,21 +631,14 @@ struct LiveRoomCard: View {
             try await favoriteModel.removeFavoriteRoom(room: room)
 
             if favoriteModel.favoriteICloudSyncEnabled, let syncError = favoriteModel.lastSyncError {
-                presentToast(ToastValue(
-                    icon: Image(systemName: "icloud.slash"),
-                    message: "已取消收藏 · iCloud 同步失败：\(syncError.displayText)"
-                ))
+                presentToast(menu.toast(.cloud, message: "已取消收藏 · iCloud 同步失败：\(syncError.displayText)"))
             } else {
-                presentToast(ToastValue(icon: Image(systemName: "heart.slash.fill"), message: "已取消收藏"))
+                presentToast(menu.toast(.heart, message: "已取消收藏"))
             }
         } catch {
             // 显示失败提示
             let errorMessage = FavoriteService.formatErrorCode(error: error)
-            let toast = ToastValue(
-                icon: Image(systemName: "xmark.circle.fill"),
-                message: "取消收藏失败：\(errorMessage)"
-            )
-            presentToast(toast)
+            presentToast(menu.toast(.circleAlert, message: "取消收藏失败：\(errorMessage)"))
             Logger.warning("取消收藏失败: \(error)", category: .favorite)
         }
     }

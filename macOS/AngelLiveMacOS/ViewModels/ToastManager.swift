@@ -6,13 +6,15 @@
 //  Supported by AI助手Claude
 //
 
+import SharedAssets
 import SwiftUI
 import AngelLiveDependencies
 
 // Toast 数据模型
 struct ToastMessage: Identifiable, Equatable {
     let id = UUID()
-    let icon: String
+    var icon: String? = nil
+    var kubaiIcon: KubaiLineName? = nil
     let message: String
     let type: ToastType
 
@@ -42,11 +44,19 @@ class ToastManager {
     private var hideTask: Task<Void, Never>?
 
     func show(icon: String, message: String, type: ToastMessage.ToastType = .info, duration: TimeInterval = 2.0) {
+        show(ToastMessage(icon: icon, message: message, type: type), duration: duration)
+    }
+
+    func show(kubaiIcon: KubaiLineName, message: String, type: ToastMessage.ToastType = .info, duration: TimeInterval = 2.0) {
+        show(ToastMessage(kubaiIcon: kubaiIcon, message: message, type: type), duration: duration)
+    }
+
+    private func show(_ toast: ToastMessage, duration: TimeInterval) {
         // 取消之前的隐藏任务
         hideTask?.cancel()
 
         // 显示新的 Toast
-        currentToast = ToastMessage(icon: icon, message: message, type: type)
+        currentToast = toast
 
         // 设置自动隐藏
         hideTask = Task {
@@ -71,9 +81,14 @@ struct ToastView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: toast.icon)
-                .font(.title3)
-                .foregroundColor(toast.type.color)
+            if let kubaiIcon = toast.kubaiIcon {
+                KubaiLineIcon(kubaiIcon, progress: 0, size: 19, strokeWidth: 2.2, color: toast.type.color)
+                    .accessibilityHidden(true)
+            } else if let icon = toast.icon {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundColor(toast.type.color)
+            }
 
             Text(toast.message)
                 .font(.body)

@@ -306,11 +306,9 @@ final class HistoryContentListViewController: UIViewController {
     /// 收藏/取消收藏失败时通过 SwiftUI wrapper 注入的 toast 通道反馈,避免静默失败。
     @MainActor
     fileprivate func presentFavoriteFailureToast(title: String, error: Error) {
+        let menu = RoomOriginalLinkMenu(displayScale: traitCollection.displayScale)
         let detail = FavoriteService.formatErrorCode(error: error)
-        toastPresenter?(ToastValue(
-            icon: Image(systemName: "xmark.circle.fill"),
-            message: "\(title):\(detail)"
-        ))
+        toastPresenter?(menu.toast(.circleAlert, message: "\(title):\(detail)"))
         Logger.warning("\(title): \(error)", category: .general)
     }
 }
@@ -405,26 +403,25 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
         }
     }
 
-    /// 长按弹"收藏 / 取消收藏 + 删除记录"菜单(UICollectionView 接管,因为 cell-based 路径下
-    /// hostingView 关掉了 isUserInteractionEnabled,SwiftUI .contextMenu 收不到事件)。
     func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfigurationForItemAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
+        let menu = RoomOriginalLinkMenu(displayScale: collectionView.traitCollection.displayScale)
         if isShortDrama {
             guard indexPath.item < progressStore.historyEntries.count else { return nil }
             let entry = progressStore.historyEntries[indexPath.item]
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                UIMenu(children: [UIAction(title: "删除记录", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+            return menu.configuration(for: entry.room, toastPresenter: toastPresenter) { [weak self] in
+                [UIAction(title: "删除记录", image: menu.actionImage(.trash), attributes: .destructive) { _ in
                     guard let self else { return }
                     do {
                         try self.progressStore.removeHistory(for: entry.key)
                         self.updateViewState()
                     } catch {
-                        self.toastPresenter?(ToastValue(icon: Image(systemName: "xmark.circle.fill"), message: "删除记录失败，请重试"))
+                        self.toastPresenter?(menu.toast(.circleAlert, message: "删除记录失败，请重试"))
                     }
-                }])
+                }]
             }
         }
         let watchList = liveRooms
@@ -433,7 +430,7 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
         let favoriteModel = self.favoriteModel
         let historyModel = self.historyModel
 
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        return menu.configuration(for: room, toastPresenter: toastPresenter) { [weak self] in
             var actions: [UIAction] = []
 
             if let favoriteModel {
@@ -441,17 +438,14 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
                 if isFavorited {
                     actions.append(UIAction(
                         title: "取消收藏",
-                        image: UIImage(systemName: "heart.slash.fill"),
+                        image: menu.actionImage(.heart),
                         attributes: .destructive
                     ) { [weak self] _ in
                         let toastPresenter = self?.toastPresenter
                         Task { @MainActor in
                             do {
                                 try await favoriteModel.removeFavoriteRoom(room: room)
-                                toastPresenter?(ToastValue(
-                                    icon: Image(systemName: "heart.slash.fill"),
-                                    message: "已取消收藏"
-                                ))
+                                toastPresenter?(menu.toast(.heart, message: "已取消收藏"))
                             } catch {
                                 self?.presentFavoriteFailureToast(title: "取消收藏失败", error: error)
                             }
@@ -460,16 +454,13 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
                 } else {
                     actions.append(UIAction(
                         title: "收藏",
-                        image: UIImage(systemName: "heart.fill")
+                        image: menu.actionImage(.heart, variant: .fill)
                     ) { [weak self] _ in
                         let toastPresenter = self?.toastPresenter
                         Task { @MainActor in
                             do {
                                 try await favoriteModel.addFavorite(room: room)
-                                toastPresenter?(ToastValue(
-                                    icon: Image(systemName: "heart.fill"),
-                                    message: "收藏成功"
-                                ))
+                                toastPresenter?(menu.toast(.heart, variant: .fill, message: "收藏成功"))
                             } catch {
                                 self?.presentFavoriteFailureToast(title: "收藏失败", error: error)
                             }
@@ -480,7 +471,7 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
 
             actions.append(UIAction(
                 title: "删除记录",
-                image: UIImage(systemName: "trash"),
+                image: menu.actionImage(.trash),
                 attributes: .destructive
             ) { _ in
                 Task { @MainActor in
@@ -490,11 +481,11 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
                 }
             })
 
-            return UIMenu(title: "", children: actions)
+            return actions
         }
     }
 
-    /// 与 LiveRoomCard.isFavorited 同源:优先按 (liveType, userId) 匹配,空 userId 退回 roomId。
+    /// 与 LiveRoomCardContextMenu 一致，优先按 (liveType, userId) 匹配，空 userId 退回 roomId。
     private static func isFavorited(room: LiveModel, in favoriteModel: AppFavoriteModel) -> Bool {
         favoriteModel.roomList.contains { item in
             if !room.userId.isEmpty, !item.userId.isEmpty {

@@ -6,6 +6,7 @@
 //  Supported by AI助手Claude
 //
 
+import SharedAssets
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
@@ -474,8 +475,14 @@ struct LiveRoomCard: View {
     }
 
     private var isFavorited: Bool {
-        isFavoritedOverride
-            ?? favoriteModel.roomList.contains(where: { $0.roomId == room.roomId })
+        if let isFavoritedOverride { return isFavoritedOverride }
+        if usesFullUI {
+            let key = favoriteModel.favoriteKey(for: room)
+            return favoriteModel.roomList.contains {
+                $0.liveType == room.liveType && favoriteModel.favoriteKey(for: $0) == key
+            }
+        }
+        return favoriteModel.roomList.contains { $0.roomId == room.roomId }
     }
 
     // TODO: 平台图标和直播状态暂时隐藏，待重新设计后恢复
@@ -584,11 +591,45 @@ struct LiveRoomCard: View {
             }, value: isFavoriteAnimating
         )
         .contextMenu {
-            if allowsFavoriteActions { favoriteContextMenu }
+            let saved = allowsFavoriteActions && isFavorited
+            if allowsFavoriteActions && !saved {
+                Button {
+                    Task { await addFavorite() }
+                } label: {
+                    if usesFullUI {
+                        Label("收藏", kubaiMenuIcon: .heart, variant: .fill, displayScale: displayScale)
+                    } else {
+                        Label("收藏", systemImage: "heart.fill")
+                    }
+                }
+            }
+            if usesFullUI, room.liveType != .placeholder {
+                Button {
+                    MacRoomOriginalLink.copy(for: room, toastManager: toastManager)
+                } label: {
+                    Label("复制原链接", kubaiMenuIcon: .copy, displayScale: displayScale)
+                }
+                .disabled(!PlatformHostBehavior.canResolveOriginalRoomURL(for: room))
+            }
+            if saved {
+                Button(role: .destructive) {
+                    Task { await removeFavorite() }
+                } label: {
+                    if usesFullUI {
+                        Label("取消收藏", kubaiMenuIcon: .heart, displayScale: displayScale)
+                    } else {
+                        Label("取消收藏", systemImage: "heart.slash.fill")
+                    }
+                }
+            }
             if let callback = onRemoveFromHistory {
                 Divider()
                 Button(role: .destructive, action: callback) {
-                    Label("删除历史记录", systemImage: "trash")
+                    if usesFullUI {
+                        Label("删除历史记录", kubaiMenuIcon: .trash, displayScale: displayScale)
+                    } else {
+                        Label("删除历史记录", systemImage: "trash")
+                    }
                 }
                 .accessibilityIdentifier("history.remove")
             }
@@ -728,24 +769,11 @@ struct LiveRoomCard: View {
 //        }
 //    }
 
-    @ViewBuilder
-    private var favoriteContextMenu: some View {
-        if isFavorited {
-            Button(role: .destructive) {
-                Task {
-                    await removeFavorite()
-                }
-            } label: {
-                Label("取消收藏", systemImage: "heart.slash.fill")
-            }
+    private func showFavoriteToast(_ icon: KubaiLineName, shellIcon: String, message: String, type: ToastMessage.ToastType) {
+        if usesFullUI {
+            toastManager.show(kubaiIcon: icon, message: message, type: type)
         } else {
-            Button {
-                Task {
-                    await addFavorite()
-                }
-            } label: {
-                Label("收藏", systemImage: "heart.fill")
-            }
+            toastManager.show(icon: shellIcon, message: message, type: type)
         }
     }
 
@@ -758,10 +786,10 @@ struct LiveRoomCard: View {
         do {
             try await favoriteModel.addFavorite(room: room)
             isFavoriteAnimating.toggle()
-            toastManager.show(icon: "heart.fill", message: "收藏成功", type: .success)
+            showFavoriteToast(.heart, shellIcon: "heart.fill", message: "收藏成功", type: .success)
         } catch {
             let errorMessage = FavoriteService.formatErrorCode(error: error)
-            toastManager.show(icon: "xmark.circle.fill", message: "收藏失败：\(errorMessage)", type: .error)
+            showFavoriteToast(.circleAlert, shellIcon: "xmark.circle.fill", message: "收藏失败：\(errorMessage)", type: .error)
             Logger.warning("收藏失败: \(error)", category: .favorite)
         }
     }
@@ -775,10 +803,10 @@ struct LiveRoomCard: View {
         do {
             try await favoriteModel.removeFavoriteRoom(room: room)
             isFavoriteAnimating.toggle()
-            toastManager.show(icon: "heart.slash.fill", message: "已取消收藏", type: .info)
+            showFavoriteToast(.heart, shellIcon: "heart.slash.fill", message: "已取消收藏", type: .info)
         } catch {
             let errorMessage = FavoriteService.formatErrorCode(error: error)
-            toastManager.show(icon: "xmark.circle.fill", message: "取消收藏失败：\(errorMessage)", type: .error)
+            showFavoriteToast(.circleAlert, shellIcon: "xmark.circle.fill", message: "取消收藏失败：\(errorMessage)", type: .error)
             Logger.warning("取消收藏失败: \(error)", category: .favorite)
         }
     }

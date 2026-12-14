@@ -78,16 +78,73 @@ public enum PlatformHostBehavior {
     }
 
     public static func externalRoomURL(for liveType: LiveType, roomId: String, userId: String) -> URL? {
-        guard var template = behavior(for: liveType)?.externalRoomURLTemplate?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !template.isEmpty else {
-            return nil
+        externalRoomURL(template: behavior(for: liveType)?.externalRoomURLTemplate, roomId: roomId, userId: userId)
+    }
+
+    static func externalRoomURL(template: String?, roomId: String, userId: String) -> URL? {
+        let roomId = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let template = template?.trimmingCharacters(in: .whitespacesAndNewlines), !template.isEmpty else {
+            return validatedOriginalURL(roomId)
         }
 
-        template = template
+        guard !template.contains("{roomId}") || !roomId.isEmpty,
+              !template.contains("{userId}") || !userId.isEmpty else { return nil }
+        let link = template
             .replacingOccurrences(of: "{roomId}", with: roomId)
             .replacingOccurrences(of: "{userId}", with: userId)
-        return URL(string: template)
+        guard !link.contains("{"), !link.contains("}") else { return nil }
+        return validatedOriginalURL(link)
+    }
+
+    static func validatedOriginalURL(_ value: String) -> URL? {
+        guard let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    private enum OriginalRoomLink {
+        case direct(URL)
+        case playlist(UUID)
+        case roomDetail
+    }
+
+    /// 菜单只判断可用路径。频道查询和详情补全留到用户选择后执行。
+    private static func originalRoomLink(for room: LiveModel) -> OriginalRoomLink? {
+        guard room.liveType != .placeholder else { return nil }
+        let roomId = room.roomId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id = PlaylistPlatformIdentity.instanceID(from: room.liveType.rawValue) {
+            guard !roomId.isEmpty, PlaylistInstanceStore.shared.instance(id: id) != nil else { return nil }
+            return .playlist(id)
+        }
+        let template = behavior(for: room.liveType)?.externalRoomURLTemplate
+        if let url = externalRoomURL(template: template, roomId: roomId, userId: room.userId) {
+            return .direct(url)
+        }
+        guard template?.contains("{userId}") == true,
+              room.userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !roomId.isEmpty, PlatformCapability.supports(.roomDetail, for: room.liveType) else { return nil }
+        return .roomDetail
+    }
+
+    public static func canResolveOriginalRoomURL(for room: LiveModel) -> Bool {
+        originalRoomLink(for: room) != nil
+    }
+
+    public static func resolveOriginalRoomURL(for room: LiveModel) async -> URL? {
+        switch originalRoomLink(for: room) {
+        case .direct(let url):
+            return url
+        case .playlist(let id):
+            return await PlaylistPlatformService.shared.originalStreamURL(instanceID: id, roomId: room.roomId)
+        case .roomDetail:
+            guard let detail = try? await ApiManager.fetchLastestLiveInfo(liveModel: room) else { return nil }
+            let roomId = detail.roomId.trimmingCharacters(in: .whitespacesAndNewlines)
+            return externalRoomURL(for: room.liveType, roomId: roomId.isEmpty ? room.roomId : roomId, userId: detail.userId)
+        case nil:
+            return nil
+        }
     }
 
     public static func themeColorHex(for liveType: LiveType) -> String? {
@@ -97,6 +154,8 @@ public enum PlatformHostBehavior {
     }
 
     private static func behavior(for liveType: LiveType) -> ManifestHostBehavior? {
-        SandboxPluginCatalog.platform(for: liveType)?.hostBehavior
+        guard let platform = SandboxPluginCatalog.platform(for: liveType) else { return nil }
+        let selected = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId)
+        return selected?.manifest.hostBehavior ?? platform.hostBehavior
     }
 }
