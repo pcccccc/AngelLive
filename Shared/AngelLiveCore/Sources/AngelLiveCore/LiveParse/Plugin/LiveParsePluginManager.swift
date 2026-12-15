@@ -1467,14 +1467,6 @@ private extension LiveParsePluginManager {
     }
 
     func semverCompare(_ lhs: String, _ rhs: String) -> Int {
-        func parts(_ s: String) -> [Int] {
-            s.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0]
-        }
-        let a = parts(lhs)
-        let b = parts(rhs)
-        for i in 0..<3 {
-            if a[i] != b[i] { return a[i] < b[i] ? -1 : 1 }
-        }
-        return 0
+        AngelLiveCore.semverCompare(lhs, rhs)
     }
 }

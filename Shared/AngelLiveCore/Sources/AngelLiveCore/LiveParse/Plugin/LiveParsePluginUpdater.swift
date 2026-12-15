@@ -457,18 +457,7 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
     }
 
     func semverCompare(_ lhs: String, _ rhs: String) -> Int {
-        func parts(_ value: String) -> [Int] {
-            value.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0]
-        }
-
-        let left = parts(lhs)
-        let right = parts(rhs)
-        for idx in 0..<3 {
-            if left[idx] != right[idx] {
-                return left[idx] < right[idx] ? -1 : 1
-            }
-        }
-        return 0
+        AngelLiveCore.semverCompare(lhs, rhs)
     }
 
     private func responseDiagnostics(url: URL, response: URLResponse, data: Data) -> LiveParsePluginIndexResponseDiagnostics {

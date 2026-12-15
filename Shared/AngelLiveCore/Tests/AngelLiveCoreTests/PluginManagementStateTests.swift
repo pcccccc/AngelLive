@@ -250,4 +250,52 @@ struct PluginManagementPresentationStateTests {
         #expect(resolve(.update) == .update)
         #expect(resolve(.installed) == .idle)
     }
+
+    @Test("isVerifiedCurrent completes once active sources are healthy even when local plugins are absent from feeds")
+    @MainActor
+    func verifiedCurrentIgnoresUntrackedLocalPlugins() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let sourceA = root.appendingPathComponent("source-a.json")
+        let sourceB = root.appendingPathComponent("source-b.json")
+        let item = LiveParseRemotePluginItem(
+            pluginId: "fixture.plugin", version: "1.0.0",
+            zipURL: "https://source-a.example.invalid/a.zip", sha256: String(repeating: "a", count: 64)
+        )
+        try JSONEncoder().encode(LiveParseRemotePluginIndex(apiVersion: 1, generatedAt: nil, plugins: [item]))
+            .write(to: sourceA, options: .atomic)
+        try JSONEncoder().encode(LiveParseRemotePluginIndex(apiVersion: 1, generatedAt: nil, plugins: []))
+            .write(to: sourceB, options: .atomic)
+
+        defaults.set([sourceA.absoluteString, sourceB.absoluteString], forKey: "AngelLive.PluginSource.URLs")
+        let storage = try LiveParsePluginStorage(baseDirectory: root.appendingPathComponent("store"))
+        let runtime = LiveParsePluginManager(storage: storage, session: URLSession(configuration: .ephemeral))
+        defer { runtime.session.invalidateAndCancel() }
+        let manager = PluginSourceManager(pluginManager: runtime, defaults: defaults, syncSourceChanges: false)
+
+        let installed = ["fixture.plugin", "fixture.local-orphan"]
+        // Before fetching, sources are .unknown -> not verified current.
+        #expect(!manager.isVerifiedCurrent(installedPluginIds: installed))
+        #expect(!manager.isVerifiedCurrent(installedPluginIds: []))
+
+        await manager.fetchAllSourceIndexes()
+        // Both subscribed sources are .healthy; local orphan plugin must not lock status in .unchecked.
+        #expect(manager.isVerifiedCurrent(installedPluginIds: installed))
+        #expect(manager.isVerifiedCurrent(installedPluginIds: installed, scopeSourceURLs: [sourceB.absoluteString]))
+        #expect(!manager.isVerifiedCurrent(installedPluginIds: [], scopeSourceURLs: [sourceA.absoluteString]))
+        #expect(!manager.isVerifiedCurrent(installedPluginIds: installed, scopeSourceURLs: []))
+
+        // If one source fails, verification for all sources is no longer current, while healthy scoped source still is.
+        try FileManager.default.removeItem(at: sourceB)
+        await manager.fetchAllSourceIndexes()
+        #expect(!manager.isVerifiedCurrent(installedPluginIds: installed))
+        #expect(manager.isVerifiedCurrent(installedPluginIds: installed, scopeSourceURLs: [sourceA.absoluteString]))
+    }
 }

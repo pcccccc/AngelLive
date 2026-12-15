@@ -212,7 +212,10 @@ struct MacPluginActivity: View {
         case .updates(let count): "\(count) 个更新"
         case .checking: "正在检查更新"
         case .current: "全部最新"
-        case .unchecked: installedIDs.isEmpty ? "还没有安装插件" : "尚未完成检查"
+        case .unchecked:
+            if installedIDs.isEmpty { "还没有安装插件" }
+            else if manager.sourceURLs.isEmpty { "未添加订阅源" }
+            else { "尚未完成检查" }
         }
     }
     private var subtitle: String {
