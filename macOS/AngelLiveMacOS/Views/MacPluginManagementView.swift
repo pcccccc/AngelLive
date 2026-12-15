@@ -81,9 +81,7 @@ struct MacPluginManagementView: View {
             isRunning: manager.activeInstallationCount > 0,
             hasTaskFailures: hasTaskFailures, updateCount: updates.count,
             isChecking: isChecking, hasSourceFailures: !sourceFailures.isEmpty,
-            isVerifiedCurrent: !installedIDs.isEmpty && !manager.sourceURLs.isEmpty &&
-                manager.sourceURLs.allSatisfy { if case .healthy = manager.health(for: $0) { true } else { false } } &&
-                installedIDs.allSatisfy { manager.latestVersion(for: $0) != nil }
+            isVerifiedCurrent: manager.isVerifiedCurrent(installedPluginIds: installedIDs)
         )
         let showsHeaderUpdateAll = state.showsInstalledHeaderUpdateAll(
             searchIsEmpty: query.isEmpty, isChecking: isChecking,
@@ -212,13 +210,14 @@ struct MacPluginManagementView: View {
     }
 
     private func makeItem(_ id: String, remote: RemotePluginDisplayItem? = nil) -> MacManagedPlugin {
-        let remote = remote ?? manager.remotePlugins.first { $0.id == id }
-        let source = manager.sourceURLs.first { url in
+        let isInstalled = manager.installedVersion(for: id) != nil
+        let resolvedRemote = remote ?? (isInstalled ? manager.latestDisplayItem(for: id) : nil) ?? manager.remotePlugins.first { $0.id == id }
+        let source = (isInstalled ? manager.latestSourceURL(for: id) : nil) ?? manager.sourceURLs.first { url in
             manager.catalogPlugins(forSourceURLs: [url]).contains { $0.id == id }
         }
         return MacManagedPlugin(
             id: id, name: manager.managementDisplayName(for: id), sourceURL: source,
-            remote: remote, installed: manager.installedVersion(for: id) != nil
+            remote: resolvedRemote, installed: isInstalled
         )
     }
 

@@ -362,7 +362,10 @@ public final class PluginSourceManager: @unchecked Sendable {
     // MARK: - 插件源管理
 
     private func loadSourceURLs() {
-        sourceURLs = defaults.stringArray(forKey: sourceURLsKey) ?? []
+        var seen = Set<String>()
+        sourceURLs = (defaults.stringArray(forKey: sourceURLsKey) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     @MainActor
@@ -571,13 +574,12 @@ public final class PluginSourceManager: @unchecked Sendable {
         saveSourcePluginIds()
     }
 
-    /// 删除订阅源并移除该源对应的已安装插件。
-    ///
-    /// 删除永远即时:先同步把 URL 从列表里摘掉(UI 立刻更新),再用本地缓存 + 孤儿兜底
-    /// 决定卸载哪些插件 —— 全程不发任何网络请求。这样失效/不可达的源也能秒删,
-    /// 不会再被 30s 的索引拉取超时卡住(这正是之前"删不掉"的根因)。
     @MainActor
-    public func removeSourceAndAssociatedPlugins(_ urlString: String) async {
+    public func removeSource(_ urlString: String, includesAssociatedPlugins: Bool) {
+        guard includesAssociatedPlugins else {
+            removeSource(urlString)
+            return
+        }
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard sourceURLs.contains(trimmed) else { return }
         let removedSource = LiveParsePluginStorage.normalizedSourceURL(trimmed)
@@ -591,13 +593,24 @@ public final class PluginSourceManager: @unchecked Sendable {
         let covered = Set(sourceURLs.flatMap { sourcePluginIds[$0] ?? [] })
         for pluginId in installedSandboxPluginIds() {
             if let owner = approvals[pluginId]?.sourceURL {
-                guard LiveParsePluginStorage.normalizedSourceURL(owner) == removedSource else { continue }
+                guard LiveParsePluginStorage.normalizedSourceURL(owner) == removedSource,
+                      !covered.contains(pluginId) else { continue }
             } else {
                 guard coverageKnown, !covered.contains(pluginId),
                       declared.contains(pluginId) || !hadCatalog else { continue }
             }
             _ = uninstallPlugin(pluginId: pluginId)
         }
+    }
+
+    /// 删除订阅源并移除该源对应的已安装插件。
+    ///
+    /// 删除永远即时:先同步把 URL 从列表里摘掉(UI 立刻更新),再用本地缓存 + 孤儿兜底
+    /// 决定卸载哪些插件 —— 全程不发任何网络请求。这样失效/不可达的源也能秒删,
+    /// 不会再被 30s 的索引拉取超时卡住(这正是之前"删不掉"的根因)。
+    @MainActor
+    public func removeSourceAndAssociatedPlugins(_ urlString: String) async {
+        removeSource(urlString, includesAssociatedPlugins: true)
     }
 
     private func hasCachedCatalog(for source: String) -> Bool {
@@ -831,11 +844,16 @@ public final class PluginSourceManager: @unchecked Sendable {
         let candidate: RemotePluginDisplayItem
         if displayItem.sourceURL == nil, let owner = uniqueSubscribedOwner(for: displayItem.id),
            sourceURLs.contains(where: { source in
-               guard LiveParsePluginStorage.normalizedSourceURL(source) == owner,
+               guard LiveParsePluginStorage.isSamePublisher(source, owner),
                      case .healthy = sourceHealth[source] else { return false }
                return sourceRemotePlugins[source]?.contains { $0.item == displayItem.item } == true
            }) {
-            candidate = RemotePluginDisplayItem(item: displayItem.item, sourceURL: owner, archive: displayItem.archive)
+            let matchingSource = sourceURLs.first { source in
+                guard LiveParsePluginStorage.isSamePublisher(source, owner),
+                      case .healthy = sourceHealth[source] else { return false }
+                return sourceRemotePlugins[source]?.contains { $0.item == displayItem.item } == true
+            } ?? owner
+            candidate = RemotePluginDisplayItem(item: displayItem.item, sourceURL: matchingSource, archive: displayItem.archive)
         } else {
             candidate = displayItem
         }
@@ -1079,8 +1097,9 @@ public final class PluginSourceManager: @unchecked Sendable {
     @MainActor
     private func uniqueSubscribedOwner(for pluginId: String) -> String? {
         let sources = sourceURLs.filter { sourcePluginIds[$0]?.contains(pluginId) == true }
-        let owners = Set(sources.map(LiveParsePluginStorage.normalizedSourceURL))
-        return owners.count == 1 ? owners.first : nil
+        let publishers = Set(sources.map(LiveParsePluginStorage.publisherIdentity))
+        guard publishers.count == 1, let first = sources.first else { return nil }
+        return LiveParsePluginStorage.normalizedSourceURL(first)
     }
 
     /// Agreement on the current archive grants no authority over a later release.
@@ -1136,6 +1155,30 @@ public final class PluginSourceManager: @unchecked Sendable {
 
     public func latestVersion(for pluginId: String) -> String? {
         latestRemoteItemsByPluginId[pluginId]?.version
+    }
+
+    public func latestDisplayItem(for pluginId: String) -> RemotePluginDisplayItem? {
+        latestCandidates[pluginId]
+    }
+
+    public func latestSourceURL(for pluginId: String) -> String? {
+        latestCandidates[pluginId]?.sourceURL
+    }
+
+    /// Returns true once at least one plugin is installed, at least one active source
+    /// exists in scope, and every active source in scope has completed verification
+    /// with a `.healthy` snapshot. Locally installed plugins not present in current
+    /// subscribed catalogs do not keep the management summary stuck in `.unchecked`.
+    public func isVerifiedCurrent(
+        installedPluginIds: [String],
+        scopeSourceURLs: [String]? = nil
+    ) -> Bool {
+        let activeSources = scopeSourceURLs ?? sourceURLs
+        guard !installedPluginIds.isEmpty, !activeSources.isEmpty else { return false }
+        return activeSources.allSatisfy {
+            if case .healthy = health(for: $0) { return true }
+            return false
+        }
     }
 
     public func catalogActionState(for displayItem: RemotePluginDisplayItem) -> RemotePluginCatalogActionState {
@@ -1270,7 +1313,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         for item: LiveParseRemotePluginItem, source: String, owner: String?
     ) -> UpdateAuthorization? {
         if let owner = owner ?? uniqueSubscribedOwner(for: item.pluginId) {
-            return owner == LiveParsePluginStorage.normalizedSourceURL(source) ? .publisher : nil
+            return LiveParsePluginStorage.isSamePublisher(owner, source) ? .publisher : nil
         }
         return catalogsAgree(on: item) ? .archiveOnly : nil
     }
@@ -1285,8 +1328,9 @@ public final class PluginSourceManager: @unchecked Sendable {
               case .healthy = sourceHealth[source], hasUpdate(for: candidate.id) else { return nil }
         let approval = storedPluginState().plugins[candidate.id]
         let owner = approval?.sourceURL
-        let sameSource = owner == LiveParsePluginStorage.normalizedSourceURL(source)
-        if let owner, !sameSource, sourceURLs.contains(where: { LiveParsePluginStorage.normalizedSourceURL($0) == owner }) {
+        let samePublisher = owner.map { LiveParsePluginStorage.isSamePublisher($0, source) } ?? false
+        if let owner, !samePublisher,
+           sourceURLs.contains(where: { LiveParsePluginStorage.isSamePublisher($0, owner) }) {
             return nil
         }
         guard let automatic = automaticAuthorization(for: candidate.item, source: source, owner: owner) else {
@@ -1330,15 +1374,28 @@ public final class PluginSourceManager: @unchecked Sendable {
         // old metadata without changing source priority between equal versions.
         var latest: [String: RemotePluginDisplayItem] = [:]
         let approvals = storedPluginState().plugins
-        let subscribed = Set(sourceURLs.map(LiveParsePluginStorage.normalizedSourceURL))
+        let subscribedPublishers = Set(sourceURLs.map(LiveParsePluginStorage.publisherIdentity))
         let sources = sourceURLs + displayedSources.filter { !sourceURLs.contains($0) }
         for source in sources {
             guard case .healthy = sourceHealth[source] else { continue }
             let normalized = LiveParsePluginStorage.normalizedSourceURL(source)
+            let publisher = LiveParsePluginStorage.publisherIdentity(for: source)
             for entry in sourceRemotePlugins[source] ?? [] {
-                if let owner = approvals[entry.id]?.sourceURL,
-                   subscribed.contains(owner), normalized != owner { continue }
-                if let existing = latest[entry.id], semverCompare(existing.item.version, entry.item.version) >= 0 { continue }
+                let boundSource = approvals[entry.id]?.sourceURL
+                if let boundPublisher = boundSource.map(LiveParsePluginStorage.publisherIdentity),
+                   subscribedPublishers.contains(boundPublisher),
+                   publisher != boundPublisher {
+                    continue
+                }
+                if let existing = latest[entry.id] {
+                    let comparison = semverCompare(existing.item.version, entry.item.version)
+                    if comparison > 0 { continue }
+                    if comparison == 0 {
+                        let existingMatchesExactBound = existing.sourceURL.map(LiveParsePluginStorage.normalizedSourceURL) == boundSource
+                        let incomingMatchesExactBound = normalized == boundSource
+                        if existingMatchesExactBound || !incomingMatchesExactBound { continue }
+                    }
+                }
                 latest[entry.id] = entry
             }
         }

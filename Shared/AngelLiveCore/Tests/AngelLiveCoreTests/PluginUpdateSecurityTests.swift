@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import AngelLiveCore
 
@@ -695,6 +696,168 @@ struct PluginUpdateSecurityTests {
             #expect(!diagnostics.url.absoluteString.contains(marker))
         }
     }
+
+    @Test("Publisher identity groups release and test channels on the same origin while isolating other origins and repository tenants")
+    func publisherIdentityGrouping() {
+        let official = "https://source-a.example.invalid/s/release-feed.json"
+        let testFeed = "HTTPS://SOURCE-A.EXAMPLE.INVALID:443/test/s/test-feed.json#frag"
+        let competitor = "https://source-b.example.invalid/test/s/test-feed.json"
+        #expect(LiveParsePluginStorage.isSamePublisher(official, testFeed))
+        #expect(!LiveParsePluginStorage.isSamePublisher(official, competitor))
+
+        let repoRelease = "https://raw.githubusercontent.com/owner-a/repo-a/main/release.json"
+        let repoTest = "https://raw.githubusercontent.com/owner-a/repo-a/test/canary.json"
+        let otherTenant = "https://raw.githubusercontent.com/owner-b/repo-b/main/release.json"
+        #expect(LiveParsePluginStorage.isSamePublisher(repoRelease, repoTest))
+        #expect(!LiveParsePluginStorage.isSamePublisher(repoRelease, otherTenant))
+    }
+
+    @Test("A higher-version test feed on the same publisher origin overrides an installed release plugin and upgrades back when release advances")
+    func sameOriginTestChannelOverridesOfficialAndUpgradesBack() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let officialURL = "https://source-a.example.invalid/s/official.json"
+        let testURL = "https://source-a.example.invalid/test/s/canary.json"
+        let competitorURL = "https://source-b.example.invalid/s/competitor.json"
+
+        let storage = try LiveParsePluginStorage(baseDirectory: root.appendingPathComponent("installed"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PublisherChannelURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer {
+            session.invalidateAndCancel()
+            PublisherChannelURLProtocol.reset()
+        }
+
+        let runtime = LiveParsePluginManager(storage: storage, session: session)
+        let updater = LiveParsePluginUpdater(storage: storage, session: session)
+
+        func makeArchive(version: String) throws -> (item: LiveParseRemotePluginItem, zipData: Data) {
+            let dir = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let flow = ManifestLoginFlow(loginURL: "https://login.example.invalid", cookieDomains: ["login.example.invalid"], authSignalCookies: [])
+            let manifest = LiveParsePluginManifest(
+                pluginId: "fixture.plugin", version: version, apiVersion: 1,
+                liveTypes: ["fixture"], entry: "plugin.js", loginFlow: flow
+            )
+            try JSONEncoder().encode(manifest).write(to: dir.appendingPathComponent("manifest.json"))
+            try Data("var LiveParsePlugin = { apiVersion: 1, v: '\(version)' };".utf8).write(to: dir.appendingPathComponent("plugin.js"))
+            let zipFile = root.appendingPathComponent("\(UUID().uuidString).zip")
+            let zip = Process()
+            zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            zip.currentDirectoryURL = dir
+            zip.arguments = ["-q", zipFile.path, "manifest.json", "plugin.js"]
+            try zip.run()
+            zip.waitUntilExit()
+            try #require(zip.terminationStatus == 0)
+            let zipData = try Data(contentsOf: zipFile)
+            let remoteURL = "https://source-a.example.invalid/packages/\(version).zip"
+            let item = LiveParseRemotePluginItem(
+                pluginId: "fixture.plugin", version: version,
+                zipURL: remoteURL, sha256: updater.sha256Hex(zipData), requiresLogin: true
+            )
+            return (item, zipData)
+        }
+
+        let release206 = try makeArchive(version: "2.0.6")
+        let test207 = try makeArchive(version: "2.0.7")
+        let competitor300 = try makeArchive(version: "3.0.0")
+        let release208 = try makeArchive(version: "2.0.8")
+
+        for archive in [release206, test207, competitor300, release208] {
+            PublisherChannelURLProtocol.setResponse(url: try #require(archive.item.zipURL), statusCode: 200, data: archive.zipData)
+        }
+        func indexData(_ items: [LiveParseRemotePluginItem]) throws -> Data {
+            try JSONEncoder().encode(LiveParseRemotePluginIndex(apiVersion: 1, generatedAt: nil, plugins: items))
+        }
+
+        PublisherChannelURLProtocol.setResponse(url: officialURL, statusCode: 200, data: try indexData([release206.item]))
+        PublisherChannelURLProtocol.setResponse(url: testURL, statusCode: 200, data: try indexData([test207.item]))
+        PublisherChannelURLProtocol.setResponse(url: competitorURL, statusCode: 200, data: try indexData([competitor300.item]))
+
+        defaults.set([officialURL, competitorURL], forKey: "AngelLive.PluginSource.URLs")
+        let manager = PluginSourceManager(pluginManager: runtime, defaults: defaults, syncSourceChanges: false)
+        let consent = SecurityConsent()
+        consent.allow = true
+        manager.consentRequester = consent
+
+        await manager.fetchAllSourceIndexes()
+        #expect(await manager.installPlugins(pluginIds: ["fixture.plugin"], sourceURLs: [officialURL]) == 1)
+        #expect(manager.installedVersion(for: "fixture.plugin") == "2.0.6")
+        #expect(storage.loadState().plugins["fixture.plugin"]?.sourceURL == officialURL)
+        // Cross-origin competitor at 3.0.0 must still be ignored while official publisher is subscribed.
+        #expect(!manager.hasUpdate(for: "fixture.plugin"))
+        #expect(manager.latestVersion(for: "fixture.plugin") == "2.0.6")
+
+        // Subscribing to the same-origin test feed (2.0.7) immediately surfaces 2.0.6 -> 2.0.7 update.
+        let added = await manager.addSourceFromInput(testURL)
+        #expect(added == [testURL])
+        await manager.fetchAllSourceIndexes()
+        #expect(manager.hasUpdate(for: "fixture.plugin"))
+        #expect(manager.latestVersion(for: "fixture.plugin") == "2.0.7")
+        #expect(manager.latestSourceURL(for: "fixture.plugin") == testURL)
+        #expect(manager.canAttemptSilentUpdate(for: "fixture.plugin"))
+
+        let consentBeforeTestUpdate = consent.count
+        #expect(await manager.updatePlugin(pluginId: "fixture.plugin"))
+        #expect(consent.count == consentBeforeTestUpdate)
+        #expect(manager.installedVersion(for: "fixture.plugin") == "2.0.7")
+        #expect(!manager.hasUpdate(for: "fixture.plugin"))
+
+        // If the temporary test feed later expires (404) and official advances to 2.0.8, official seamlessly upgrades it.
+        PublisherChannelURLProtocol.setResponse(url: testURL, statusCode: 404, data: Data())
+        PublisherChannelURLProtocol.setResponse(url: officialURL, statusCode: 200, data: try indexData([release208.item]))
+        await manager.fetchAllSourceIndexes()
+        #expect(manager.hasUpdate(for: "fixture.plugin"))
+        #expect(manager.latestVersion(for: "fixture.plugin") == "2.0.8")
+        #expect(await manager.updatePlugin(pluginId: "fixture.plugin", allowInteractiveConsent: false))
+        #expect(manager.installedVersion(for: "fixture.plugin") == "2.0.8")
+
+        // Removing the test feed with includesAssociatedPlugins=true keeps fixture.plugin because officialURL still covers it.
+        manager.removeSource(testURL, includesAssociatedPlugins: true)
+        #expect(manager.installedVersion(for: "fixture.plugin") == "2.0.8")
+    }
+}
+
+private final class PublisherChannelURLProtocol: URLProtocol {
+    private static let responses = OSAllocatedUnfairLock(initialState: [String: (statusCode: Int, data: Data)]())
+
+    static func setResponse(url: String, statusCode: Int, data: Data) {
+        responses.withLock { $0[url] = (statusCode, data) }
+    }
+
+    static func reset() {
+        responses.withLock { $0.removeAll() }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let entry = Self.responses.withLock { $0[url.absoluteString] }
+        let status = entry?.statusCode ?? 404
+        let data = entry?.data ?? Data()
+        let response = HTTPURLResponse(
+            url: url, statusCode: status, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 @MainActor

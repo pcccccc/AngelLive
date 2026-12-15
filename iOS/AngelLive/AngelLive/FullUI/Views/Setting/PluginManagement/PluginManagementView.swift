@@ -218,6 +218,9 @@ struct PluginManagementView: View {
         .onChange(of: manager.catalogPlugins(forSourceURLs: context.sourceURLs).map(ObjectIdentifier.init)) { _, _ in
             refreshCatalog()
         }
+        .onChange(of: manager.latestRemoteItemsByPluginId) { _, _ in
+            refreshCatalog()
+        }
         .onChange(of: availability.installedPluginIds) { old, new in
             let previous = Set(old)
             let current = Set(new)
@@ -310,8 +313,11 @@ struct PluginManagementView: View {
 
     private func makeInstalledItem(_ id: String) -> ManagedPluginItem {
         let remote = catalog.item(for: id)
+        let latestRemote = manager.latestDisplayItem(for: id)
+        let latestSource = manager.latestSourceURL(for: id)
         return ManagedPluginItem(pluginID: id, name: manager.managementDisplayName(for: id),
-                                 sourceURL: remote?.sourceURL, remote: remote?.remote, namespace: .installed,
+                                 sourceURL: latestSource ?? remote?.sourceURL,
+                                 remote: latestRemote ?? remote?.remote, namespace: .installed,
                                  row: feedback.row(for: id, namespace: .installed))
     }
 

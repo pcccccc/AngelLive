@@ -43,10 +43,7 @@ struct PluginManagementStatusCard: View {
         )
     }
     private var isVerifiedCurrent: Bool {
-        !installedIDs.isEmpty && !activeSourceURLs.isEmpty &&
-            activeSourceURLs.allSatisfy {
-                if case .healthy = manager.health(for: $0) { true } else { false }
-            } && installedIDs.allSatisfy { manager.latestVersion(for: $0) != nil }
+        manager.isVerifiedCurrent(installedPluginIds: installedIDs, scopeSourceURLs: scopeSourceURLs)
     }
     private var title: LocalizedStringResource {
         switch state {
@@ -68,7 +65,10 @@ struct PluginManagementStatusCard: View {
         case .current: "全部最新"
         case .unchecked where installedIDs.isEmpty && manager.installBatch.successCount > 0:
             "已安装 \(manager.installBatch.successCount) 个插件"
-        case .unchecked: installedIDs.isEmpty ? "还没有安装插件" : "尚未完成检查"
+        case .unchecked:
+            if installedIDs.isEmpty { "还没有安装插件" }
+            else if activeSourceURLs.isEmpty { "未添加订阅源" }
+            else { "尚未完成检查" }
         }
     }
     private var activationTitle: LocalizedStringResource {
@@ -90,8 +90,9 @@ struct PluginManagementStatusCard: View {
         if !manager.installBatch.pluginIds.isEmpty { return "安装结果：\(manager.installBatch.successCount) 成功 · \(manager.installBatch.failedPluginIds.count) 失败 · \(manager.installBatch.cancelledCount) 取消" }
         if !manager.updateBatch.pluginIds.isEmpty { return "已更新 \(manager.updateBatch.successCount) 个 · 取消 \(manager.updateBatch.outcomes.values.filter { $0 == .cancelled }.count) 个" }
         if installedIDs.isEmpty { return "从下面的发现里选择你需要的插件" }
+        if activeSourceURLs.isEmpty { return "添加来源以获取更新" }
         if let lastChecked { return "上次检查：\(lastChecked.formatted(date: .omitted, time: .shortened))" }
-        return activeSourceURLs.isEmpty ? "添加来源以获取更新" : "已安装 \(installedIDs.count) 个插件"
+        return "已安装 \(installedIDs.count) 个插件"
     }
 
     var body: some View {

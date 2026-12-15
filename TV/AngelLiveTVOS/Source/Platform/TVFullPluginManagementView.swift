@@ -143,6 +143,7 @@ struct TVFullPluginManagementView: View {
         .onChange(of: updateSuccesses) { rebuildShelves() }
         .onChange(of: pluginAvailability.catalogRevision) { rebuildShelves() }
         .onChange(of: pluginSourceManager.remotePlugins.map(\.id)) { rebuildShelves() }
+        .onChange(of: pluginSourceManager.latestRemoteItemsByPluginId) { rebuildShelves() }
         .onChange(of: deferredUninstall.pendingUninstallPluginId) {
             rebuildShelves()
         }
@@ -423,7 +424,9 @@ private struct TVFullPluginDetailView: View {
     @FocusState private var focus: TVFullPluginFocus?
     @State private var showLogin = false
 
-    private var remote: RemotePluginDisplayItem? { manager.remotePlugins.first { $0.id == pluginID } }
+    private var remote: RemotePluginDisplayItem? {
+        manager.latestDisplayItem(for: pluginID) ?? manager.remotePlugins.first { $0.id == pluginID }
+    }
     private var installed: Bool { manager.installedVersion(for: pluginID) != nil }
     private var needsLogin: Bool { availability.requiresLogin(for: pluginID, remote: remote) }
     private var phase: PluginManagementRowPhase { TVPluginStatus.phase(pluginID, manager: manager) }
@@ -499,7 +502,7 @@ private struct TVFullPluginDetailView: View {
         if consent.isPresenting { return "需要登录 · 继续安装" }
         switch phase {
         case .install: return "安装"
-        case .update: return "更新到 \(remote?.item.version ?? "")"
+        case .update: return "更新到 \(manager.latestVersion(for: pluginID) ?? remote?.item.version ?? "")"
         case .queued, .progress: return "停止"
         case .failed: return "重试"
         case .success, .idle: return "已安装"
@@ -552,8 +555,8 @@ private struct TVPluginDetailInformation: View {
     @State private var features: [PlatformFeature] = []
 
     var body: some View {
-        let remote = manager.remotePlugins.first { $0.id == pluginID }
-        let source = manager.sourceURLs.first { url in
+        let remote = manager.latestDisplayItem(for: pluginID) ?? manager.remotePlugins.first { $0.id == pluginID }
+        let source = manager.latestSourceURL(for: pluginID) ?? manager.sourceURLs.first { url in
             manager.catalogPlugins(forSourceURLs: [url]).contains { $0.id == pluginID }
         }
         VStack(alignment: .leading, spacing: TVPluginLayout.infoSpacing) {

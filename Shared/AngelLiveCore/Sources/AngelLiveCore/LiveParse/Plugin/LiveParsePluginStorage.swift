@@ -129,6 +129,35 @@ public struct LiveParsePluginStorage: Sendable {
         return parts.string ?? trimmed
     }
 
+    /// Identifies the logical publisher of a subscription URL so official and test
+    /// channels hosted under the same origin (or same repository tenant on shared
+    /// code hosts) can publish higher-version test/release updates for each other
+    /// without opening cross-publisher hijacking across unrelated origins.
+    static func publisherIdentity(for source: String) -> String {
+        let normalized = normalizedSourceURL(source)
+        guard let parts = URLComponents(string: normalized),
+              let scheme = parts.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              let host = parts.host?.lowercased(),
+              !host.isEmpty else {
+            return normalized
+        }
+        let portSuffix = parts.port.map { ":\($0)" } ?? ""
+        let origin = "\(scheme)://\(host)\(portSuffix)"
+        let segments = parts.path.split(separator: "/").map(String.init)
+        if (host == "raw.githubusercontent.com" || host == "github.com"), segments.count >= 2 {
+            return "\(origin)/\(segments[0].lowercased())/\(segments[1].lowercased())"
+        }
+        if (host == "gist.githubusercontent.com" || host == "gist.github.com"), let owner = segments.first {
+            return "\(origin)/\(owner.lowercased())"
+        }
+        return origin
+    }
+
+    static func isSamePublisher(_ lhs: String, _ rhs: String) -> Bool {
+        publisherIdentity(for: lhs) == publisherIdentity(for: rhs)
+    }
+
     public static func validatePathComponent(_ value: String) throws {
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\"))
         guard !value.isEmpty, value != ".", value != "..",

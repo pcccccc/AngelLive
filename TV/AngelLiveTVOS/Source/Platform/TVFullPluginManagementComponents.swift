@@ -60,11 +60,12 @@ enum TVPluginStatus {
             updateCount: ids.filter { manager.hasUpdate(for: $0) }.count,
             isChecking: manager.isFetchingIndex || manager.isCheckingUpdates,
             hasSourceFailures: !sourceFailures(manager: manager).isEmpty,
-            isVerifiedCurrent: hasChecked)
+            isVerifiedCurrent: !ids.isEmpty && (hasChecked || manager.isVerifiedCurrent(installedPluginIds: ids)))
     }
 
     static func phase(_ id: String, manager: PluginSourceManager) -> PluginManagementRowPhase {
-        let action = manager.managementActionState(for: id, remote: manager.remotePlugins.first { $0.id == id })
+        let remote = manager.latestDisplayItem(for: id) ?? manager.remotePlugins.first { $0.id == id }
+        let action = manager.managementActionState(for: id, remote: remote)
         let isWaiting = manager.isPendingInstallation(for: id) &&
             manager.installBatch.currentPluginId != id && manager.updateBatch.currentPluginId != id
         return PluginManagementRowPhase.resolve(
@@ -175,7 +176,7 @@ private struct TVPluginSummaryCard: View {
                     HStack(spacing: -22) {
                         ForEach(Array(updates.prefix(3)), id: \.self) { id in
                             TVPluginManagementIcon(pluginID: id, name: manager.managementDisplayName(for: id),
-                                remote: manager.remotePlugins.first { $0.id == id }?.item, size: 76)
+                                remote: (manager.latestDisplayItem(for: id) ?? manager.remotePlugins.first { $0.id == id })?.item, size: 76)
                         }
                     }
                 } else {
@@ -313,7 +314,7 @@ private struct TVPluginShelfCard: View {
 
     var body: some View {
         let name = manager.managementDisplayName(for: pluginID)
-        let entry = manager.remotePlugins.first { $0.id == pluginID }
+        let entry = manager.latestDisplayItem(for: pluginID) ?? manager.remotePlugins.first { $0.id == pluginID }
         let remote = entry?.item
         let phase = phase
         let activity = TVPluginInstallationActivity(phase: phase, manager: manager, pluginID: pluginID)
