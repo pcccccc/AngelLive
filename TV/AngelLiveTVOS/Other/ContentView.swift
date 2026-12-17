@@ -14,6 +14,10 @@ import Darwin
 import AngelLiveDependencies
 import AngelLiveCore
 
+extension SimpleLiveNotificationNames {
+    static let homeRefresh = Notification.Name("SimpleLive.Home.Refresh")
+}
+
 struct ContentView: View {
     
     var appViewModel: AppState
@@ -25,7 +29,6 @@ struct ContentView: View {
     @State private var showUpdateToast = false
     @State private var updateToastTitle = ""
     @State private var updateToastSuccess = true
-    @State private var homeRecommendationAvailability = HomeStartupTabPolicy.Availability.unconfirmed
     @State private var hasLoadedTopShelfFavorites = false
     private var updateToastOptions: SimpleToastOptions {
         SimpleToastOptions(alignment: presentsFullUI ? .topTrailing : .topLeading, hideAfter: 2.0)
@@ -40,7 +43,7 @@ struct ContentView: View {
     }
 
     private var shouldShowHomeTab: Bool {
-        homeRecommendationAvailability.showsHomeTab(hasAvailablePlugins: presentsFullUI)
+        appViewModel.homeRecommendationAvailability.showsHomeTab(hasAvailablePlugins: presentsFullUI)
     }
 
     private var tabSelection: Binding<Int> {
@@ -104,6 +107,7 @@ struct ContentView: View {
         }
         .onChange(of: appViewModel.selection) { _, selection in
             guard presentsFullUI else { return }
+            appViewModel.rememberFullUITab(selection)
             let action: SupportDiagnosticAction
             switch selection {
             case 0: action = .openedFavorites
@@ -123,7 +127,6 @@ struct ContentView: View {
                 // 启动时拉取 key 映射（后台静默，不阻塞 UI）
                 Task { await PluginSourceKeyService.shared.fetchKeys() }
                 await appViewModel.pluginAvailability.checkAvailability()
-                updateHomeRecommendationAvailability()
 
                 // 无本地插件时，检查 CloudKit 是否有已保存的插件源
                 if !appViewModel.pluginAvailability.hasAvailablePlugins {
@@ -157,7 +160,6 @@ struct ContentView: View {
 
             if !succeededIds.isEmpty {
                 await availability.refreshAfterPluginUpdates(updatedPluginIds: succeededIds)
-                updateHomeRecommendationAvailability()
                 if !Task.isCancelled {
                     presentUpdateToast(success: true, title: "\(successCount) 个插件已更新完成")
                 }
@@ -189,7 +191,6 @@ struct ContentView: View {
                         onClose: { contentVM.showPluginManagement = false }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.ultraThinMaterial)
                     .environment(appViewModel)
                     .environment(appViewModel.consentService)
                 } else {
@@ -227,12 +228,19 @@ struct ContentView: View {
             }
         }
         .onPlayPauseCommand(perform: {
+            if presentsFullUI {
+                guard !contentVM.showPluginManagement, !showPluginSyncPrompt,
+                      !appViewModel.pluginSourceSyncService.isInstalling, !contentVM.showDeepLinkPlayer,
+                      scenePhase == .active else { return }
+                if contentVM.selection == 4, shouldShowHomeTab {
+                    NotificationCenter.default.post(name: SimpleLiveNotificationNames.homeRefresh, object: nil)
+                }
+            }
             if contentVM.selection == 0 {
                 NotificationCenter.default.post(name: SimpleLiveNotificationNames.favoriteRefresh, object: nil)
             }
         })
         .onChange(of: appViewModel.pluginAvailability.installedPluginIds) { oldIds, installedIds in
-            updateHomeRecommendationAvailability()
             // 从无插件变为有插件时，主动触发收藏同步
             if oldIds.isEmpty && !installedIds.isEmpty {
                 Task {
@@ -244,15 +252,11 @@ struct ContentView: View {
             }
         }
         .onChange(of: appViewModel.pluginAvailability.catalogRevision) { _, _ in
+            // 每次检测完成后统一重算一次，包含 ID 不变的原地升级。
+            appViewModel.updateHomeRecommendationAvailability()
             let catalogChanged = appViewModel.favoriteViewModel.updateFavoriteRefreshCatalog(SandboxPluginCatalog.installedPluginMap())
             if catalogChanged, presentsFullUI {
                 Task { await appViewModel.favoriteViewModel.syncWithActor() }
-            }
-            updateHomeRecommendationAvailability()
-        }
-        .onChange(of: appViewModel.pluginAvailability.isChecking) { _, isChecking in
-            if !isChecking {
-                updateHomeRecommendationAvailability()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.navigateToSettings)) { _ in
@@ -275,9 +279,22 @@ struct ContentView: View {
 
     @ViewBuilder
     private func rootTabView(selection: Binding<Int>) -> some View {
-        if #available(tvOS 18.0, *), presentsFullUI {
-            appTabView(selection: selection)
-                .tabViewStyle(.sidebarAdaptable)
+        if presentsFullUI {
+            let isInstalling = appViewModel.pluginSourceSyncService.isInstalling
+            Group {
+                if #available(tvOS 18.0, *) {
+                    appTabView(selection: selection)
+                        .tabViewStyle(.sidebarAdaptable)
+                } else {
+                    NavigationView {
+                        appTabView(selection: selection)
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+            .disabled(isInstalling)
+            .allowsHitTesting(!isInstalling)
+            .accessibilityHidden(isInstalling)
         } else {
             NavigationView {
                 appTabView(selection: selection)
@@ -301,19 +318,7 @@ struct ContentView: View {
             if presentsFullUI {
                 FavoriteMainView()
                     .tabItem {
-                        if appViewModel.favoriteViewModel.isLoading || appViewModel.favoriteViewModel.cloudReturnError {
-                            Label(
-                                "收藏",
-                                systemImage: appViewModel.favoriteViewModel.isLoading
-                                    ? "arrow.triangle.2.circlepath.icloud"
-                                    : appViewModel.favoriteViewModel.cloudKitReady
-                                        ? "checkmark.icloud"
-                                        : "exclamationmark.icloud"
-                            )
-                            .contentTransition(.symbolEffect(.replace))
-                        } else {
-                            Label("收藏", systemImage: "star.fill")
-                        }
+                        Label("收藏", systemImage: "star.fill")
                     }
                     .tag(0)
                     .environment(favoriteLiveViewModel)
@@ -330,7 +335,7 @@ struct ContentView: View {
             PlatformView()
                 .tabItem {
                     if presentsFullUI {
-                        Label("配置", systemImage: "square.stack.3d.up.fill")
+                        Label("平台", systemImage: "square.stack.3d.up.fill")
                     } else {
                         Text("配置")
                     }
@@ -376,25 +381,6 @@ struct ContentView: View {
         updateToastSuccess = success
         updateToastTitle = title
         showUpdateToast = true
-    }
-
-    @MainActor
-    private func updateHomeRecommendationAvailability() {
-        guard appViewModel.pluginAvailability.hasCheckedAvailability else {
-            homeRecommendationAvailability = .unconfirmed
-            return
-        }
-
-        let supportsHomeFeed = SandboxPluginCatalog
-            .availablePlatforms(installedPluginIds: appViewModel.pluginAvailability.installedPluginIds)
-            .contains { platform in
-                PlatformCapability.supports(.homeFeed, for: platform.liveType)
-            }
-
-        homeRecommendationAvailability = supportsHomeFeed ? .available : .unavailable
-        if homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: appViewModel.selection == 4) {
-            appViewModel.selection = 0
-        }
     }
 
     // MARK: - 云端一键安装进度

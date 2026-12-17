@@ -2188,19 +2188,26 @@ private struct SupportDiagnosticsTVPreviewActionPanel: View {
 
 private struct SupportDiagnosticsTVLANShareDetail: View {
     let reportSharingService: SupportReportSharingService
+    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
 
     var body: some View {
         Group {
             if let downloadURL = reportSharingService.downloadURL {
                 if let image = qrImage(for: downloadURL) {
-                    Image(uiImage: image)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 280, height: 280)
-                        .padding(20)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .accessibilityLabel("诊断报告下载二维码")
+                    Group {
+                        if usesFullUIBackNavigation {
+                            Image(uiImage: image).tvFullUIQRCode()
+                        } else {
+                            Image(uiImage: image)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 280, height: 280)
+                                .padding(20)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                    }
+                    .accessibilityLabel("诊断报告下载二维码")
                 }
 
                 Text("手机与电视连接同一局域网，扫码下载；链接 5 分钟后失效。")

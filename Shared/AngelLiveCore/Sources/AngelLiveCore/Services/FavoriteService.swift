@@ -16,20 +16,46 @@ private enum CloudFavoriteFields {
     static let roomCover = "room_cover"
     static let userHeadImage = "user_head_img"
     static let liveType = "live_type"
+    static let identityUpdatedAt = "identity_updated_at"
+    static let pinnedAt = "pinned_at"
     static let containerIdentifier = "iCloud.icloud.dev.igod.simplelive"
 }
 
 public final class FavoriteService: NSObject {
-    
+
+    /// 默认区和自定义区共用同一份收藏字段。复用服务器记录时，nil 必须清除旧置顶。
+    static func write(_ room: LiveModel, to record: CKRecord) {
+        record[CloudFavoriteFields.roomId] = room.roomId as CKRecordValue
+        record[CloudFavoriteFields.userId] = room.userId as CKRecordValue
+        record[CloudFavoriteFields.userName] = room.userName as CKRecordValue
+        record[CloudFavoriteFields.roomTitle] = room.roomTitle as CKRecordValue
+        record[CloudFavoriteFields.roomCover] = room.roomCover as CKRecordValue
+        record[CloudFavoriteFields.userHeadImage] = room.userHeadImg as CKRecordValue
+        record[CloudFavoriteFields.liveType] = room.liveType.rawValue as CKRecordValue
+        record[CloudFavoriteFields.identityUpdatedAt] = room.identityUpdatedAt as CKRecordValue?
+        record[CloudFavoriteFields.pinnedAt] = room.pinnedAt as CKRecordValue?
+    }
+
+    static func liveModel(from record: CKRecord) -> LiveModel? {
+        guard let type = LiveType(rawValue: record[CloudFavoriteFields.liveType] as? String ?? "") else { return nil }
+        return LiveModel(
+            userName: record[CloudFavoriteFields.userName] as? String ?? "",
+            roomTitle: record[CloudFavoriteFields.roomTitle] as? String ?? "",
+            roomCover: record[CloudFavoriteFields.roomCover] as? String ?? "",
+            userHeadImg: record[CloudFavoriteFields.userHeadImage] as? String ?? "",
+            liveType: type,
+            liveState: nil,
+            userId: record[CloudFavoriteFields.userId] as? String ?? "",
+            roomId: record[CloudFavoriteFields.roomId] as? String ?? "",
+            liveWatchedCount: nil,
+            identityUpdatedAt: record[CloudFavoriteFields.identityUpdatedAt] as? Date,
+            pinnedAt: record[CloudFavoriteFields.pinnedAt] as? Date
+        )
+    }
+
     public static func saveRecord(liveModel: LiveModel) async throws {
         let rec = CKRecord(recordType: "favorite_streamers")
-        rec.setValue(liveModel.roomId, forKey: CloudFavoriteFields.roomId)
-        rec.setValue(liveModel.userId, forKey: CloudFavoriteFields.userId)
-        rec.setValue(liveModel.userName, forKey: CloudFavoriteFields.userName)
-        rec.setValue(liveModel.roomTitle, forKey: CloudFavoriteFields.roomTitle)
-        rec.setValue(liveModel.roomCover, forKey: CloudFavoriteFields.roomCover)
-        rec.setValue(liveModel.userHeadImg, forKey: CloudFavoriteFields.userHeadImage)
-        rec.setValue(liveModel.liveType.rawValue, forKey: CloudFavoriteFields.liveType)
+        write(liveModel, to: rec)
         _ = try await CKContainer(identifier: CloudFavoriteFields.containerIdentifier).privateCloudDatabase.save(rec)
     }
     
@@ -40,22 +66,7 @@ public final class FavoriteService: NSObject {
         let query = CKQuery(recordType: "favorite_streamers", predicate: predicate)
         // 使用新的 API
         let recordArray = try await database.records(matching: query)
-        var temp: Array<LiveModel> = []
-        for record in recordArray.matchResults.compactMap({ try? $0.1.get() }) {
-            guard let liveType = LiveType(rawValue: record.value(forKey: CloudFavoriteFields.liveType) as? String ?? "") else {
-                continue
-            }
-            temp.append(LiveModel(userName: record.value(forKey: CloudFavoriteFields.userName) as? String ?? "",
-                                  roomTitle: record.value(forKey: CloudFavoriteFields.roomTitle) as? String ?? "",
-                                  roomCover: record.value(forKey: CloudFavoriteFields.roomCover) as? String ?? "",
-                                  userHeadImg: record.value(forKey: CloudFavoriteFields.userHeadImage) as? String ?? "",
-                                  liveType: liveType,
-                                  liveState: nil,
-                                  userId: record.value(forKey: CloudFavoriteFields.userId) as? String ?? "",
-                                  roomId: record.value(forKey: CloudFavoriteFields.roomId) as? String ?? "",
-                                  liveWatchedCount: nil))
-        }
-        return temp
+        return recordArray.matchResults.compactMap { try? $0.1.get() }.compactMap(liveModel(from:))
     }
     
     public static func searchRecord() async throws -> [LiveModel] {
@@ -68,7 +79,7 @@ public final class FavoriteService: NSObject {
         let query = CKQuery(recordType: "favorite_streamers", predicate: NSPredicate(value: true))
         var page = try await database.records(matching: query, inZoneWith: zone)
         var temp: Array<LiveModel> = []
-        var seenKeys: Set<String> = []
+        var indices: [String: Int] = [:]
         while true {
             for (_, result) in page.matchResults {
                 let record: CKRecord
@@ -77,18 +88,12 @@ public final class FavoriteService: NSObject {
                 } catch let error as CKError where error.code == .unknownItem {
                     continue
                 }
-                guard let type = LiveType(rawValue: record[CloudFavoriteFields.liveType] as? String ?? "") else { continue }
-                let model = LiveModel(
-                    userName: record[CloudFavoriteFields.userName] as? String ?? "",
-                    roomTitle: record[CloudFavoriteFields.roomTitle] as? String ?? "",
-                    roomCover: record[CloudFavoriteFields.roomCover] as? String ?? "",
-                    userHeadImg: record[CloudFavoriteFields.userHeadImage] as? String ?? "",
-                    liveType: type, liveState: nil,
-                    userId: record[CloudFavoriteFields.userId] as? String ?? "",
-                    roomId: record[CloudFavoriteFields.roomId] as? String ?? "",
-                    liveWatchedCount: nil
-                )
-                if seenKeys.insert(AppFavoriteModel.favoriteUniqueKey(for: model)).inserted {
+                guard let model = liveModel(from: record) else { continue }
+                let key = AppFavoriteModel.favoriteUniqueKey(for: model)
+                if let index = indices[key] {
+                    temp[index] = AppFavoriteModel.mergingFavoriteMetadata(from: model, into: temp[index])
+                } else {
+                    indices[key] = temp.count
                     temp.append(model)
                 }
             }

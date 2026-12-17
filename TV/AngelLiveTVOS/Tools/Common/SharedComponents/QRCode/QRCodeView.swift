@@ -5,48 +5,42 @@
 //  Created by pc on 2024/4/2.
 //
 
+import AngelLiveCore
 import SwiftUI
-import AngelLiveDependencies
 
 struct QRCodeView: View {
-    
-    @Environment(QRCodeViewModel.self) var qrCodeViewModel
-    @Environment(AppState.self) var appViewModel
-    var refreshAction: (() -> Void)?
-    @State var qrcodeUrl = ""
+    @Environment(QRCodeViewModel.self) private var qrCodeViewModel
+    @Environment(AppState.self) private var appViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: Image?
 
     var body: some View {
-        
         @Bindable var qrCodeVM = qrCodeViewModel
 
-        VStack {
-            Spacer(minLength: 30)
-            Button {
-                if refreshAction != nil {
-                    refreshAction!()
-                }
-            } label: {
-                HStack {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
+        VStack(spacing: 28) {
+            Text("扫码同步")
+                .font(TVFullUIType.panelTitle)
+                .accessibilityAddTraits(.isHeader)
+            if let image {
+                image.tvFullUIQRCode(size: 500)
+                    .accessibilityLabel("同步设备二维码")
+            } else {
+                ProgressView("正在启动同步服务")
+                    .frame(width: 540, height: 540)
             }
-            Spacer(minLength: 30)
-            if qrCodeVM.qrcodeUrl.count == 0 {
-                ProgressView()
-                    .scaleEffect(0.5)
-                    .frame(width: 500, height: 500)
-            }else {
-                Image(uiImage: Common.generateQRCode(from: qrCodeVM.qrcodeUrl))
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 500, height: 500)
-            }
-            Spacer(minLength: 30)
-            Text(qrCodeViewModel.currentState.0 == true ? "您已经收到同步请求，请确认" : qrCodeViewModel.message)
-                .multilineTextAlignment(.center)
-            Spacer()
+            Text(qrCodeVM.currentState.0 ? "已收到同步请求，请确认。" : qrCodeVM.message)
+                .font(TVFullUIType.body)
+                .tvReadableCopy(centered: true)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("返回") { dismiss() }
         }
-        .frame(width: 1920, height: 1080)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.vertical, TVFullUILayout.verticalSafeArea)
+        .ignoresSafeArea(.container)
+        .onChange(of: qrCodeVM.qrcodeUrl, initial: true) { _, address in
+            image = address.isEmpty ? nil : Image(uiImage: Common.generateQRCode(from: address))
+        }
         .alert("提示", isPresented: $qrCodeVM.currentState.0) {
             Button("确认", role: .destructive, action: {
                 qrCodeVM.currentState.0.toggle()
@@ -68,5 +62,7 @@ struct QRCodeView: View {
 }
 
 #Preview {
-    QRCodeView(refreshAction: {})
+    QRCodeView()
+        .environment(QRCodeViewModel())
+        .environment(AppState())
 }

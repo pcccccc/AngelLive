@@ -1,4 +1,4 @@
- //
+//
 //  SearchRoomView.swift
 //  SimpleLiveTVOS
 //
@@ -25,80 +25,123 @@ struct TVPlatformSearchView: View {
     }
 
     var body: some View {
-        SearchRoomView(platform: platform)
+        SearchRoomView(platform: platform, onClose: { dismiss() })
             .environment(liveViewModel)
             .environment(liveViewModel.appViewModel)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                Color.shared("sl-background")
-                    .overlay {
-                        if !liveViewModel.appViewModel.generalSettingsViewModel.generalDisableMaterialBackground {
-                            Rectangle().fill(.thinMaterial)
-                        }
-                    }
-                    .ignoresSafeArea()
-            }
             .interactiveDismissDisabled()
-            .tvFullUIBackCommand(enabled: liveViewModel.searchRequest.error == nil) { dismiss() }
     }
 }
 
 struct SearchRoomView: View {
+    private enum InputFocus: Hashable {
+        case mode(RoomSearchKind)
+        case field, submit, scan
+    }
+
+    private enum Layout {
+        static let contentWidth: CGFloat = 1440
+        static let inputHeight: CGFloat = 72
+    }
 
     private let platform: Platformdescription?
+    private let onClose: (() -> Void)?
+    @Environment(LiveViewModel.self) private var liveViewModel
+    @Environment(AppState.self) private var appViewModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var platformSearchText = ""
     @State private var platformSearchKind: RoomSearchKind
-    @FocusState private var isPlatformSearchInputFocused: Bool
     @State private var authenticationRecovery: AuthenticationRecoveryRequest?
-    @Environment(LiveViewModel.self) var liveViewModel
-    @Environment(AppState.self) var appViewModel
+    @State private var isShowingRoomCover = false
+    @State private var isVisible = false
+    @State private var lastRemoteInputID: UUID?
+    @State private var showsRemoteInput = false
+    @State private var remoteInputReturnFocus: InputFocus = .scan
+    @FocusState private var inputFocus: InputFocus?
 
-    init(platform: Platformdescription? = nil) {
+    init(platform: Platformdescription? = nil, onClose: (() -> Void)? = nil) {
         self.platform = platform
+        self.onClose = onClose
         let options = platform.map { RoomSearchKind.platformOptions(for: $0.liveType) } ?? []
         _platformSearchKind = State(initialValue: options.contains(.keyword) ? .keyword : .share)
     }
 
-    private var platformSearchOptions: [RoomSearchKind] {
-        platform.map { RoomSearchKind.platformOptions(for: $0.liveType) } ?? []
+    private var request: SearchRequestModel { liveViewModel.searchRequest }
+
+    private var searchOptions: [RoomSearchKind] {
+        platform.map { RoomSearchKind.platformOptions(for: $0.liveType) } ?? [.share, .keyword]
     }
 
-    private var platformSearchPrompt: String {
-        platformSearchKind == .keyword ? "主播名或直播间关键词" : "平台链接/分享口令"
-    }
-
-    private var platformSearchSelection: Binding<RoomSearchKind> {
-        Binding(
-            get: { platformSearchKind },
-            set: { kind in
-                guard kind != platformSearchKind else { return }
-                platformSearchText = ""
-                liveViewModel.searchRequest.clear()
-                platformSearchKind = kind
-            }
-        )
+    private var searchKind: RoomSearchKind {
+        if platform != nil { return platformSearchKind }
+        // 沿用共享搜索模型的顺序，只在电视端替换显示文案。
+        return appViewModel.searchViewModel.searchTypeIndex == 1 ? .keyword : .share
     }
 
     private var searchText: String {
         platform == nil ? appViewModel.searchViewModel.searchText : platformSearchText
     }
 
-    var body: some View {
+    private var searchPrompt: String {
+        if searchKind == .keyword { return "主播名或直播间关键词" }
+        return platform == nil ? "直播间链接、分享口令或房间号" : "当前平台的链接或分享口令"
+    }
 
-        @Bindable var appModel = appViewModel
+    private var isSelectedSearch: Bool {
+        // 两个入口属于不同的 Tab，隐藏的 Tab 仍可能收到同一次远程输入通知。
+        scenePhase == .active && appViewModel.selection == (platform == nil ? 2 : 1)
+            && authenticationRecovery == nil && !isShowingRoomCover
+            && !appViewModel.showDeepLinkPlayer && !appViewModel.showPluginManagement
+    }
+
+    private var isActiveSearch: Bool {
+        isVisible && !showsRemoteInput && isSelectedSearch
+    }
+
+    private var canSubmit: Bool {
+        !request.isLoading && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && searchOptions.contains(searchKind)
+    }
+
+    var body: some View {
         @Bindable var liveModel = liveViewModel
 
-        Group {
-            if let platform {
-                platformSearchContent(platform)
+        ZStack {
+            if let error = request.error, !isShowingRoomCover {
+                searchError(error)
             } else {
-                globalSearchContent
+                searchContent
+            }
+        }
+        .background { TVFullUICanvasBackground() }
+        // 平台内搜索的关闭动作与弹层状态在同一层判定，全局搜索把返回交给系统侧栏。
+        .tvFullUIBackCommand(
+            enabled: onClose != nil && request.error == nil && authenticationRecovery == nil
+                && !isShowingRoomCover && !showsRemoteInput
+        ) {
+            onClose?()
+        }
+        .tvFullUIModalPresentation(fullUI: true, isPresented: $showsRemoteInput, onDismiss: {
+            inputFocus = remoteInputReturnFocus
+        }) {
+            TVFullUIModalCard(
+                title: "手机扫码输入",
+                subtitle: "将手机和电视连接到同一局域网，扫码发送内容后在电视上选择「搜索」。",
+                closeIdentifier: "tv.search.scan.close",
+                onClose: { showsRemoteInput = false }
+            ) {
+                RemoteInputCode(service: appViewModel.remoteInputService)
+            }
+            // 弹窗可能使搜索页暂时离屏，弹窗挂载期间由它接收输入。
+            .onChange(of: appViewModel.remoteInputService.lastEvent?.id, initial: true) { _, id in
+                if showsRemoteInput { receiveRemoteInput(id) }
             }
         }
         .fullScreenCover(item: $authenticationRecovery) { request in
             AccountManagementView(recoveryPluginIDs: request.pluginIDs)
                 .frame(maxWidth: 1000)
-                .padding(80)
+                .padding(TVFullUILayout.horizontalSafeArea)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.ultraThinMaterial)
         }
@@ -107,256 +150,438 @@ struct SearchRoomView: View {
                 Label("提示", systemImage: liveModel.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
                     .font(.headline.bold())
                 Text(liveModel.toastTitle)
+                    .font(TVFullUIType.body)
+                    .tvReadableCopy()
             }
             .padding()
             .background(.black.opacity(0.6))
-            .foregroundColor(Color.white)
-            .cornerRadius(10)
+            .foregroundStyle(.white)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .onPlayPauseCommand(perform: {
-            submitSearch()
-        })
-        .onChange(of: appModel.searchViewModel.searchTypeIndex) { _, _ in
-            guard platform == nil else { return }
-            liveViewModel.searchRequest.clear()
+        .onAppear {
+            appViewModel.remoteInputService.refreshNetworkAddressIfNeeded()
+            if !showsRemoteInput { lastRemoteInputID = appViewModel.remoteInputService.lastEvent?.id }
+            isVisible = true
         }
-        .onChange(of: searchText) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                liveViewModel.searchRequest.clear()
-            }
+        .onDisappear {
+            isVisible = false
+            cancelPendingRequest()
         }
-        .onDisappear { liveViewModel.searchRequest.cancel() }
-        .onChange(of: appViewModel.remoteInputService.lastEvent?.id) {
-            guard platform == nil,
-                  let event = appViewModel.remoteInputService.lastEvent,
-                  event.field == .search else { return }
-            appModel.searchViewModel.searchText = event.value
+        .onChange(of: appViewModel.remoteInputService.lastEvent?.id) { _, id in
+            if !showsRemoteInput { receiveRemoteInput(id) }
         }
     }
 
-    private var globalSearchContent: some View {
-        @Bindable var appModel = appViewModel
+    private func receiveRemoteInput(_ id: UUID?) {
+        guard isSelectedSearch, isVisible || showsRemoteInput, request.error == nil, id != lastRemoteInputID,
+              let event = appViewModel.remoteInputService.lastEvent,
+              event.id == id, event.field == .search else { return }
+        lastRemoteInputID = event.id
+        updateSearchText(event.value)
+        if showsRemoteInput {
+            remoteInputReturnFocus = canSubmit ? .submit : .field
+            showsRemoteInput = false
+        } else if canSubmit {
+            inputFocus = .submit
+        }
+    }
 
-        return VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 40) {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("请输入要搜索的主播名或平台链接/分享口令/房间号")
-                    Picker(selection: $appModel.searchViewModel.searchTypeIndex) {
-                        ForEach(appModel.searchViewModel.searchTypeArray.indices, id: \.self) { index in
-                            Text(appModel.searchViewModel.searchTypeArray[index])
-                        }
+    private var searchContent: some View {
+        GeometryReader { geometry in
+            let inset = TVFullUILayout.horizontalSafeArea
+            let available = geometry.size.width - 2 * inset
+            let width = TVFullUILayout.roomCardWidth(in: available)
+            let columns = CGFloat(TVFullUILayout.gridColumns)
+            let gridWidth = columns * width + (columns - 1) * TVFullUILayout.gridCardSpacing
+            let margin = max(inset, (geometry.size.width - gridWidth) / 2)
+            VStack(spacing: 0) {
+                searchHeader
+                    .padding(.horizontal, margin)
+                    .padding(.top, max(72, geometry.safeAreaInsets.top))
+                if !request.hasSearched || (!request.isLoading && request.rooms.isEmpty) {
+                    searchEmptyState
+                        .padding(.horizontal, margin)
+                        .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                } else {
+                    resultGrid(cardWidth: width, margin: margin)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .ignoresSafeArea(.container)
+    }
+
+    private var searchHeader: some View {
+        VStack(spacing: 32) {
+            searchModes
+            searchInput
+        }
+        .frame(maxWidth: Layout.contentWidth)
+    }
+
+    private var searchModes: some View {
+        let options = searchOptions
+        let loginIDs = request.authenticationRequiredPluginIDs
+        let showsScanButton = request.hasSearched && !request.rooms.isEmpty
+        return HStack(spacing: 24) {
+            // 左右两列等宽，平台名称和登录入口都不改变中间分段栏的位置。
+            HStack(spacing: 0) {
+                if let platform {
+                    Text(verbatim: platform.title)
+                        .font(TVFullUIType.cardTitle)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity)
+
+            if options.count > 1 {
+                let slot = RoundedRectangle(cornerRadius: 32, style: .continuous)
+                HStack(spacing: 6) {
+                    ForEach(options, id: \.self) { kind in
+                        searchModeButton(kind)
+                    }
+                }
+                .padding(6)
+                .frame(height: 64)
+                .background(Color.white.opacity(0.08), in: slot)
+                .overlay {
+                    slot.strokeBorder(TVFullUISurface.cardBorder, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+                .layoutPriority(1)
+            }
+
+            HStack(spacing: 16) {
+                Spacer(minLength: 0)
+                if !loginIDs.isEmpty {
+                    Button(showsScanButton ? "平台登录" : "部分平台需要登录") {
+                        presentLogin(pluginIDs: loginIDs)
+                    }
+                    .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                    .focusEffectDisabled()
+                    .accessibilityLabel("部分平台需要登录")
+                }
+                if showsScanButton {
+                    Button {
+                        appViewModel.remoteInputService.refreshNetworkAddressIfNeeded()
+                        lastRemoteInputID = appViewModel.remoteInputService.lastEvent?.id
+                        remoteInputReturnFocus = .scan
+                        showsRemoteInput = true
                     } label: {
-                        Text("搜索类型")
+                        Label("扫码输入", systemImage: "qrcode")
+                            .labelStyle(.titleAndIcon)
                     }
-                    TextField("搜索", text: $appModel.searchViewModel.searchText)
-                        .onSubmit(submitSearch)
+                    .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                    .focusEffectDisabled()
+                    .focused($inputFocus, equals: .scan)
+                    .accessibilityHint("显示手机输入二维码和局域网地址")
+                    .accessibilityIdentifier("tv.search.scan")
                 }
-                .frame(maxWidth: 1200, alignment: .leading)
-
-                Spacer()
-                searchQRPanel
             }
-
-            Spacer()
-            searchResults
+            .frame(minWidth: 0, maxWidth: .infinity)
         }
+        .focusSection()
     }
 
-    private let searchCardWidth: CGFloat = 370
-    private let searchGridSpacing: CGFloat = 50
-
-    private var searchContentWidth: CGFloat {
-        searchCardWidth * 4 + searchGridSpacing * 3
-    }
-
-    private func platformSearchContent(_ platform: Platformdescription) -> some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 40) {
-                HStack(alignment: .center, spacing: searchGridSpacing) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("搜索")
-                            .font(.largeTitle.bold())
-                        Text(platform.title)
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: searchGridSpacing)
-
-                    if platformSearchOptions.count > 1 {
-                        Picker("搜索类型", selection: platformSearchSelection) {
-                            ForEach(platformSearchOptions, id: \.self) { kind in
-                                Text(kind == .share ? "链接 / 口令" : "关键词")
-                                    .tag(kind)
-                            }
-                        }
-                        .frame(maxWidth: searchCardWidth * 2 + searchGridSpacing)
-                    }
-                }
-
-                HStack(spacing: searchGridSpacing) {
-                    TextField(
-                        platformSearchPrompt,
-                        text: $platformSearchText,
-                        prompt: Text("")
-                    )
-                    .focused($isPlatformSearchInputFocused)
-                    .background(.quaternary, in: Capsule())
-                    .overlay(alignment: .leading) {
-                        if platformSearchText.isEmpty {
-                            Text(platformSearchPrompt)
-                                .font(.body)
-                                .foregroundStyle(isPlatformSearchInputFocused ? Color.black : Color.primary)
-                                .lineLimit(1)
-                                // 与原生输入文字的起点对齐，不参与 TextField 的布局或焦点。
-                                .padding(.horizontal, 30)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .accessibilityLabel(platformSearchPrompt)
-                    .onSubmit(submitSearch)
-
-                    Button("搜索", action: submitSearch)
-                        .disabled(platformSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .frame(maxWidth: searchContentWidth, alignment: .leading)
-            .focusSection()
-
-            if !liveViewModel.searchRequest.hasSearched && !liveViewModel.searchRequest.isLoading {
-                FullUIEmptyStateView(
-                    icon: platformSearchKind == .keyword ? .search : .link, tone: .accent, surface: .page,
-                    title: platformSearchKind == .keyword ? "搜索主播和直播间" : "解析分享链接",
-                    message: platformSearchKind == .keyword ? "输入主播名或直播间关键词" : "输入当前平台的分享链接或口令",
-                    triggerKey: platformSearchKind
-                )
+    private func searchModeButton(_ kind: RoomSearchKind) -> some View {
+        let selected = searchKind == kind
+        let focused = inputFocus == .mode(kind)
+        // 方向键交给系统焦点引擎，只有按下确认键才切换搜索模式。
+        return Button {
+            guard !selected else { return }
+            cancelPendingRequest()
+            if platform == nil {
+                appViewModel.searchViewModel.searchTypeIndex = kind == .keyword ? 1 : 0
             } else {
-                searchResults
+                platformSearchKind = kind
             }
+        } label: {
+            Group {
+                if kind == .keyword {
+                    Label("主播 / 关键词", systemImage: "magnifyingglass")
+                } else {
+                    Label("链接 / 口令", systemImage: "link")
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .font(TVFullUIType.cardTitle)
+            .lineLimit(1)
+            .padding(.horizontal, 24)
+            .frame(height: 52)
+            .tvFullUIRowSurface(isFocused: focused, isSelected: selected, cornerRadius: 26, idleFill: .clear)
+            .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: selected)
+            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .buttonStyle(SearchButtonStyle())
+        .focusEffectDisabled()
+        .focused($inputFocus, equals: .mode(kind))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    @ViewBuilder
-    private var searchResults: some View {
-        if let error = liveViewModel.searchRequest.error {
-            ErrorView(
-                title: error.isAuthRequired ? "搜索需要登录" : "搜索失败",
-                message: error.liveParseMessage,
-                detailMessage: error.liveParseDetail,
-                curlCommand: error.liveParseCurl,
-                showRetry: true,
-                showLoginButton: error.showsLoginAction,
-                onDismiss: {
-                    liveViewModel.searchRequest.dismissError()
-                },
-                onRetry: {
-                    submitSearch()
-                },
-                onLogin: {
-                    authenticationRecovery = AuthenticationRecoveryRequest(pluginIDs: error.authRequiredPluginIDs)
+    private var searchInput: some View {
+        HStack(spacing: 16) {
+            searchField
+            submitButton
+        }
+        .focusSection()
+    }
+
+    private var searchField: some View {
+        TextField(
+            searchPrompt,
+            text: Binding(get: { searchText }, set: updateSearchText),
+            prompt: Text(searchPrompt).foregroundStyle(
+                inputFocus == .field ? Color.black.opacity(0.50) : Color.white.opacity(0.45)
+            )
+        )
+        .font(TVFullUIType.body)
+        .focused($inputFocus, equals: .field)
+        .accessibilityLabel(searchPrompt)
+        .submitLabel(.search)
+        .onSubmit(submitSearch)
+        .frame(maxWidth: .infinity)
+        .frame(height: Layout.inputHeight)
+    }
+
+    private var submitButton: some View {
+        let isSearching = request.isLoading && request.rooms.isEmpty
+        let enabled = canSubmit
+        let focused = enabled && inputFocus == .submit
+        let fill = enabled ? TVFullUISurface.brandCoral : Color.white.opacity(0.05)
+        let shape = Capsule()
+        return Button(action: submitSearch) {
+            Text("搜索")
+                .font(TVFullUIType.cardTitle)
+                .foregroundStyle(focused ? TVFullUISurface.focusForeground : Color.white.opacity(enabled ? 1 : 0.28))
+                .opacity(isSearching ? 0 : 1)
+                .overlay {
+                    if isSearching { ProgressView().controlSize(.small) }
                 }
-            )
-        } else if platform != nil || appViewModel.pluginAvailability.hasAvailablePlugins,
-                  liveViewModel.searchRequest.hasSearched,
-                  !liveViewModel.searchRequest.isLoading,
-                  liveViewModel.roomList.isEmpty {
-            FullUIEmptyStateView(
-                icon: .search, tone: .neutral, surface: .page, title: "暂无搜索结果",
-                message: searchText.isEmpty ? "换个关键词试试" : "没有找到与“\(searchText)”相关的直播间"
-            )
-        } else {
-            if !liveViewModel.searchRequest.authenticationRequiredPluginIDs.isEmpty {
-                Button("部分平台需要登录") {
-                    authenticationRecovery = AuthenticationRecoveryRequest(
-                        pluginIDs: liveViewModel.searchRequest.authenticationRequiredPluginIDs
+                .frame(width: 168, height: Layout.inputHeight)
+                .background {
+                    shape.fill(focused ? TVFullUISurface.focusFill : fill)
+                        .shadow(color: focused ? TVFullUISurface.focusShadow : .clear, radius: 22, y: 12)
+                }
+                .contentShape(shape)
+                .scaleEffect(focused && !reduceMotion ? 1.03 : 1)
+                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+        }
+        .buttonStyle(SearchButtonStyle())
+        .focusEffectDisabled()
+        .focused($inputFocus, equals: .submit)
+        .accessibilityLabel(isSearching ? "正在搜索" : "搜索")
+        .disabled(!enabled)
+    }
+
+    private struct SearchButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+        }
+    }
+
+    private var searchEmptyState: some View {
+        let hasSearched = request.hasSearched
+        let keyword = searchKind == .keyword
+        let service = appViewModel.remoteInputService
+        let guide = service.isRunning && !service.localIPAddress.isEmpty
+            ? "用遥控器输入，或用同一局域网内的手机扫码，再选择「搜索」"
+            : "请使用遥控器输入关键词或口令，再选择「搜索」"
+        return HStack(spacing: TVFullUILayout.gridCardSpacing) {
+            VStack(spacing: 18) {
+                AngelLiveKubaiBadgeIcon(
+                    hasSearched || keyword ? .search : .link,
+                    tone: hasSearched ? .neutral : .accent,
+                    size: 64,
+                    triggerKey: searchKind
+                )
+                VStack(spacing: 10) {
+                    Text(hasSearched ? "暂无搜索结果" : (keyword ? "搜索主播和直播间" : "解析分享内容"))
+                        .font(TVFullUIType.sectionTitle)
+                        .foregroundStyle(.white)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(hasSearched ? "请检查输入内容，或换个搜索词再试。" : guide)
+                        .font(.system(size: 25))
+                        .foregroundStyle(Color.white.opacity(0.60))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                        .tvReadableCopy(maxWidth: 760, centered: true)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .contain)
+
+            VStack(spacing: 16) {
+                Text("手机扫码输入")
+                    .font(TVFullUIType.panelSection)
+                    .foregroundStyle(.white)
+                    .accessibilityAddTraits(.isHeader)
+                RemoteInputCode(service: service)
+            }
+            .frame(maxWidth: 500)
+            .padding(24)
+            .tvInnerGroupSurface(cornerRadius: 24)
+            .accessibilityElement(children: .contain)
+        }
+        .frame(maxWidth: Layout.contentWidth, maxHeight: .infinity)
+    }
+
+    private func resultGrid(cardWidth: CGFloat, margin: CGFloat) -> some View {
+        let spacing = TVFullUILayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVFullUILayout.gridColumns)
+        let coverHeight = TVFullUILayout.roomCoverHeight(for: cardWidth)
+        let cardHeight = TVFullUILayout.roomCardHeight(for: cardWidth)
+        return ScrollView {
+            Group {
+                if request.isLoading && request.rooms.isEmpty {
+                    TVRoomSkeletonGrid(
+                        columns: columns, spacing: spacing, cardWidth: cardWidth,
+                        coverHeight: coverHeight, cardHeight: cardHeight
                     )
+                } else {
+                    LazyVGrid(columns: columns, alignment: .center, spacing: spacing) {
+                        ForEach(request.rooms.tvIndexedRooms, id: \.element.id) { index, room in
+                            LiveCardView(
+                                index: index, currentLiveModel: room,
+                                cardWidth: cardWidth, coverHeight: coverHeight,
+                                onCoverPresentationChange: { isShowingRoomCover = $0 }
+                            )
+                            .frame(minHeight: cardHeight, alignment: .top)
+                        }
+                        if request.isLoading {
+                            ProgressView()
+                                .accessibilityLabel("正在加载更多结果")
+                                .frame(width: cardWidth, height: cardHeight)
+                        }
+                    }
                 }
             }
-            ScrollView {
-                LazyVGrid(columns: resultColumns, alignment: .center, spacing: searchGridSpacing) {
-                    ForEach(liveViewModel.roomList.tvIndexedRooms, id: \.element.id) { index, room in
-                        LiveCardView(index: index, currentLiveModel: room)
-                            .environment(liveViewModel)
-                            .frame(width: searchCardWidth, height: 280)
-                    }
-                    if liveViewModel.searchRequest.isLoading {
-                        LoadingView()
-                            .frame(width: searchCardWidth, height: 280)
-                            .cornerRadius(5)
-                            .shimmering(active: true)
-                            .redacted(reason: .placeholder)
-                    }
+            .padding(.horizontal, margin)
+            .padding(.top, 32)
+            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+        }
+        .focusSection()
+    }
+
+    private func searchError(_ error: Error) -> some View {
+        ErrorView(
+            title: error.isAuthRequired ? "搜索需要登录" : "搜索失败",
+            message: error.liveParseMessage,
+            detailMessage: error.liveParseDetail,
+            curlCommand: error.liveParseCurl,
+            showRetry: true,
+            showLoginButton: error.showsLoginAction,
+            onDismiss: {
+                guard authenticationRecovery == nil else { return }
+                if request.rooms.isEmpty {
+                    request.clear()
+                } else {
+                    request.dismissError()
                 }
-                .frame(maxWidth: platform == nil ? nil : searchContentWidth)
-                .frame(maxWidth: platform == nil ? nil : .infinity)
-                .safeAreaPadding(.top, searchGridSpacing)
-            }
-        }
-    }
-
-    private var resultColumns: [GridItem] {
-        if platform != nil {
-            return [GridItem(.adaptive(minimum: searchCardWidth, maximum: searchCardWidth), spacing: searchGridSpacing)]
-        }
-        return Array(repeating: GridItem(.fixed(searchCardWidth), spacing: searchGridSpacing), count: 4)
-    }
-
-    private func submitSearch() {
-        if let platform {
-            guard platformSearchOptions.contains(platformSearchKind) else {
-                liveViewModel.searchRequest.clear()
-                return
-            }
-            liveViewModel.submitSearch(input: platformSearchText, kind: platformSearchKind, pluginID: platform.pluginId)
-            return
-        }
-        liveViewModel.submitSearch(
-            input: appViewModel.searchViewModel.searchText,
-            kind: appViewModel.searchViewModel.searchTypeIndex == 1 ? .keyword : .share
+            },
+            onRetry: {
+                guard isActiveSearch, !request.isLoading else { return }
+                if request.rooms.isEmpty {
+                    submitSearch()
+                } else {
+                    request.loadMore()
+                }
+            },
+            onLogin: { presentLogin(pluginIDs: error.authRequiredPluginIDs) }
         )
     }
 
-    // MARK: - 搜索页远程输入二维码面板
+    private func presentLogin(pluginIDs: [String]) {
+        guard isActiveSearch else { return }
+        authenticationRecovery = AuthenticationRecoveryRequest(pluginIDs: pluginIDs)
+    }
 
-    private var searchQRPanel: some View {
-        let service = appViewModel.remoteInputService
-        let url = "http://\(service.localIPAddress):\(service.port)/search"
-        return VStack(spacing: 16) {
-            if service.isRunning && !service.localIPAddress.isEmpty {
-                Image(uiImage: Common.generateQRCode(from: url))
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 220, height: 220)
-                    .padding(20)
-                    .background(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                            )
-                    )
-                    .shadow(color: Color.black.opacity(0.35), radius: 20, x: 0, y: 14)
-                Text("扫码用手机输入")
-                    .font(.headline)
-                    .fontWeight(.semibold)
-                Text(url)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
-            } else {
-                ProgressView()
-                Text("正在启动远程输入...")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+    private func updateSearchText(_ text: String) {
+        guard text != searchText else { return }
+        if platform == nil {
+            appViewModel.searchViewModel.searchText = text
+        } else {
+            platformSearchText = text
+        }
+        // 输入与取消同步完成，避免延后到 onChange 时误取消同一轮键盘提交的新请求。
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request.clear()
+        } else {
+            cancelPendingRequest()
+        }
+    }
+
+    private func cancelPendingRequest() {
+        guard request.isLoading else { return }
+        // cancel 保留 hasSearched，取消首屏请求应回到引导页，翻页取消则保留原房间。
+        if request.rooms.isEmpty {
+            request.clear()
+        } else {
+            request.cancel()
+        }
+    }
+
+    private func submitSearch() {
+        guard isActiveSearch, canSubmit else { return }
+        liveViewModel.submitSearch(input: searchText, kind: searchKind, pluginID: platform?.pluginId)
+    }
+
+    private struct RemoteInputCode: View {
+        let service: RemoteInputService
+        @Environment(\.scenePhase) private var scenePhase
+        @State private var code: (url: URL, image: SwiftUI.Image?)?
+
+        private var remoteInputURL: URL? {
+            let address = service.localIPAddress
+            guard service.isRunning, !address.isEmpty else { return nil }
+            return URL(string: "http://\(address):\(service.port)/search")
+        }
+
+        var body: some View {
+            let url = remoteInputURL
+            VStack(spacing: 16) {
+                if let url, let code, code.url == url {
+                    if let image = code.image {
+                        image.tvFullUIQRCode()
+                            .accessibilityLabel("手机输入二维码")
+                            .accessibilityIdentifier("tv.search.scan.qr")
+                    } else {
+                        Text("无法生成二维码，请在手机浏览器中打开下方地址。")
+                    }
+                    Text(verbatim: url.absoluteString)
+                        .font(TVFullUIType.cardMeta.monospaced())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else if service.isStarting || url != nil {
+                    ProgressView("正在准备扫码输入…")
+                } else {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(TVFullUIType.sectionTitle)
+                        .accessibilityHidden(true)
+                    Text(service.isRunning ? "未获取到局域网地址，请检查电视的网络连接。" : "扫码输入暂时不可用，请稍后重试。")
+                        .tvReadableCopy(centered: true)
+                    Button("重试", action: service.refreshNetworkAddressIfNeeded)
+                        .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                        .focusEffectDisabled()
+                        .accessibilityLabel("重新连接扫码输入服务")
+                        .accessibilityIdentifier("tv.search.scan.retry")
+                }
+            }
+            .font(TVFullUIType.cardMeta)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: 320)
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { service.refreshNetworkAddressIfNeeded() }
+            }
+            .onChange(of: url, initial: true) { _, url in
+                // 仅在地址变化时生成，避免移动焦点或键入时重绘、地址与图像错配。
+                guard let url else { code = nil; return }
+                let image = TVURLQRCode.makeImage(for: url).map { SwiftUI.Image(uiImage: $0) }
+                code = (url, image)
             }
         }
-        .frame(width: 320)
     }
 }

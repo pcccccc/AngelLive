@@ -1,6 +1,6 @@
 import SwiftUI
 import Combine
-import GameController
+import TipKit
 import AngelLiveDependencies
 import AngelLiveCore
 import SharedAssets
@@ -17,16 +17,23 @@ enum FocusableField: Hashable {
     case leftFavorite(Int, Int)
     case platformInfo
     case platformSearch
+    case platformRefresh
     case emptyContent
     case leftTrigger
 }
 
-private enum PlatformRoomLayout {
-    static let columnCount = 4
-    static let spacing: CGFloat = 50
-    static let height: CGFloat = 280
-    static let cardWidth: CGFloat = 370
-    static let columns = Array(repeating: GridItem(.fixed(380), spacing: spacing), count: columnCount)
+private struct PlatformRoomLayout {
+    static let columnCount = TVFullUILayout.gridColumns
+    static let spacing = TVFullUILayout.gridCardSpacing
+    let cardWidth: CGFloat
+
+    var gridWidth: CGFloat {
+        CGFloat(Self.columnCount) * cardWidth + CGFloat(Self.columnCount - 1) * Self.spacing
+    }
+
+    var columns: [GridItem] {
+        Array(repeating: GridItem(.fixed(cardWidth), spacing: Self.spacing), count: Self.columnCount)
+    }
 }
 
 private typealias PlatformRoomMoves = PassthroughSubject<(direction: MoveCommandDirection, index: Int), Never>
@@ -34,8 +41,14 @@ private typealias PlatformRoomMoves = PassthroughSubject<(direction: MoveCommand
 struct ListMainView: View {
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) var scenePhase
-    @State var needFullScreenLoading: Bool = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isVisible = false
+    @State private var inactiveSince: ContinuousClock.Instant?
+    @State private var showsSidebarTip = false
+    @State private var refreshCycle = 0
+    @State private var coveredRooms: (rooms: [LiveModel], revision: Int)?
     @State private var hasSetInitialFocus: Bool = false
     @State private var pendingCategoryFocus = false
     @State private var pendingSidebarFocus: FocusableField?
@@ -44,7 +57,7 @@ struct ListMainView: View {
     @State private var authenticationRecovery: AuthenticationRecoveryRequest?
     @State private var hasStartedInitialLoad = false
     @State private var platformRoomMoves = PlatformRoomMoves()
-    private static let topId = "topIdHere"
+    private let sidebarTip = SidebarTip()
     #if DEBUG
     private static let navigationLog = OSLog(
         subsystem: Bundle.main.bundleIdentifier ?? "AngelLiveTVOS",
@@ -52,9 +65,7 @@ struct ListMainView: View {
     )
     #endif
     private let headerToGridSpacing: CGFloat = 24
-    private let headerTrailingInset: CGFloat = 80
-    // tvOS 的 plain 按钮焦点背景超出 label，动作间距须包含两侧扩展区域。
-    private let headerActionSpacing: CGFloat = 80
+    private let headerActionSpacing: CGFloat = 24
 
     private let platform: Platformdescription
     private var liveType: LiveType { platform.liveType }
@@ -76,6 +87,7 @@ struct ListMainView: View {
     }
 
     private func handleMoveCommand(_ direction: MoveCommandDirection, from cardIndex: Int? = nil) {
+        guard !hasPresentedContent, blockingError == nil else { return }
         logNavigation("move direction=\(direction) cardIndex=\(String(describing: cardIndex)) selectedIndex=\(liveViewModel.selectedRoomListIndex)")
         cancelPendingFocus()
 
@@ -87,29 +99,55 @@ struct ListMainView: View {
             }
         case .mainContent(let focusedIndex):
             let index = cardIndex ?? focusedIndex
-            if direction == .left && index >= 0 && index % PlatformRoomLayout.columnCount == 0 {
+            if direction == .left && isSidebarTriggerSource(.mainContent(index)) {
                 openSidebar()
-            } else if direction == .up && index < PlatformRoomLayout.columnCount && canSearchPlatform {
-                focusState = .platformSearch
+            } else if direction == .up && index < PlatformRoomLayout.columnCount {
+                focusState = canSearchPlatform ? .platformSearch : .platformInfo
             }
-        case .emptyContent, .platformInfo:
+        case .emptyContent:
             if direction == .left {
                 openSidebar()
-            } else if direction == .up && focusState == .emptyContent && canSearchPlatform {
-                focusState = .platformSearch
+            } else if direction == .up {
+                focusState = canSearchPlatform ? .platformSearch : .platformInfo
             }
         default:
             break
         }
     }
 
-    private func refreshRooms(reader: ScrollViewProxy) {
-        Task { await liveViewModel.refreshDisplayedRooms() }
-        reader.scrollTo(Self.topId)
+    private var hasPresentedContent: Bool {
+        showCapabilitySheet || showPlatformSearch || authenticationRecovery != nil ||
+            coveredRooms != nil || appViewModel.showDeepLinkPlayer
+    }
+
+    private var canRefresh: Bool {
+        usesFullUI && isVisible && scenePhase == .active && !hasPresentedContent &&
+            !liveViewModel.isSidebarExpanded && blockingError == nil &&
+            (roomPhase == .content || roomPhase == .empty)
+    }
+
+    private func refreshRooms() {
+        guard !liveViewModel.isLoading, canRefresh else { return }
+        refreshCycle &+= 1
+        liveViewModel.refreshDisplayedRooms()
+    }
+
+    private func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .inactive, .background:
+            if inactiveSince == nil, isVisible, !hasPresentedContent { inactiveSince = .now }
+        case .active:
+            defer { inactiveSince = nil }
+            guard let inactiveSince, inactiveSince.duration(to: .now) >= .seconds(300) else { return }
+            refreshRooms()
+        @unknown default:
+            break
+        }
     }
 
     private func updateFocusedPlatformRoom(_ focus: FocusableField?) {
-        guard appViewModel.pluginAvailability.hasAvailablePlugins,
+        guard appViewModel.pluginAvailability.hasAvailablePlugins, !hasPresentedContent,
+              !liveViewModel.isSidebarExpanded,
               case .mainContent(let index) = focus else { return }
         let rooms = liveViewModel.roomList
         guard rooms.indices.contains(index) else { return }
@@ -121,23 +159,79 @@ struct ListMainView: View {
     }
 
     private var platformTitleView: some View {
-        HStack {
-            Spacer()
-            Text(liveViewModel.livePlatformName)
-                .font(.largeTitle)
-                .bold()
-            Spacer()
-        }
-        .overlay(alignment: .leading) {
-            if appViewModel.pluginAvailability.hasAvailablePlugins, !liveViewModel.roomList.isEmpty, !liveViewModel.isSidebarExpanded {
-                Label("刷新", systemImage: "playpause.circle")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: headerActionSpacing) {
+                HStack(alignment: .firstTextBaseline, spacing: 20) {
+                    Text(liveViewModel.livePlatformName.isEmpty ? platform.title : liveViewModel.livePlatformName)
+                        .font(TVFullUIType.pageTitle)
+                        .accessibilityAddTraits(.isHeader)
+                    if let parent = liveViewModel.selectedMainListCategory, let child = liveViewModel.selectedCategory {
+                        HStack(spacing: 10) {
+                            Text(parent.title)
+                            Text("/")
+                            Text(child.title)
+                        }
+                        .font(TVFullUIType.cardMeta)
+                        .foregroundStyle(.secondary)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .lineLimit(1)
+                if usesFullUI {
+                    Spacer(minLength: 0)
+                        .overlay(alignment: .leading) {
+                            if showsSidebarTip && !hidesRefreshControl {
+                                // 长平台名优先占用顶栏，提示只在余量足够时显示。
+                                ViewThatFits(in: .horizontal) {
+                                    sidebarTip.inlineHint
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Color.clear.allowsHitTesting(false)
+                                }
+                                .transition(.opacity)
+                            }
+                        }
+                        .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: showsSidebarTip)
+                    refreshIndicator
+                        .opacity(hidesRefreshControl ? 0 : 1)
+                } else {
+                    Spacer(minLength: 0)
+                }
+                platformHeaderActions
+            }
+
+            if !usesFullUI {
+                HStack(spacing: headerActionSpacing) {
+                    Label("刷新", systemImage: "playpause")
+                        .font(TVFullUIType.cardMeta)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .accessibilityLabel("按遥控器播放或暂停键刷新直播列表")
+                    Spacer(minLength: 0)
+                        .overlay(alignment: .leading) {
+                            if showsSidebarTip {
+                                sidebarTip.inlineHint
+                                    .transition(.opacity)
+                            }
+                        }
+                    refreshIndicator
+                }
+                .opacity(hidesRefreshControl ? 0 : 1)
+                .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: showsSidebarTip)
             }
         }
-        .overlay(alignment: .trailing) {
-            platformHeaderActions
-        }
+    }
+
+    private var hidesRefreshControl: Bool {
+        liveViewModel.isSidebarExpanded || (roomPhase == .skeleton && focusState != .platformRefresh)
+    }
+
+    private var refreshIndicator: some View {
+        TVFavoriteRefreshIndicator(
+            isRefreshing: refreshCycle > 0 && liveViewModel.isLoading && !liveViewModel.isLoadingMoreRooms,
+            refreshCycle: refreshCycle
+        )
+        .accessibilityLabel("正在刷新直播列表")
     }
 
     private var canSearchPlatform: Bool {
@@ -150,64 +244,74 @@ struct ListMainView: View {
                 platformSearchButton
             }
             Button {
+                guard !liveViewModel.isSidebarExpanded, !hasPresentedContent else { return }
+                cancelPendingFocus()
                 showCapabilitySheet = true
             } label: {
-                Image(systemName: "info.circle")
-                    .font(.title3)
-                    .frame(
-                        minWidth: canSearchPlatform ? 44 : nil,
-                        minHeight: canSearchPlatform ? 44 : nil
-                    )
+                headerIcon("info.circle")
             }
-            .buttonStyle(.plain)
+            .modifier(PlatformHeaderButtonModifier(isFocused: focusState == .platformInfo))
             .focused($focusState, equals: .platformInfo)
+            .accessibilityLabel("查看平台能力")
             .onMoveCommand { direction in
+                cancelPendingFocus()
                 if direction == .left && canSearchPlatform {
-                    cancelPendingFocus()
                     focusState = .platformSearch
-                } else {
-                    handleMoveCommand(direction)
                 }
             }
+            if usesFullUI {
+                platformRefreshButton
+            }
         }
-        .padding(.trailing, headerTrailingInset)
+        .fixedSize()
+        .focusSection()
+    }
+
+    private func headerIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(TVFullUIType.panelSection)
+            .frame(width: TVFullUILayout.minControlSize, height: TVFullUILayout.minControlSize)
+            .contentShape(Circle())
     }
 
     private var platformSearchButton: some View {
         Button {
-            guard !liveViewModel.isSidebarExpanded else { return }
+            guard !liveViewModel.isSidebarExpanded, !hasPresentedContent else { return }
             cancelPendingFocus()
             showPlatformSearch = true
         } label: {
-            Image(systemName: "magnifyingglass")
-                .font(.title3)
-                .frame(minWidth: 44, minHeight: 44)
+            headerIcon("magnifyingglass")
         }
-        .buttonStyle(.plain)
+        .modifier(PlatformHeaderButtonModifier(isFocused: focusState == .platformSearch))
         .focused($focusState, equals: .platformSearch)
         .accessibilityLabel("搜索当前平台")
-        .onMoveCommand { direction in
-            if direction == .left && blockingError == nil {
-                openSidebar()
-            }
-        }
+        .onMoveCommand { _ in cancelPendingFocus() }
     }
 
-    @ViewBuilder
-    private var platformSearchOnEmptyContent: some View {
-        if canSearchPlatform {
-            platformSearchButton
-                .padding(.trailing, headerTrailingInset)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .focusSection()
+    private var platformRefreshButton: some View {
+        Button {
+            cancelPendingFocus()
+            refreshRooms()
+        } label: {
+            Label("刷新", systemImage: "playpause")
+                .font(TVFullUIType.cardMeta)
+                .padding(.horizontal, 20)
+                .frame(height: TVFullUILayout.minControlSize)
+        }
+        .modifier(PlatformHeaderButtonModifier(isFocused: focusState == .platformRefresh))
+        .focused($focusState, equals: .platformRefresh)
+        .accessibilityLabel("刷新直播列表")
+        .accessibilityHint("也可按遥控器播放或暂停键刷新")
+        .disabled(hidesRefreshControl)
+        .opacity(hidesRefreshControl ? 0 : 1)
+        .onMoveCommand { direction in
+            cancelPendingFocus()
+            if direction == .left { focusState = .platformInfo }
         }
     }
 
     private var roomPhase: RoomListDisplayPhase {
-        if liveViewModel.dismissedRoomFailure, liveViewModel.roomListPhase == .failure {
-            return .empty
-        }
-        return liveViewModel.roomListPhase
+        coveredRooms == nil ? liveViewModel.roomListPhase : .content
     }
 
     private var showsLoadMoreFooter: Bool {
@@ -215,6 +319,7 @@ struct ListMainView: View {
     }
 
     private var blockingError: Error? {
+        guard coveredRooms == nil else { return nil }
         if liveViewModel.hasError, let error = liveViewModel.currentError {
             return error
         }
@@ -236,22 +341,17 @@ struct ListMainView: View {
             return liveViewModel.roomList.indices.contains(index) && index % PlatformRoomLayout.columnCount == 0
         case .emptyContent:
             return roomPhase == .empty
-        case .platformInfo, .platformSearch:
-            // 初次加载时信息按钮可能先获得焦点，不能据此启用左缘入口。
-            return !liveViewModel.roomList.isEmpty
         default:
             return false
         }
     }
 
     private var canFocusSidebarTrigger: Bool {
-        guard !liveViewModel.categories.isEmpty,
+        guard liveViewModel.selectedCategory != nil,
               roomPhase == .content || roomPhase == .empty,
               !liveViewModel.isSidebarExpanded || focusState == .leftTrigger,
               blockingError == nil,
-              !showCapabilitySheet,
-              !showPlatformSearch,
-              authenticationRecovery == nil,
+              !hasPresentedContent,
               appViewModel.pluginAvailability.hasAvailablePlugins || !liveViewModel.showAlert,
               !pendingCategoryFocus,
               pendingSidebarFocus == nil else { return false }
@@ -281,11 +381,13 @@ struct ListMainView: View {
     }
 
     private func openSidebar() {
-        guard !showPlatformSearch,
+        guard !hasPresentedContent, blockingError == nil,
               !liveViewModel.isSidebarExpanded,
-              !liveViewModel.categories.isEmpty else { return }
+              liveViewModel.selectedCategory != nil else { return }
         logNavigation("openSidebar")
         cancelPendingFocus()
+        showsSidebarTip = false
+        sidebarTip.invalidate(reason: .actionPerformed)
         liveViewModel.isSidebarExpanded = true
     }
 
@@ -323,13 +425,38 @@ struct ListMainView: View {
     }
 
     private func handleBackCommand() {
-        guard !showPlatformSearch else { return }
+        guard !hasPresentedContent else { return }
         cancelPendingFocus()
-        if liveViewModel.isSidebarExpanded {
+        if blockingError == nil && liveViewModel.isSidebarExpanded {
             closeSidebar()
+        } else if showsSidebarTip && blockingError == nil {
+            showsSidebarTip = false
         } else {
             logNavigation("dismissList")
             dismiss()
+        }
+    }
+
+    private var canShowSidebarTip: Bool {
+        canRefresh && !liveViewModel.isLoading && liveViewModel.selectedCategory != nil &&
+            !pendingCategoryFocus && pendingSidebarFocus == nil && hasSetInitialFocus
+    }
+
+    private func presentSidebarTipWhenReady() async {
+        guard canShowSidebarTip else {
+            showsSidebarTip = false
+            return
+        }
+        do {
+            try await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, canShowSidebarTip, sidebarTip.shouldDisplay else { return }
+            showsSidebarTip = true
+            try await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            showsSidebarTip = false
+        } catch {
+            // 进入其他页面或切换分类会取消当前展示周期。
+            return
         }
     }
 
@@ -346,7 +473,7 @@ struct ListMainView: View {
         guard roomPhase != .skeleton,
               roomPhase != .failure,
               blockingError == nil,
-              !showPlatformSearch,
+              !hasPresentedContent,
               !liveViewModel.isSidebarExpanded else {
             return nil
         }
@@ -390,9 +517,7 @@ struct ListMainView: View {
     private var emptyRetryButton: some View {
         let isRetrying = liveViewModel.isLoading
         return Button {
-            guard !isRetrying else { return }
-            liveViewModel.dismissedRoomFailure = false
-            Task { await liveViewModel.refreshDisplayedRooms() }
+            refreshRooms()
         } label: {
             if isRetrying {
                 ProgressView()
@@ -405,97 +530,109 @@ struct ListMainView: View {
     }
 
     private var roomListView: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                VStack(spacing: headerToGridSpacing) {
-                    platformTitleView
-                        .id(Self.topId)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    if roomPhase == .skeleton {
-                        TVRoomSkeletonGrid(columns: PlatformRoomLayout.columns, spacing: PlatformRoomLayout.spacing)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    } else if appViewModel.pluginAvailability.hasAvailablePlugins,
-                              let category = liveViewModel.displayedCategoryModel {
-                        PlatformRoomGrid(
-                            category: category,
-                            rooms: category.rooms,
-                            contentRevision: liveViewModel.platformRoomContentRevision,
-                            focus: $focusState,
-                            moves: platformRoomMoves
-                        )
-                        .equatable()
-                        .id(ObjectIdentifier(category))
-                        .environment(liveViewModel)
-                        .onPlayPauseCommand { refreshRooms(reader: reader) }
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    } else {
-                        LazyVGrid(
-                            columns: PlatformRoomLayout.columns,
-                            alignment: .center,
-                            spacing: PlatformRoomLayout.spacing
-                        ) {
-                            ForEach(liveViewModel.roomList.indices, id: \.self) { index in
-                                LiveCardView(index: index, externalFocusState: $focusState, onMoveCommand: { direction in
-                                    handleMoveCommand(direction, from: index)
-                                })
-                                .environment(liveViewModel)
-                                .onPlayPauseCommand { refreshRooms(reader: reader) }
-                                .frame(width: PlatformRoomLayout.cardWidth, height: PlatformRoomLayout.height)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .center)
+        GeometryReader { geometry in
+            let available = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
+            let layout = PlatformRoomLayout(cardWidth: TVFullUILayout.roomCardWidth(in: available))
+            VStack(spacing: 0) {
+                platformTitleView
+                    .frame(width: layout.gridWidth)
+                if roomPhase == .empty {
+                    emptyStateView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .focusSection()
+                } else {
+                    ScrollView {
+                        roomGrid(layout)
+                            .frame(width: layout.gridWidth)
+                            .padding(.top, headerToGridSpacing)
+                            .padding(.bottom, TVFullUILayout.verticalSafeArea)
                     }
+                    .id(liveViewModel.displayedCategoryModel.map(ObjectIdentifier.init))
+                    .focusSection()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, max(0, TVFullUILayout.verticalSafeArea - geometry.safeAreaInsets.top))
+        }
+    }
 
-                    if showsLoadMoreFooter {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.top, 20)
-                            .padding(.bottom, 40)
-                    } else if !liveViewModel.hasMoreRooms && !liveViewModel.roomList.isEmpty {
-                        Text("已经到底了")
-                            .font(.callout)
-                            .foregroundColor(.secondary)
-                            .padding(.top, 20)
-                            .padding(.bottom, 40)
+    private func roomGrid(_ layout: PlatformRoomLayout) -> some View {
+        VStack(spacing: headerToGridSpacing) {
+            if roomPhase == .skeleton {
+                TVRoomSkeletonGrid(
+                    columns: layout.columns, spacing: PlatformRoomLayout.spacing,
+                    cardWidth: layout.cardWidth,
+                    coverHeight: TVFullUILayout.roomCoverHeight(for: layout.cardWidth),
+                    cardHeight: TVFullUILayout.roomCardHeight(for: layout.cardWidth)
+                )
+            } else if appViewModel.pluginAvailability.hasAvailablePlugins,
+                      let category = liveViewModel.displayedCategoryModel {
+                PlatformRoomGrid(
+                    category: category,
+                    rooms: coveredRooms?.rooms ?? category.rooms,
+                    contentRevision: coveredRooms?.revision ?? liveViewModel.platformRoomContentRevision,
+                    cardWidth: layout.cardWidth,
+                    focus: $focusState,
+                    moves: platformRoomMoves,
+                    onCoverPresentationChange: handleCardCover
+                )
+                .equatable()
+                .environment(liveViewModel)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(380), spacing: 50), count: 4), spacing: 50) {
+                    ForEach(liveViewModel.roomList.indices, id: \.self) { index in
+                        LiveCardView(index: index, externalFocusState: $focusState, onMoveCommand: { direction in
+                            handleMoveCommand(direction, from: index)
+                        })
+                        .environment(liveViewModel)
+                        .frame(width: 370, height: 280)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
             }
+
+            if showsLoadMoreFooter {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("正在加载更多")
+            } else if !liveViewModel.hasMoreRooms && !liveViewModel.roomList.isEmpty {
+                Text("已经到底了")
+                    .font(TVFullUIType.cardMeta)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func handleCardCover(_ presented: Bool) {
+        // 全屏页由卡片呈现，保留打开时的网格，避免先前的刷新移除呈现者。
+        if presented {
+            coveredRooms = (liveViewModel.roomList, liveViewModel.platformRoomContentRevision)
+        } else {
+            coveredRooms = nil
         }
     }
 
     private var listContainerView: some View {
         ZStack(alignment: .leading) {
-            Group {
-                if roomPhase == .empty {
-                    emptyStateView
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlay(alignment: .topTrailing) { platformSearchOnEmptyContent }
-                } else {
-                    // 其他情况都显示列表（包括加载中、有数据）
-                    roomListView
-                }
-            }
             // 菜单接到焦点之前保留原卡片，确保快速“左 → 返回”仍有命令接收者。
-            // 焦点进入菜单后，再将背景排除出遥控器的焦点搜索。
-            .disabled(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
-            .blur(radius: liveViewModel.isSidebarExpanded ? 5 : 0)
-            .animation(.easeInOut(duration: 0.25), value: liveViewModel.isSidebarExpanded)
+            roomListView
+                .disabled(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
+                .accessibilityHidden(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
+                .blur(radius: liveViewModel.isSidebarExpanded ? 5 : 0)
+                .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: liveViewModel.isSidebarExpanded)
 
-            // 遮罩层
             if liveViewModel.isSidebarExpanded {
-                    Color.black.opacity(0.4)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            logNavigation("dimmingTap")
-                            cancelPendingFocus()
-                            closeSidebar()
-                        }
+                (usesFullUI ? TVFullUISurface.drawerScrim : Color.black.opacity(0.4))
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        logNavigation("dimmingTap")
+                        cancelPendingFocus()
+                        closeSidebar()
+                    }
+                    .accessibilityHidden(true)
                     .transition(.opacity)
             }
 
-            // Sidebar
-            if liveViewModel.roomList.count > 0 || liveViewModel.categories.count > 0 {
+            if liveViewModel.selectedCategory != nil {
                 SidebarView(
                     focusState: $focusState,
                     onSelectCategory: selectCategory,
@@ -505,20 +642,33 @@ struct ListMainView: View {
                         closeSidebar()
                     }
                 )
-                    .environment(liveViewModel)
-                    .zIndex(2)
-                    .onMoveCommand { direction in
-                        cancelPendingFocus()
-                        if direction == .right {
-                            closeSidebar()
-                        }
+                .environment(liveViewModel)
+                .zIndex(2)
+                .onMoveCommand { direction in
+                    cancelPendingFocus()
+                    if direction == .right {
+                        closeSidebar()
                     }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+        .onChange(of: roomPhase) { previous, _ in
+            // 刷新可能替换整个内容区。沿用分类切换的挂载时机，不抢走顶栏或弹层的焦点。
+            guard usesFullUI, previous == .empty || previous == .content,
+                  !liveViewModel.isSidebarExpanded, !hasPresentedContent,
+                  pendingSidebarFocus == nil, blockingError == nil else { return }
+            switch focusState {
+            case .mainContent, .emptyContent, nil:
+                pendingCategoryFocus = true
+            default:
+                break
+            }
+        }
         .task(id: pendingSidebarFocus) {
             guard let target = pendingSidebarFocus,
-                  !showPlatformSearch,
+                  !hasPresentedContent,
                   !liveViewModel.isSidebarExpanded,
                   !Task.isCancelled else { return }
             // 等背景在新视图树中重新启用，再请求恢复焦点。
@@ -551,34 +701,42 @@ struct ListMainView: View {
             showRetry: true,
             showLoginButton: error.showsLoginAction,
             isRetrying: liveViewModel.isLoading,
-            onDismiss: {
-                liveViewModel.dismissedRoomFailure = true
-                liveViewModel.hasError = false
-                liveViewModel.currentError = nil
-            },
+            onDismiss: handleBackCommand,
             onRetry: {
-                liveViewModel.dismissedRoomFailure = false
-                if liveViewModel.categories.isEmpty {
-                    Task { await liveViewModel.getCategoryList() }
-                } else {
-                    Task { await liveViewModel.refreshDisplayedRooms() }
-                }
+                guard !hasPresentedContent, !liveViewModel.isLoading else { return }
+                pendingCategoryFocus = true
+                liveViewModel.refreshDisplayedRooms()
             },
             onLogin: {
                 let pluginIDs = SandboxPluginCatalog.platform(for: liveViewModel.liveType).map { [$0.pluginId] } ?? []
                 authenticationRecovery = AuthenticationRecoveryRequest(pluginIDs: pluginIDs)
             }
         )
+        .onAppear {
+            // 空列表刷新期间也能展开侧栏。请求失败后，错误页已取代整个列表。
+            if liveViewModel.isSidebarExpanded { closeSidebar(restoreContentFocus: false) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if canSearchPlatform {
+                // 搜索按钮不在 ErrorView 的返回命令子树中。
+                platformSearchButton
+                    .tvFullUIBackCommand(enabled: focusState == .platformSearch && !hasPresentedContent,
+                                         perform: handleBackCommand)
+                    .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+                    .padding(.top, TVFullUILayout.verticalSafeArea)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .ignoresSafeArea(.container)
+                    .focusSection()
+            }
+        }
     }
 
     var body: some View {
-        
         @Bindable var liveModel = liveViewModel
-        
+
         ZStack {
             if let error = blockingError {
                 errorView(error)
-                    .overlay(alignment: .topTrailing) { platformSearchOnEmptyContent }
             } else {
                 listContainerView
             }
@@ -594,17 +752,25 @@ struct ListMainView: View {
                 .ignoresSafeArea()
             }
         }
-        .background(appViewModel.pluginAvailability.hasAvailablePlugins &&
-                    appViewModel.generalSettingsViewModel.generalDisableMaterialBackground
-                    ? AnyShapeStyle(Color.shared("sl-background")) : AnyShapeStyle(.thinMaterial))
+        .background {
+            if usesFullUI {
+                TVFullUICanvasBackground()
+            } else {
+                Rectangle()
+                    .fill(appViewModel.pluginAvailability.hasAvailablePlugins &&
+                          appViewModel.generalSettingsViewModel.generalDisableMaterialBackground
+                          ? AnyShapeStyle(Color.shared("sl-background")) : AnyShapeStyle(.thinMaterial))
+                    .ignoresSafeArea()
+            }
+        }
         .interactiveDismissDisabled()
         .task {
             guard !hasStartedInitialLoad else { return }
             hasStartedInitialLoad = true
-            await liveViewModel.getCategoryList()
+            liveViewModel.refreshDisplayedRooms()
         }
-        .tvFullUIBackCommand(enabled: blockingError == nil && !showPlatformSearch && !showCapabilitySheet
-                             && authenticationRecovery == nil) {
+        .task(id: canShowSidebarTip) { await presentSidebarTipWhenReady() }
+        .tvFullUIBackCommand(enabled: blockingError == nil && !hasPresentedContent) {
             logNavigation("exitCommand")
             handleBackCommand()
         }
@@ -621,39 +787,30 @@ struct ListMainView: View {
             handleMoveCommand(move.direction, from: move.index)
         }
         .onAppear {
+            isVisible = true
             logNavigation("listAppeared")
         }
         .onDisappear {
+            isVisible = false
+            inactiveSince = nil
+            showsSidebarTip = false
             logNavigation("listDisappeared")
         }
         .simpleToast(isPresented: $liveModel.showToast, options: liveModel.toastOptions) {
             VStack(alignment: .leading) {
                 Label("提示", systemImage: liveModel.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
-                    .font(.headline.bold())
+                    .font(TVFullUIType.cardTitle)
                 Text(liveModel.toastTitle)
+                    .font(TVFullUIType.cardMeta)
+                    .tvReadableCopy()
             }
             .padding()
             .background(.black.opacity(0.6))
             .foregroundColor(Color.white)
             .cornerRadius(10)
         }
-        .onPlayPauseCommand(perform: {
-            guard !showPlatformSearch, liveViewModel.isLoading else { return }
-            Task { await liveViewModel.refreshDisplayedRooms() }
-        })
-        .onChange(of: scenePhase) { oldValue, newValue in
-            switch newValue {
-                case .active:
-                    liveViewModel.showToast(true, title: "程序返回前台，正在为您刷新列表", hideAfter: 3)
-                    Task { await liveViewModel.refreshDisplayedRooms() }
-                case .background:
-                    Logger.debug("background。。。。", category: .app)
-                case .inactive:
-                    Logger.debug("inactive。。。。", category: .app)
-                @unknown default:
-                    break
-            }
-        }
+        .onPlayPauseCommand(perform: refreshRooms)
+        .onChange(of: scenePhase) { _, phase in handleScenePhase(phase) }
         .overlay {
             if !appViewModel.pluginAvailability.hasAvailablePlugins && !liveViewModel.roomList.isEmpty && !liveViewModel.isSidebarExpanded {
                 VStack {
@@ -698,12 +855,32 @@ struct ListMainView: View {
     }
 }
 
+private struct PlatformHeaderButtonModifier: ViewModifier {
+    let isFocused: Bool
+    @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if usesFullUI {
+            content
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .tvFullUIRowSurface(isFocused: isFocused, cornerRadius: TVFullUILayout.minControlSize / 2)
+                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+        } else {
+            content.buttonBorderShape(.circle)
+        }
+    }
+}
+
 private struct PlatformRoomGrid: View, Equatable {
     let category: CategoryRoomListModel
     let rooms: [LiveModel]
     let contentRevision: Int
+    let cardWidth: CGFloat
     let focus: FocusState<FocusableField?>.Binding
     let moves: PlatformRoomMoves
+    let onCoverPresentationChange: @MainActor (Bool) -> Void
 
     private struct Item: Identifiable {
         struct ID: Hashable {
@@ -719,7 +896,7 @@ private struct PlatformRoomGrid: View, Equatable {
 
     // 同一分类网格挂载期间，焦点绑定和命令发布者始终由同一个页面持有。
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.category === rhs.category && lhs.contentRevision == rhs.contentRevision
+        lhs.category === rhs.category && lhs.contentRevision == rhs.contentRevision && lhs.cardWidth == rhs.cardWidth
     }
 
     private var items: [Item] {
@@ -736,10 +913,12 @@ private struct PlatformRoomGrid: View, Equatable {
     }
 
     var body: some View {
-        LazyVGrid(columns: PlatformRoomLayout.columns, alignment: .center, spacing: PlatformRoomLayout.spacing) {
+        let layout = PlatformRoomLayout(cardWidth: cardWidth)
+        LazyVGrid(columns: layout.columns, alignment: .center, spacing: PlatformRoomLayout.spacing) {
             ForEach(items) { item in
                 PlatformRoomCard(
-                    index: item.index, room: item.room, contentRevision: contentRevision, focus: focus, moves: moves
+                    index: item.index, room: item.room, contentRevision: contentRevision, cardWidth: cardWidth,
+                    focus: focus, moves: moves, onCoverPresentationChange: onCoverPresentationChange
                 )
                 .equatable()
             }
@@ -751,12 +930,14 @@ private struct PlatformRoomCard: View, Equatable {
     let index: Int
     let room: LiveModel
     let contentRevision: Int
+    let cardWidth: CGFloat
     let focus: FocusState<FocusableField?>.Binding
     let moves: PlatformRoomMoves
+    let onCoverPresentationChange: @MainActor (Bool) -> Void
 
     // LiveModel 的 == 只比较身份。分页保留已有卡片，同身份刷新时也核对显示和动作使用的字段。
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.index == rhs.index && lhs.room == rhs.room &&
+        lhs.cardWidth == rhs.cardWidth && lhs.index == rhs.index && lhs.room == rhs.room &&
         lhs.room.userName == rhs.room.userName && lhs.room.roomTitle == rhs.room.roomTitle &&
         lhs.room.roomCover == rhs.room.roomCover && lhs.room.userHeadImg == rhs.room.userHeadImg &&
         lhs.room.liveWatchedCount == rhs.room.liveWatchedCount && lhs.room.liveState == rhs.room.liveState &&
@@ -770,8 +951,12 @@ private struct PlatformRoomCard: View, Equatable {
             onMoveCommand: { direction in moves.send((direction, index)) },
             currentLiveModel: room,
             parentHandlesRoomFocus: true,
-            contentRevision: contentRevision
+            contentRevision: contentRevision,
+            cardWidth: cardWidth,
+            coverHeight: TVFullUILayout.roomCoverHeight(for: cardWidth),
+            onCoverPresentationChange: onCoverPresentationChange
         )
-        .frame(width: PlatformRoomLayout.cardWidth, height: PlatformRoomLayout.height)
+        .frame(width: cardWidth)
+        .frame(minHeight: TVFullUILayout.roomCardHeight(for: cardWidth), alignment: .top)
     }
 }

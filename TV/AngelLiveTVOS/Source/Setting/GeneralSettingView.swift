@@ -15,9 +15,10 @@ struct GeneralSettingView: View {
     @Environment(AppState.self) var appViewModel
     @Environment(\.usesFullUI) private var usesFullUI
     @FocusState var focused: Bool
+    @FocusState private var startupFocused: Bool
+    @FocusState private var focusedIcon: TVAppIconSettingsModel.Choice?
     @StateObject var settingStore = SettingStore()
     @State private var appIconSettings = TVAppIconSettingsModel()
-    @AppStorage("SimpleLive.Setting.ShowHomeRecommendation") private var showHomeRecommendation = true
     // Match the leading content inset of the native tvOS buttons in this column.
     private let pickerTitleInset: CGFloat = 30
 
@@ -34,60 +35,200 @@ struct GeneralSettingView: View {
     }
     
     var body: some View {
+        @Bindable var appIconSettings = appIconSettings
+        Group {
+            if usesFullUI {
+                fullUISettings
+            } else {
+                compactSettings
+            }
+        }
+        .onExitCommand(perform: usesFullUI ? nil : onClose)
+        .tvFullUIBackCommand(enabled: usesFullUI && onClose != nil && !appIconSettings.isShowingError) {
+            onClose?()
+        }
+        .alert("无法更换应用图标", isPresented: $appIconSettings.isShowingError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(appIconSettings.errorMessage)
+        }
+    }
 
+    private var fullUISettings: some View {
+        @Bindable var player = appViewModel.playerSettingsViewModel
+        @Bindable var general = appViewModel.generalSettingsViewModel
+
+        return TVSettingsColumn {
+            TVSettingsPanelHeader(title: "通用设置", subtitle: "设置启动页面、播放偏好和应用外观。")
+            TVSettingsGroup(title: "启动与播放") {
+                startupPicker
+                TVSettingToggleRow(
+                    "直播结束后自动退出直播间",
+                    subtitle: Text("部分平台短暂断流可能触发误退出，建议保持关闭。"),
+                    isOn: $player.openExitPlayerViewWhenLiveEnd
+                )
+                .focused($focused)
+                if player.openExitPlayerViewWhenLiveEnd {
+                    exitDelayPicker
+                }
+                TVSettingToggleRow("匹配系统帧率", isOn: $settingStore.syncSystemRate)
+                if appViewModel.pluginAvailability.hasAvailablePlugins {
+                    TVSettingToggleRow("剧集自动连播", isOn: $general.vodAutoplayEnabled)
+                        .accessibilityHint("进入片尾时提示并自动播放下一集。")
+                    TVSegmentedCardRow(title: "默认画质") {
+                        ForEach(DefaultPlaybackQuality.allCases, id: \.self) { quality in
+                            TVSettingOptionButton(title: quality.title, isSelected: player.defaultPlaybackQuality == quality) {
+                                player.defaultPlaybackQuality = quality
+                            }
+                            .accessibilityHint("进入直播间时按可用画质尽量匹配；网络较慢可选省流。")
+                        }
+                    }
+                }
+            }
+            TVSettingsGroup(title: "外观") {
+                TVSettingToggleRow(
+                    "禁用渐变背景",
+                    subtitle: Text("如果页面背景透明或显示异常，请尝试开启此选项。"),
+                    isOn: $general.generalDisableMaterialBackground
+                )
+                iconOptions
+            }
+            TVSettingsGroup(title: "高级") {
+                TVSettingToggleRow(
+                    "开发者模式",
+                    subtitle: Text("记录播放事件，并显示播放时间轴。"),
+                    isOn: $general.developerModeEnabled
+                )
+            }
+        }
+        .defaultFocus($startupFocused, true)
+    }
+
+    private var startupPicker: some View {
+        Menu {
+            ForEach(TVStartupTab.allCases, id: \.self) { tab in
+                Button(tab.displayTitle) { appViewModel.generalSettingsViewModel.tvStartupTab = tab }
+            }
+        } label: {
+            TVSettingValueRow("启动默认打开", value: Text(appViewModel.fullUIStartupTab.displayTitle))
+        }
+        .tvSettingMenuStyle()
+        .focused($startupFocused)
+        .accessibilityLabel("启动默认打开")
+        .accessibilityValue(appViewModel.fullUIStartupTab.displayTitle)
+        .accessibilityIdentifier("tv.settings.general.startup")
+    }
+
+    private var exitDelayPicker: some View {
+        let settings = appViewModel.playerSettingsViewModel
+        return Menu {
+            ForEach(PlayerSettingModel.timeArray.indices, id: \.self) { index in
+                Button(PlayerSettingModel.timeArray[index]) { settings.getTimeSecond(index: index) }
+            }
+        } label: {
+            TVSettingValueRow(
+                "自动退出直播间时间",
+                value: Text(PlayerSettingModel.timeArray[settings.openExitPlayerViewWhenLiveEndSecondIndex])
+            )
+        }
+        .tvSettingMenuStyle()
+    }
+
+    private var iconOptions: some View {
+        TVSegmentedCardRow(title: "应用图标") {
+            ForEach(TVAppIconSettingsModel.Choice.allCases) { choice in
+                TVSettingOptionButton(
+                    title: choice.title,
+                    previewAsset: choice.previewAssetName,
+                    isSelected: appIconSettings.selection == choice
+                ) {
+                    guard !isVodDemo else { return }
+                    Task { await appIconSettings.select(choice) }
+                }
+                .focused($focusedIcon, equals: choice)
+            }
+        }
+        .disabled(isVodDemo || appIconSettings.applyingChoice != nil)
+        .onChange(of: appIconSettings.isShowingError) { _, showingError in
+            if !showingError { focusedIcon = appIconSettings.selection }
+        }
+    }
+
+    private var compactSettings: some View {
         @Bindable var playerSettingModel = appViewModel.playerSettingsViewModel
         @Bindable var generalSettingModel = appViewModel.generalSettingsViewModel
-        @Bindable var appIconSettings = appIconSettings
 
-        ScrollView(.vertical) {
-            VStack(spacing: 50) {
-
-            Toggle(isOn: $playerSettingModel.openExitPlayerViewWhenLiveEnd) {
-                Text("直播结束后自动退出直播间（不推荐）")
-                    .foregroundColor(.primary)
-            }
-                .frame(height: 45)
+        return ScrollView(.vertical) {
+            VStack(spacing: usesFullUI ? 12 : 50) {
+                Toggle(isOn: $playerSettingModel.openExitPlayerViewWhenLiveEnd) {
+                    Text("直播结束后自动退出直播间（不推荐）")
+                        .foregroundColor(.primary)
+                }
+                .generalSettingsRow(fullUI: usesFullUI)
                 .focused($focused)
 
-            if playerSettingModel.openExitPlayerViewWhenLiveEnd {
-                HStack {
-                    Text("自动退出直播间时间：")
-                        .foregroundColor(.primary)
-                    Spacer()
-                    Menu(content: {
-                        ForEach(PlayerSettingModel.timeArray.indices, id: \.self) { index in
-                            Button(PlayerSettingModel.timeArray[index]) {
-                                playerSettingModel.getTimeSecond(index: index)
-                            }
-                        }
-                    }, label: {
-                        Text("\(PlayerSettingModel.timeArray[playerSettingModel.openExitPlayerViewWhenLiveEndSecondIndex])")
+                if playerSettingModel.openExitPlayerViewWhenLiveEnd {
+                    HStack {
+                        Text("自动退出直播间时间：")
                             .foregroundColor(.primary)
-                            .frame(width: 250, alignment: .center)
-                    })
+                            .padding(.leading, usesFullUI ? pickerTitleInset : 0)
+                        Spacer()
+                        Menu(content: {
+                            ForEach(PlayerSettingModel.timeArray.indices, id: \.self) { index in
+                                Button(PlayerSettingModel.timeArray[index]) {
+                                    playerSettingModel.getTimeSecond(index: index)
+                                }
+                            }
+                        }, label: {
+                            Text("\(PlayerSettingModel.timeArray[playerSettingModel.openExitPlayerViewWhenLiveEndSecondIndex])")
+                                .foregroundColor(.primary)
+                                .frame(width: usesFullUI ? nil : 250, alignment: .center)
+                        })
+                    }
+                    .generalSettingsRow(fullUI: usesFullUI)
                 }
-                .frame(height: 45)
-            }
 
-            Toggle(isOn: $settingStore.syncSystemRate) {
-                Text("匹配系统帧率")
-                    .foregroundColor(.primary)
-            }
-                .frame(height: 45)
-
-            if appViewModel.pluginAvailability.hasAvailablePlugins {
-                Toggle(isOn: $showHomeRecommendation) {
-                    Text("默认进入推荐页面")
+                Toggle(isOn: $settingStore.syncSystemRate) {
+                    Text("匹配系统帧率")
                         .foregroundColor(.primary)
                 }
-                .frame(height: 45)
-                .accessibilityHint("关闭后保留推荐页面，并在启动时默认选中收藏。")
+                .generalSettingsRow(fullUI: usesFullUI)
 
+                playbackAndAppearance
+
+                Toggle(isOn: $generalSettingModel.developerModeEnabled) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("开发者模式")
+                            .foregroundColor(.primary)
+                        if usesFullUI {
+                            Text("记录播放事件，并显示播放时间轴。")
+                                .font(TVFullUIType.cardMeta)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .tvReadableCopy()
+                        } else {
+                            Text("记录播放事件，并显示播放时间轴。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .frame(minHeight: usesFullUI ? TVFullUILayout.defaultControlHeight : 72)
+            }
+            .padding(.vertical, usesFullUI ? TVFullUILayout.verticalSafeArea : 50)
+        }
+    }
+
+    private var playbackAndAppearance: some View {
+        @Bindable var playerSettingModel = appViewModel.playerSettingsViewModel
+        @Bindable var generalSettingModel = appViewModel.generalSettingsViewModel
+        return Group {
+            if appViewModel.pluginAvailability.hasAvailablePlugins {
                 Toggle(isOn: $generalSettingModel.vodAutoplayEnabled) {
                     Text("剧集自动连播")
                         .foregroundColor(.primary)
                 }
-                .frame(height: 45)
+                .frame(minHeight: TVFullUILayout.defaultControlHeight)
                 .accessibilityHint("进入片尾时提示并自动播放下一集。")
 
                 HStack {
@@ -101,8 +242,9 @@ struct GeneralSettingView: View {
                         }
                     }
                     .labelsHidden()
+                    .accessibilityLabel("默认画质")
                 }
-                .frame(height: 45)
+                .frame(minHeight: TVFullUILayout.defaultControlHeight)
                 .accessibilityHint("进入直播间时按可用画质尽量匹配；网络较慢可选省流。")
             }
 
@@ -111,12 +253,14 @@ struct GeneralSettingView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("禁用渐变背景")
                             .foregroundColor(.primary)
-                        Text("如果您的页面部分背景不正常（如页面背景透明），请尝试打开这个选项。")
-                            .font(.caption)
+                        Text("如果页面背景透明或显示异常，请尝试开启此选项。")
+                            .font(TVFullUIType.cardMeta)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .tvReadableCopy()
                     }
                 }
-                .frame(minHeight: 72)
+                .frame(minHeight: TVFullUILayout.defaultControlHeight)
             } else {
                 Toggle(isOn: $generalSettingModel.generalDisableMaterialBackground) {
                     Text("禁用渐变背景")
@@ -157,7 +301,7 @@ struct GeneralSettingView: View {
                         .clipShape(.rect(cornerRadius: 6))
                 }
             }
-            .frame(height: 45)
+            .generalSettingsRow(fullUI: usesFullUI)
             .disabled(isVodDemo || appIconSettings.applyingChoice != nil)
 
             if appViewModel.pluginAvailability.hasAvailablePlugins {
@@ -174,58 +318,18 @@ struct GeneralSettingView: View {
                     .foregroundColor(.secondary)
                     .frame(height: 45)
             }
-
-                Toggle(isOn: $generalSettingModel.developerModeEnabled) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("开发者模式")
-                            .foregroundColor(.primary)
-                        Text("记录播放事件，并显示播放时间轴。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .frame(minHeight: 72)
-            }
-            .modifier(GeneralTogglePresentation(usesFullUI: appViewModel.pluginAvailability.hasAvailablePlugins))
-            .padding(.vertical, 50)
-        }
-        // FullUI 的原生聚焦胶囊会超出滚动区域，保留两端放大后的完整轮廓。
-        .scrollClipDisabled(appViewModel.pluginAvailability.hasAvailablePlugins)
-        .onExitCommand(perform: usesFullUI ? nil : onClose)
-        .tvFullUIBackCommand(enabled: usesFullUI && onClose != nil && !appIconSettings.isShowingError) {
-            onClose?()
-        }
-        .alert("无法更换应用图标", isPresented: $appIconSettings.isShowingError) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(appIconSettings.errorMessage)
         }
     }
+
 }
 
-private struct GeneralTogglePresentation: ViewModifier {
-    let usesFullUI: Bool
-
-    func body(content: Content) -> some View {
-        if usesFullUI {
-            content.toggleStyle(GeneralSettingsToggleStyle())
+private extension View {
+    @ViewBuilder
+    func generalSettingsRow(fullUI: Bool) -> some View {
+        if fullUI {
+            frame(minHeight: TVFullUILayout.defaultControlHeight)
         } else {
-            content
+            frame(height: 45)
         }
-    }
-}
-
-private struct GeneralSettingsToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            HStack {
-                configuration.label
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(configuration.isOn ? "已开启" : "已关闭")
-                    .fixedSize()
-            }
-        }
-        .accessibilityAddTraits(.isToggle)
     }
 }

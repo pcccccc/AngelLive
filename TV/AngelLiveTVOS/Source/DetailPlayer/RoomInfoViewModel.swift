@@ -204,6 +204,7 @@ final class RoomInfoViewModel {
     
     //Toast
     var showToast: Bool = false
+    private(set) var toastID = UUID()
     var toastTitle: String = ""
     var toastTypeIsSuccess: Bool = false
     var toastOptions = SimpleToastOptions(
@@ -321,7 +322,8 @@ final class RoomInfoViewModel {
         self.currentRoom = currentRoom
         self.appViewModel = appViewModel
         let list = appViewModel.favoriteViewModel.roomList
-        self.currentRoomIsLiked = list.contains { $0.roomId == currentRoom.roomId }
+        self.currentRoomIsLiked = appViewModel.pluginAvailability.hasAvailablePlugins
+            ? list.contains(currentRoom) : list.contains { $0.roomId == currentRoom.roomId }
         self.roomType = roomType
         self.danmakuTranslationPipeline = DanmakuTranslationPipeline()
         getPlayArgs()
@@ -384,7 +386,8 @@ final class RoomInfoViewModel {
     private func changePlayUrl(
         cdnIndex: Int,
         urlIndex: Int,
-        selectionOrigin: PlaybackSelectionOrigin
+        selectionOrigin: PlaybackSelectionOrigin,
+        reportRefreshFailure: Bool = false
     ) {
 #if DEBUG
         if isTVUIAuditFixture {
@@ -460,6 +463,7 @@ final class RoomInfoViewModel {
                 quality: currentQuality,
                 cdn: currentCdn,
                 debugContext: debugContext,
+                reportRefreshFailure: reportRefreshFailure,
                 diagnosticOperationID: selectionOperationID
             )
             return
@@ -498,6 +502,7 @@ final class RoomInfoViewModel {
             quality: effectiveQuality,
             cdn: effectiveCdn,
             debugContext: debugContext,
+            reportRefreshFailure: reportRefreshFailure,
             diagnosticOperationID: selectionOperationID
         )
     }
@@ -635,11 +640,13 @@ final class RoomInfoViewModel {
         quality: LiveQualityDetail,
         cdn: LiveQualityModel,
         debugContext: RoomPlaybackDebugContext,
+        reportRefreshFailure: Bool,
         diagnosticOperationID: UUID? = nil
     ) {
         if let diagnosticOperationID {
             SupportDiagnosticContext.$operationID.withValue(diagnosticOperationID) {
-                applyPlayURL(quality: quality, cdn: cdn, debugContext: debugContext)
+                applyPlayURL(quality: quality, cdn: cdn, debugContext: debugContext,
+                             reportRefreshFailure: reportRefreshFailure)
             }
             return
         }
@@ -649,13 +656,16 @@ final class RoomInfoViewModel {
                 cdn: cdn,
                 cdnIndex: currentCdnIndex,
                 urlIndex: currentQualityIndex,
-                debugContext: debugContext
+                debugContext: debugContext,
+                reportRefreshFailure: reportRefreshFailure
             )
             return
         }
 
         if let url = RoomPlaybackResolver.playableURL(for: quality) {
             setPlayURL(url, source: "direct", debugContext: debugContext)
+        } else if reportRefreshFailure {
+            reportUnavailableRefreshSource()
         }
         isLoading = false
     }
@@ -665,9 +675,11 @@ final class RoomInfoViewModel {
         cdn: LiveQualityModel,
         cdnIndex: Int,
         urlIndex: Int,
-        debugContext: RoomPlaybackDebugContext
+        debugContext: RoomPlaybackDebugContext,
+        reportRefreshFailure: Bool
     ) {
         guard let parsePlatform = SandboxPluginCatalog.platform(for: currentRoom.liveType) else {
+            if reportRefreshFailure { reportUnavailableRefreshSource() }
             isLoading = false
             return
         }
@@ -697,7 +709,8 @@ final class RoomInfoViewModel {
             guard self.accepts(fence) else { return }
             self.qualitySwitchTask = nil
             self.applyPreparedPlayURL(resolvedQuality, cdnIndex: cdnIndex, urlIndex: urlIndex,
-                                      source: source, debugContext: debugContext)
+                                      source: source, debugContext: debugContext,
+                                      reportRefreshFailure: reportRefreshFailure)
             self.deliverPendingPlayerFinish()
         }
     }
@@ -708,7 +721,8 @@ final class RoomInfoViewModel {
         cdnIndex: Int,
         urlIndex: Int,
         source: String,
-        debugContext: RoomPlaybackDebugContext
+        debugContext: RoomPlaybackDebugContext,
+        reportRefreshFailure: Bool
     ) {
         let resolved = resolvePlayerTypes(quality: quality, cdnIndex: cdnIndex, urlIndex: urlIndex)
 
@@ -720,8 +734,16 @@ final class RoomInfoViewModel {
             setPlayURL(resolvedURL, source: source, debugContext: debugContext)
         } else if let url = RoomPlaybackResolver.playableURL(for: quality) {
             setPlayURL(url, source: source, debugContext: debugContext)
+        } else if reportRefreshFailure {
+            reportUnavailableRefreshSource()
         }
         isLoading = false
+    }
+
+    @MainActor
+    private func reportUnavailableRefreshSource() {
+        playbackDiagnostics.sourceUnavailable()
+        showToast(false, title: "刷新失败，暂无可用播放地址")
     }
     
     /// 恢复协调器是否正在自动续播(重新取参/切源)。用于静默刷新,避免全屏错误页打断。
@@ -738,7 +760,8 @@ final class RoomInfoViewModel {
        - silent: 已在播时的续播重取;不全屏 loading/错误页抢 UI。
     */
     @MainActor
-    func getPlayArgs(silent: Bool = false, diagnosticAction: SupportDiagnosticAction = .openedRoom) {
+    func getPlayArgs(silent: Bool = false, diagnosticAction: SupportDiagnosticAction = .openedRoom,
+                     reportRefreshFailure: Bool = false) {
         guard !isTVUIAuditFixture else { return }
         guard !playbackDiagnosticsEnded else { return }
         completePendingReopen()
@@ -782,7 +805,8 @@ final class RoomInfoViewModel {
                         roomId: room.roomId,
                         userId: room.userId
                     )
-                    await self.updateCurrentRoomPlayArgs(playArgs, fence: fence)
+                    await self.updateCurrentRoomPlayArgs(playArgs, fence: fence,
+                                                         reportRefreshFailure: reportRefreshFailure)
                 }
             } catch is CancellationError {
                 if accepts(fence) { isLoading = false }
@@ -792,6 +816,7 @@ final class RoomInfoViewModel {
                 isLoading = false
                 // 恢复过程中取参失败:交给协调器继续阶梯,不立刻进错误页
                 if silent || isPlaybackRecovering {
+                    if reportRefreshFailure { showToast(false, title: "刷新失败，请稍后重试") }
                     return
                 }
                 // 插件明确返回 NOT_LIVE：显示已下播状态，而不是错误页
@@ -806,7 +831,10 @@ final class RoomInfoViewModel {
         }
     }
     
-    @MainActor private func updateCurrentRoomPlayArgs(_ playArgs: [LiveQualityModel], fence: PlaybackCallbackFence) async {
+    @MainActor
+    private func updateCurrentRoomPlayArgs(
+        _ playArgs: [LiveQualityModel], fence: PlaybackCallbackFence, reportRefreshFailure: Bool
+    ) async {
         guard accepts(fence) else { return }
         var preferredIndex = currentCdnIndex
         if !hasSelectedInitialPlayback {
@@ -819,8 +847,13 @@ final class RoomInfoViewModel {
                 playbackDiagnostics.preferenceApplied(originalIndex: currentCdnIndex, chosenIndex: preferredIndex)
             }
         }
-        self.currentRoomPlayArgs = playArgs
-        if playArgs.count == 0 {
+        if playArgs.isEmpty {
+            if reportRefreshFailure {
+                reportUnavailableRefreshSource()
+                isLoading = false
+                return
+            }
+            self.currentRoomPlayArgs = playArgs
             playbackDiagnostics.sourceUnavailable()
             self.isLoading = false
             if !isPlaybackRecovering {
@@ -845,12 +878,21 @@ final class RoomInfoViewModel {
                 preferredQualityIndex: currentQualityIndex
             )
         }
+        if reportRefreshFailure, RoomPlaybackResolver.selection(
+            in: playArgs, cdnIndex: clamped.cdnIndex, qualityIndex: clamped.qualityIndex
+        ) == nil {
+            reportUnavailableRefreshSource()
+            isLoading = false
+            return
+        }
+        self.currentRoomPlayArgs = playArgs
         // Source resolution has committed. Selecting its quality must not cancel its own task.
         playArgsTask = nil
         self.changePlayUrl(
             cdnIndex: clamped.cdnIndex,
             urlIndex: clamped.qualityIndex,
-            selectionOrigin: .automatic
+            selectionOrigin: .automatic,
+            reportRefreshFailure: reportRefreshFailure
         )
         hasSelectedInitialPlayback = true
 
@@ -963,13 +1005,19 @@ final class RoomInfoViewModel {
 
     @MainActor
     func refreshPlayback() {
+        refreshPlayback(reportFailure: false)
+    }
+
+    @MainActor
+    func refreshPlayback(reportFailure: Bool) {
         guard !playbackDiagnosticsEnded, !isTVUIAuditFixture else { return }
         // 续播重取播放参数:不重连弹幕、尽量静默
         let silent = currentPlayURL != nil
         if !silent, appViewModel.danmuSettingsViewModel.showDanmu {
             disConnectSocket()
         }
-        getPlayArgs(silent: silent, diagnosticAction: .retriedPlayback)
+        getPlayArgs(silent: silent, diagnosticAction: .retriedPlayback,
+                    reportRefreshFailure: usesFullUI && reportFailure)
     }
 
     @MainActor
@@ -984,6 +1032,7 @@ final class RoomInfoViewModel {
     }
 
     func showToast(_ success: Bool, title: String, hideAfter: TimeInterval? = 1.5) {
+        if usesFullUI { toastID = UUID() }
         self.showToast = true
         self.toastTitle = title
         self.toastTypeIsSuccess = success
@@ -1153,6 +1202,9 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
             currentPlayQualityString = "清晰度"
             currentPlayQualityQn = 0
             pendingLoginRequest = nil
+            currentRoomIsLiked = appViewModel.favoriteViewModel.roomList.contains(liveModel)
+            currentRoomLikeLoading = false
+            showToast = false
         }
         disConnectSocket()
         danmuFailureHintCount = 0

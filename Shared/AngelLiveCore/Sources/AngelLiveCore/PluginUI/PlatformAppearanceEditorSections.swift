@@ -42,7 +42,9 @@ public struct PlatformAppearanceBackgroundControls: View {
         PlatformAppearanceBackgroundChoices(
             selection: Binding(
                 get: { store.snapshot.globalBackground },
-                set: { store.updateGlobal(\.globalBackground, to: $0 ?? .defaultAsset) }
+                set: { style in
+                    if let style { store.updateGlobal(\.globalBackground, to: style) }
+                }
             ),
             defaultBackground: defaultBackground
         )

@@ -4,6 +4,10 @@ import SharedAssets
 import SwiftUI
 import Combine
 
+private extension FocusedValues {
+    @Entry var tvHomeRailFocused: Bool?
+}
+
 extension Array where Element == LiveModel {
     // Keep the original collection and look up each room on demand, including on tvOS 17.
     var tvIndexedRooms: some RandomAccessCollection<(offset: Int, element: LiveModel)> {
@@ -45,9 +49,10 @@ struct TVHomeView: View {
     @State private var artworkProcessor: TVHomeArtworkProcessor?
     @State private var playback: TVHomePlaybackCoordinator
     @State private var navigationPath: [PluginHomeCategoryRoute] = []
+    @State private var manualRefreshTask: Task<Void, Never>?
+    @State private var lastManualRefresh: ContinuousClock.Instant?
     @State private var selectedBannerID: String?
     @State private var autoplayProgress: CGFloat = 0
-    @State private var bannerTransitionStep = 1
     @State private var isBannerTransitioning = false
     @State private var pendingBannerStep: Int?
     @State private var bannerTransitionGeneration = 0
@@ -56,6 +61,8 @@ struct TVHomeView: View {
     @State private var artworkProgressOrigin: CGFloat = 0
     @State private var artworkPrefetcher: ImagePrefetcher?
     @State private var heroHasFocus = false
+    @FocusedValue(\.tvHomeRailFocused) private var railHasFocus: Bool?
+    @State private var scrolledPastHeroControls = false
     @State private var credentialRevision = 0
 
     init(appViewModel: AppState, enhancesArtwork: Bool) {
@@ -67,62 +74,23 @@ struct TVHomeView: View {
     var body: some View {
         NavigationStack(path: $navigationPath) {
             GeometryReader { geometry in
+                let artworkSize = CGSize(width: geometry.size.width, height: min(geometry.size.height * 0.92, 980))
                 let viewportProcessor = enhancesArtwork
-                    ? TVHomeArtworkProcessor(viewportSize: heroArtworkSize(containerSize: geometry.size), displayScale: displayScale)
+                    ? TVHomeArtworkProcessor(viewportSize: artworkSize, displayScale: displayScale)
                     : nil
                 let filterRequest = TVHomeArtworkFilterRequest(
                     urls: candidateArtworkURLs, processor: viewportProcessor,
-                    isActive: scenePhase == .active, isRefreshing: model.isRefreshing
+                    isActive: isHomeActive, isRefreshing: model.isRefreshing
                 )
                 let prefetchTrigger = TVHomeArtworkPrefetchTrigger(urls: neighborArtworkURLs, processor: viewportProcessor)
                 ScrollViewReader { scrollProxy in
-                    ScrollView(.vertical) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if showsHeroStage {
-                                heroStage(containerSize: geometry.size, artworkProcessor: viewportProcessor)
-                                    .id("home-hero")
-                            } else if let primaryRail {
-                                TVHomeRoomRail(
-                                    rail: primaryRail,
-                                    appViewModel: appViewModel,
-                                    onSeeAll: openCategory,
-                                    onToast: playback.show
-                                )
-                                .padding(.top, 120)
-                                .id("home-hero")
+                    homeScrollView(artworkSize: artworkSize, processor: viewportProcessor)
+                        .onChange(of: heroHasFocus) { _, isFocused in
+                            guard isFocused else { return }
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
+                                scrollProxy.scrollTo("home-hero", anchor: .top)
                             }
-
-                            ForEach(remainingRails) { rail in
-                                TVHomeRoomRail(
-                                    rail: rail,
-                                    appViewModel: appViewModel,
-                                    onSeeAll: openCategory,
-                                    onToast: playback.show
-                                )
-                                .padding(.top, 26)
-                            }
-
-                            if !model.failedPluginNames.isEmpty {
-                                TVHomeFailureCard(
-                                    pluginNames: model.failedPluginNames,
-                                    isRefreshing: model.isRefreshing,
-                                    retry: refreshHome
-                                )
-                                .padding(.horizontal, TVHomeMetrics.horizontalMargin)
-                                .padding(.top, 32)
-                            }
-
-                            Color.clear.frame(height: 120)
                         }
-                        .frame(width: geometry.size.width, alignment: .leading)
-                    }
-                    .background(Color.black)
-                    .onChange(of: heroHasFocus) { _, isFocused in
-                        guard isFocused else { return }
-                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
-                            scrollProxy.scrollTo("home-hero", anchor: .top)
-                        }
-                    }
                 }
                 .task(id: filterRequest) {
                     artworkProcessor = viewportProcessor
@@ -135,14 +103,23 @@ struct TVHomeView: View {
                     prefetchNeighborArtwork(trigger)
                 }
             }
-            .ignoresSafeArea()
+            .ignoresSafeArea(.container, edges: TVHomeMetrics.ignoredEdges)
             .navigationDestination(for: PluginHomeCategoryRoute.self) { route in
-                TVHomeCategoryView(route: route, appViewModel: appViewModel)
+                TVHomeCategoryView(route: route, appViewModel: appViewModel, playback: playback)
                     .apiCredentialContentIdentity(pluginId: route.pluginId)
             }
             .toolbar(.hidden, for: .navigationBar)
         }
         .preferredColorScheme(.dark)
+        .overlay(alignment: .top) {
+            if manualRefreshTask != nil && isHomeActive {
+                ProgressView("正在刷新推荐")
+                    .font(TVFullUIType.cardMeta)
+                    .padding(20)
+                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
+                    .allowsHitTesting(false)
+            }
+        }
         .tvHomePlaybackPresentation(playback)
         .task(id: refreshTrigger) {
             let installedPluginIds = pluginAvailability.installedPluginIds
@@ -158,7 +135,11 @@ struct TVHomeView: View {
             )
             async let favoriteRefresh: Void = refreshFavoritesIfNeeded()
             _ = await (homeRefresh, favoriteRefresh)
+            guard !Task.isCancelled else { return }
             normalizeBannerSelection()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.homeRefresh)) { _ in
+            refreshHome()
         }
         .onChange(of: displayedBannerEntries.map(\.id)) { _, bannerIDs in
             if bannerIDs.isEmpty {
@@ -170,12 +151,27 @@ struct TVHomeView: View {
             await runAutoplayIfNeeded()
         }
         .onDisappear {
+            cancelManualRefresh()
+            playback.cancelValidation()
             cancelPendingBannerTransition()
             artworkPrefetcher?.stop()
             artworkPrefetcher = nil
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { pendingBannerStep = nil }
+        .onChange(of: navigationPath) { _, _ in
+            playback.cancelValidation()
+        }
+        .onChange(of: isHomeActive) { _, active in
+            if !active {
+                cancelManualRefresh()
+                cancelPendingBannerTransition()
+            }
+        }
+        .onChange(of: playback.acceptsInput && scenePhase == .active) { _, active in
+            if !active { playback.cancelValidation() }
+        }
+        .onChange(of: refreshTrigger) { _, _ in
+            cancelManualRefresh()
+            playback.cancelValidation()
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .platformSessionMetadataDidChange)
@@ -197,6 +193,10 @@ struct TVHomeView: View {
 }
 
 private extension TVHomeView {
+    var isHomeActive: Bool {
+        scenePhase == .active && navigationPath.isEmpty && playback.acceptsInput
+    }
+
     var candidateArtworkURLs: [URL] {
         model.bannerEntries.compactMap(TVHomeArtworkFilter.artworkURL(for:))
     }
@@ -213,11 +213,51 @@ private extension TVHomeView {
         return artworkFilter.hasPending(candidateArtworkURLs, processor: artworkProcessor)
     }
 
-    var showsHeroStage: Bool {
-        // No suitable artwork: promote the existing rails instead of restoring a
-        // rejected banner or presenting a large empty hero. ShellUI is unaffected.
-        !enhancesArtwork || !displayedBannerEntries.isEmpty || isAwaitingFirstContent
-            || primaryRail == nil
+    func homeScrollView(artworkSize: CGSize, processor: TVHomeArtworkProcessor?) -> some View {
+        let rails = self.rails
+        let cardWidth = TVFullUILayout.roomCardWidth(in: artworkSize.width - 2 * TVFullUILayout.horizontalSafeArea)
+        // 没有通过画质检查的大图时，首个货架直接进入顶部安全区。
+        let showsHero = !enhancesArtwork || !displayedBannerEntries.isEmpty || isAwaitingFirstContent || rails.isEmpty
+        return ScrollView(.vertical) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if showsHero {
+                    heroStage(artworkSize: artworkSize, artworkProcessor: processor)
+                        .id("home-hero")
+                }
+                ForEach(rails) { rail in
+                    TVHomeRoomRail(
+                        rail: rail,
+                        cardWidth: cardWidth,
+                        appViewModel: appViewModel,
+                        onSeeAll: openCategory,
+                        playback: playback
+                    )
+                    .focusedValue(\.tvHomeRailFocused, true)
+                    .padding(.top, rail.id == rails.first?.id ? 0 : TVFullUILayout.gridCardSpacing)
+                }
+                if !model.failedPluginNames.isEmpty {
+                    TVHomeFailureCard(
+                        pluginNames: model.failedPluginNames,
+                        isRefreshing: model.isRefreshing,
+                        retry: refreshHome
+                    )
+                    .focusedValue(\.tvHomeRailFocused, true)
+                    .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+                    .padding(.top, 32)
+                }
+            }
+            .frame(width: artworkSize.width, alignment: .leading)
+            .padding(.top, showsHero ? 0 : TVHomeMetrics.topInset)
+            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+            .onGeometryChange(for: Bool.self) { geometry in
+                geometry.frame(in: .scrollView(axis: .vertical)).minY < -40
+            } action: { pastThreshold in
+                scrolledPastHeroControls = pastThreshold
+            }
+        }
+        .scrollClipDisabled()
+        .background { TVFullUICanvasBackground() }
+        .accessibilityAction(named: "刷新推荐", refreshHome)
     }
 
     var refreshTrigger: TVHomeRefreshTrigger {
@@ -235,19 +275,15 @@ private extension TVHomeView {
             selectedBannerID: selectedBannerID,
             scenePhase: scenePhase,
             reduceMotion: reduceMotion,
-            heroHasFocus: heroHasFocus,
+            heroHasFocus: heroHasFocus && isHomeActive,
             isBannerTransitioning: isBannerTransitioning
         )
     }
 
-    var activeBanner: HomeBannerEntry? {
-        displayedBannerEntries.first(where: { $0.id == selectedBannerID })
-            ?? displayedBannerEntries.first
-    }
-
     var neighborArtworkURLs: [URL] {
-        guard scenePhase == .active, displayedBannerEntries.count > 1 else { return [] }
+        guard isHomeActive else { return [] }
         let entries = displayedBannerEntries
+        guard entries.count > 1 else { return [] }
         let index = entries.firstIndex(where: { $0.id == selectedBannerID }) ?? 0
         var urls: [URL] = []
         var seen = Set<URL>()
@@ -289,21 +325,6 @@ private extension TVHomeView {
         prefetcher.start()
     }
 
-    func bannerContentTransition(width: CGFloat) -> AnyTransition {
-        guard !reduceMotion else { return .identity }
-        let direction = CGFloat(bannerTransitionStep)
-        return .asymmetric(
-            insertion: .modifier(
-                active: TVHomeCaptionReveal(progress: direction, viewportWidth: width),
-                identity: TVHomeCaptionReveal(progress: 0, viewportWidth: width)
-            ),
-            removal: .modifier(
-                active: TVHomeCaptionReveal(progress: -direction, viewportWidth: width),
-                identity: TVHomeCaptionReveal(progress: 0, viewportWidth: width)
-            )
-        )
-    }
-
     var isAwaitingFirstContent: Bool {
         let hasConfiguredSources = !pluginAvailability.installedPluginIds.isEmpty
         return isAssessingFirstArtwork || (model.bannerEntries.isEmpty
@@ -323,14 +344,18 @@ private extension TVHomeView {
             id: "favorites",
             title: "我的收藏",
             subtitle: appViewModel.favoriteViewModel.isFavoriteStatusRefreshing ? "直播状态更新中" : nil,
-            rooms: rooms,
+            items: rooms.enumerated().map { index, room in
+                TVHomeRailData.Item(id: appViewModel.favoriteViewModel.favoriteKey(for: room), index: index, room: room)
+            },
             route: nil,
             playbackMode: .favorite
         )
     }
 
-    var pluginRails: [TVHomeRailData] {
-        railProjection.values(for: model.sectionEntries)
+    var rails: [TVHomeRailData] {
+        let pluginRails = railProjection.values(for: model.sectionEntries)
+        guard let favoriteRail else { return pluginRails }
+        return [favoriteRail] + pluginRails
     }
 
     static func makePluginRails(from entries: [HomeSectionEntry]) -> [TVHomeRailData] {
@@ -339,7 +364,7 @@ private extension TVHomeView {
                 ? "为你推荐 · 来自 \(entry.pluginDisplayName)"
                 : "来自 \(entry.pluginDisplayName)"
             let subtitle = entry.section.subtitle.flatMap { text in
-                text.isEmpty ? nil : "\(text) · \(source)"
+                text.isEmpty ? nil : "\(source) · \(text)"
             } ?? source
             let route = entry.section.seeAllTarget.map {
                 PluginHomeCategoryRoute(
@@ -353,146 +378,82 @@ private extension TVHomeView {
                 id: entry.id,
                 title: entry.section.title,
                 subtitle: subtitle,
-                rooms: entry.section.items.map(\.room),
+                items: entry.section.items.enumerated().map { index, item in
+                    TVHomeRailData.Item(id: item.id, index: index, room: item.room)
+                },
                 route: route,
                 playbackMode: .direct
             )
         }
     }
 
-    var primaryRail: TVHomeRailData? {
-        favoriteRail ?? pluginRails.first
-    }
-
-    var remainingRails: ArraySlice<TVHomeRailData> {
-        pluginRails.dropFirst(appViewModel.favoriteViewModel.roomList.isEmpty ? 1 : 0)
-    }
-
-    func heroStageSize(containerSize: CGSize) -> CGSize {
-        let heroContentHeight = min(max(containerSize.height * 0.92, 900), 980)
-        return CGSize(
-            width: containerSize.width,
-            height: heroContentHeight + (primaryRail == nil ? 0 : TVHomeMetrics.railHeight)
-        )
-    }
-
-    func heroArtworkSize(containerSize: CGSize) -> CGSize {
-        guard enhancesArtwork else { return heroStageSize(containerSize: containerSize) }
-        // The rail has a black background. Including it in scaledToFill enlarges
-        // low-resolution artwork even though those extra pixels are obscured.
-        return CGSize(width: containerSize.width, height: min(max(containerSize.height * 0.92, 900), 980))
-    }
-
-    func heroStage(containerSize: CGSize, artworkProcessor: TVHomeArtworkProcessor?) -> some View {
-        let heroContentHeight = min(max(containerSize.height * 0.92, 900), 980)
-        let stageHeight = heroStageSize(containerSize: containerSize).height
-        let artworkSize = heroArtworkSize(containerSize: containerSize)
-        return ZStack(alignment: .topLeading) {
-            if displayedBannerEntries.isEmpty {
-                TVHomeHeroArtwork(entry: nil, processor: artworkProcessor)
-                    .frame(width: artworkSize.width, height: artworkSize.height)
-
-                TVHomeHeroScrim(heroContentHeight: heroContentHeight)
-                    .frame(width: artworkSize.width, height: artworkSize.height)
-
-                if !isAwaitingFirstContent {
-                    TVHomeEmptyHeroContent(
-                        isRefreshing: model.isRefreshing,
-                        retry: refreshHome
-                    )
-                    .frame(
-                        width: containerSize.width,
-                        height: heroContentHeight,
-                        alignment: .topLeading
-                    )
-                }
-            } else if let activeBanner {
-                ZStack(alignment: .topLeading) {
+    func heroStage(artworkSize: CGSize, artworkProcessor: TVHomeArtworkProcessor?) -> some View {
+        let entries = displayedBannerEntries
+        let activeBanner = entries.first { $0.id == selectedBannerID } ?? entries.first
+        let canPageBanners = entries.count > 1
+        let showsControls = railHasFocus != true && !scrolledPastHeroControls
+        return ZStack(alignment: .bottomTrailing) {
+            TVHomeHeroScrim(heroContentHeight: artworkSize.height) {
+                if let activeBanner {
                     TVHomeHeroArtworkPages(
                         progress: artworkProgress,
                         origin: artworkProgressOrigin,
-                        direction: CGFloat(bannerTransitionStep),
                         entry: activeBanner,
                         previousEntry: previousBanner,
                         artworkProcessor: artworkProcessor,
                         viewportSize: artworkSize,
                         reduceMotion: reduceMotion
                     )
-                    .zIndex(1)
-
-                    TVHomeHeroScrim(heroContentHeight: heroContentHeight)
+                } else {
+                    TVHomeHeroArtwork(entry: nil, processor: artworkProcessor)
                         .frame(width: artworkSize.width, height: artworkSize.height)
-                        .zIndex(2)
-
-                    // Keep the remote's controls mounted. Only artwork and
-                    // captions turn pages; focus must not follow an offscreen page.
-                    TVHomeHeroContent(
-                        entry: activeBanner,
-                        captionTransition: bannerContentTransition(width: containerSize.width),
-                        onPrimaryAction: {
-                            guard !isBannerTransitioning else { return }
-                            openHeroTarget(activeBanner)
-                        },
-                        onPreviousBanner: { moveBanner(by: -1) },
-                        onNextBanner: { moveBanner(by: 1) },
-                        onFocusChanged: updateHeroFocus
-                    )
-                    .frame(
-                        width: containerSize.width,
-                        height: heroContentHeight,
-                        alignment: .topLeading
-                    )
-                    .zIndex(3)
                 }
-                .frame(width: containerSize.width, height: stageHeight, alignment: .topLeading)
-                .clipped()
             }
 
-            if isAwaitingFirstContent {
+            if let activeBanner {
+                // 翻页只切换图文，主按钮保留焦点，并始终打开当前选中项。
+                TVHomeHeroContent(
+                    entry: activeBanner,
+                    canPageBanners: canPageBanners,
+                    showsControls: showsControls,
+                    onPrimaryAction: {
+                        pendingBannerStep = nil
+                        openHeroTarget(activeBanner)
+                    },
+                    onPreviousBanner: { moveBanner(by: -1) },
+                    onNextBanner: { moveBanner(by: 1) },
+                    onFocusChanged: updateHeroFocus
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+
+                if canPageBanners {
+                    TVHomePageIndicator(entries: entries, selectedID: activeBanner.id, progress: autoplayProgress)
+                        .padding(.trailing, TVFullUILayout.horizontalSafeArea)
+                        .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                        .opacity(showsControls ? 1 : 0)
+                        .animation(TVFullUIMotion.playerChrome(reduceMotion: reduceMotion), value: showsControls)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(!showsControls)
+                }
+            } else if isAwaitingFirstContent {
                 TVHomeHeroLoadingContent()
-                    .frame(
-                        width: containerSize.width,
-                        height: heroContentHeight,
-                        alignment: .topLeading
-                    )
-                    .zIndex(4)
-            }
-
-            if let primaryRail {
-                TVHomeRoomRail(
-                    rail: primaryRail,
-                    appViewModel: appViewModel,
-                    onSeeAll: openCategory,
-                    onToast: playback.show
-                )
-                .padding(.top, heroContentHeight - TVHomeMetrics.primaryRailVerticalOverlap)
-            }
-
-            if let activeBanner, displayedBannerEntries.count > 1 {
-                TVHomePageIndicator(
-                    entries: displayedBannerEntries,
-                    selectedID: activeBanner.id,
-                    progress: autoplayProgress
-                )
-                .frame(width: containerSize.width, alignment: .center)
-                .padding(.top, heroContentHeight + 12)
-                .allowsHitTesting(false)
-                .zIndex(2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            } else {
+                TVHomeEmptyHeroContent(isRefreshing: model.isRefreshing, retry: refreshHome)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
-        .frame(
-            width: containerSize.width,
-            height: stageHeight,
-            alignment: .topLeading
-        )
+        .frame(width: artworkSize.width, height: artworkSize.height)
+        .clipped()
     }
 
     func openHeroTarget(_ entry: HomeBannerEntry) {
+        guard isHomeActive else { return }
         switch entry.banner.target {
         case .room(let room):
             playback.open(room: room, rooms: [room], mode: .direct)
         case .category(let category):
-            navigationPath.append(
+            openCategory(
                 PluginHomeCategoryRoute(
                     pluginId: entry.pluginId,
                     liveType: entry.liveType,
@@ -504,6 +465,8 @@ private extension TVHomeView {
     }
 
     func openCategory(_ route: PluginHomeCategoryRoute) {
+        guard isHomeActive else { return }
+        playback.cancelValidation()
         navigationPath.append(route)
     }
 
@@ -515,18 +478,39 @@ private extension TVHomeView {
     }
 
     func refreshHome() {
-        Task {
-            let installedPluginIds = pluginAvailability.installedPluginIds
-            let availabilityConfirmed = pluginAvailability.hasCheckedAvailability
-            let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
-            guard !Task.isCancelled else { return }
+        guard isHomeActive, manualRefreshTask == nil else { return }
+        let now = ContinuousClock.now
+        if let lastManualRefresh, lastManualRefresh.duration(to: now) < .seconds(1) { return }
+        lastManualRefresh = now
+        let trigger = refreshTrigger
+        guard trigger.availabilityConfirmed, !model.isRefreshing else {
+            playback.showRefreshing()
+            return
+        }
+        manualRefreshTask = Task { @MainActor in
+            defer {
+                if !Task.isCancelled { manualRefreshTask = nil }
+            }
+            let context = await PluginHomeFeedRefreshContext.current(for: trigger.installedPluginIds)
+            guard !Task.isCancelled, isHomeActive, trigger == refreshTrigger else { return }
             await model.refresh(
-                installedPluginIds: installedPluginIds,
-                availabilityConfirmed: availabilityConfirmed,
+                installedPluginIds: trigger.installedPluginIds,
+                availabilityConfirmed: trigger.availabilityConfirmed,
                 context: context,
                 force: true
             )
+            guard !Task.isCancelled, isHomeActive, trigger == refreshTrigger else { return }
+            if model.failedPluginNames.isEmpty {
+                playback.show(success: true, title: "推荐已刷新")
+            } else {
+                playback.show(success: false, title: "部分推荐未能刷新")
+            }
         }
+    }
+
+    func cancelManualRefresh() {
+        manualRefreshTask?.cancel()
+        manualRefreshTask = nil
     }
 
     func normalizeBannerSelection() {
@@ -546,12 +530,13 @@ private extension TVHomeView {
 
     func updateHeroFocus(_ isFocused: Bool) {
         heroHasFocus = isFocused
+        if !isFocused { pendingBannerStep = nil }
     }
 
     @MainActor
     func moveBanner(by step: Int) {
         let entries = displayedBannerEntries
-        guard entries.count > 1 else { return }
+        guard isHomeActive, entries.count > 1 else { return }
         let normalizedStep = step < 0 ? -1 : 1
         guard !isBannerTransitioning else {
             // Keep one pending remote intent, without stacking half-finished pages.
@@ -561,7 +546,6 @@ private extension TVHomeView {
         let currentIndex = entries.firstIndex(where: { $0.id == selectedBannerID }) ?? 0
         let nextIndex = (currentIndex + normalizedStep + entries.count) % entries.count
 
-        bannerTransitionStep = normalizedStep
         guard !reduceMotion else {
             previousBanner = nil
             selectedBannerID = entries[nextIndex].id
@@ -569,13 +553,13 @@ private extension TVHomeView {
         }
 
         isBannerTransitioning = true
-        let outgoingBanner = activeBanner
+        let outgoingBanner = entries[currentIndex]
         // Alternate endpoints so the next animation needs no unrendered reset
         // or deferred task. Both images derive their position from this clock.
         artworkProgressOrigin = artworkProgress
         bannerTransitionGeneration &+= 1
         let generation = bannerTransitionGeneration
-        withAnimation(.timingCurve(0.76, 0, 0.24, 1, duration: 0.78), completionCriteria: .removed) {
+        withAnimation(.smooth(duration: 0.30), completionCriteria: .logicallyComplete) {
             previousBanner = outgoingBanner
             selectedBannerID = entries[nextIndex].id
             artworkProgress = 1 - artworkProgressOrigin
@@ -601,7 +585,7 @@ private extension TVHomeView {
     @MainActor
     func runAutoplayIfNeeded() async {
         let canAutoplay = displayedBannerEntries.count > 1
-            && scenePhase == .active
+            && isHomeActive
             && !reduceMotion
             && heroHasFocus
             && !isBannerTransitioning
@@ -633,7 +617,6 @@ private extension TVHomeView {
 private struct TVHomeHeroArtworkPages: View {
     var progress: CGFloat
     @AnimatableIgnored var origin: CGFloat
-    @AnimatableIgnored var direction: CGFloat
     @AnimatableIgnored var entry: HomeBannerEntry
     @AnimatableIgnored var previousEntry: HomeBannerEntry?
     @AnimatableIgnored var artworkProcessor: TVHomeArtworkProcessor?
@@ -641,81 +624,24 @@ private struct TVHomeHeroArtworkPages: View {
     @AnimatableIgnored var reduceMotion: Bool
 
     var body: some View {
-        let travel = min(max(abs(progress - origin), 0), 1)
-        // Selection and retained artwork can be observed during reconciliation;
-        // the same business ID must never appear twice in the image hierarchy.
         let distinctPrevious = previousEntry.flatMap { $0.id == entry.id ? nil : $0 }
         let entries = [distinctPrevious, entry].compactMap { $0 }
+        let fraction = distinctPrevious == nil || reduceMotion ? 1 : min(abs(progress - origin), 1)
         ZStack {
             ForEach(entries) { page in
                 let isCurrent = page.id == entry.id
-                let pageProgress = distinctPrevious == nil || reduceMotion
-                    ? 0 : direction * (isCurrent ? 1 - travel : -travel)
+                let depth = isCurrent ? 1 - fraction : fraction
+                // 保留不透明底图，避免两图同时半透明时透出黑底。
                 TVHomeHeroArtwork(entry: page, processor: artworkProcessor)
                     .frame(width: viewportSize.width, height: viewportSize.height)
-                    .modifier(TVHomeArtworkReveal(
-                        progress: pageProgress,
-                        viewportSize: viewportSize,
-                        clipsToPage: isCurrent,
-                        reduceMotion: reduceMotion
-                    ))
+                    .scaleEffect(reduceMotion ? 1 : 1.10 - 0.012 * depth)
+                    .opacity(isCurrent ? Double(fraction) : 1)
                     .transition(.identity)
                     .zIndex(isCurrent ? 1 : 0)
             }
         }
         .frame(width: viewportSize.width, height: viewportSize.height)
         .clipped()
-    }
-}
-
-private struct TVHomeArtworkReveal: ViewModifier {
-    let progress: CGFloat
-    let viewportSize: CGSize
-    let clipsToPage: Bool
-    let reduceMotion: Bool
-
-    func body(content: Content) -> some View {
-        // Match iOS: the page edge reveals the image, while the image itself
-        // follows a separate S-curve over at most 18% of the viewport width.
-        let distance = min(abs(progress), 1)
-        let easedDistance = distance * distance * (3 - 2 * distance)
-        let direction: CGFloat = progress < 0 ? -1 : 1
-        let imagePosition = direction * easedDistance * 0.18
-        let feather = min(32 / max(viewportSize.width, 1), 0.05)
-        let edgeOpacity = clipsToPage ? max(0, 1 - distance / feather) : 1
-        content
-            .scaleEffect(reduceMotion ? 1 : 1.1)
-            .offset(x: (imagePosition - (clipsToPage ? progress : 0)) * viewportSize.width)
-            .frame(width: viewportSize.width, height: viewportSize.height)
-            .mask {
-                // Keep the mask's structure stable when a current page becomes
-                // the underlay. Swapping mask branches would fade it from clear.
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(edgeOpacity), location: 0),
-                        .init(color: .black, location: feather),
-                        .init(color: .black, location: 1)
-                    ],
-                    startPoint: progress < 0 ? .trailing : .leading,
-                    endPoint: progress < 0 ? .leading : .trailing
-                )
-            }
-            .offset(x: clipsToPage ? progress * viewportSize.width : 0)
-    }
-}
-
-@Animatable
-private struct TVHomeCaptionReveal: ViewModifier {
-    var progress: CGFloat
-    @AnimatableIgnored var viewportWidth: CGFloat
-
-    func body(content: Content) -> some View {
-        let fraction = max(0, 1 - abs(progress) / 0.36)
-        let opacity = fraction * fraction * fraction * (fraction * (6 * fraction - 15) + 10)
-        let remaining = 1 - fraction
-        content
-            .opacity(opacity)
-            .offset(x: progress * viewportWidth, y: remaining * remaining * remaining * 10)
     }
 }
 
@@ -727,19 +653,6 @@ private extension View {
             x: 0,
             y: 2
         )
-    }
-
-    @ViewBuilder
-    func tvHomePrimaryActionStyle(reduceTransparency: Bool) -> some View {
-        if #available(tvOS 26.0, *) {
-            self.buttonStyle(
-                .glass(.clear.tint(.white.opacity(0.16)))
-            )
-        } else {
-            self
-                .buttonStyle(.borderedProminent)
-                .tint(.white.opacity(reduceTransparency ? 0.92 : 0.82))
-        }
     }
 }
 
@@ -798,7 +711,7 @@ private struct TVHomeHeroArtworkPlaceholder: View {
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
-        .background(.black)
+        .background(Color.shared("sl-background"))
         .overlay {
             Image(systemName: "photo")
                 .font(.largeTitle)
@@ -808,8 +721,9 @@ private struct TVHomeHeroArtworkPlaceholder: View {
     }
 }
 
-private struct TVHomeHeroScrim: View {
+private struct TVHomeHeroScrim<Artwork: View>: View {
     let heroContentHeight: CGFloat
+    @ViewBuilder let artwork: () -> Artwork
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -818,8 +732,15 @@ private struct TVHomeHeroScrim: View {
         let contrastBoost = colorSchemeContrast == .increased || reduceTransparency ? 0.10 : 0
 
         ZStack(alignment: .topLeading) {
-            // Shade the lower-leading caption area, leaving the top and
-            // trailing artwork clear. The rail has its own bottom fade.
+            artwork()
+
+            LinearGradient(
+                colors: [.black.opacity(0.42), .clear],
+                startPoint: .top, endPoint: .bottom
+            )
+            .frame(height: 120)
+            .ignoresSafeArea()
+
             EllipticalGradient(
                 stops: [
                     .init(color: .black.opacity(0.80 + contrastBoost), location: 0),
@@ -837,19 +758,21 @@ private struct TVHomeHeroScrim: View {
             .frame(height: heroContentHeight)
             .scaleEffect(x: 1.45, y: 1.2, anchor: .topLeading)
             .offset(y: heroContentHeight * 0.20)
-
+        }
+        // 海报、占位和暗色遮罩一起淡出，底边直接露出下方内容行共用的画布。
+        .mask {
             LinearGradient(
                 stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .black.opacity(0.28 + contrastBoost), location: 0.30),
-                    .init(color: .black.opacity(0.86 + contrastBoost), location: 0.68),
-                    .init(color: .black, location: 1)
+                    .init(color: .white, location: 0),
+                    .init(color: .white.opacity(0.72 - contrastBoost), location: 0.30),
+                    .init(color: .white.opacity(0.14 - contrastBoost), location: 0.68),
+                    .init(color: .clear, location: 1)
                 ],
-                startPoint: .top,
+                startPoint: UnitPoint(x: 0.5, y: 0.74),
                 endPoint: .bottom
             )
-            .padding(.top, heroContentHeight * 0.74)
         }
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
@@ -862,13 +785,15 @@ private struct TVHomeHeroContent: View {
     }
 
     let entry: HomeBannerEntry
-    let captionTransition: AnyTransition
+    let canPageBanners: Bool
+    let showsControls: Bool
     let onPrimaryAction: () -> Void
     let onPreviousBanner: () -> Void
     let onNextBanner: () -> Void
     let onFocusChanged: (Bool) -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedControl: FocusedControl?
 
     private var primaryTitle: String {
@@ -892,30 +817,44 @@ private struct TVHomeHeroContent: View {
             ZStack(alignment: .bottomLeading) {
                 ForEach([entry]) { captionEntry in
                     TVHomeHeroCaption(entry: captionEntry)
-                        .transition(captionTransition)
+                        .transition(reduceMotion ? .identity : .opacity)
                 }
             }
 
             HStack(spacing: 0) {
-                pagingFocusProxy(for: .previousBanner)
+                if canPageBanners {
+                    pagingFocusProxy(for: .previousBanner)
+                }
 
                 Button(action: onPrimaryAction) {
                     Label(primaryTitle, systemImage: primarySymbol)
-                        .font(.system(size: 20, weight: .semibold))
-                        .frame(width: 173, height: 29)
+                        .frame(minWidth: 164)
                 }
-                .tvHomePrimaryActionStyle(reduceTransparency: reduceTransparency)
-                .buttonBorderShape(.capsule)
+                // 只淡出胶囊的绘制内容，保留货架向上返回的原生焦点目标。
+                .buttonStyle(TVFullUIPillButtonStyle(
+                    idleFill: reduceTransparency ? TVFullUISurface.focusForeground : .white.opacity(0.18),
+                    isVisible: showsControls
+                ))
+                .focusEffectDisabled()
                 .focused($focusedControl, equals: .primary)
-                .accessibilityLabel(primaryTitle)
+                .accessibilityLabel("\(primaryTitle)，\(entry.banner.title)")
+                .accessibilityActions {
+                    if canPageBanners {
+                        Button("上一项", action: onPreviousBanner)
+                        Button("下一项", action: onNextBanner)
+                    }
+                }
 
-                pagingFocusProxy(for: .nextBanner)
+                if canPageBanners {
+                    pagingFocusProxy(for: .nextBanner)
+                }
             }
-            .offset(x: -TVHomeMetrics.bannerFocusProxyWidth)
+            .offset(x: canPageBanners ? -TVHomeMetrics.bannerFocusProxyWidth : 0)
             .padding(.top, 32)
         }
-        .padding(.horizontal, TVHomeMetrics.horizontalMargin)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
         .padding(.bottom, TVHomeMetrics.heroContentBottomInset)
+        .defaultFocus($focusedControl, .primary)
         .onChange(of: focusedControl) { previousControl, newControl in
             onFocusChanged(newControl != nil)
             switch newControl {
@@ -948,6 +887,9 @@ private struct TVHomeHeroContent: View {
 
 private struct TVHomeHeroCaption: View {
     let entry: HomeBannerEntry
+    @ScaledMetric(relativeTo: .callout) private var sourceSize: CGFloat = 26
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 56
+    @ScaledMetric(relativeTo: .body) private var detailSize: CGFloat = 30
 
     private var originalRoomTitle: String? {
         guard case .room(let room) = entry.banner.target else { return nil }
@@ -971,10 +913,13 @@ private struct TVHomeHeroCaption: View {
             HStack(spacing: 8) {
                 Text("来自")
                     .foregroundStyle(.white.opacity(0.62))
+                    .fixedSize()
                 Text(entry.pluginDisplayName)
                     .foregroundStyle(SharedAssets.Colors.appAccent)
             }
-            .font(.system(size: 26, weight: .medium))
+            .font(.system(size: sourceSize, weight: .medium))
+            .lineLimit(1)
+            .frame(maxWidth: 820, alignment: .leading)
             .tvHomeHeroTextShadow()
 
             Group {
@@ -984,7 +929,7 @@ private struct TVHomeHeroCaption: View {
                     Text(entry.banner.title.isEmpty ? entry.pluginDisplayName : entry.banner.title)
                 }
             }
-                .font(.system(size: 56, weight: .bold))
+                .font(.system(size: titleSize, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(2)
                 .minimumScaleFactor(0.82)
@@ -994,7 +939,7 @@ private struct TVHomeHeroCaption: View {
 
             if let detailText {
                 Text(detailText)
-                    .font(.system(size: 30, weight: .medium))
+                    .font(.system(size: detailSize, weight: .medium))
                     .foregroundStyle(.white.opacity(0.90))
                     .lineLimit(2)
                     .frame(maxWidth: 720, alignment: .leading)
@@ -1023,15 +968,19 @@ private struct TVHomePageIndicator: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            Image(systemName: "chevron.left")
             ForEach(visibleEntries) { entry in
                 TVHomePageProgressCapsule(
                     isSelected: entry.id == selectedID,
                     progress: entry.id == selectedID ? progress : 0
                 )
             }
+            Image(systemName: "chevron.right")
         }
+        .font(TVFullUIType.cardMeta)
+        .foregroundStyle(.secondary)
         .frame(height: 34)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: selectedID)
+        .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: selectedID)
         .accessibilityElement()
         .accessibilityLabel("焦点内容")
         .accessibilityValue(pageDescription)
@@ -1087,29 +1036,66 @@ private struct TVHomePageProgressCapsule: View {
     }
 }
 
+private struct TVHomeSeeAllButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(Surface(isPressed: configuration.isPressed))
+    }
+
+    private struct Surface: ViewModifier {
+        let isPressed: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        func body(content: Content) -> some View {
+            content
+                .font(dynamicTypeSize.isAccessibilitySize
+                      ? .body.weight(.semibold) : .system(size: 22, weight: .semibold))
+                .padding(.horizontal, 18)
+                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
+                .frame(minHeight: 44)
+                .foregroundStyle(isFocused ? TVFullUISurface.focusForeground : Color.white.opacity(0.88))
+                .background {
+                    Capsule()
+                        .fill(isFocused ? TVFullUISurface.focusFill : Color.white.opacity(0.10))
+                        .shadow(color: isFocused ? TVFullUISurface.focusShadow : .clear, radius: 12, y: 6)
+                }
+                .contentShape(Capsule())
+                .scaleEffect(isFocused && !reduceMotion ? 1.04 : 1)
+                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+                .opacity(isEnabled ? (isPressed ? 0.8 : 1) : 0.45)
+        }
+    }
+}
+
 private struct TVHomeRoomRail: View {
     let rail: TVHomeRailData
+    let cardWidth: CGFloat
     let appViewModel: AppState
     let onSeeAll: (PluginHomeCategoryRoute) -> Void
-    let onToast: @MainActor (Bool, String) -> Void
+    let playback: TVHomePlaybackCoordinator
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var liveViewModel: LiveViewModel
 
     init(
         rail: TVHomeRailData,
+        cardWidth: CGFloat,
         appViewModel: AppState,
         onSeeAll: @escaping (PluginHomeCategoryRoute) -> Void,
-        onToast: @escaping @MainActor (Bool, String) -> Void
+        playback: TVHomePlaybackCoordinator
     ) {
         self.rail = rail
+        self.cardWidth = cardWidth
         self.appViewModel = appViewModel
         self.onSeeAll = onSeeAll
-        self.onToast = onToast
+        self.playback = playback
 
         let roomListType: LiveRoomListType = rail.playbackMode == .favorite ? .favorite : .live
         let viewModel = LiveViewModel(
             roomListType: roomListType,
-            liveType: rail.rooms.first?.liveType ?? .placeholder,
+            liveType: rail.items.first?.room.liveType ?? .placeholder,
             appViewModel: appViewModel,
             shouldLoadData: false
         )
@@ -1118,54 +1104,71 @@ private struct TVHomeRoomRail: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 24) {
             HStack(alignment: .firstTextBaseline, spacing: 22) {
                 Text(rail.title)
-                    .font(.system(size: 28, weight: .bold))
+                    .font(dynamicTypeSize.isAccessibilitySize ? .title3.bold() : TVFullUIType.sectionTitle)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
 
-                Spacer()
+                if let subtitle = rail.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(dynamicTypeSize.isAccessibilitySize ? .body.weight(.medium) : TVFullUIType.cardMeta)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
 
                 if let route = rail.route {
                     Button {
                         onSeeAll(route)
                     } label: {
-                        Label("查看全部", systemImage: "chevron.right")
-                            .labelStyle(.titleAndIcon)
-                            .font(.system(size: 20, weight: .semibold))
+                        HStack(spacing: 6) {
+                            Text("查看全部")
+                            Image(systemName: "chevron.right")
+                                .accessibilityHidden(true)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .accessibilityHint("打开完整分类")
+                    .buttonStyle(TVHomeSeeAllButtonStyle())
+                    .focusEffectDisabled()
+                    .fixedSize()
+                    .accessibilityLabel("查看全部，\(route.title)")
                 }
             }
-            .padding(.horizontal, TVHomeMetrics.horizontalMargin)
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
 
             ScrollView(.horizontal) {
-                LazyHStack(spacing: TVHomeMetrics.cardSpacing) {
-                    ForEach(rail.rooms.tvIndexedRooms, id: \.element.id) { index, room in
+                LazyHStack(alignment: .top, spacing: TVFullUILayout.gridCardSpacing) {
+                    ForEach(rail.items) { item in
+                        let card = TVHomePlaybackCoordinator.Card.rail(rail.id, item.id)
                         LiveCardView(
-                            index: index,
-                            currentLiveModel: room,
-                            onToast: onToast,
-                            cardWidth: TVHomeMetrics.cardWidth,
-                            coverHeight: TVHomeMetrics.cardCoverHeight
+                            index: item.index,
+                            currentLiveModel: item.room,
+                            onToast: playback.show,
+                            cardWidth: cardWidth,
+                            coverHeight: TVFullUILayout.roomCoverHeight(for: cardWidth),
+                            homeSelection: {
+                                playback.open(room: item.room, rooms: rail.rooms, mode: rail.playbackMode, card: card)
+                            },
+                            onCoverPresentationChange: playback.cardCoverChanged,
+                            showsPlatformBadge: rail.subtitle?.isEmpty ?? true,
+                            isCheckingHomeRoom: playback.validatingCard == card,
+                            cancelHomeCheck: { playback.cancelValidation(for: card) }
                         )
-                            .environment(liveViewModel)
-                            .environment(appViewModel)
-                            .frame(
-                                width: TVHomeMetrics.cardWidth,
-                                height: TVHomeMetrics.cardHeight
-                            )
+                        .environment(liveViewModel)
+                        .environment(appViewModel)
+                        .frame(width: cardWidth)
+                        .frame(minHeight: TVFullUILayout.roomCardHeight(for: cardWidth), alignment: .top)
                     }
                 }
-                .padding(.horizontal, TVHomeMetrics.horizontalMargin)
+                .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
             }
             .scrollClipDisabled()
         }
-        .frame(height: TVHomeMetrics.railHeight, alignment: .top)
         .focusSection()
-        .onChange(of: rail.rooms) { _, _ in
-            liveViewModel.roomList = rail.rooms
+        .onChange(of: rail.rooms) { _, rooms in
+            liveViewModel.roomList = rooms
         }
     }
 }
@@ -1173,9 +1176,6 @@ private struct TVHomeRoomRail: View {
 private struct TVHomeHeroLoadingContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            Capsule()
-                .fill(.white.opacity(0.12))
-                .frame(width: 180, height: 64)
             Spacer()
             RoundedRectangle(cornerRadius: 8)
                 .fill(.white.opacity(0.16))
@@ -1185,13 +1185,12 @@ private struct TVHomeHeroLoadingContent: View {
                 .frame(width: 420, height: 34)
             Capsule()
                 .fill(.white.opacity(0.16))
-                .frame(width: 230, height: 72)
-            Spacer().frame(height: 54)
+                .frame(width: 228, height: TVFullUILayout.defaultControlHeight)
         }
-        .padding(.horizontal, TVHomeMetrics.horizontalMargin)
-        .padding(.top, 34)
-        .padding(.bottom, 30)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.bottom, TVHomeMetrics.heroContentBottomInset)
         .redacted(reason: .placeholder)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("首页内容加载中")
     }
 }
@@ -1208,13 +1207,14 @@ private struct TVHomeEmptyHeroContent: View {
             Text("内容由已安装插件提供，你仍可从收藏或平台页面继续浏览。")
                 .font(.title3)
                 .foregroundStyle(.secondary)
+                .tvReadableCopy()
             Button(action: retry) {
                 if isRefreshing {
                     ProgressView()
-                        .frame(width: 180, height: 64)
+                        .frame(minWidth: 180, minHeight: TVFullUILayout.defaultControlHeight)
                 } else {
                     Label("重新加载", systemImage: "arrow.clockwise")
-                        .frame(width: 180, height: 64)
+                        .frame(minWidth: 180, minHeight: TVFullUILayout.defaultControlHeight)
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -1222,7 +1222,7 @@ private struct TVHomeEmptyHeroContent: View {
             .disabled(isRefreshing)
             Spacer()
         }
-        .padding(.horizontal, TVHomeMetrics.horizontalMargin)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
     }
 }
 
@@ -1239,13 +1239,15 @@ private struct TVHomeFailureCard: View {
                 Text("部分内容加载失败")
                     .font(.headline)
                 Text(pluginNames.joined(separator: "、"))
-                    .font(.callout)
+                    .font(TVFullUIType.cardMeta)
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             Spacer()
             Button("重试", action: retry)
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
+                .fixedSize()
                 .disabled(isRefreshing)
         }
         .padding(28)
@@ -1256,16 +1258,18 @@ private struct TVHomeFailureCard: View {
 private struct TVHomeCategoryView: View {
     let route: PluginHomeCategoryRoute
     private let appViewModel: AppState
+    private let playback: TVHomePlaybackCoordinator
 
+    @Environment(\.dismiss) private var dismiss
     @State private var model: PluginHomeCategoryModel
     @State private var liveViewModel: LiveViewModel
-    @State private var showToast = false
-    @State private var toastTitle = ""
-    @State private var toastSuccess = false
+    @State private var retryGeneration = 0
+    @FocusState private var retryFocused: Bool
 
-    init(route: PluginHomeCategoryRoute, appViewModel: AppState) {
+    init(route: PluginHomeCategoryRoute, appViewModel: AppState, playback: TVHomePlaybackCoordinator) {
         self.route = route
         self.appViewModel = appViewModel
+        self.playback = playback
         _model = State(initialValue: PluginHomeCategoryModel(route: route))
         _liveViewModel = State(
             initialValue: LiveViewModel(
@@ -1277,148 +1281,241 @@ private struct TVHomeCategoryView: View {
         )
     }
 
-    private let columns = Array(
-        repeating: GridItem(.fixed(380), spacing: 50),
-        count: 4
-    )
-
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 34) {
-                Text(route.title)
-                    .font(.largeTitle.weight(.bold))
-                    .padding(.horizontal, TVHomeMetrics.horizontalMargin)
-
-                if let errorMessage = model.errorMessage, model.rooms.isEmpty {
-                    VStack(spacing: 22) {
-                        Text(errorMessage)
-                            .font(.title3)
-                        Button("重新加载") {
-                            Task { await model.load(refresh: true) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 440)
-                } else {
-                    LazyVGrid(columns: columns, alignment: .center, spacing: 52) {
-                        ForEach(model.rooms.tvIndexedRooms, id: \.element.id) { index, room in
-                            LiveCardView(index: index, currentLiveModel: room, onToast: presentToast)
-                                .environment(liveViewModel)
-                                .environment(appViewModel)
-                                .frame(width: 370, height: 280)
-                            .task {
-                                if index >= model.rooms.count - 4 {
-                                    await model.loadMore()
-                                }
-                            }
-                        }
-
-                        if model.isLoading {
-                            ProgressView()
-                                .scaleEffect(1.6)
-                                .frame(width: 370, height: 280)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, TVHomeMetrics.horizontalMargin)
-                    .focusSection()
-                }
-
-                Color.clear.frame(height: 100)
-            }
-            .padding(.top, 50)
+        GeometryReader { geometry in
+            let contentWidth = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
+            categoryContent(cardWidth: TVFullUILayout.roomCardWidth(in: contentWidth))
         }
-        .background(Color.black)
-        .preferredColorScheme(.dark)
-        .navigationTitle(route.title)
-        .tvHomeToast(isPresented: $showToast, success: toastSuccess, title: toastTitle)
-        .task {
+        .ignoresSafeArea(.container, edges: TVHomeMetrics.ignoredEdges)
+        .background { TVFullUICanvasBackground() }
+        .toolbar(.hidden, for: .navigationBar)
+        .tvFullUIBackCommand(enabled: playback.acceptsInput, perform: goBack)
+        .task(id: retryGeneration) {
             if model.rooms.isEmpty {
                 await model.load(refresh: true)
+                guard !Task.isCancelled else { return }
+                retryFocused = model.rooms.isEmpty
+            } else if model.errorMessage != nil {
+                await model.loadMore()
             }
         }
-        .onChange(of: model.rooms) { _, _ in
-            liveViewModel.roomList = model.rooms
+        .onChange(of: model.rooms) { _, rooms in
+            liveViewModel.roomList = rooms
         }
     }
 
-    private func presentToast(_ success: Bool, title: String) {
-        toastSuccess = success
-        toastTitle = title
-        showToast = true
+    private func categoryContent(cardWidth: CGFloat) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 34) {
+                Text(route.title)
+                    .font(TVFullUIType.pageTitle)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+
+                if model.rooms.isEmpty {
+                    emptyCategory
+                } else {
+                    roomGrid(cardWidth: cardWidth)
+                    if model.isLoading {
+                        ProgressView("正在加载更多内容")
+                            .frame(maxWidth: .infinity)
+                    } else if model.errorMessage != nil {
+                        Button("重试加载更多") { retryGeneration &+= 1 }
+                            .buttonStyle(.bordered)
+                    }
+                }
+            }
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.top, TVHomeMetrics.topInset)
+            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+        }
+        .scrollClipDisabled()
+    }
+
+    private var emptyCategory: some View {
+        // 返回始终可聚焦，重试期间也保留退出路径。
+        let waitingForRooms = model.isLoading || (model.hasMore && model.errorMessage == nil)
+        return VStack(spacing: 28) {
+            if waitingForRooms {
+                ProgressView("正在加载分类")
+            } else {
+                Text(model.errorMessage ?? "该分类暂无内容")
+                    .font(.title3)
+                    .lineLimit(4)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: TVFullUILayout.maxReadableMeasure)
+            }
+            HStack(spacing: 28) {
+                if !waitingForRooms {
+                    Button("重试") { retryGeneration &+= 1 }
+                        .buttonStyle(.borderedProminent)
+                        .focused($retryFocused)
+                }
+                Button("返回", action: goBack)
+                    .buttonStyle(.bordered)
+                    .accessibilityHint("返回推荐首页")
+            }
+            .focusSection()
+        }
+        .frame(maxWidth: .infinity, minHeight: 440)
+    }
+
+    private func roomGrid(cardWidth: CGFloat) -> some View {
+        let spacing = TVFullUILayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVFullUILayout.gridColumns)
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
+            ForEach(model.rooms.tvIndexedRooms, id: \.element.id) { index, room in
+                let card = TVHomePlaybackCoordinator.Card.category(route, room)
+                LiveCardView(
+                    index: index,
+                    currentLiveModel: room,
+                    onToast: playback.show,
+                    cardWidth: cardWidth,
+                    coverHeight: TVFullUILayout.roomCoverHeight(for: cardWidth),
+                    homeSelection: { playback.open(room: room, rooms: model.rooms, mode: .direct, card: card) },
+                    onCoverPresentationChange: playback.cardCoverChanged,
+                    isCheckingHomeRoom: playback.validatingCard == card,
+                    cancelHomeCheck: { playback.cancelValidation(for: card) }
+                )
+                .environment(liveViewModel)
+                .environment(appViewModel)
+                .frame(width: cardWidth)
+                .frame(minHeight: TVFullUILayout.roomCardHeight(for: cardWidth), alignment: .top)
+                .task {
+                    if index >= model.rooms.count - TVFullUILayout.gridColumns, model.errorMessage == nil {
+                        await model.loadMore()
+                    }
+                }
+            }
+        }
+        .focusSection()
+    }
+
+    private func goBack() {
+        guard playback.acceptsInput else { return }
+        playback.cancelValidation()
+        dismiss()
     }
 }
 
 @MainActor
 @Observable
 private final class TVHomePlaybackCoordinator {
+    /// 同一房间可以同时出现在收藏行、推荐行和分类页。只有发起核验的卡片显示进度并拥有取消权。
+    enum Card: Equatable {
+        case rail(String, String)
+        case category(PluginHomeCategoryRoute, LiveModel)
+    }
+
+    enum Destination {
+        case live(RoomInfoViewModel)
+        case shortDrama(LiveModel)
+        case vod(LiveModel)
+    }
+
     private let appViewModel: AppState
 
-    var roomInfoViewModel: RoomInfoViewModel?
-    var shortDramaRoom: LiveModel?
-    var vodRoom: LiveModel?
+    private(set) var destination: Destination?
     var generalSettings: GeneralSettingModel { appViewModel.generalSettingsViewModel }
     var isPresented = false
     var showToast = false
     var toastTitle = ""
-    var toastSuccess = false
+    var toastSymbol = "checkmark.circle.fill"
+    private var isPresentingCardCover = false
+    private(set) var validatingCard: Card?
+    @ObservationIgnored private var validationTask: Task<Void, Never>?
 
     init(appViewModel: AppState) {
         self.appViewModel = appViewModel
     }
 
-    func open(room: LiveModel, rooms: [LiveModel], mode: TVHomePlaybackMode) {
-        if TVVodRoute.matches(room: room, appViewModel: appViewModel)
-            || TVShortDramaRoute.matches(room: room, appViewModel: appViewModel) {
-            present(room: room, rooms: rooms, mode: mode)
-            return
-        }
-        if mode == .favorite, !PlatformHostBehavior.isPlayableRoom(room) {
-            validateFavoriteAndOpen(room: room, rooms: rooms)
-            return
-        }
-        present(room: room, rooms: rooms, mode: mode)
+    // 播放器的内容保留到 onDismiss，退场过程中也不把遥控器按键交给首页。
+    var acceptsInput: Bool {
+        appViewModel.selection == 4 && appViewModel.pluginAvailability.hasAvailablePlugins
+            && !appViewModel.showPluginManagement && !appViewModel.pluginSourceSyncService.isInstalling
+            && !appViewModel.showDeepLinkPlayer && !isPresentingCardCover
+            && !isPresented && destination == nil
     }
 
-    private func validateFavoriteAndOpen(room: LiveModel, rooms: [LiveModel]) {
-        Task {
+    func cardCoverChanged(_ presented: Bool) {
+        if presented { cancelValidation() }
+        isPresentingCardCover = presented
+    }
+
+    func playerDismissed() {
+        destination = nil
+    }
+
+    func cancelValidation(for card: Card? = nil) {
+        if let card, validatingCard != card { return }
+        validationTask?.cancel()
+        validationTask = nil
+        validatingCard = nil
+    }
+
+    func open(room: LiveModel, rooms: [LiveModel], mode: TVHomePlaybackMode, card: Card? = nil) {
+        guard acceptsInput else { return }
+        if let card, validatingCard == card { return }
+        cancelValidation()
+        if TVVodRoute.matches(room: room, appViewModel: appViewModel) {
+            present(.vod(room))
+            return
+        }
+        if TVShortDramaRoute.matches(room: room, appViewModel: appViewModel) {
+            present(.shortDrama(room))
+            return
+        }
+        if PlatformHostBehavior.isPlayableRoom(room) {
+            openLive(room: room, rooms: rooms, mode: mode)
+            return
+        }
+        guard PlatformCapability.supports(.liveState, for: room.liveType) else {
+            // 推荐协议的状态字段可选。来源也未提供状态查询时，保留未知状态房间的直接播放入口。
+            let state = room.liveState?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if mode == .direct, state.isEmpty || state == LiveState.unknow.rawValue {
+                openLive(room: room, rooms: rooms, mode: mode)
+            } else {
+                show(success: false, title: "该房间暂不可播放")
+            }
+            return
+        }
+
+        validatingCard = card
+        validationTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            defer {
+                if !Task.isCancelled {
+                    self?.validationTask = nil
+                    self?.validatingCard = nil
+                }
+            }
             do {
                 let state = try await ApiManager.getCurrentRoomLiveState(
                     roomId: room.roomId,
                     userId: room.userId,
                     liveType: room.liveType
                 )
+                guard !Task.isCancelled, let self, acceptsInput else { return }
                 var updatedRoom = room
                 updatedRoom.liveState = state.rawValue
                 guard PlatformHostBehavior.isPlayableRoom(updatedRoom) else {
-                    show(success: false, title: "主播已经下播")
+                    show(success: false, title: state == .close ? "主播已经下播" : "该房间暂不可播放")
                     return
                 }
-                let updatedRooms = rooms.map { $0 == room ? updatedRoom : $0 }
-                present(room: updatedRoom, rooms: updatedRooms, mode: .favorite)
+                var updatedRooms = rooms
+                for index in rooms.indices where rooms[index] == room && rooms[index].userId == room.userId {
+                    updatedRooms[index].liveState = state.rawValue
+                }
+                openLive(room: updatedRoom, rooms: updatedRooms, mode: mode)
             } catch {
+                guard !Task.isCancelled, let self, acceptsInput else { return }
                 show(success: false, title: "状态获取失败，请稍后再试")
             }
         }
     }
 
-    private func present(room: LiveModel, rooms: [LiveModel], mode: TVHomePlaybackMode) {
-        if TVVodRoute.matches(room: room, appViewModel: appViewModel) {
-            roomInfoViewModel = nil
-            shortDramaRoom = nil
-            vodRoom = room
-            isPresented = true
-            return
-        }
-        vodRoom = nil
-        if TVShortDramaRoute.matches(room: room, appViewModel: appViewModel) {
-            roomInfoViewModel = nil
-            shortDramaRoom = room
-            isPresented = true
-            return
-        }
+    private func openLive(room: LiveModel, rooms: [LiveModel], mode: TVHomePlaybackMode) {
         appViewModel.historyViewModel.addHistory(room: room)
-        shortDramaRoom = nil
         let roomType: LiveRoomListType = mode == .favorite ? .favorite : .live
         let infoModel = RoomInfoViewModel(
             currentRoom: room,
@@ -1427,13 +1524,23 @@ private final class TVHomePlaybackCoordinator {
             roomType: roomType
         )
         infoModel.roomList = rooms
-        roomInfoViewModel = infoModel
+        present(.live(infoModel))
+    }
+
+    private func present(_ destination: Destination) {
+        self.destination = destination
         isPresented = true
     }
 
     func show(success: Bool, title: String) {
-        toastSuccess = success
+        toastSymbol = success ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
         toastTitle = title
+        showToast = true
+    }
+
+    func showRefreshing() {
+        toastSymbol = "arrow.clockwise"
+        toastTitle = "正在刷新推荐"
         showToast = true
     }
 }
@@ -1445,65 +1552,82 @@ private struct TVHomePlaybackPresentationModifier: ViewModifier {
         @Bindable var coordinator = coordinator
 
         content
-            .fullScreenCover(isPresented: $coordinator.isPresented, onDismiss: { coordinator.vodRoom = nil }) {
-                if let room = coordinator.vodRoom {
+            .fullScreenCover(isPresented: $coordinator.isPresented, onDismiss: coordinator.playerDismissed) {
+                switch coordinator.destination {
+                case .vod(let room):
                     TVVodContainerView(room: room, settings: coordinator.generalSettings) {
                         coordinator.isPresented = false
                     }
                     .id(room.id)
-                } else if let room = coordinator.shortDramaRoom {
+                case .shortDrama(let room):
                     TVShortDramaPlayerView(room: room) {
                         coordinator.isPresented = false
-                        coordinator.shortDramaRoom = nil
                     }
                     .id(room.id)
-                } else if let roomInfoViewModel = coordinator.roomInfoViewModel {
+                case .live(let roomInfoViewModel):
                     DetailPlayerView { isPresented, _ in
                         coordinator.isPresented = isPresented
                     }
                     .environment(roomInfoViewModel)
                     .environment(roomInfoViewModel.appViewModel)
                     .ignoresSafeArea()
+                case nil:
+                    EmptyView()
                 }
             }
-            .tvHomeToast(
+            .tvRoomToast(
                 isPresented: $coordinator.showToast,
-                success: coordinator.toastSuccess,
+                symbol: coordinator.toastSymbol,
                 title: coordinator.toastTitle
             )
     }
 }
 
-private extension View {
-    func tvHomeToast(isPresented: Binding<Bool>, success: Bool, title: String) -> some View {
+extension View {
+    @MainActor
+    func tvRoomCardFeedback(_ model: LiveViewModel) -> some View {
+        @Bindable var liveModel = model
+        return tvRoomToast(
+            isPresented: $liveModel.showToast,
+            symbol: model.toastTypeIsSuccess ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
+            title: model.toastTitle
+        )
+    }
+
+    fileprivate func tvRoomToast(isPresented: Binding<Bool>, symbol: String, title: String) -> some View {
         simpleToast(
             isPresented: isPresented,
-            options: SimpleToastOptions(alignment: .topLeading, hideAfter: 1.8)
+            options: SimpleToastOptions(alignment: .top, hideAfter: 1.8)
         ) {
-            Label(title, systemImage: success ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .font(.headline)
+            Label(title, systemImage: symbol)
+                .font(TVFullUIType.cardMeta)
                 .padding(20)
                 .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
                 .foregroundStyle(.white)
+                .allowsHitTesting(false)
         }
     }
 
-    func tvHomePlaybackPresentation(_ coordinator: TVHomePlaybackCoordinator) -> some View {
+    fileprivate func tvHomePlaybackPresentation(_ coordinator: TVHomePlaybackCoordinator) -> some View {
         modifier(TVHomePlaybackPresentationModifier(coordinator: coordinator))
     }
 }
 
 private enum TVHomeMetrics {
-    static let horizontalMargin: CGFloat = 92
+    // 侧栏折叠后仍占据左上角。旧系统保留原生顶栏提供的安全区。
+    static var ignoredEdges: Edge.Set {
+        if #available(tvOS 18.0, *) { return .all }
+        return [.horizontal, .bottom]
+    }
+
+    static var topInset: CGFloat {
+        if #available(tvOS 18.0, *) { return TVFullUILayout.rootContentTopInset }
+        return 0
+    }
+
     static let heroContentBottomInset: CGFloat = 96
-    static let railHeight: CGFloat = 438
-    static let primaryRailVerticalOverlap: CGFloat = 15
-    static let cardWidth: CGFloat = 420
-    static let cardCoverHeight: CGFloat = 236
-    static let cardHeight: CGFloat = 316
-    static let cardSpacing: CGFloat = 36
     static let bannerFocusProxyWidth: CGFloat = 72
-    static let bannerFocusProxyHeight: CGFloat = 76
+    static let bannerFocusProxyHeight: CGFloat = TVFullUILayout.defaultControlHeight
     static let autoplayInterval: TimeInterval = 6
 }
 
@@ -1513,10 +1637,17 @@ private enum TVHomePlaybackMode: Equatable {
 }
 
 private struct TVHomeRailData: Identifiable {
+    struct Item: Identifiable {
+        let id: String
+        let index: Int
+        let room: LiveModel
+    }
+
     let id: String
     let title: String
     let subtitle: String?
-    let rooms: [LiveModel]
+    let items: [Item]
+    var rooms: [LiveModel] { items.map(\.room) }
     let route: PluginHomeCategoryRoute?
     let playbackMode: TVHomePlaybackMode
 }

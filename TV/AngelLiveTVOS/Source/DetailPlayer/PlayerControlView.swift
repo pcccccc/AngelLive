@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import TipKit
 import AVFoundation
 import AngelLiveCore
 import AngelLiveDependencies
@@ -36,6 +35,11 @@ enum PlayControlTopField: Hashable {
     case list(Int)
 }
 
+private struct TVRelatedRoomSection: Identifiable {
+    let id: Int
+    let title: LocalizedStringKey
+    let rooms: [LiveModel]
+}
 
 struct PlayerControlView: View {
 
@@ -48,6 +52,7 @@ struct PlayerControlView: View {
 
     @State var sectionList: [LiveModel] = []
     @State var selectIndex = 0
+    @State private var relatedSections: [TVRelatedRoomSection] = []
     @State private var showStatisticsPanel = false
     @State private var showQualityPanel = false
     @State private var qualityLoginReturnTarget: TVQualitySelectionPanel.QualityIdentity?
@@ -77,21 +82,17 @@ struct PlayerControlView: View {
     let onSetSleepTimer: (Int) -> Void
     let onBottomControlVisibilityChange: (Bool) -> Void
     let onRouteOnDemandRoom: (LiveModel) -> Void
+    @Binding var aspectMode: TVPlayerAspectMode
+    let onPanelVisibilityChange: (Bool) -> Void
 
     private static let fullUIDanmakuHintFont = UIFont.systemFont(ofSize: 24, weight: .semibold)
     private static let fullUIDanmakuHintHorizontalInset: CGFloat = 24
-    private let multiCameraTip = MultiCameraTip()
     #if DEBUG
     private static let navigationLog = OSLog(
         subsystem: Bundle.main.bundleIdentifier ?? "AngelLiveTVOS",
         category: "PlayerNavigation"
     )
     #endif
-
-    /// 是否有多机位（cdn数量大于1）
-    private var hasMultiCamera: Bool {
-        (roomInfoViewModel.currentRoomPlayArgs?.count ?? 0) > 1
-    }
 
     private func topTabLabel(_ title: String) -> some View {
         Text(title)
@@ -103,11 +104,21 @@ struct PlayerControlView: View {
     }
 
 
-    var body: some View {
-        
-        @Bindable var roomInfoModel = roomInfoViewModel
-        
-        ZStack {
+    private var controlLayers: some View {
+        let roomInfoModel = roomInfoViewModel
+        return ZStack {
+            if showsFullUIBottomControls {
+                TVPlayerScrim(topOpacity: roomInfoViewModel.isOnDemand ? 0.65 : 0.68)
+                    .transition(.opacity.animation(visibilityAnimation))
+            }
+            if usesFullUI && (settingsPage != nil || showStatisticsPanel || showQualityPanel) {
+                TVFullUISurface.drawerScrim
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                    .zIndex(4)
+            }
             if !usesFullUI, roomInfoViewModel.showControl && !roomInfoViewModel.showTop {
                 // 遮罩独立贴住画面底边；按钮仍遵循原有安全区和焦点布局。
                 VStack(spacing: 0) {
@@ -125,7 +136,11 @@ struct PlayerControlView: View {
                 .transition(.opacity)
             }
 
-            if roomInfoViewModel.showTop {
+            if usesFullUI && roomInfoViewModel.showTop {
+                fullUIRelatedRoomsDrawer
+                    .transition(.tvBottomDrawerTransition(reduceMotion: reduceMotion))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            } else if roomInfoViewModel.showTop {
                 VStack {
                     VStack(spacing: usesFullUI ? 32 : 105) {
                         // FullUI uses the same capsule clearance as the bottom controls.
@@ -212,18 +227,18 @@ struct PlayerControlView: View {
                         Spacer()
                         VStack {
                             Spacer()
-                                .frame(height: 15)
-                            Text("下滑切换直播间")
+                                .frame(height: usesFullUI ? TVFullUILayout.verticalSafeArea : 15)
+                            Text(usesFullUI ? "按下键查看关联房间" : "下滑切换直播间")
                                 .foregroundStyle(.white)
                             Image(systemName: "chevron.compact.down")
                                 .foregroundStyle(.white)
                         }
-                        .shimmering(active: true)
+                        .shimmering(active: !usesFullUI || !reduceMotion)
                         Spacer()
                     }
                     Spacer()
                 }
-                .opacity(roomInfoViewModel.showTips ? 1 : 0)
+                .opacity(roomInfoViewModel.showTips && (!usesFullUI || (!hasOpenPanel && !showsFullUIBottomControls)) ? 1 : 0)
 //可以放个播放按钮
                 if !usesFullUI, roomInfoModel.showDanmuSettingView == true {
                     GeometryReader { geometry in
@@ -244,15 +259,20 @@ struct PlayerControlView: View {
                         TVLivePlayerSettingsPanel(
                             page: settingsPage, returnsFrom: settingsReturnFocus,
                             sleepTimer: sleepTimer, onSetSleepTimer: onSetSleepTimer,
-                            onOpen: { self.settingsPage = $0 },
+                            onOpen: { page in
+                                withAnimation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)) {
+                                    self.settingsPage = page
+                                }
+                            },
                             languageSheetDismissal: languageSheetDismissal,
                             onStatistics: showStatisticsAction,
-                            onFavorite: favoriteAction,
+                            onFavorite: toggleFullUIFavorite,
                             onChooseLanguage: {
                                 subtitleActivationID = roomInfoViewModel.subtitlePlayback.activationID
                                 showSubtitleLanguages = true
                             },
-                            onClose: dismissSettingsPanel
+                            onClose: closeSettingsPage,
+                            aspectMode: $aspectMode
                         )
                         .tvPlayerPanelFrame(in: geometry.size)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -290,6 +310,7 @@ struct PlayerControlView: View {
                                     let result = roomInfoViewModel.selectPlaybackQuality(cdnIndex: cdnIndex, urlIndex: urlIndex)
                                     guard result == .accepted || !usesFullUI else { return result }
                                     hideQualityPanel()
+                                    guard !usesFullUI else { return result }
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                                         if playerCoordinator.playerLayer?.player.isPlaying ?? false == false {
                                             playerCoordinator.playerLayer?.play()
@@ -491,10 +512,6 @@ struct PlayerControlView: View {
                                                                                  isFocused: state == .playQuality, shape: .capsule,
                                                                                  legacyShape: .capsule, legacyHeight: 60))
                                 }
-//                                .popoverTip(multiCameraTip, arrowEdge: .top) { _ in
-//                                    // 点击 Tip 后关闭
-//                                }
-
                                 if roomInfoViewModel.supportsDanmu {
                                     if !usesFullUI {
                                     Text("")
@@ -530,11 +547,6 @@ struct PlayerControlView: View {
                             }
                             .modifier(TVFullUIPlayerControlGroupModifier(enabled: usesFullUI,
                                                                         legacyInsets: EdgeInsets(top: 10, leading: 15, bottom: 10, trailing: 0)))
-                            .onAppear {
-                                if !hasMultiCamera {
-                                    multiCameraTip.invalidate(reason: .actionPerformed)
-                                }
-                            }
 
                             if !usesFullUI {
                             Button(action: /*@START_MENU_TOKEN@*/{}/*@END_MENU_TOKEN@*/, label: {
@@ -568,10 +580,22 @@ struct PlayerControlView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if usesFullUI && showsRoomBanner && !roomInfoViewModel.isOnDemand && !hasOpenPanel {
-                fullUIRoomBanner
+            if usesFullUI && !roomInfoViewModel.isOnDemand && !hasOpenPanel {
+                if showsFullUIBottomControls {
+                    TVLivePlayerControlHeader(
+                        room: roomInfoViewModel.currentRoom,
+                        translatesTitle: !roomInfoViewModel.isTVUIAuditFixture
+                    )
+                    .transition(.opacity.animation(visibilityAnimation))
+                } else if showsRoomBanner && !roomInfoViewModel.showToast {
+                    fullUIRoomBanner
+                }
             }
         }
+    }
+
+    var body: some View {
+        controlLayers
         .onAppear {
             Logger.debug("[VolumeHUD] PlayerControlView appeared, initial volume=\(systemVolumeObserver.volume)", category: .ui)
             guard !usesFullUI || (!showQualityPanel && !accountRecoveryIsActive) else { return }
@@ -583,6 +607,20 @@ struct PlayerControlView: View {
             onBottomControlVisibilityChange(visible)
             if !visible { timeline.cancelScrubbing() }
         }
+        .onChange(of: hasOpenPanel || timeline.target != nil, initial: true) { _, visible in
+            if usesFullUI { onPanelVisibilityChange(visible) }
+        }
+        .task(id: roomInfoViewModel.showTop) {
+            guard usesFullUI, roomInfoViewModel.showTop else { return }
+            await Task.yield()
+            guard !Task.isCancelled, roomInfoViewModel.showTop, topState == nil else { return }
+            topState = .section(selectIndex)
+        }
+        .onChange(of: roomInfoViewModel.showTop) { _, isOpen in
+            guard usesFullUI, !isOpen else { return }
+            if roomInfoViewModel.showControl { restoreControlFocus() }
+            else { restoreHiddenControlFocus() }
+        }
         .onChange(of: timeline.target != nil) { _, _ in hideGeneration = UUID() }
         .onChange(of: roomInfoViewModel.currentPlayURL) { if usesFullUI { timeline.reset() } }
         .onChange(of: roomInfoViewModel.currentRoom.id) { if usesFullUI { timeline.reset() } }
@@ -593,7 +631,13 @@ struct PlayerControlView: View {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
         }
-        .onDisappear { if usesFullUI { timeline.reset() } }
+        .onDisappear {
+            if usesFullUI {
+                timeline.reset()
+                onPanelVisibilityChange(false)
+                onBottomControlVisibilityChange(false)
+            }
+        }
         .tvFullUIModalPresentation(fullUI: usesFullUI, isPresented: $showSubtitleLanguages, onDismiss: {
             if usesFullUI { languageSheetDismissal += 1 }
         }) {
@@ -699,16 +743,6 @@ struct PlayerControlView: View {
             hideFullUIControls()
             if !roomInfoViewModel.onceTips { roomInfoViewModel.showTips = true }
         }
-        .simpleToast(
-            isPresented: usesFullUI && showQualityPanel ? $roomInfoModel.showToast : .constant(false),
-            options: roomInfoModel.toastOptions
-        ) {
-            Text(roomInfoModel.toastTitle)
-                .padding()
-                .foregroundStyle(.white)
-                .background(.black.opacity(0.6), in: .rect(cornerRadius: 10))
-                .allowsHitTesting(false)
-        }
         .modifier(TVFullUIPlayPauseModifier(enabled: usesFullUI && !accountRecoveryIsActive, action: toggleFullUIPlayback))
         .modifier(TVPlayerBackCommand(fullUI: usesFullUI, enabled: !fullUIAccountRecoveryIsActive, action: handleBackCommand))
     }
@@ -721,7 +755,7 @@ struct PlayerControlView: View {
     }
 
     private var canAutoHide: Bool {
-        usesFullUI && roomInfoViewModel.showControl && !hasOpenPanel && !voiceOverEnabled
+        usesFullUI && roomInfoViewModel.showControl && state != nil && !hasOpenPanel && !voiceOverEnabled
             && roomInfoViewModel.isPlaying && !roomInfoViewModel.userPaused && scenePhase == .active
             && timeline.target == nil && !timeline.isCommitting
     }
@@ -730,19 +764,23 @@ struct PlayerControlView: View {
         usesFullUI && roomInfoViewModel.showControl && !hasOpenPanel
     }
 
-    private var visibilityAnimation: Animation {
-        TVFullUIPlayerControlMetrics.visibilityAnimation(reduceMotion: reduceMotion)
+    private var visibilityAnimation: Animation? {
+        TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
     }
 
     private var panelTransition: AnyTransition {
-        reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity)
+        .tvRightDrawerTransition(reduceMotion: reduceMotion)
+    }
+
+    private var showsFullUIProgress: Bool {
+        roomInfoViewModel.isOnDemand && timeline.duration > 0
     }
 
     private var fullUIControls: some View {
         ZStack {
             VStack(spacing: TVPlayerTimeline.buttonGap) {
                 Spacer(minLength: 0)
-                if roomInfoViewModel.isOnDemand, timeline.duration > 0 {
+                if showsFullUIProgress {
                     fullUIProgress
                 }
                 HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
@@ -751,9 +789,27 @@ struct PlayerControlView: View {
                                     focus: .playPause, action: toggleFullUIPlayback) {
                             Image(systemName: roomInfoViewModel.userPaused ? "play.fill" : "pause.fill")
                         }
-                        liveControl("刷新", focus: .refresh, action: refreshAction) {
-                            KubaiLineIcon(.rotateCw, isActive: state == .refresh, size: 24, strokeWidth: 2, color: .white)
+                        liveControl("刷新", focus: .refresh, action: {
+                            guard ensureControlVisible() else { return }
+                            roomInfoViewModel.refreshPlayback(reportFailure: true)
+                        }) {
+                            Image(systemName: "arrow.clockwise")
                         }
+                        liveControl(roomInfoViewModel.currentRoomIsLiked ? "取消收藏" : "收藏",
+                                    focus: .favorite, action: {
+                            guard ensureControlVisible() else { return }
+                            toggleFullUIFavorite()
+                        }) {
+                            if roomInfoViewModel.currentRoomLikeLoading {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(state == .favorite ? TVFullUISurface.focusForeground : .white)
+                            } else {
+                                Image(systemName: roomInfoViewModel.currentRoomIsLiked ? "heart.fill" : "heart")
+                                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                            }
+                        }
+                        .accessibilityValue(roomInfoViewModel.currentRoomLikeLoading ? "处理中" : "")
                     }
                     Spacer(minLength: 0)
                     TVFullUIPlayerControlGroup {
@@ -782,7 +838,8 @@ struct PlayerControlView: View {
                 .focusSection()
                 .onMoveCommand(perform: handleFullUIControlMove)
             }
-            .padding(TVFullUIPlayerControlMetrics.screenInset)
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.bottom, TVFullUILayout.verticalSafeArea)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let target = timeline.target {
@@ -792,7 +849,7 @@ struct PlayerControlView: View {
         }
         .defaultFocus($state, resolvedVisibleControlFocus(from: roomInfoViewModel.lastOptionState))
         .environment(\.colorScheme, .dark)
-        .transition(.opacity)
+        .transition(.opacity.animation(visibilityAnimation))
     }
 
     private var fullUIRoomBanner: some View {
@@ -803,7 +860,8 @@ struct PlayerControlView: View {
             .frame(maxWidth: 640, alignment: .leading)
             .tvPlayerGlass(in: Capsule(), interactive: false)
             .environment(\.colorScheme, .dark)
-            .padding(TVFullUIPlayerControlMetrics.screenInset)
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.top, TVFullUILayout.verticalSafeArea)
             .allowsHitTesting(false)
             .transition(.opacity)
     }
@@ -852,21 +910,21 @@ struct PlayerControlView: View {
                              action: @escaping () -> Void, @ViewBuilder icon: () -> some View) -> some View {
         Button(action: action) {
             icon()
-                .font(.system(size: 30, weight: .bold))
+                .font(.system(size: 30, weight: .semibold))
                 .frame(width: 40, height: 40)
         }
-        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: state == focus, shape: .circle))
+        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: state == focus,
+                                                     shape: .circle, isPrimary: focus == .playPause))
         .focused($state, equals: focus)
         .accessibilityLabel(Text(label))
-        .foregroundStyle(.white)
     }
 
     private var fullUIDanmakuButton: some View {
         let enabled = showsDanmaku
         let status = collapsedDanmakuStatus
         return Button(action: danmuAction) {
-            Image(systemName: enabled ? "captions.bubble.fill" : "captions.bubble")
-                .font(.system(size: 30, weight: .bold))
+            Image(systemName: enabled ? "text.bubble.fill" : "text.bubble")
+                .font(.system(size: 30, weight: .semibold))
                 .frame(width: 40, height: 40)
                 .overlay(alignment: .topTrailing) {
                     if status != nil {
@@ -878,7 +936,6 @@ struct PlayerControlView: View {
         .focused($state, equals: .danmu)
         .accessibilityLabel(enabled ? "关闭弹幕" : "开启弹幕")
         .accessibilityValue(status?.title ?? "")
-        .foregroundStyle(.white)
     }
 
     private var collapsedDanmakuStatus: DanmakuConnectionStatus? {
@@ -899,10 +956,14 @@ struct PlayerControlView: View {
         return status?.title ?? (hasOpenPanel ? nil : roomInfoViewModel.danmuStatusHint)
     }
 
+    private var danmuHintBottomInset: CGFloat {
+        guard showsFullUIBottomControls else { return TVFullUILayout.verticalSafeArea }
+        let progressHeight = showsFullUIProgress ? TVPlayerTimeline.height + TVPlayerTimeline.buttonGap : 0
+        return TVFullUIPlayerControlMetrics.bottomControlBand + progressHeight + 8
+    }
+
     private var fullUIDanmakuHint: some View {
         let title = fullUIDanmakuHintTitle
-        let bottom = roomInfoViewModel.showControl
-            ? TVFullUIPlayerControlMetrics.screenInset + TVFullUIPlayerControlMetrics.groupHeight + 8 : 24
         return ZStack(alignment: .bottom) {
             if let title {
                 Text(title)
@@ -911,7 +972,7 @@ struct PlayerControlView: View {
                     .padding(.horizontal, Self.fullUIDanmakuHintHorizontalInset)
                     .padding(.vertical, 14)
                     .tvPlayerGlass(in: Capsule(), interactive: false)
-                    .padding(.bottom, bottom)
+                    .padding(.bottom, danmuHintBottomInset)
                     .transition(.opacity)
             }
         }
@@ -921,11 +982,83 @@ struct PlayerControlView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var fullUIRelatedRoomsDrawer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
+                ForEach(relatedSections) { section in
+                    relatedRoomTab(section)
+                }
+            }
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .focusSection()
+            .onChange(of: topState) { _, focus in
+                if case .section(let index) = focus { selectIndex = index }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: TVFullUILayout.gridCardSpacing) {
+                    relatedRoomCards
+                }
+                // 渐隐遮罩内给系统卡片的聚焦放大留出上沿空间。
+                .padding(.top, 24)
+            }
+            .id(selectIndex)
+            .contentMargins(.horizontal, TVFullUILayout.horizontalSafeArea, for: .scrollContent)
+            .fixedSize(horizontal: false, vertical: true)
+            .scrollClipDisabled()
+            .mask {
+                HStack(spacing: 0) {
+                    Color.white
+                    LinearGradient(colors: [.white, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 48)
+                }
+            }
+            .focusSection()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, TVFullUILayout.verticalSafeArea)
+        .padding(.bottom, 64)
+        .background {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black.opacity(0.62), location: 0.16),
+                .init(color: .black.opacity(0.82), location: 0.55),
+                .init(color: .black.opacity(0.94), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            .allowsHitTesting(false)
+        }
+        .environment(\.colorScheme, .dark)
+        .defaultFocus($topState, .section(selectIndex))
+    }
+
+    private func relatedRoomTab(_ section: TVRelatedRoomSection) -> some View {
+        let isFocused = topState == .section(section.id)
+        let selected = selectIndex == section.id
+        return Button {
+            selectIndex = section.id
+            topState = .list(0)
+        } label: {
+            Text(section.title)
+                .font(TVFullUIType.panelSection)
+                .lineLimit(1)
+        }
+        .buttonStyle(TVLivePlayerControlButtonStyle(isFocused: isFocused, shape: .capsule, isSelected: selected))
+        .focusEffectDisabled()
+        .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: selected && !isFocused)
+        .focused($topState, equals: .section(section.id))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onMoveCommand { direction in
+            if direction == .down { topState = .list(0) }
+        }
+    }
+
     @ViewBuilder
     private var relatedRoomCards: some View {
         if usesFullUI {
-            ForEach(sectionList.tvIndexedRooms, id: \.element) { index, room in
-                relatedRoomCard(room, at: index)
+            if let section = relatedSections.first(where: { $0.id == selectIndex }) {
+                ForEach(section.rooms.tvIndexedRooms, id: \.element.id) { index, room in
+                    relatedRoomCard(room, at: index)
+                }
             }
         } else {
             ForEach(sectionList.indices, id: \.self) { index in
@@ -935,7 +1068,7 @@ struct PlayerControlView: View {
     }
 
     private func relatedRoomCard(_ room: LiveModel, at index: Int) -> some View {
-        PlayerControlCardView(changeRoom: changeRoom)
+        PlayerControlCardView(changeRoom: changeRoom, drawerFocus: $topState)
             .environment(PlayerControlCardViewModel(liveModel: room, cardIndex: index, selectIndex: selectIndex))
     }
 
@@ -947,6 +1080,10 @@ struct PlayerControlView: View {
         }
         if roomInfoViewModel.showTop {
             logNavigation("closeRelatedRooms")
+            if usesFullUI {
+                closeRelatedRoomsDrawer()
+                return
+            }
             withAnimation {
                 roomInfoViewModel.showTop = false
             }
@@ -1015,7 +1152,8 @@ struct PlayerControlView: View {
 
     private func showStatisticsAction() {
         if usesFullUI {
-            withAnimation(visibilityAnimation) {
+            // 设置和统计占用同一抽屉，切换时避免两个外框同时滑动。
+            withAnimation(nil) {
                 settingsPage = nil
                 showStatisticsPanel = true
             }
@@ -1032,7 +1170,7 @@ struct PlayerControlView: View {
 
     private func hideStatisticsPanel() {
         if usesFullUI {
-            withAnimation(visibilityAnimation) {
+            withAnimation(nil) {
                 showStatisticsPanel = false
                 settingsReturnFocus = .statistics
                 settingsPage = .menu
@@ -1057,7 +1195,6 @@ struct PlayerControlView: View {
 
     private func hideQualityPanel() {
         qualityLoginReturnTarget = nil
-        if usesFullUI { roomInfoViewModel.showToast = false }
         withAnimation(usesFullUI ? visibilityAnimation : .easeInOut(duration: 0.28)) {
             showQualityPanel = false
             roomInfoViewModel.showControl = true
@@ -1085,7 +1222,9 @@ struct PlayerControlView: View {
             dismissSettingsPanel()
             return
         }
-        settingsPage = .menu
+        withAnimation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)) {
+            settingsPage = .menu
+        }
     }
 
     private func dismissSettingsPanel() {
@@ -1274,6 +1413,25 @@ struct PlayerControlView: View {
     }
 
     private func showRelatedRoomsPanel() {
+        if usesFullUI {
+            guard !hasOpenPanel else { return }
+            hideGeneration = UUID()
+            let sections = availableRelatedSections()
+            guard let initial = sections.first(where: { $0.id == preferredTopSectionIndex() }) ?? sections.first else {
+                roomInfoViewModel.showToast(false, title: "暂无关联房间")
+                return
+            }
+            logNavigation("openRelatedRooms")
+            if roomInfoViewModel.showControl {
+                roomInfoViewModel.lastOptionState = resolvedVisibleControlFocus(from: state)
+            }
+            relatedSections = sections
+            selectIndex = initial.id
+            withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) {
+                roomInfoViewModel.showTop = true
+            }
+            return
+        }
         logNavigation("openRelatedRooms")
         let initialSection = preferredTopSectionIndex()
         changeList(initialSection)
@@ -1286,6 +1444,40 @@ struct PlayerControlView: View {
             guard roomInfoViewModel.showTop else { return }
             topState = .section(initialSection)
         }
+    }
+
+    private func closeRelatedRoomsDrawer() {
+        topState = nil
+        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion)) {
+            roomInfoViewModel.showTop = false
+        }
+    }
+
+    private func availableRelatedSections() -> [TVRelatedRoomSection] {
+        #if DEBUG
+        if roomInfoViewModel.isTVUIAuditFixture { return [] }
+        #endif
+        let current = roomInfoViewModel.currentRoom
+        let history = appViewModel.historyViewModel.watchList
+        let store = ShortDramaProgressStore.shared
+        store.loadHistory()
+        let liveHistory = store.liveHistory(from: history, classification: store.historyClassification(for: history))
+        let favorites = RoomSwitchCandidates.rooms(
+            for: .favorite, currentRoom: current, favorites: appViewModel.favoriteViewModel.roomList,
+            history: [], category: [], includesOnDemand: true
+        )
+        let recent = RoomSwitchCandidates.rooms(
+            for: .history, currentRoom: current, favorites: [], history: liveHistory, category: []
+        )
+        let category = RoomSwitchCandidates.rooms(
+            for: .category, currentRoom: current, favorites: [], history: [],
+            category: roomInfoViewModel.roomType == .live ? roomInfoViewModel.roomList : []
+        )
+        return [
+            TVRelatedRoomSection(id: 0, title: "收藏", rooms: favorites),
+            TVRelatedRoomSection(id: 1, title: "历史", rooms: recent),
+            TVRelatedRoomSection(id: 2, title: "分区", rooms: category)
+        ].filter { !$0.rooms.isEmpty }
     }
 
     /// 顶部面板是否显示「收藏」Tab。本地优先(Core 模型):有本地收藏就显示,不依赖 iCloud 是否就绪。
@@ -1305,7 +1497,8 @@ struct PlayerControlView: View {
         if usesFullUI {
             switch candidate {
             case .refresh: return .refresh
-            case .danmu: return firstRightControl
+            case .favorite: return .favorite
+            case .danmu, .danmuSetting: return firstRightControl
             case .playQuality: return .playQuality
             case .settings: return .settings
             default: return .playPause
@@ -1331,10 +1524,13 @@ struct PlayerControlView: View {
             state = .progress
         case .down:
             showRelatedRoomsPanel()
-        case .right where state == .refresh:
-            state = firstRightControl
-        case .left where state == firstRightControl:
-            state = .refresh
+        case .left, .right:
+            var controls: [PlayControlFocusableField] = [.playPause, .refresh, .favorite]
+            if roomInfoViewModel.supportsDanmu { controls.append(.danmu) }
+            controls += [.playQuality, .settings]
+            guard let state, let index = controls.firstIndex(of: state) else { return }
+            let offset = direction == .left ? -1 : 1
+            self.state = controls[(index + offset + controls.count) % controls.count]
         default:
             break
         }
@@ -1390,6 +1586,47 @@ struct PlayerControlView: View {
         }
     }
     
+    private func toggleFullUIFavorite() {
+        guard !roomInfoViewModel.currentRoomLikeLoading else { return }
+        #if DEBUG
+        if roomInfoViewModel.isTVUIAuditFixture {
+            roomInfoViewModel.currentRoomIsLiked.toggle()
+            roomInfoViewModel.showToast(true, title: roomInfoViewModel.currentRoomIsLiked ? "收藏成功" : "取消收藏成功")
+            return
+        }
+        #endif
+        let requestedRoom = roomInfoViewModel.currentRoom
+        roomInfoViewModel.currentRoomLikeLoading = true
+        let isAdding = !appViewModel.favoriteViewModel.roomList.contains(requestedRoom)
+        Task { @MainActor in
+            // 换台后仍完成原房间的收藏操作，但不给新房间写入状态或提示。
+            @MainActor func isCurrentRoom() -> Bool { roomInfoViewModel.currentRoom == requestedRoom }
+            defer {
+                if isCurrentRoom() { roomInfoViewModel.currentRoomLikeLoading = false }
+            }
+            do {
+                var room = requestedRoom
+                if isAdding {
+                    room.liveState = try await ApiManager.getCurrentRoomLiveState(
+                        roomId: room.roomId, userId: room.userId, liveType: room.liveType
+                    ).rawValue
+                    if isCurrentRoom() { roomInfoViewModel.currentRoom.liveState = room.liveState }
+                    try await appViewModel.favoriteViewModel.addFavorite(room: room)
+                } else {
+                    try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: room)
+                }
+                TopShelfManager.notifyContentChanged()
+                guard isCurrentRoom() else { return }
+                roomInfoViewModel.currentRoomIsLiked = isAdding
+                roomInfoViewModel.showToast(true, title: isAdding ? "收藏成功" : "取消收藏成功")
+            } catch {
+                guard isCurrentRoom() else { return }
+                let detail = FavoriteService.formatErrorCode(error: error)
+                roomInfoViewModel.showToast(false, title: isAdding ? "收藏失败：\(detail)" : "取消收藏失败：\(detail)")
+            }
+        }
+    }
+
     func favoriteAction() {
         #if DEBUG
         if roomInfoViewModel.isTVUIAuditFixture { roomInfoViewModel.currentRoomIsLiked.toggle(); return }
@@ -1518,7 +1755,7 @@ struct PlayerControlView: View {
             .frame(width: 280, height: 8)
 
             Text("\(Int((value * 100).rounded()))")
-                .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                .font(.system(size: usesFullUI ? 23 : 20, weight: usesFullUI ? .medium : .semibold).monospacedDigit())
                 .foregroundStyle(.white)
                 .frame(width: 44, alignment: .trailing)
         }
@@ -1568,26 +1805,23 @@ struct PlayerControlView: View {
     
     @MainActor func changeRoom(_ liveModel: LiveModel) {
         #if DEBUG
-        if roomInfoViewModel.isTVUIAuditFixture { roomInfoViewModel.showTop = false; return }
+        if roomInfoViewModel.isTVUIAuditFixture { closeRelatedRoomsDrawer(); return }
         #endif
         #if canImport(KSPlayer)
         if usesFullUI, TVVodRoute.matches(room: liveModel, appViewModel: appViewModel)
             || TVShortDramaRoute.matches(room: liveModel, appViewModel: appViewModel) {
-            roomInfoViewModel.showTop = false
-            topState = nil
+            closeRelatedRoomsDrawer()
             onRouteOnDemandRoom(liveModel)
             return
         }
         #endif
-        if liveModel.liveState == "" || liveModel.liveState == LiveState.unknow.rawValue {
+        if liveModel.liveState == "" || liveModel.liveState == LiveState.unknow.rawValue
+            || (usesFullUI && liveModel.liveState.flatMap(LiveState.init(rawValue:)) == nil) {
             roomInfoViewModel.showToast(false, title: "请等待房间状态同步")
         }else if liveModel.liveState == LiveState.close.rawValue {
             roomInfoViewModel.showToast(false, title: "主播已经下播")
         }else {
-            if usesFullUI {
-                roomInfoViewModel.showTop = false
-                topState = nil
-            }
+            if usesFullUI { closeRelatedRoomsDrawer() }
             roomInfoViewModel.reloadRoom(liveModel: liveModel)
             if usesFullUI {
                 // 与 iOS / macOS 一致：换台后把新房间记为最近观看。
@@ -1596,34 +1830,15 @@ struct PlayerControlView: View {
         }
     }
     
-    func changeList(_ index: Int) {
+    private func changeList(_ index: Int) {
         selectIndex = index
-        #if DEBUG
-        if roomInfoViewModel.isTVUIAuditFixture { sectionList = []; return }
-        #endif
         switch index {
         case 0:
-            let favorites = appViewModel.favoriteViewModel.roomList
-            sectionList = usesFullUI
-                ? RoomSwitchCandidates.orderedRooms(for: .favorite, favorites: favorites, history: [],
-                                                    category: [], includesOnDemand: true)
-                : favorites.filter { $0.liveState == LiveState.live.rawValue }
+            sectionList = appViewModel.favoriteViewModel.roomList.filter { $0.liveState == LiveState.live.rawValue }
         case 1:
-            let history = appViewModel.historyViewModel.watchList
-            guard usesFullUI else {
-                sectionList = history
-                return
-            }
-            let store = ShortDramaProgressStore.shared
-            store.loadHistory()
-            let classification = store.historyClassification(for: history)
-            let liveHistory = store.liveHistory(from: history, classification: classification)
-            sectionList = RoomSwitchCandidates.orderedRooms(for: .history, favorites: [], history: liveHistory, category: [])
+            sectionList = appViewModel.historyViewModel.watchList
         case 2:
-            let category = roomInfoViewModel.roomList
-            sectionList = usesFullUI
-                ? RoomSwitchCandidates.orderedRooms(for: .category, favorites: [], history: [], category: category)
-                : category
+            sectionList = roomInfoViewModel.roomList
         default:
             sectionList = []
         }

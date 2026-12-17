@@ -64,37 +64,44 @@ class Common {
         return UIImage(systemName: "xmark.circle") ?? UIImage()
     }
     
-    public nonisolated class func getWiFiIPAddress() -> String? {
-        var address: String?
-        // Get list of all interfaces on the local machine:
+    // 同步和精简版调用时显式保留原来的主网口选址。
+    public nonisolated class func getWiFiIPAddress(includeLANFallback: Bool = true) -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0 else { return nil }
-        guard let firstAddr = ifaddr else { return nil }
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(firstAddr) }
 
-        // For each interface ...
+        var primaryAddress: String?
+        var fallbackAddress: String?
         for ifptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
             let interface = ifptr.pointee
+            guard let socket = interface.ifa_addr, socket.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: interface.ifa_name)
+            let primary = name == "en0" || name == "en1"
+            if includeLANFallback {
+                // 只允许物理网口和网桥，排除 utun、awdl、llw、lo、ap 等虚拟接口。
+                let flags = interface.ifa_flags
+                guard name.hasPrefix("en") || name.hasPrefix("bridge"),
+                      flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_RUNNING) != 0,
+                      flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            } else if !primary {
+                continue
+            }
 
-            // Check for IPv4 or IPv6 interface:
-            let addrFamily = interface.ifa_addr.pointee.sa_family
-            if addrFamily == UInt8(AF_INET) {
-
-                // Check if interface is en0 which is the Wi-Fi connection on the iPhone
-                let name = String(cString: interface.ifa_name)
-                if name == "en0" || name == "en1" {
-                    // Convert interface address to a human readable string:
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    getnameinfo(interface.ifa_addr, socklen_t(interface.ifa_addr.pointee.sa_len),
-                                &hostname, socklen_t(hostname.count),
-                                nil, socklen_t(0), NI_NUMERICHOST)
-                    let bytes = hostname.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
-                    address = String(decoding: bytes, as: UTF8.self)
-                }
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(socket, socklen_t(socket.pointee.sa_len), &hostname,
+                              socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let bytes = hostname.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            let address = String(decoding: bytes, as: UTF8.self)
+            if includeLANFallback {
+                guard !address.hasPrefix("127."), !address.hasPrefix("169.254.") else { continue }
+            }
+            if primary {
+                primaryAddress = address
+            } else if fallbackAddress == nil {
+                fallbackAddress = address
             }
         }
-        freeifaddrs(ifaddr)
-
-        return address
+        return primaryAddress ?? fallbackAddress
     }
 
     public nonisolated class func hostName() -> String? {

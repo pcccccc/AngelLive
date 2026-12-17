@@ -157,11 +157,12 @@ import UniformTypeIdentifiers
         let defaults = PlatformAppearanceSnapshot()
         #expect(defaults.gridDensity == .standard)
         #expect(defaults.cardAspect == .classic)
-        #expect(defaults.globalBackground == .defaultAsset)
+        #expect(defaults.globalBackground == .systemSurface)
         #expect(defaults.metrics(for: .tv).columns == 4)
         #expect(try PlatformAppearanceSnapshot.decode(JSONEncoder().encode(defaults)) == defaults)
 
         var customized = defaults
+        customized.globalBackground = .defaultAsset
         customized.cardOverrides["fixture.alpha"] = .init(
             pluginId: "fixture.alpha", logoMode: .monogramBadge(text: "甲乙", tintHex: "#347B9E"),
             titleVisibility: .always, backgroundOverride: .preset(.ocean), spansTwoColumns: true, updatedAt: newer
@@ -192,6 +193,17 @@ import UniformTypeIdentifiers
         #expect(nonFinite.clamped(for: idiom) == idiom.defaultMetrics)
     }
 
+    @Test func initialSyncPreservesLegacyBackgroundStoredLocallyOrInCloud() {
+        let defaults = PlatformAppearanceSnapshot()
+        var legacy = defaults
+        legacy.globalBackground = .defaultAsset
+
+        let missing = PlatformAppearanceCloudPayload(snapshot: defaults, systemFields: nil)
+        let existing = PlatformAppearanceCloudPayload(snapshot: legacy, systemFields: Data([1]))
+        #expect(missing.merged(with: legacy).globalBackground == .defaultAsset)
+        #expect(existing.merged(with: defaults).globalBackground == .defaultAsset)
+    }
+
     @Test func mergesGlobalAndPerIdiomUpdatesIndependently() {
         var local = PlatformAppearanceSnapshot()
         local.globalUpdatedAt = newer
@@ -204,6 +216,7 @@ import UniformTypeIdentifiers
 
         var remote = PlatformAppearanceSnapshot()
         remote.globalUpdatedAt = older
+        remote.globalBackground = .defaultAsset
         remote.idiomMetrics[.phone] = .init(columns: 1, cardHeight: 130, cornerRadius: 12)
         remote.idiomUpdatedAt[.phone] = older
         let pad = PlatformIdiomCustomMetrics(useCustomMetrics: true, columns: 4, cardHeight: 122, cornerRadius: 23)
@@ -550,7 +563,7 @@ import UniformTypeIdentifiers
         let loader = PlatformAppearanceArtworkLoader(storage: manager.storage)
         let metadata = SandboxPluginCatalog.installedPluginMap(storage: manager.storage)
         let initial = PlatformAppearanceDemo.initialSnapshot
-        #expect(initial.globalBackground == .defaultAsset)
+        #expect(initial.globalBackground == .systemSurface)
         #expect(initial.cardOverrides.isEmpty)
         #expect(Set(metadata.keys) == ["fixture.wordmark", "fixture.aura", "fixture.alpha", "fixture.beta"])
         for item in PlatformAppearanceDemo.platforms where !PlaylistPlatformIdentity.isPlaylist(item.liveType) {
@@ -596,6 +609,91 @@ import UniformTypeIdentifiers
     }
     #endif
 
+    @Test(arguments: [false, true])
+    func smallWordmarkFollowsAppearanceAndCatalogRevision(dark: Bool) async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = try LiveParsePluginStorage(baseDirectory: directory)
+        let loader = PlatformAppearanceArtworkLoader(storage: storage)
+        let id = "fixture.wordmark"
+        let assets = storage.pluginVersionDirectory(pluginId: id, version: "1.0.0").appending(path: "assets")
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        let lightURL = assets.appending(path: "tv_\(id)_small.png")
+        let darkURL = assets.appending(path: "tv_\(id)_small_dark.png")
+        try makePNG(size: 96).write(to: dark ? lightURL : darkURL)
+
+        func load(revision: UInt, includesWordmark: Bool = true) async -> PlatformAppearanceArtwork {
+            await loader.artwork(pluginID: id, liveType: "fixture.wordmark", dark: dark,
+                                 revision: revision, includesWordmark: includesWordmark)
+        }
+        #expect(await load(revision: 0).smallWordmark?.width == 96)
+        try makePNG(size: 900).write(to: dark ? darkURL : lightURL)
+        #expect(await load(revision: 0).smallWordmark?.width == 96)
+        #expect(await load(revision: 1).smallWordmark?.width == 768)
+        #expect(await load(revision: 1, includesWordmark: false).smallWordmark == nil)
+        let playlist = await loader.artwork(pluginID: id, liveType: PlaylistPlatformIdentity.liveType(for: UUID()),
+                                            dark: dark, revision: 1, includesWordmark: true)
+        #expect(playlist.smallWordmark == nil)
+    }
+
+    @Test func smallWordmarkTrimsTransparentCanvasWithSafetyMargin() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = try LiveParsePluginStorage(baseDirectory: directory)
+        let id = "fixture.wordmark"
+        let assets = storage.pluginVersionDirectory(pluginId: id, version: "1.0.0").appending(path: "assets")
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+
+        let canvas = try #require(CGContext(data: nil, width: 320, height: 192, bitsPerComponent: 8,
+                                           bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.clear(CGRect(x: 0, y: 0, width: 320, height: 192))
+        canvas.setFillColor(CGColor(gray: 1, alpha: 1))
+        // 位图上下文以左下角为原点，字标距画布上缘 40 像素。
+        canvas.fill(CGRect(x: 35, y: 192 - 40 - 22, width: 68, height: 22))
+        let image = try #require(canvas.makeImage())
+        try pngData(for: image).write(to: assets.appending(path: "tv_\(id)_small.png"))
+
+        let loader = PlatformAppearanceArtworkLoader(storage: storage)
+        let artwork = await loader.artwork(pluginID: id, liveType: "fixture.wordmark", dark: false,
+                                           revision: 0, includesWordmark: true)
+        let mark = try #require(artwork.smallWordmark)
+        #expect(mark.width == 72 && mark.height == 26)
+        // 上下坐标反转也能裁出相同大小的空白图，继续核实可见字标。
+        let ink = PlatformAppearanceArtworkLoader.trimTransparentPadding(mark, margin: 0)
+        #expect(ink.width == 68 && ink.height == 22)
+    }
+
+    @Test func transparentAndEdgeAlignedWordmarksKeepValidBounds() throws {
+        let transparent = try makeBitmap(size: 32) { $0.clear(CGRect(x: 0, y: 0, width: 32, height: 32)) }
+        let emptyResult = PlatformAppearanceArtworkLoader.trimTransparentPadding(transparent)
+        #expect(emptyResult.width == 32 && emptyResult.height == 32)
+
+        let edge = try makeBitmap(size: 32) { context in
+            context.clear(CGRect(x: 0, y: 0, width: 32, height: 32))
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 5, height: 7))
+        }
+        let trimmed = PlatformAppearanceArtworkLoader.trimTransparentPadding(edge)
+        #expect(trimmed.width == 7 && trimmed.height == 9)
+        let ink = PlatformAppearanceArtworkLoader.trimTransparentPadding(trimmed, margin: 0)
+        #expect(ink.width == 5 && ink.height == 7)
+    }
+
+    @Test func highResolutionWordmarkRetainsVisiblePixelsAfterTrimming() throws {
+        let context = try #require(CGContext(data: nil, width: 640, height: 384, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.clear(CGRect(x: 0, y: 0, width: 640, height: 384))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 150, y: 120, width: 136, height: 44))
+        let image = try #require(context.makeImage())
+        let trimmed = PlatformAppearanceArtworkLoader.trimTransparentPadding(image)
+        #expect(trimmed.width == 140 && trimmed.height == 48)
+        let ink = PlatformAppearanceArtworkLoader.trimTransparentPadding(trimmed, margin: 0)
+        #expect(ink.width == 136 && ink.height == 44)
+    }
+
     @Test func imageCacheDownsamplesAndRejectsMismatchedIdentity() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -638,6 +736,10 @@ import UniformTypeIdentifiers
             context.setFillColor(CGColor(srgbRed: 0.1, green: 0.5, blue: 0.7, alpha: 0.7))
             context.fill(CGRect(x: 0, y: 0, width: size, height: size))
         }
+        return try pngData(for: image)
+    }
+
+    private func pngData(for image: CGImage) throws -> Data {
         let data = NSMutableData()
         let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, image, nil)

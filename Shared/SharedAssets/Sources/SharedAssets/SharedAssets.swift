@@ -105,7 +105,7 @@ public struct MediaHeroStage<Artwork: View, Actions: View>: View {
     }
 
     #if os(tvOS)
-    private let heroTagFont = Font.system(size: 20, weight: .semibold)
+    private let heroTagFont = Font.system(size: 23, weight: .semibold)
     private let heroTagRadius: CGFloat = 6
     private let metadataFont = Font.subheadline.weight(.semibold)
     private let synopsisFont = Font.subheadline
@@ -250,9 +250,9 @@ public struct MediaCardLabel<Artwork: View>: View {
 
     private var ordinal: String { "第 \(episodeNumber) 集" }
     #if os(tvOS)
-    private let metadataFont = Font.system(size: 18)
+    private let metadataFont = Font.system(size: 23)
     private let titleFont = Font.system(size: 25, weight: .bold)
-    private let synopsisFont = Font.system(size: 20)
+    private let synopsisFont = Font.system(size: 23)
     #elseif os(macOS)
     private let metadataFont = Font.system(size: 11)
     private let titleFont = Font.system(size: 15, weight: .bold)
@@ -453,7 +453,7 @@ private struct MediaBadge: View {
             Text(verbatim: text)
         }
         #if os(tvOS)
-        .font(.system(size: 16, weight: .semibold))
+        .font(.system(size: 23, weight: .semibold))
         #elseif os(macOS)
         .font(.system(size: 11, weight: .semibold))
         #else
@@ -501,7 +501,9 @@ public struct MediaUpNextCard<Artwork: View, Actions: View>: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("下一集 · \(countdown) 秒后自动播放")
-                    #if os(macOS)
+                    #if os(tvOS)
+                    .font(.system(size: 23, weight: .medium).monospacedDigit())
+                    #elseif os(macOS)
                     .font(.system(size: 12).monospacedDigit())
                     #else
                     .font(.caption.monospacedDigit())

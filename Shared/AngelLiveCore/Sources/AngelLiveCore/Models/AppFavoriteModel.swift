@@ -121,7 +121,7 @@ public final class AppFavoriteModel {
     @ObservationIgnored private var activeFavoriteForegroundCompletion: Task<Void, Never>?
     @ObservationIgnored private var patchFlushTask: Task<Void, Never>?
     @ObservationIgnored private var patchPersistenceTask: Task<Void, Never>?
-    @ObservationIgnored private var localPersistenceTask: Task<Void, Never>?
+    @ObservationIgnored private var localPersistenceTask: Task<Bool, Never>?
     @ObservationIgnored private var localMembershipRevision: UInt64 = 0
     @ObservationIgnored private var localMembershipRevisionByKey: [String: UInt64] = [:]
     @ObservationIgnored private var pendingRoomPatches: [String: LiveModel] = [:]
@@ -191,12 +191,15 @@ public final class AppFavoriteModel {
 
     /// Serialize local edits, preserving any remote membership changes already committed by the store.
     @MainActor
-    private func enqueueLocalEdit(_ edit: @escaping @Sendable (inout [LiveModel]) -> Void) {
+    @discardableResult
+    private func enqueueLocalEdit(_ edit: @escaping @Sendable (inout [LiveModel]) -> Bool) async -> Bool {
         let previous = localPersistenceTask
-        localPersistenceTask = Task { [localStore] in
-            await previous?.value
-            await localStore.editRooms(edit)
+        let task = Task { [localStore] in
+            _ = await previous?.value
+            return await localStore.editRooms(edit)
         }
+        localPersistenceTask = task
+        return await task.value
     }
 
     @MainActor
@@ -204,7 +207,7 @@ public final class AppFavoriteModel {
         var replacements = Dictionary(rooms.map { (favoriteKey(for: $0), $0) }, uniquingKeysWith: { first, _ in first })
         for change in changes { replacements[change.oldKey] = change.newRoom }
         let keysByType = favoriteIdentityKeysByLiveType
-        enqueueLocalEdit { [replacements] stored in
+        await enqueueLocalEdit { [replacements] stored in
             for index in stored.indices {
                 let room = stored[index]
                 let identity = keysByType[room.liveType.rawValue] ?? PlatformHostBehavior.favoriteIdentityKey(for: room.liveType)
@@ -216,14 +219,31 @@ public final class AppFavoriteModel {
                     stored[index] = refreshed
                 }
             }
+            return true
         }
-        await localPersistenceTask?.value
     }
 
-    /// 用给定列表重建排序与分组(与 FavoriteStateModel 分组规则一致)。
+    @MainActor
+    private var prioritizesPinnedLive: Bool {
+        #if os(tvOS)
+        favoriteRetryCoordinator?.isFullUIEnabled == true
+        #else
+        false
+        #endif
+    }
+
+    /// 只调整在播分组。未置顶和相同置顶时间的房间保留既有相对顺序。
+    static func sortedForDisplay(_ rooms: [LiveModel], prioritizePinnedLive: Bool) -> [LiveModel] {
+        var sorted = rooms.sortedByLiveState()
+        guard prioritizePinnedLive else { return sorted }
+        let liveEnd = sorted.firstIndex { $0.liveState != LiveState.live.rawValue } ?? sorted.endIndex
+        sorted[..<liveEnd].sort { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
+        return sorted
+    }
+
     @MainActor
     private func applyRoomList(_ rooms: [LiveModel]) {
-        let sorted = rooms.sortedByLiveState()
+        let sorted = Self.sortedForDisplay(rooms, prioritizePinnedLive: prioritizesPinnedLive)
         let style = AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) ?? .liveState
         roomList = sorted
         groupedRoomList = sorted.groupedBySections(style: style)
@@ -298,7 +318,7 @@ public final class AppFavoriteModel {
     @MainActor
     private func reloadFromLocalAfterRemoteChange(expectedCloudGeneration: UUID? = nil, expectedEngineGeneration: UInt64? = nil) async {
         let localRevision = localMembershipRevision
-        await localPersistenceTask?.value
+        _ = await localPersistenceTask?.value
         let membershipRevision = favoriteRetryCoordinator?.favoriteMembershipRevision()
         let local = await localStore.load()
         guard favoriteICloudSyncEnabled else { return }
@@ -622,7 +642,7 @@ public final class AppFavoriteModel {
             }
             syncEngine.enqueueIdentityMetadataRefresh(
                 oldKey: pending.change.oldKey,
-                room: pending.change.newRoom
+                room: current
             )
         }
     }
@@ -813,6 +833,60 @@ public final class AppFavoriteModel {
     }
 
     @MainActor
+    public func isPinned(_ room: LiveModel) -> Bool {
+        // LiveModel 相等性只比较身份，单条收藏改变置顶时列表顺序也可能不变。
+        _ = listVersion
+        let key = favoriteKey(for: room)
+        return roomList.first { $0.liveType == room.liveType && favoriteKey(for: $0) == key }?.pinnedAt != nil
+    }
+
+    @MainActor
+    public func setFavoritePinned(_ pinned: Bool, for room: LiveModel) async {
+        let key = favoriteKey(for: room)
+        guard let index = roomList.firstIndex(where: { $0.liveType == room.liveType && favoriteKey(for: $0) == key }) else { return }
+        let original = roomList[index]
+        guard (original.pinnedAt != nil) != pinned else { return }
+        let now = Date()
+        let identity = favoriteIdentityKeysByLiveType[original.liveType.rawValue]
+            ?? PlatformHostBehavior.favoriteIdentityKey(for: original.liveType)
+        // 使操作前的成员回读失效。置顶不改变成员身份，不能取消正在提交的添加或旧键清理。
+        localMembershipRevision &+= 1
+        let memberRevision = localMembershipRevisionByKey[key]
+        var updated = roomList
+        updated[index].pinnedAt = pinned ? now : nil
+        updated[index].identityUpdatedAt = now
+        applyRoomList(updated)
+
+        let saved = await enqueueLocalEdit { stored in
+            guard let index = stored.firstIndex(where: {
+                $0.liveType == original.liveType && Self.favoriteUniqueKey(for: $0, identityKey: identity) == key
+            }), (stored[index].identityUpdatedAt ?? .distantPast) <= now else { return false }
+            stored[index].pinnedAt = pinned ? now : nil
+            stored[index].identityUpdatedAt = now
+            return true
+        }
+        guard localMembershipRevisionByKey[key] == memberRevision,
+              let currentIndex = roomList.firstIndex(where: { favoriteKey(for: $0) == key && $0.identityUpdatedAt == now })
+        else { return }
+        guard saved else {
+            var reverted = roomList
+            reverted[currentIndex].pinnedAt = original.pinnedAt
+            reverted[currentIndex].identityUpdatedAt = original.identityUpdatedAt
+            applyRoomList(reverted)
+            return
+        }
+        guard favoriteICloudSyncEnabled else { return }
+        let generation = syncEngine.generation
+        await startCloudSyncIfNeeded()
+        guard favoriteICloudSyncEnabled, syncEngine.generation == generation,
+              localMembershipRevisionByKey[key] == memberRevision,
+              favoriteRetryCoordinator?.isFavoriteRemovalPending(stableKey: key) != true,
+              let current = roomList.first(where: { favoriteKey(for: $0) == key && $0.identityUpdatedAt == now })
+        else { return }
+        syncEngine.enqueueSave(current)
+    }
+
+    @MainActor
     public func addFavorite(room: LiveModel) async throws {
         // 多维度冲突判断:同平台下 userId 或 roomId 任一有效维度命中已有收藏,即视为已收藏,不再重复添加。
         if roomList.contains(where: { AppFavoriteModel.isSameStreamer($0, room) }) {
@@ -852,7 +926,10 @@ public final class AppFavoriteModel {
         }
 
         // 更新分组列表
-        if AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) == .section {
+        let addedPinnedLive = prioritizesPinnedLive && room.pinnedAt != nil && room.liveState == LiveState.live.rawValue
+        if addedPinnedLive {
+            applyRoomList(roomList)
+        } else if AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) == .section {
             // 按平台分组
             var found = false
             for (index, model) in groupedRoomList.enumerated() {
@@ -889,13 +966,13 @@ public final class AppFavoriteModel {
                 groupedRoomList.append(newSection)
             }
         }
-        listVersion &+= 1
-        enqueueLocalEdit { rooms in
-            guard !rooms.contains(where: { Self.isSameStreamer($0, room) }) else { return }
+        if !addedPinnedLive { listVersion &+= 1 }
+        await enqueueLocalEdit { rooms in
+            guard !rooms.contains(where: { Self.isSameStreamer($0, room) }) else { return false }
             let insertion = rooms.firstIndex { LiveState(rawValue: $0.liveState ?? "3") != .live } ?? rooms.endIndex
             rooms.insert(room, at: insertion)
+            return true
         }
-        await localPersistenceTask?.value
 
         // 云端同步(非阻塞):交给 CKSyncEngine 入队,引擎自带退避/续传。
         if favoriteICloudSyncEnabled {
@@ -941,10 +1018,10 @@ public final class AppFavoriteModel {
         groupedRoomList.removeAll(where: { $0.roomList.isEmpty })
         listVersion &+= 1
         let identity = favoriteIdentityKeysByLiveType[room.liveType.rawValue] ?? PlatformHostBehavior.favoriteIdentityKey(for: room.liveType)
-        enqueueLocalEdit { rooms in
+        await enqueueLocalEdit { rooms in
             rooms.removeAll { $0.liveType == room.liveType && Self.favoriteUniqueKey(for: $0, identityKey: identity) == targetKey }
+            return true
         }
-        await localPersistenceTask?.value
 
         // 云端删除(非阻塞):交给 CKSyncEngine 入队。
         if favoriteICloudSyncEnabled {
@@ -984,7 +1061,7 @@ public final class AppFavoriteModel {
         lhs.userName == rhs.userName &&
         lhs.roomTitle == rhs.roomTitle &&
         lhs.userHeadImg == rhs.userHeadImg &&
-        lhs.identityUpdatedAt == rhs.identityUpdatedAt
+        (lhs.identityUpdatedAt ?? .distantPast) >= (rhs.identityUpdatedAt ?? .distantPast)
     }
 
     @MainActor
@@ -998,13 +1075,5 @@ public final class AppFavoriteModel {
         let style = AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) ?? .liveState
         self.groupedRoomList = roomList.groupedBySections(style: style)
         listVersion &+= 1
-    }
-}
-
-private extension FavoriteLocalStore {
-    func editRooms(_ edit: @Sendable (inout [LiveModel]) -> Void) {
-        var rooms = load()
-        edit(&rooms)
-        save(rooms)
     }
 }

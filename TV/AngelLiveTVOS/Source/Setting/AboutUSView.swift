@@ -5,6 +5,7 @@
 //  Created by pangchong on 2023/10/27.
 //
 
+import AngelLiveCore
 import SwiftUI
 
 struct AboutUSView: View {
@@ -61,18 +62,20 @@ private struct TVFullUIAboutView: View {
                     .accessibilityHidden(true)
 
                 Text("AngelLive")
-                    .font(.title)
+                    .font(TVFullUIType.pageTitle)
+                    .accessibilityAddTraits(.isHeader)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text("v: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")
-                    .font(.subheadline)
+                    .font(TVFullUIType.cardMeta.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
 
             Spacer(minLength: 8)
 
             Text("交流与反馈")
-                .font(.headline)
+                .font(TVFullUIType.panelSection)
 
             HStack(alignment: .top, spacing: 40) {
                 TVAboutQRCodeCard(imageName: "qrcode-telegram", title: "Telegram")
@@ -83,12 +86,15 @@ private struct TVFullUIAboutView: View {
             Spacer(minLength: 8)
 
             Text("本软件完全免费，仅用于学习交流编程技术，严禁将本项目用于商业目的。如有任何商业行为，均与本项目无关！")
-                .multilineTextAlignment(.center)
+                .font(TVFullUIType.cardMeta)
+                .foregroundStyle(.secondary)
+                .tvReadableCopy(centered: true)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 40)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.vertical, TVFullUILayout.verticalSafeArea)
+        .ignoresSafeArea(.container)
     }
 }
 
@@ -99,17 +105,11 @@ private struct TVAboutQRCodeCard: View {
     var body: some View {
         VStack(spacing: 14) {
             Image(imageName)
-                .resizable()
-                .interpolation(.none)
-                .scaledToFit()
-                .padding(12)
-                .frame(width: 250, height: 250)
-                .background(Color.white)
-                .clipShape(.rect(cornerRadius: 12))
+                .tvFullUIQRCode()
                 .accessibilityLabel("\(Text(title)) 二维码")
 
             Text(title)
-                .font(.headline)
+                .font(TVFullUIType.cardTitle)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }

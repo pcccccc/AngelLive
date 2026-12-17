@@ -10,59 +10,167 @@ import Observation
 import AngelLiveDependencies
 import AngelLiveCore
 
-// 输入事件：字段类型 + 内容
-// id 每次都是新 UUID,使 SwiftUI 的 onChange(of: lastEvent?.id) 即使在重复提交相同内容时也能触发。
-// .config 同时携带 url 和可选 title,避免配置页一次提交时两个连续的 lastEvent 赋值被 SwiftUI 批量合并丢失。
-struct RemoteInputEvent: Identifiable {
-    enum Field: String {
-        case title
-        case url
-        case search
-        case cookie
-        case config
+/// 只有普通表单进入共享的 lastEvent。翻译配置仅交给生成该二维码的页面。
+struct RemoteInputEvent {
+    enum Field {
+        case text(TextInput)
+        case translationAPI(sessionID: UUID, configuration: TranslationAPI)
     }
-    let id = UUID()
+
+    struct TextInput: Identifiable {
+        enum Field: String {
+            case title, url, search, cookie, config
+        }
+
+        // 即使两次提交相同内容，SwiftUI 也能以新 id 识别每次提交。
+        let id = UUID()
+        let field: Field
+        let value: String
+        var url: String?
+        var title: String?
+    }
+
+    struct TranslationAPI {
+        let baseURL: String?
+        let apiKey: String?
+        let model: String?
+    }
+
     let field: Field
-    let value: String
-    var url: String? = nil
-    var title: String? = nil
+
+    init?(form: String) {
+        var values: [String: String] = [:]
+        for pair in form.split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  let key = parts[0].removingPercentEncoding,
+                  let value = parts[1].replacingOccurrences(of: "+", with: " ").removingPercentEncoding,
+                  values.updateValue(value, forKey: key) == nil else { return nil }
+        }
+        if values["field"] == "translationAPI" {
+            guard let token = values["session"], let id = UUID(uuidString: token) else { return nil }
+            func nonempty(_ key: String) -> String? {
+                guard let value = values[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !value.isEmpty else { return nil }
+                return value
+            }
+            let configuration = TranslationAPI(
+                baseURL: nonempty("baseURL"), apiKey: nonempty("apiKey"), model: nonempty("model")
+            )
+            guard configuration.baseURL != nil || configuration.apiKey != nil || configuration.model != nil else {
+                return nil
+            }
+            field = .translationAPI(sessionID: id, configuration: configuration)
+        } else if let url = values["url_value"] {
+            // 标题与地址作为一次提交，防止连续两次更新被 SwiftUI 合并。
+            let title = values["title_value"].flatMap { $0.isEmpty ? nil : $0 }
+            field = .text(TextInput(field: .config, value: url, url: url, title: title))
+        } else {
+            guard values["title_value"] == nil, let key = values["field"],
+                  let name = TextInput.Field(rawValue: key), let value = values["value"] else { return nil }
+            field = .text(TextInput(field: name, value: value))
+        }
+    }
 }
 
+@MainActor
 @Observable
 final class RemoteInputService {
 
     private(set) var isRunning = false
-    private(set) var localIPAddress: String = ""
+    private(set) var isStarting = false
+    private let usesFullUI: @MainActor () -> Bool
+    private var lanAddress = ""
+    private var primaryAddress = ""
+    // 插件可用性会在同一服务的生命周期内切换，精简版始终取原来的主网口地址。
+    var localIPAddress: String { usesFullUI() ? lanAddress : primaryAddress }
     private(set) var port: UInt16 = 8080
 
     // 最新收到的输入事件，View 通过 onChange 监听
-    private(set) var lastEvent: RemoteInputEvent?
+    private(set) var lastEvent: RemoteInputEvent.TextInput?
 
     private var listener: NWListener?
+    private var translationSessionID: UUID?
+    @ObservationIgnored private var receiveTranslation: (@MainActor (RemoteInputEvent.TranslationAPI) -> Bool)?
+
+    init(usesFullUI: @escaping @MainActor () -> Bool = { true }) {
+        self.usesFullUI = usesFullUI
+    }
+
+    func beginTranslationInput(
+        id: UUID, receive: @escaping @MainActor (RemoteInputEvent.TranslationAPI) -> Bool
+    ) {
+        translationSessionID = id
+        receiveTranslation = receive
+    }
+
+    func endTranslationInput(id: UUID) {
+        guard translationSessionID == id else { return }
+        translationSessionID = nil
+        receiveTranslation = nil
+    }
+
+    func translationInputURL(id: UUID) -> URL? {
+        guard id == translationSessionID, isRunning, !localIPAddress.isEmpty else { return nil }
+        // 片段不会出现在 GET 请求中。表单提交时才随正文回传当前页面的随机标识。
+        return URL(string: "http://\(localIPAddress):\(port)/translation#\(id.uuidString)")
+    }
+
+    func refreshNetworkAddressIfNeeded() {
+        if listener == nil || !isRunning {
+            start()
+        } else {
+            // 再次进入搜索或从后台恢复时，原有的非空地址也可能已经失效。
+            refreshAddresses()
+        }
+    }
+
+    private func refreshAddresses() {
+        lanAddress = Common.getWiFiIPAddress() ?? ""
+        primaryAddress = Common.getWiFiIPAddress(includeLANFallback: false) ?? ""
+    }
 
     func start() {
-        guard listener == nil else { return }
-        localIPAddress = Common.getWiFiIPAddress() ?? ""
+        refreshAddresses()
+        if let listener {
+            // 启动中的监听器等待回调。手动重试时才替换停在 waiting 的监听器。
+            guard !isRunning, !isStarting else { return }
+            listener.cancel()
+            self.listener = nil
+        }
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             let listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
             self.listener = listener
+            isStarting = true
 
-            listener.newConnectionHandler = { [weak self] connection in
+            listener.newConnectionHandler = { @Sendable [weak self, weak listener] connection in
                 // 回调在 listener 的 utility 队列上,跳回主 actor 处理(NWConnection 是 Sendable)
                 Task { @MainActor in
-                    self?.handle(connection: connection)
+                    guard let self, let listener, self.listener === listener else {
+                        connection.cancel()
+                        return
+                    }
+                    self.handle(connection: connection)
                 }
             }
 
-            listener.stateUpdateHandler = { [weak self] state in
+            listener.stateUpdateHandler = { @Sendable [weak self, weak listener] state in
                 Task { @MainActor in
+                    guard let self, let listener, self.listener === listener else { return }
                     switch state {
                     case .ready:
-                        self?.isRunning = true
+                        if self.localIPAddress.isEmpty { self.refreshAddresses() }
+                        self.isStarting = false
+                        self.isRunning = true
+                    case .waiting:
+                        self.isStarting = false
+                        self.isRunning = false
                     case .failed, .cancelled:
-                        self?.isRunning = false
+                        self.listener = nil
+                        self.isStarting = false
+                        self.isRunning = false
                     default:
                         break
                     }
@@ -76,8 +184,10 @@ final class RemoteInputService {
     }
 
     func stop() {
+        if let translationSessionID { endTranslationInput(id: translationSessionID) }
         listener?.cancel()
         listener = nil
+        isStarting = false
         isRunning = false
     }
 
@@ -88,36 +198,55 @@ final class RemoteInputService {
         receiveRequest(connection: connection)
     }
 
-    private func receiveRequest(connection: NWConnection) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self, let data, !data.isEmpty else {
+    // TCP 可以把表头和正文拆成多次回调。按字节等到整份表单到齐，
+    // 避免一次提交只回填了地址，或把被截断的密钥送进输入框。
+    private func receiveRequest(connection: NWConnection, buffered: Data = Data()) {
+        let remaining = 65_536 - buffered.count
+        guard remaining > 0 else { connection.cancel(); return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) {
+            @Sendable [weak self] data, _, isComplete, error in
+            guard let self, error == nil, let data, !data.isEmpty else {
                 connection.cancel()
                 return
             }
-
-            // 回调在 connection 的 utility 队列上,解析与响应跳回主 actor
-            // (lastEvent 等状态是 main-actor 隔离;String/NWConnection 均 Sendable)
-            let raw = String(data: data, encoding: .utf8) ?? ""
+            let bytes = buffered + data
             Task { @MainActor in
-                let response = self.processRequest(raw)
-                self.sendResponse(connection: connection, body: response)
+                if let request = self.completeRequest(in: bytes) {
+                    let response = self.processRequest(firstLine: request.line, body: request.body)
+                    self.sendResponse(connection: connection, body: response)
+                } else if isComplete {
+                    connection.cancel()
+                } else {
+                    self.receiveRequest(connection: connection, buffered: bytes)
+                }
             }
         }
     }
 
-    private func processRequest(_ raw: String) -> String {
-        let lines = raw.components(separatedBy: "\r\n")
-        let firstLine = lines.first ?? ""
+    private func completeRequest(in bytes: Data) -> (line: String, body: String)? {
+        guard let separator = bytes.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let header = String(decoding: bytes[..<separator.lowerBound], as: UTF8.self)
+        let lines = header.components(separatedBy: "\r\n")
+        let line = lines.first ?? ""
+        guard line.hasPrefix("POST ") else { return (line, "") }
+        let lengths = lines.dropFirst().compactMap { line -> String? in
+            let pair = line.split(separator: ":", maxSplits: 1)
+            guard pair.count == 2, pair[0].lowercased() == "content-length" else { return nil }
+            return pair[1].trimmingCharacters(in: .whitespaces)
+        }
+        guard lengths.count == 1, let length = Int(lengths[0]), length > 0,
+              length <= 65_536 - separator.upperBound else { return (line, "") }
+        let body = bytes[separator.upperBound...]
+        guard body.count >= length else { return nil }
+        return (line, String(data: body.prefix(length), encoding: .utf8) ?? "")
+    }
 
+    private func processRequest(firstLine: String, body: String) -> String {
         // POST /input — 接收表单提交，返回 JSON 供前端 JS 消费
-        if firstLine.hasPrefix("POST /input") {
-            if let bodyLine = raw.components(separatedBy: "\r\n\r\n").last {
-                let result = parseFormBody(bodyLine)
-                let msg = result.message.replacingOccurrences(of: "\"", with: "\\\"")
-                let json = "{\"success\":\(result.success),\"message\":\"\(msg)\"}"
-                return "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n\(json)"
-            }
-            return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"success\":false,\"message\":\"未收到数据\"}"
+        if firstLine.hasPrefix("POST /input ") {
+            let result = parseFormBody(body)
+            let json = (try? JSONEncoder().encode(result)) ?? Data(#"{"success":false}"#.utf8)
+            return "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(json.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + String(decoding: json, as: UTF8.self)
         }
 
         // GET /ping — 心跳,供前端轮询展示"已连到 Apple TV"状态
@@ -126,12 +255,17 @@ final class RemoteInputService {
             return "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(json.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n\(json)"
         }
 
-        // GET /search — 搜索输入页
+        if firstLine.hasPrefix("GET /translation ") {
+            guard translationSessionID != nil else {
+                return htmlResponse("翻译配置页已关闭，请在 Apple TV 上重新扫码。")
+            }
+            return htmlResponse(translationPage())
+        }
+
         if firstLine.hasPrefix("GET /search") {
             return htmlResponse(searchPage())
         }
 
-        // GET /cookie — Cookie 输入页
         if firstLine.hasPrefix("GET /cookie") {
             let queryParams = parseQueryParams(from: firstLine)
             let platformTitle = queryParams["platform"] ?? ""
@@ -139,63 +273,44 @@ final class RemoteInputService {
             return htmlResponse(cookiePage(platformTitle: platformTitle, hint: hint))
         }
 
-        // GET /config 或 / — 配置页（URL + 标题）
-        return htmlResponse(configPage())
+        let pluginInput = firstLine.hasPrefix("GET /config?") && parseQueryParams(from: firstLine)["mode"] == "plugins"
+        return htmlResponse(configPage(pluginInput: pluginInput))
     }
 
-    @discardableResult
-    private func parseFormBody(_ body: String) -> (success: Bool, message: String) {
-        var urlValue: String?
-        var titleValue: String?
-        var fieldValue: RemoteInputEvent.Field?
-        var singleValue = ""
+    private struct FormResult: Encodable {
+        let success: Bool
+        let message: String
+    }
 
-        for pair in body.components(separatedBy: "&") {
-            let kv = pair.components(separatedBy: "=")
-            guard kv.count == 2 else { continue }
-            let key = kv[0]
-            let val = kv[1].replacingOccurrences(of: "+", with: " ")
-                           .removingPercentEncoding ?? kv[1]
-            switch key {
-            case "url_value":   urlValue = val
-            case "title_value": titleValue = val
-            case "field":       fieldValue = RemoteInputEvent.Field(rawValue: val)
-            case "value":       singleValue = val
-            default: break
-            }
+    private func parseFormBody(_ body: String) -> FormResult {
+        guard let event = RemoteInputEvent(form: body) else {
+            return FormResult(success: false, message: "请检查输入内容，至少填写一项。")
         }
-
-        // 配置页:url + 可选 title。
-        // 合并成单个 .config 事件,避免两次 MainActor 赋值被 SwiftUI 批量合并导致 url 丢失。
-        if let url = urlValue {
-            if url.isEmpty {
-                return (false, "地址不能为空")
+        switch event.field {
+        case let .translationAPI(sessionID, configuration):
+            guard sessionID == translationSessionID, let receiveTranslation else {
+                return FormResult(success: false, message: "本次扫码已失效，请在 Apple TV 上重新扫码。")
             }
-            let title = titleValue?.isEmpty == false ? titleValue : nil
-            let event = RemoteInputEvent(field: .config, value: url, url: url, title: title)
-            Task { @MainActor in self.lastEvent = event }
-            if let title {
-                return (true, "已填入:\(title) / \(url)")
+            guard receiveTranslation(configuration) else {
+                return FormResult(success: false, message: "配置暂时无法修改，请稍后重试。")
             }
-            return (true, "已填入地址:\(url)")
+            return FormResult(success: true, message: "已填入，请在 Apple TV 上核对并保存。")
+        case .text(let input):
+            guard !input.value.isEmpty else {
+                return FormResult(success: false, message: input.field == .config ? "地址不能为空" : "内容不能为空")
+            }
+            lastEvent = input
+            if let url = input.url {
+                let message = input.title.map { "已填入:\($0) / \(url)" } ?? "已填入地址:\(url)"
+                return FormResult(success: true, message: message)
+            }
+            return FormResult(success: true, message: input.field == .cookie ? "已发送到 Apple TV" : "已发送：\(input.value)")
         }
-
-        // 搜索页
-        if urlValue == nil, titleValue == nil, let field = fieldValue {
-            if singleValue.isEmpty {
-                return (false, "内容不能为空")
-            }
-            let event = RemoteInputEvent(field: field, value: singleValue)
-            Task { @MainActor in self.lastEvent = event }
-            return (true, "已发送：\(singleValue)")
-        }
-
-        return (false, "未识别的表单数据")
     }
 
     private func sendResponse(connection: NWConnection, body: String) {
         let data = Data(body.utf8)
-        connection.send(content: data, completion: .contentProcessed { _ in
+        connection.send(content: data, completion: .contentProcessed { @Sendable _ in
             connection.cancel()
         })
     }
@@ -204,12 +319,8 @@ final class RemoteInputService {
 
     private func htmlResponse(_ html: String) -> String {
         let bodyData = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(bodyData.count)\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
         return header + html
-    }
-
-    private func redirectResponse() -> String {
-        return "HTTP/1.1 303 See Other\r\nLocation: /\r\nConnection: close\r\n\r\n"
     }
 
     /// Liquid Glass 风格的页面外壳。dark/light 双模式 + 顶部连接状态 + 粘贴板识别 + 提交动画。
@@ -219,7 +330,10 @@ final class RemoteInputService {
     ///   - subtitle: 副标题描述。
     ///   - body: 主体 HTML(通常是表单卡片 + footer 提示)。
     ///   - showPasteBanner: 是否在顶部展示"粘贴剪贴板链接"横幅(只在含 URL 输入的页面打开)。
-    private func pageHTML(documentTitle: String, pageTitle: String, subtitle: String, body: String, showPasteBanner: Bool = false) -> String {
+    private func pageHTML(
+        brand: String = "AngelLive", documentTitle: String, pageTitle: String,
+        subtitle: String, body: String, showPasteBanner: Bool = false
+    ) -> String {
         let pasteBanner = showPasteBanner ? """
         <button id="paste-banner" class="paste-banner" type="button" style="display:none">
           <span class="paste-banner-icon">⤓</span>
@@ -452,7 +566,7 @@ final class RemoteInputService {
           <div class="app-header">
             <div class="brand">
               <div class="brand-mark">A</div>
-              <div class="brand-name">Angel Live</div>
+              <div class="brand-name">\(brand)</div>
             </div>
             <div class="status-pill" id="status-pill">
               <span class="status-dot"></span>
@@ -504,24 +618,33 @@ final class RemoteInputService {
           // 表单提交:成功时按钮变 √,1.4s 后清空输入框并复原,失败时显示红色错误。
           window.submitForm = function(form, resultId){
             var data = new FormData(form);
-            var params = new URLSearchParams(data).toString();
             var result = document.getElementById(resultId);
             var btn = form.querySelector('.btn-primary');
             result.className = 'result'; result.textContent = '';
+            var translation = data.get('field') === 'translationAPI';
+            if (translation) {
+              if (!location.hash.slice(1)) {
+                result.className = 'result err';
+                result.textContent = '请重新扫描 Apple TV 上的二维码。';
+                return false;
+              }
+              data.set('session', location.hash.slice(1));
+            }
             btn.disabled = true;
             fetch('/input', {
               method: 'POST',
               headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-              body: params
+              body: new URLSearchParams(data).toString()
             })
             .then(function(r){ return r.json(); })
             .then(function(j){
               if (j.success) {
+                if (translation) form.reset();
                 btn.classList.add('is-success');
                 result.className = 'result ok';
                 result.textContent = j.message || '已同步到 Apple TV';
                 setTimeout(function(){
-                  form.querySelectorAll('input[type=text], textarea').forEach(function(el){ el.value = ''; });
+                  if (!translation) form.querySelectorAll('input[type=text], textarea').forEach(function(el){ el.value = ''; });
                   btn.classList.remove('is-success');
                   btn.disabled = false;
                 }, 1400);
@@ -572,20 +695,23 @@ final class RemoteInputService {
         """
     }
 
-    private func configPage() -> String {
-        pageHTML(
-            documentTitle: "Angel Live · 添加视频",
-            pageTitle: "添加视频",
-            subtitle: "输入视频地址,提交后自动填入 Apple TV。",
+    private func configPage(pluginInput: Bool) -> String {
+        let brand = pluginInput ? "AngelLive" : "Angel Live"
+        let title = pluginInput ? "填写来源" : "添加视频"
+        return pageHTML(
+            brand: brand,
+            documentTitle: "\(brand) · \(title)",
+            pageTitle: title,
+            subtitle: pluginInput ? "输入订阅源地址、兑换码或 M3U 播放列表地址，在 Apple TV 上确认。" : "输入视频地址,提交后自动填入 Apple TV。",
             body: """
             <form class="card" onsubmit="return submitForm(this,'r1')">
               <div class="field">
-                <label class="field-label">收藏标题 <span class="optional">可选</span></label>
-                <input class="input" type="text" name="title_value" placeholder="给视频起个名字" autocomplete="off" autocapitalize="off" autocorrect="off">
+                <label class="field-label">\(pluginInput ? "播放列表名称" : "收藏标题") <span class="optional">可选</span></label>
+                <input class="input" type="text" name="title_value" placeholder="\(pluginInput ? "给播放列表起个名字" : "给视频起个名字")" autocomplete="off" autocapitalize="off" autocorrect="off">
               </div>
               <div class="field">
-                <label class="field-label">视频地址</label>
-                <input class="input" type="text" name="url_value" placeholder="https://... 或 .json 订阅" autocomplete="off" autocapitalize="off" autocorrect="off" inputmode="url" spellcheck="false">
+                <label class="field-label">\(pluginInput ? "来源地址或兑换码" : "视频地址")</label>
+                <input class="input" type="text" name="url_value" placeholder="\(pluginInput ? "订阅地址、兑换码或 M3U 地址" : "https://... 或 .json 订阅")" autocomplete="off" autocapitalize="off" autocorrect="off" inputmode="url" spellcheck="false">
               </div>
               <button class="btn-primary" type="submit">
                 <span class="btn-label">填入 Apple TV</span>
@@ -593,15 +719,46 @@ final class RemoteInputService {
               </button>
               <p class="result" id="r1"></p>
             </form>
-            <p class="footer-hint">支持视频链接、<code>.json</code> 订阅地址或兑换码</p>
+            <p class="footer-hint">\(pluginInput ? "名称仅用于 M3U 播放列表。" : "支持视频链接、<code>.json</code> 订阅地址或兑换码")</p>
             """,
             showPasteBanner: true
         )
     }
 
+    private func translationPage() -> String {
+        pageHTML(
+            documentTitle: "AngelLive · 翻译与字幕",
+            pageTitle: "填写翻译配置",
+            subtitle: "局域网内以明文传输，包括 API Key。请仅在可信网络中使用，也可以在 Apple TV 上单独输入密钥。",
+            body: """
+            <form class="card" method="post" action="/input" onsubmit="return submitForm(this,'r1')" autocomplete="off">
+              <input type="hidden" name="field" value="translationAPI">
+              <div class="field">
+                <label class="field-label" for="baseURL">API 地址</label>
+                <input class="input" id="baseURL" type="url" name="baseURL" placeholder="https://…/v1" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <label class="field-label" for="model">模型名称</label>
+                <input class="input" id="model" type="text" name="model" placeholder="服务商提供的模型名称" autocapitalize="off" autocorrect="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <label class="field-label" for="apiKey">API Key</label>
+                <input class="input" id="apiKey" type="password" name="apiKey" placeholder="留空不修改" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+              </div>
+              <button class="btn-primary" type="submit">
+                <span class="btn-label">填入 Apple TV</span>
+                <span class="btn-check">✓ 已填入，请在电视上保存</span>
+              </button>
+              <p class="result" id="r1" role="status"></p>
+            </form>
+            <p class="footer-hint">至少填写一项，留空的项目保持不变。发送后，请在 Apple TV 上核对并选择“保存配置”。</p>
+            """
+        )
+    }
+
     private func searchPage() -> String {
         pageHTML(
-            documentTitle: "Angel Live · 搜索",
+            documentTitle: "AngelLive · 搜索",
             pageTitle: "远程搜索",
             subtitle: "输入主播名、链接或分享口令,提交后会发送到 Apple TV 搜索框。",
             body: """
@@ -626,18 +783,20 @@ final class RemoteInputService {
     // MARK: - Cookie 输入页
 
     private func cookiePage(platformTitle: String, hint: String) -> String {
-        let platformLabel = platformTitle.isEmpty ? "Cookie" : "\(platformTitle) Cookie"
-        let escapedHint = hint
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        func escaped(_ text: String) -> String {
+            text.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+        }
+        let platformLabel = platformTitle.isEmpty ? "Cookie" : "\(escaped(platformTitle)) Cookie"
+        let escapedHint = escaped(hint)
         let hintBlock = escapedHint.isEmpty ? "" : """
         <div class="field-label" style="margin-top:6px;font-weight:500;color:var(--text-2);text-transform:none;letter-spacing:0;">
           提示:\(escapedHint)
         </div>
         """
         return pageHTML(
-            documentTitle: "Angel Live · 输入 \(platformLabel)",
+            documentTitle: "AngelLive · 输入 \(platformLabel)",
             pageTitle: "输入 \(platformLabel)",
             subtitle: "粘贴完整的 Cookie 字符串,Apple TV 会自动验证。",
             body: """

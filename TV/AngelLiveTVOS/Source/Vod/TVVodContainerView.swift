@@ -5,20 +5,22 @@ import SwiftUI
 struct TVVodContainerView: View {
     let room: LiveModel
     let settings: GeneralSettingModel
+    let resumeFromHistory: Bool
     let onExit: () -> Void
 
     @State private var model: VodPlaybackModel
     @State private var launch: Launch?
-    @State private var returnEpisodeID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Launch {
         let episode: VodEpisode
         let sourceID: String?
     }
 
-    init(room: LiveModel, settings: GeneralSettingModel, onExit: @escaping () -> Void) {
+    init(room: LiveModel, settings: GeneralSettingModel, resumeFromHistory: Bool = false, onExit: @escaping () -> Void) {
         self.room = room
         self.settings = settings
+        self.resumeFromHistory = resumeFromHistory
         self.onExit = onExit
         _model = State(initialValue: VodHostRouting.model(for: room))
     }
@@ -26,18 +28,22 @@ struct TVVodContainerView: View {
     var body: some View {
         Group {
             #if canImport(KSPlayer)
-            if VodHostRouting.usesDirectPlayer(room) {
-                TVVodPlayerView(model: model, sourceID: nil, settings: settings) { _ in
-                    onExit()
-                }
-            } else if let launch {
-                TVVodPlayerView(model: model, episode: launch.episode, sourceID: launch.sourceID,
-                                settings: settings) { episodeID in
-                    returnEpisodeID = episodeID
-                    self.launch = nil
-                }
+            if resumeFromHistory || VodHostRouting.usesDirectPlayer(room) {
+                TVVodPlayerView(room: room, model: model, sourceID: nil, settings: settings, onExit: onExit)
             } else {
-                detailPage
+                ZStack {
+                    detailPage
+                    if let launch {
+                        TVVodPlayerView(room: room, model: model, episode: launch.episode, sourceID: launch.sourceID,
+                                        settings: settings) {
+                            withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                                self.launch = nil
+                            }
+                        }
+                        .transition(.opacity)
+                        .zIndex(1)
+                    }
+                }
             }
             #else
             detailPage
@@ -50,9 +56,14 @@ struct TVVodContainerView: View {
     }
 
     private var detailPage: some View {
-        TVVodWorkDetailView(room: room, model: model, returnEpisodeID: returnEpisodeID, onExit: onExit) {
-            launch = Launch(episode: $0, sourceID: $1)
+        TVVodWorkDetailView(room: room, model: model, isActive: launch == nil, onExit: onExit) { episode, sourceID in
+            withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                launch = Launch(episode: episode, sourceID: sourceID)
+            }
         }
-        .tvFullUIBackCommand(perform: onExit)
+        .disabled(launch != nil)
+        .allowsHitTesting(launch == nil)
+        .accessibilityHidden(launch != nil)
+        .tvFullUIBackCommand(enabled: launch == nil, perform: onExit)
     }
 }

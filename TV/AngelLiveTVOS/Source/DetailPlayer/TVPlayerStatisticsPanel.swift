@@ -28,17 +28,19 @@ struct TVPlayerStatisticsPanel: View {
     var body: some View {
         Group {
             if usesFullUI {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 20) {
                     TVPlayerPanelHeader(title: Text("视频信息统计"), subtitle: Text("实时查看当前解码、码率和播放性能。")) {
-                        TVPlayerPanelCloseButton(isFocused: isCloseButtonFocused, action: onClose)
+                        TVPlayerPanelCloseButton(isFocused: isCloseButtonFocused, isBack: true, action: onClose)
                             .focused($isCloseButtonFocused)
                     }
                     ScrollView(showsIndicators: false) {
-                        information.padding(.horizontal, 12).padding(.vertical, 6)
+                        information.padding(.horizontal, 12).padding(.top, 6)
                     }
-                    .clipped()
+                    .contentMargins(.bottom, 32, for: .scrollContent)
+                    .focusSection()
                     .padding(.horizontal, -12)
                 }
+                .monospacedDigit()
                 .tvPlayerPanelSurface()
             } else {
                 legacyPanel
@@ -49,7 +51,7 @@ struct TVPlayerStatisticsPanel: View {
 
     private var information: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { _ in
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: usesFullUI ? 12 : 20) {
                 streamInfoSection
 
                 if let playerLayer = playerCoordinator.playerLayer {
@@ -59,8 +61,9 @@ struct TVPlayerStatisticsPanel: View {
                     #if DEBUG
                     if usesSampleMetrics {
                         videoSection(type: "SDR", decoder: "硬件解码", size: "1920 x 1080")
-                        performanceSection(fps: "60.0 fps", dropped: "0", sync: "0.003 s", speed: "1.5M/s",
-                                           videoRate: "8.0Mps", audioRate: "192.0Kps")
+                        performanceSection(fps: "60.0 fps", dropped: "0", sync: "0.003 s",
+                                           speed: usesFullUI ? "1.5 MiB/s" : "1.5MiB/s",
+                                           videoRate: formatBitrate(8_000_000), audioRate: formatBitrate(192_000))
                     } else {
                         loadingState
                     }
@@ -139,17 +142,22 @@ struct TVPlayerStatisticsPanel: View {
         }
     }
 
+    @ViewBuilder
     private var loadingState: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let loading = VStack(alignment: .leading, spacing: 12) {
             ProgressView()
                 .tint(.white)
             Text("正在读取播放器统计信息...")
-                .font(.system(size: 22, weight: .medium))
+                .font(.system(size: usesFullUI ? 23 : 22, weight: .medium))
                 .foregroundStyle(.white.opacity(0.72))
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .adaptiveGlassEffectRoundedRect(cornerRadius: 22)
+        if usesFullUI {
+            loading.tvInnerGroupSurface(cornerRadius: 16)
+        } else {
+            loading.adaptiveGlassEffectRoundedRect(cornerRadius: 22)
+        }
     }
 
     @ViewBuilder
@@ -181,9 +189,12 @@ struct TVPlayerStatisticsPanel: View {
         let fpsText = String(format: "%.1f fps", dynamicInfo.displayFPS)
         let droppedFrames = dynamicInfo.droppedVideoFrameCount + dynamicInfo.droppedVideoPacketCount
         let syncText = String(format: "%.3f s", dynamicInfo.audioVideoSyncDiff)
-        let networkSpeed = Self.formatBytes(Int64(dynamicInfo.networkSpeed)) + "/s"
-        let videoBitrate = Self.formatBytes(Int64(dynamicInfo.videoBitrate)) + "ps"
-        let audioBitrate = Self.formatBytes(Int64(dynamicInfo.audioBitrate)) + "ps"
+        let bytesPerSecond = Int64(dynamicInfo.networkSpeed)
+        let networkSpeed = usesFullUI
+            ? Self.formatBytes(bytesPerSecond, networkRate: true)
+            : Self.formatBytes(bytesPerSecond) + "/s"
+        let videoBitrate = formatBitrate(Int64(dynamicInfo.videoBitrate))
+        let audioBitrate = formatBitrate(Int64(dynamicInfo.audioBitrate))
 
         performanceSection(fps: fpsText, dropped: "\(droppedFrames)", sync: syncText, speed: networkSpeed,
                            videoRate: videoBitrate, audioRate: audioBitrate)
@@ -206,23 +217,23 @@ struct TVPlayerStatisticsPanel: View {
         systemImage: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let card = VStack(alignment: .leading, spacing: 18) {
+        let card = VStack(alignment: .leading, spacing: usesFullUI ? 16 : 18) {
             Label(title, systemImage: systemImage)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(usesFullUI ? TVFullUIType.groupHeader : .system(size: 24, weight: .semibold))
+                .foregroundStyle(usesFullUI ? TVFullUISurface.groupHeader : .white)
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: usesFullUI ? 10 : 12) {
                 content()
             }
         }
-        .padding(24)
+        .padding(.horizontal, 24)
+        .padding(.vertical, usesFullUI ? 16 : 24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .adaptiveGlassEffectRoundedRect(cornerRadius: 22)
         return Group {
             if usesFullUI {
-                card.modifier(TVReadingFocus(cornerRadius: 22))
+                card.modifier(TVStatisticsCardSurface())
             } else {
-                card
+                card.adaptiveGlassEffectRoundedRect(cornerRadius: 22)
             }
         }
     }
@@ -257,35 +268,71 @@ struct TVPlayerStatisticsPanel: View {
         return "\(host)/\(prefix)...\(suffix)"
     }
 
-    private static func formatBytes(_ bytes: Int64) -> String {
+    private func formatBitrate(_ bitsPerSecond: Int64) -> String {
+        guard usesFullUI else { return Self.formatBytes(bitsPerSecond) + "ps" }
+        guard bitsPerSecond >= 0 else { return "—" }
+        if bitsPerSecond >= 1_000_000 {
+            return String(format: "%.1f Mbps", Double(bitsPerSecond) / 1_000_000)
+        }
+        return String(format: "%.1f Kbps", Double(bitsPerSecond) / 1_000)
+    }
+
+    private static func formatBytes(_ bytes: Int64, networkRate: Bool = false) -> String {
         let kb = Double(bytes) / 1024.0
         if kb < 1024 {
-            return String(format: "%.1fK", kb)
+            return String(format: networkRate ? "%.1f KiB/s" : "%.1fK", kb)
         }
 
         let mb = kb / 1024.0
         if mb < 1024 {
-            return String(format: "%.1fM", mb)
+            return String(format: networkRate ? "%.1f MiB/s" : "%.1fM", mb)
         }
 
         let gb = mb / 1024.0
-        return String(format: "%.1fG", gb)
+        return String(format: networkRate ? "%.1f GiB/s" : "%.1fG", gb)
     }
 }
+
+private struct TVStatisticsCardSurface: ViewModifier {
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        content
+            .background(TVFullUISurface.cardFill, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    isFocused ? .white.opacity(0.38) : TVFullUISurface.cardBorder,
+                    lineWidth: isFocused ? 1.5 : 1 / max(displayScale, 1)
+                )
+                .allowsHitTesting(false)
+            }
+            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+            .accessibilityElement(children: .combine)
+            .focusable()
+            .focused($isFocused)
+            .focusEffectDisabled()
+    }
+}
+
 private struct StatisticsRow: View {
+    @Environment(\.usesFullUI) private var usesFullUI
     let title: String
     let value: String
 
     var body: some View {
         HStack(spacing: 16) {
             Text(title)
-                .font(.system(size: 20, weight: .medium))
+                .font(usesFullUI ? TVFullUIType.cardMeta.monospacedDigit() : .system(size: 20, weight: .medium))
                 .foregroundStyle(.white.opacity(0.72))
+                .fixedSize(horizontal: usesFullUI, vertical: false)
 
             Spacer()
 
             Text(value)
-                .font(.system(size: 20, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: usesFullUI ? 23 : 20, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .truncationMode(.middle)

@@ -58,6 +58,12 @@ public enum PlatformAppearanceSyncMerge {
 struct PlatformAppearanceCloudPayload: Sendable {
     let snapshot: PlatformAppearanceSnapshot
     let systemFields: Data?
+
+    func merged(with local: PlatformAppearanceSnapshot) -> PlatformAppearanceSnapshot {
+        // A missing record's placeholder must not win a timestamp tie against older local defaults.
+        guard systemFields != nil else { return local.normalized }
+        return PlatformAppearanceSyncMerge.merge(local: local, remote: snapshot)
+    }
 }
 
 enum PlatformAppearanceCloudWriteResult: Equatable, Sendable { case saved, conflict }
@@ -333,7 +339,7 @@ public actor PlatformAppearanceSyncService {
                 try await validateSession()
                 let local = await store.snapshot
                 let remote = try await cloud.fetch()
-                let merged = PlatformAppearanceSyncMerge.merge(local: local, remote: remote.snapshot)
+                let merged = remote.merged(with: local)
                 try await validateSession(scope)
                 guard await store.snapshot == local else { continue }
 

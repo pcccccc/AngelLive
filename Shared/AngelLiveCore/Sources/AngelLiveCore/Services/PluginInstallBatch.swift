@@ -65,10 +65,11 @@ public final class PluginInstallBatch {
     enum ConsentDenialPolicy {
         case cancelBatch
         case skipLoginPlugins
+        case confirmIndividually
     }
 
-    /// Confirm indexed login requirements up front. Only newly discovered
-    /// requirements need to wait between staging and activation.
+    /// By default, confirm indexed login requirements up front. Individual
+    /// confirmation waits for each item in the queue before requesting consent.
     @discardableResult
     func run(
         pluginIds: [String],
@@ -116,6 +117,28 @@ public final class PluginInstallBatch {
             isRunning = false
         }
 
+        if consentDenialPolicy == .confirmIndividually {
+            _ = await processPending(didFinishPlugin: didFinishPlugin) { id in
+                guard !Task.isCancelled else { return .cancelled }
+                let knownLogin = knownLoginPluginIds.contains(id)
+                if knownLogin, !(await self.confirmLogin(for: id, using: requestLoginConsent)) {
+                    return .cancelled
+                }
+                if let prepare {
+                    switch await prepare(id) {
+                    case .finished(let outcome): return outcome
+                    case .ready(let needsLogin):
+                        if needsLogin, !knownLogin, !(await self.confirmLogin(for: id, using: requestLoginConsent)) {
+                            return .cancelled
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return .cancelled }
+                return await install(id)
+            }
+            return successCount
+        }
+
         func confirmLoginPlugins(_ ids: [String]) async -> Bool {
             guard !Task.isCancelled else { return false }
             guard !ids.isEmpty, let requestLoginConsent else { return true }
@@ -158,6 +181,19 @@ public final class PluginInstallBatch {
 
         _ = await processPending(didFinishPlugin: didFinishPlugin) { id in await install(id) }
         return successCount
+    }
+
+    private func confirmLogin(
+        for id: String, using request: (@MainActor ([String]) async -> Bool)?
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        isAwaitingConsent = true
+        defer { isAwaitingConsent = false }
+        let approved = await request?([id]) == true
+        guard !Task.isCancelled else { return false }
+        // A refusal cancels just this child. Cancellation of the enclosing task still stops the queue.
+        if !approved { cancel(id) }
+        return approved
     }
 
     /// A nil outcome leaves a successfully prepared item pending for activation.
