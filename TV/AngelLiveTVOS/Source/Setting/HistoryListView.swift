@@ -122,8 +122,25 @@ private struct LegacyHistoryListView: View {
 enum TVHistoryKind: String, CaseIterable, Identifiable {
     case live = "直播"
     case shortDrama = "短剧"
+    case vod = "点播"
 
     var id: Self { self }
+
+    var identifier: String {
+        switch self {
+        case .live: "live"
+        case .shortDrama: "drama"
+        case .vod: "vod"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .live: "tv"
+        case .shortDrama: "film"
+        case .vod: "play.rectangle"
+        }
+    }
 }
 
 private struct TVHistoryRefreshIdentity: Equatable {
@@ -131,30 +148,43 @@ private struct TVHistoryRefreshIdentity: Equatable {
     let roomIDs: [String]
 }
 
-private struct TVHistoryPendingRemoval {
-    enum Record {
-        case live(LiveModel)
-        case shortDrama(ShortDramaHistoryEntry)
-    }
+/// 菜单和焦点都按记录身份定位，避免删除或重排后下标指向另一张卡。
+private enum TVHistoryRecord {
+    case live(String)
+    case shortDrama(ShortDramaProgressKey)
+    case vod(VodProgressKey)
 
-    let focusID: String
-    let record: Record
+    var focusID: String {
+        switch self {
+        case .live(let id):
+            "live:\(id)"
+        case .shortDrama(let key):
+            "drama:\(key.pluginID.utf8.count):\(key.pluginID)\(key.roomID.utf8.count):\(key.roomID)"
+        case .vod(let key):
+            "vod:\(key.pluginID.utf8.count):\(key.pluginID)\(key.workID.utf8.count):\(key.workID)"
+        }
+    }
 }
 
-/// FullUI keeps the original history grid and card geometry; only the source changes.
 struct TVFullUIHistoryListView: View {
     let appViewModel: AppState
     let onClose: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var liveViewModel: LiveViewModel
     @State private var progressStore: ShortDramaProgressStore
+    private let vodProgressStore = VodProgressStore.shared
     @State private var liveRooms: [LiveModel] = []
     @State private var classification: ShortDramaHistoryClassification?
     @State private var selectedKind: TVHistoryKind = .live
     @State private var showClearAlert = false
     @State private var feedbackMessage: String?
+    @State private var isPresentingCardCover = false
     @State private var playingDrama: LiveModel?
-    @State private var playedDramaKey: ShortDramaProgressKey?
-    @State private var pendingHistoryRemoval: TVHistoryPendingRemoval?
+    @State private var playingVod: LiveModel?
+    @State private var playbackFocusID: String?
+    @State private var isVisible = false
+    @State private var pendingHistoryRemoval: TVHistoryRecord?
     @FocusState private var focus: FocusableField?
 
     init(appViewModel: AppState, progressStore: ShortDramaProgressStore = .shared, onClose: (() -> Void)? = nil) {
@@ -181,104 +211,139 @@ struct TVFullUIHistoryListView: View {
     }
 
     private var recordCount: Int {
-        selectedKind == .live ? liveRooms.count : progressStore.historyEntries.count
+        switch selectedKind {
+        case .live: liveRooms.count
+        case .shortDrama: progressStore.historyEntries.count
+        case .vod: vodProgressStore.historyEntries.count
+        }
     }
 
     private var historyFocusIDs: [String] {
-        selectedKind == .live
-            ? liveRooms.map { liveFocusID($0.id) }
-            : progressStore.historyEntries.map { dramaFocusID($0.id) }
+        switch selectedKind {
+        case .live: liveRooms.map { TVHistoryRecord.live($0.id).focusID }
+        case .shortDrama: progressStore.historyEntries.map { TVHistoryRecord.shortDrama($0.key).focusID }
+        case .vod: vodProgressStore.historyEntries.map { TVHistoryRecord.vod($0.key).focusID }
+        }
     }
 
-    private func liveFocusID(_ roomID: String) -> String {
-        "live:\(roomID)"
-    }
-
-    private func dramaFocusID(_ key: ShortDramaProgressKey) -> String {
-        "drama:\(key.pluginID.utf8.count):\(key.pluginID)\(key.roomID.utf8.count):\(key.roomID)"
+    private var acceptsHistoryActions: Bool {
+        isVisible && scenePhase == .active && !isPresentingCardCover && playingDrama == nil
+            && playingVod == nil && !showClearAlert && feedbackMessage == nil
     }
 
     var body: some View {
-        VStack {
-            header
-            typeSwitcher
-
-            if recordCount == 0 {
-                emptyState
-            } else {
-                historyGrid
-                    // Each history source starts with its first row in the lazy grid.
-                    .id(selectedKind)
+        historyPage
+            .tvRoomCardFeedback(liveViewModel)
+            .environment(liveViewModel)
+            .environment(appViewModel)
+            .defaultFocus($focus, .historyKind(selectedKind))
+            .onAppear {
+                isVisible = true
+                refreshHistory()
+                if selectedKind == .vod { vodProgressStore.loadHistory() }
             }
+            .onChange(of: appViewModel.historyViewModel.watchList) { _, _ in refreshHistory() }
+            .onChange(of: appViewModel.pluginAvailability.catalogRevision) { _, _ in
+                pendingHistoryRemoval = nil
+                refreshHistory()
+            }
+            .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
+            .task(id: TVHistoryRefreshIdentity(kind: selectedKind, roomIDs: liveRooms.map(\.id))) {
+                await liveViewModel.refreshFullUIHistoryRooms(selectedKind == .live ? liveRooms : [])
+            }
+            .onChange(of: progressStore.historyWarning, initial: true) { _, warning in
+                if let warning { feedbackMessage = warning }
+            }
+            // 菜单动作与回焦的先后次序因系统而异。登记请求时若已回焦，
+            // 下一次视图更新也会消费它，无须等待用户再次移走焦点。
+            .onChange(of: pendingHistoryRemoval == nil ? nil : focus) { _, next in
+                if let next { finishPendingHistoryRemoval(on: next) }
+            }
+            .onChange(of: acceptsHistoryActions) { _, active in
+                if !active { pendingHistoryRemoval = nil }
+            }
+            .onDisappear(perform: leaveHistory)
+            .interactiveDismissDisabled(onClose != nil)
+            .tvFullUIBackCommand(enabled: onClose != nil && acceptsHistoryActions) {
+                leaveHistory()
+                onClose?()
+            }
+            .alert("清空\(selectedKind.rawValue)历史记录", isPresented: $showClearAlert) {
+                Button("取消", role: .cancel) { }
+                    .accessibilityIdentifier("history.clear.cancel")
+                Button("清空", role: .destructive, action: clearSelectedHistory)
+                    .accessibilityIdentifier("history.clear.confirm")
+            } message: {
+                Text(selectedKind == .live
+                     ? "确定要清空直播观看记录吗？短剧和点播记录会保留。"
+                     : "确定要清空\(selectedKind.rawValue)观看记录吗？已保存的逐集播放进度会保留。")
+            }
+            .alert("提示", isPresented: Binding(
+                get: { feedbackMessage != nil },
+                set: { if !$0 { feedbackMessage = nil } }
+            )) {
+                Button("好", role: .cancel) { feedbackMessage = nil }
+            } message: {
+                Text(feedbackMessage ?? "")
+            }
+            .fullScreenCover(item: $playingDrama, onDismiss: restorePlaybackFocus) { room in
+                TVShortDramaPlayerView(room: room) { playingDrama = nil }
+                    .id(room.id)
+            }
+            .fullScreenCover(item: $playingVod, onDismiss: restorePlaybackFocus) { room in
+                TVVodContainerView(room: room, settings: appViewModel.generalSettingsViewModel,
+                                   resumeFromHistory: true) { playingVod = nil }
+                    .id(room.id)
+            }
+    }
+
+    private var historyPage: some View {
+        GeometryReader { geometry in
+            let available = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
+            let cardWidth = TVFullUILayout.roomCardWidth(in: available)
+            let count = CGFloat(TVFullUILayout.gridColumns)
+            let gridWidth = cardWidth * count + TVFullUILayout.gridCardSpacing * (count - 1)
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                typeSwitcher.padding(.top, 28)
+                Group {
+                    if recordCount == 0 {
+                        emptyState
+                            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                    } else {
+                        historyGrid(cardWidth: cardWidth)
+                    }
+                }
+                .id(selectedKind)
+                .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
+            }
+            .frame(width: gridWidth)
+            .padding(.top, TVFullUILayout.verticalSafeArea)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .environment(liveViewModel)
-        .environment(appViewModel)
-        .defaultFocus($focus, .historyKind(selectedKind))
-        .onAppear {
-            refreshHistory()
-        }
-        .onChange(of: appViewModel.historyViewModel.watchList) { _, _ in refreshHistory() }
-        .onChange(of: appViewModel.pluginAvailability.catalogRevision) { _, _ in refreshHistory() }
-        .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
-        .task(id: TVHistoryRefreshIdentity(kind: selectedKind, roomIDs: liveRooms.map(\.id))) {
-            await liveViewModel.refreshFullUIHistoryRooms(selectedKind == .live ? liveRooms : [])
-        }
-        .onChange(of: progressStore.historyWarning, initial: true) { _, warning in
-            if let warning { feedbackMessage = warning }
-        }
-        .onChange(of: focus) { _, newFocus in
-            guard let pending = pendingHistoryRemoval,
-                  newFocus == .historyContent(pending.focusID) else { return }
-            finishPendingHistoryRemoval()
-        }
-        .onDisappear {
-            pendingHistoryRemoval = nil
-        }
-        .onPlayPauseCommand { }
-        .interactiveDismissDisabled(onClose != nil)
-        .tvFullUIBackCommand(enabled: onClose != nil && playingDrama == nil && !showClearAlert && feedbackMessage == nil) {
-            onClose?()
-        }
-        .alert("清空\(selectedKind.rawValue)历史记录", isPresented: $showClearAlert) {
-            Button("取消", role: .cancel) { }
-                .accessibilityIdentifier("history.clear.cancel")
-            Button("清空", role: .destructive, action: clearSelectedHistory)
-                .accessibilityIdentifier("history.clear.confirm")
-        } message: {
-            Text(selectedKind == .shortDrama
-                 ? "确定要清空短剧观看记录吗？已保存的逐集播放进度会保留。"
-                 : "确定要清空直播观看记录吗？短剧观看记录会保留。")
-        }
-        .alert("提示", isPresented: Binding(
-            get: { feedbackMessage != nil },
-            set: { if !$0 { feedbackMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { feedbackMessage = nil }
-        } message: {
-            Text(feedbackMessage ?? "")
-        }
-        .fullScreenCover(item: $playingDrama, onDismiss: restoreDramaFocus) { room in
-            TVShortDramaPlayerView(room: room) { playingDrama = nil }
-                .id(room.id)
-        }
+        .ignoresSafeArea(.container)
     }
 
     private var header: some View {
         HStack {
             Text("历史记录")
-                .font(.title2)
+                .font(TVFullUIType.pageTitle)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
+            if selectedKind == .vod, vodProgressStore.historyWarning != nil, recordCount > 0 {
+                Button("部分记录无法读取，重试", action: retryVodHistory)
+                    .font(TVFullUIType.cardMeta)
+            }
             if recordCount > 0 {
                 Button { showClearAlert = true } label: {
                     Label("清空\(selectedKind.rawValue)", systemImage: "trash")
-                        .font(.caption)
-                        .foregroundStyle(.primary)
+                        .font(TVFullUIType.cardTitle)
                 }
                 .focused($focus, equals: .historyClear)
                 .accessibilityIdentifier("history.clear")
             }
         }
-        .padding(.horizontal, 50)
+        .frame(minHeight: TVFullUILayout.defaultControlHeight)
         .focusSection()
     }
 
@@ -286,22 +351,25 @@ struct TVFullUIHistoryListView: View {
         HStack(spacing: 30) {
             ForEach(TVHistoryKind.allCases) { kind in
                 Button {
-                    selectedKind = kind
+                    pendingHistoryRemoval = nil
+                    if kind == .vod { vodProgressStore.loadHistory() }
+                    withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                        selectedKind = kind
+                    }
                     liveViewModel.currentRoom = nil
                     focus = .historyKind(kind)
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: kind == .live ? "tv" : "film")
+                        Image(systemName: kind.icon)
                             .frame(width: 28)
                             .accessibilityHidden(true)
                         Text(kind.rawValue)
                             .fontWeight(selectedKind == kind ? .semibold : .regular)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.primary)
+                    .font(TVFullUIType.cardTitle)
                 }
                 .focused($focus, equals: .historyKind(kind))
-                .accessibilityIdentifier("history.kind.\(kind == .live ? "live" : "drama")")
+                .accessibilityIdentifier("history.kind.\(kind.identifier)")
                 .accessibilityLabel(kind.rawValue + "历史记录")
                 .accessibilityAddTraits(selectedKind == kind ? .isSelected : [])
                 .onMoveCommand { direction in
@@ -311,70 +379,84 @@ struct TVFullUIHistoryListView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 50)
-        .padding(.vertical, 20)
         .focusSection()
     }
 
+    @ViewBuilder
     private var emptyState: some View {
-        FullUIEmptyStateView(
-            icon: .clock, tone: .neutral, surface: .page, title: "暂无\(selectedKind.rawValue)观看记录",
-            message: "开始观看后，最近打开的内容会保留在这里", triggerKey: selectedKind
-        )
-        .accessibilityIdentifier("history.empty.\(selectedKind == .live ? "live" : "drama")")
+        if selectedKind == .vod, let warning = vodProgressStore.historyWarning {
+            FullUIEmptyStateView(icon: .triangleAlert, tone: .neutral, surface: .page,
+                                 title: "点播记录读取失败", message: warning) {
+                Button("重新读取", action: retryVodHistory)
+            }
+            .accessibilityIdentifier("history.error.vod")
+        } else {
+            FullUIEmptyStateView(
+                icon: .clock, tone: .neutral, surface: .page, title: "暂无\(selectedKind.rawValue)观看记录",
+                message: selectedKind == .vod ? "播放电影或剧集后，可在这里继续观看。" : "开始观看后，最近打开的内容会保留在这里",
+                triggerKey: selectedKind
+            )
+            .accessibilityIdentifier("history.empty.\(selectedKind.identifier)")
+        }
     }
 
-    private var historyGrid: some View {
-        ScrollView {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.fixed(380), spacing: 50), count: 4),
-                alignment: .center, spacing: 50
-            ) {
-                if selectedKind == .live {
+    private func historyGrid(cardWidth: CGFloat) -> some View {
+        let spacing = TVFullUILayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVFullUILayout.gridColumns)
+        return ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
+                switch selectedKind {
+                case .live:
                     ForEach(Array(liveRooms.enumerated()), id: \.element.id) { index, savedRoom in
                         let room = liveViewModel.roomList.first { $0.id == savedRoom.id } ?? savedRoom
-                        LiveCardView(
-                            index: index,
-                            externalFocusState: $focus,
-                            onMoveCommand: { moveFromCard($0, id: liveFocusID(savedRoom.id)) },
-                            currentLiveModel: room,
-                            historyDeletion: {
-                                requestHistoryRemoval(.live(room), id: liveFocusID(savedRoom.id))
-                            },
-                            historyFocusID: liveFocusID(savedRoom.id)
-                        )
-                        .frame(width: 370, height: 280)
+                        historyCard(.live(savedRoom.id), at: index, width: cardWidth, room: room)
                     }
-                } else {
+                case .shortDrama:
                     ForEach(Array(progressStore.historyEntries.enumerated()), id: \.element.id) { index, entry in
-                        let originalRoom = entry.room
-                        LiveCardView(
-                            index: index,
-                            externalFocusState: $focus,
-                            onMoveCommand: { moveFromCard($0, id: dramaFocusID(entry.id)) },
-                            currentLiveModel: dramaCardRoom(entry, originalRoom: originalRoom),
-                            historySelection: { openDrama(entry) },
-                            historyDeletion: {
-                                requestHistoryRemoval(.shortDrama(entry), id: dramaFocusID(entry.id))
-                            },
-                            historyFocusID: dramaFocusID(entry.id),
-                            historyOriginalRoom: originalRoom
-                        )
-                        .frame(width: 370, height: 280)
+                        let original = entry.room
+                        historyCard(.shortDrama(entry.key), at: index, width: cardWidth,
+                                    room: dramaCardRoom(entry, originalRoom: original), original: original) {
+                            openDrama(entry)
+                        }
+                    }
+                case .vod:
+                    ForEach(Array(vodProgressStore.historyEntries.enumerated()), id: \.element.id) { index, entry in
+                        let original = vodRoom(for: entry)
+                        historyCard(.vod(entry.key), at: index, width: cardWidth,
+                                    room: vodCardRoom(entry, originalRoom: original), original: original) {
+                            openVod(entry)
+                        }
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .center)
-            .safeAreaPadding(.top, 30)
+            .padding(.vertical, TVFullUILayout.verticalSafeArea)
             .focusSection()
         }
+        .tvSettingsScrollFade()
+    }
+
+    private func historyCard(
+        _ record: TVHistoryRecord, at index: Int, width: CGFloat, room: LiveModel,
+        original: LiveModel? = nil, onSelect: (() -> Void)? = nil
+    ) -> some View {
+        LiveCardView(
+            index: index,
+            externalFocusState: $focus,
+            onMoveCommand: { moveFromCard($0, id: record.focusID) },
+            currentLiveModel: room,
+            cardWidth: width,
+            coverHeight: TVFullUILayout.roomCoverHeight(for: width),
+            onCoverPresentationChange: { isPresentingCardCover = $0 },
+            historySelection: onSelect,
+            historyDeletion: { requestHistoryRemoval(record) },
+            historyFocusID: record.focusID,
+            historyOriginalRoom: original
+        )
     }
 
     private func dramaCardRoom(_ entry: ShortDramaHistoryEntry, originalRoom: LiveModel?) -> LiveModel {
         let episode = entry.episodeNumber.map { "第\($0)集" } ?? entry.episodeTitle ?? "继续观看"
-        let minutes = String(format: "%.0f", floor(entry.position / 60))
-        let seconds = String(format: "%02.0f", floor(entry.position.truncatingRemainder(dividingBy: 60)))
-        let progress = entry.completed ? "已看完" : "\(minutes):\(seconds)"
+        let progress = entry.completed ? "已看完" : tvPlayerTimeLabel(entry.position)
         let subtitle = originalRoom == nil ? "插件不可用" : "\(episode) · \(progress)"
         return LiveModel(
             userName: entry.title, roomTitle: subtitle, roomCover: entry.coverURL ?? "",
@@ -384,95 +466,134 @@ struct TVFullUIHistoryListView: View {
         )
     }
 
+    private func vodRoom(for entry: VodHistoryEntry) -> LiveModel? {
+        let pluginID = entry.key.pluginID
+        guard SandboxPluginCatalog.isInstalled(pluginId: pluginID),
+              let platform = LiveParseJSPlatformManager.platform(forPluginId: pluginID),
+              LiveParseJSPlatformManager.platform(for: platform.liveType)?.pluginId == pluginID else { return nil }
+        return LiveModel(
+            userName: platform.displayName, roomTitle: entry.title, roomCover: entry.coverURL ?? "",
+            userHeadImg: "", liveType: platform.liveType, liveState: nil, userId: "",
+            roomId: entry.key.workID, liveWatchedCount: nil
+        )
+    }
+
+    private func vodCardRoom(_ entry: VodHistoryEntry, originalRoom: LiveModel?) -> LiveModel {
+        let episode = entry.metadata.kind == .movie ? "电影" :
+            entry.episodeNumber.map { "第\($0)集" } ?? entry.episodeTitle ?? "剧集"
+        let progress = entry.completed ? "已看完" : tvPlayerTimeLabel(entry.position)
+        let subtitle = originalRoom == nil ? "插件不可用" : "\(episode) · \(progress)"
+        return LiveModel(
+            userName: entry.title, roomTitle: subtitle, roomCover: entry.coverURL ?? "",
+            userHeadImg: "", liveType: originalRoom?.liveType ?? .placeholder, liveState: nil, userId: "",
+            roomId: entry.key.workID, liveWatchedCount: nil
+        )
+    }
+
     private func openDrama(_ entry: ShortDramaHistoryEntry) {
+        guard acceptsHistoryActions, selectedKind == .shortDrama else { return }
         guard let room = entry.room else {
             feedbackMessage = "此短剧的插件当前不可用。重新安装对应插件后可继续观看，播放进度会保留。"
             return
         }
-        playedDramaKey = entry.key
+        playbackFocusID = TVHistoryRecord.shortDrama(entry.key).focusID
         playingDrama = room
     }
 
-    private func restoreDramaFocus() {
-        if let key = playedDramaKey,
-           let entry = progressStore.historyEntries.first(where: { $0.key == key }) {
-            focus = .historyContent(dramaFocusID(entry.id))
+    private func retryVodHistory() {
+        vodProgressStore.loadHistory()
+        if vodProgressStore.historyWarning == nil { focusSelectedKind() }
+    }
+
+    private func openVod(_ entry: VodHistoryEntry) {
+        guard acceptsHistoryActions, selectedKind == .vod else { return }
+        guard let room = vodRoom(for: entry), VodHostRouting.isVod(room) else {
+            feedbackMessage = "此点播作品的插件当前不可用。请安装或更新对应插件后继续观看，播放进度会保留。"
+            return
+        }
+        playbackFocusID = TVHistoryRecord.vod(entry.key).focusID
+        playingVod = room
+    }
+
+    private func restorePlaybackFocus() {
+        if let playbackFocusID, historyFocusIDs.contains(playbackFocusID) {
+            focus = .historyContent(playbackFocusID)
         } else {
             focusSelectedKind()
         }
-        playedDramaKey = nil
+        playbackFocusID = nil
     }
 
     private func moveFromCard(_ direction: MoveCommandDirection, id: String) {
         guard let index = historyFocusIDs.firstIndex(of: id) else { return }
-        if direction == .up, index < 4 { focusSelectedKind() }
+        if direction == .up, index < TVFullUILayout.gridColumns { focusSelectedKind() }
     }
 
     private func focusSelectedKind() {
         focus = .historyKind(selectedKind)
     }
 
-    private func restoreFocusAfterRemoval(index: Int) {
-        let remainingIDs = historyFocusIDs
-        if remainingIDs.isEmpty {
-            focusSelectedKind()
-        } else {
-            focus = .historyContent(remainingIDs[min(index, remainingIDs.count - 1)])
-        }
-    }
-
-    private func requestHistoryRemoval(_ record: TVHistoryPendingRemoval.Record, id: String) {
-        // Keep the source alive until tvOS returns focus after the menu closes.
-        // Menu content can stay cached, so its onDisappear is not a dismissal signal.
-        // Only a new focus change after this request can commit the deletion.
-        pendingHistoryRemoval = TVHistoryPendingRemoval(focusID: id, record: record)
-        Logger.debug(
-            "History menu deletion requested: sourceFocused=\(focus == .historyContent(id))",
-            category: .ui
-        )
-    }
-
-    private func finishPendingHistoryRemoval() {
-        guard let pending = pendingHistoryRemoval,
-              focus == .historyContent(pending.focusID) else { return }
+    private func leaveHistory() {
+        isVisible = false
         pendingHistoryRemoval = nil
-        Logger.debug("History menu deletion committed after focus returned", category: .ui)
-        switch pending.record {
-        case .live(let room):
-            removeLiveHistory(room)
-        case .shortDrama(let entry):
-            removeDramaHistory(entry)
-        }
     }
 
-    private func removeLiveHistory(_ room: LiveModel) {
-        guard let index = historyFocusIDs.firstIndex(of: liveFocusID(room.id)) else { return }
-        appViewModel.historyViewModel.removeHistories(ids: [room.id])
-        refreshLiveRooms()
-        restoreFocusAfterRemoval(index: index)
+    private func requestHistoryRemoval(_ record: TVHistoryRecord) {
+        // tvOS 关闭长按菜单时仍需源卡承接焦点。取消菜单不会执行此动作。
+        guard acceptsHistoryActions, historyFocusIDs.contains(record.focusID) else { return }
+        pendingHistoryRemoval = record
     }
 
-    private func removeDramaHistory(_ entry: ShortDramaHistoryEntry) {
-        guard let index = historyFocusIDs.firstIndex(of: dramaFocusID(entry.id)) else { return }
+    private func finishPendingHistoryRemoval(on next: FocusableField) {
+        guard let record = pendingHistoryRemoval else { return }
+        // 只消费菜单关闭后的第一次有效回焦。焦点转到别处即撤销请求，
+        // 不能等用户以后再次路过源卡时才删除。
+        pendingHistoryRemoval = nil
+        guard acceptsHistoryActions, next == .historyContent(record.focusID),
+              let index = historyFocusIDs.firstIndex(of: record.focusID) else { return }
         do {
-            try progressStore.removeHistory(for: entry.key)
-            restoreFocusAfterRemoval(index: index)
+            switch record {
+            case .live(let id):
+                appViewModel.historyViewModel.removeHistories(ids: [id])
+                refreshLiveRooms()
+            case .shortDrama(let key):
+                try progressStore.removeHistory(for: key)
+            case .vod(let key):
+                try vodProgressStore.removeHistory(for: key)
+            }
+            let remaining = historyFocusIDs
+            if remaining.isEmpty {
+                focusSelectedKind()
+            } else {
+                focus = .historyContent(remaining[min(index, remaining.count - 1)])
+            }
         } catch {
-            feedbackMessage = "删除观看记录失败：\(error.localizedDescription)"
+            feedbackMessage = "删除观看记录失败，请重试。"
         }
     }
 
     private func clearSelectedHistory() {
+        pendingHistoryRemoval = nil
         do {
-            if selectedKind == .shortDrama {
-                try progressStore.clearHistory()
-            } else {
+            switch selectedKind {
+            case .live:
                 appViewModel.historyViewModel.removeHistories(ids: Set(liveRooms.map(\.id)))
                 refreshLiveRooms()
+            case .shortDrama:
+                try progressStore.clearHistory()
+            case .vod:
+                // 每部作品独立持久化。失败项保留在列表中，已隐藏的作品仍保留逐集进度。
+                let keys = vodProgressStore.historyEntries.map(\.key)
+                var failed = 0
+                for key in keys {
+                    do { try vodProgressStore.removeHistory(for: key) }
+                    catch { failed += 1 }
+                }
+                if failed > 0 { feedbackMessage = "有 \(failed) 条点播记录未能清除，请重试。" }
             }
             focusSelectedKind()
         } catch {
-            feedbackMessage = "清空观看记录失败：\(error.localizedDescription)"
+            feedbackMessage = "部分观看记录未能清除，请重试。"
         }
     }
 }

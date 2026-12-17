@@ -51,11 +51,16 @@ public struct PlatformDeviceLoginView: View {
                             PlatformAPITokenStatusLabel(pluginId: entry.pluginId)
                             if let challenge, !finished {
                                 if let qrImage {
-                                    Image(decorative: qrImage, scale: 1)
-                                        .interpolation(.none).resizable().scaledToFit()
-                                        .frame(maxWidth: 280, maxHeight: 280)
-                                        .padding(16).background(.white, in: RoundedRectangle(cornerRadius: 12))
-                                        .accessibilityLabel("用手机扫描以打开授权页面")
+                                    #if os(tvOS)
+                                    if tvFullUIBackNavigation {
+                                        Image(qrImage, scale: 1, label: Text("用手机扫描以打开授权页面"))
+                                            .tvFullUIQRCode()
+                                    } else {
+                                        standardQRCode(qrImage)
+                                    }
+                                    #else
+                                    standardQRCode(qrImage)
+                                    #endif
                                 }
                                 Text(challenge.userCode).font(.title.monospaced().bold())
                                     .accessibilityLabel("设备码：\(challenge.userCode)")
@@ -116,6 +121,14 @@ public struct PlatformDeviceLoginView: View {
             qrImage = nil
             Task { await LiveParsePlugins.shared.deviceAuth.cancel(pluginId: entry.pluginId, loginId: id, manager: LiveParsePlugins.shared) }
         }
+    }
+
+    private func standardQRCode(_ image: CGImage) -> some View {
+        Image(decorative: image, scale: 1)
+            .interpolation(.none).resizable().scaledToFit()
+            .frame(maxWidth: 280, maxHeight: 280)
+            .padding(16).background(.white, in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityLabel("用手机扫描以打开授权页面")
     }
 
     private func close() {

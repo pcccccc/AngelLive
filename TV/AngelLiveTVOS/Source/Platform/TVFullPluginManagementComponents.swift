@@ -2,61 +2,75 @@ import SwiftUI
 import AngelLiveCore
 import SharedAssets
 
-nonisolated enum TVPluginLayout {
-    static let pageMargin: CGFloat = 96
-    static let topMargin: CGFloat = 54
+enum TVPluginLayout {
+    static let pageMargin = TVFullUILayout.horizontalSafeArea
+    static let topMargin = TVFullUILayout.verticalSafeArea
     static let sectionSpacing: CGFloat = 44
     static let headingSpacing: CGFloat = 20
     static let titleSpacing: CGFloat = 30
-    static let cardSpacing: CGFloat = 44
-    static let cardWidth: CGFloat = 260
-    static let cardHeight: CGFloat = 160
-    /// 128px artwork draws 1:1 at 2x. Smaller bitmaps stay at pixel size / scale.
-    static let iconSide: CGFloat = 64
-    /// Unfocused system card and bordered-row fill sampled on the 4K capture.
-    static let installedSurface = Color(.sRGB, red: 25.0 / 255.0, green: 25.0 / 255.0, blue: 25.0 / 255.0, opacity: 1)
-    static let brandWashOpacity: CGFloat = 0.12
-    static let discoveryWidth: CGFloat = 420
-    static let discoveryHeight: CGFloat = 140
-    static let discoveryIconSide: CGFloat = 86
+    static let summaryWidth: CGFloat = 920
+    static let sourceWidth: CGFloat = 396
+    static let headerHeight: CGFloat = 108
+    static let headerRadius: CGFloat = 24
+    // Five compact cards share the header's leading and trailing edges.
+    static let cardSpacing: CGFloat = 25
+    static let cardWidth: CGFloat = 332
+    static let cardHeight: CGFloat = 132
+    static let iconSide: CGFloat = 56
     static let cornerRadius: CGFloat = 22
-    static let summaryHeight: CGFloat = 190
-    static let actionContentHeight: CGFloat = 50
+    static let actionContentHeight = TVFullUILayout.defaultControlHeight
     static let actionSpacing: CGFloat = 24
     static let actionSymbolSide: CGFloat = 36
-    static let cardStatusSymbolSide: CGFloat = 58
+    static let cardStatusSymbolSide: CGFloat = 48
     static let progressLineWidth: CGFloat = 3
     static let progressStopSide: CGFloat = 12
     static let completionFeedbackDuration: Duration = .milliseconds(900)
     static let destructiveSpacing: CGFloat = 44
     static let infoSpacing: CGFloat = 14
-    static let detailIcon: CGFloat = 240
-    static let qrSide: CGFloat = 280
+    static let detailIcon: CGFloat = 72
     static let focusBleed: CGFloat = 48
     // Measured system-font side bearings on the native 2x television capture.
     static let titleInkInset: CGFloat = 2
     static let headingInkInset: CGFloat = 2
     static let installedHeadingInkInset: CGFloat = 4
-    static let captionBottomInset: CGFloat = 6
     static let failure = Color.red
     static let success = Color.green
     static let activity = Color.blue
 }
 
 enum TVPluginStatus {
+    static func isInstallingAll(manager: PluginSourceManager) -> Bool {
+        manager.installBatch.isRunning && manager.installBatch.pluginIds.count > 1
+    }
+
+    static func showsInstallAll(manager: PluginSourceManager, count: Int) -> Bool {
+        count > 1 || isInstallingAll(manager: manager)
+    }
+
+    static func canFocusInstallAll(manager: PluginSourceManager, count: Int) -> Bool {
+        isInstallingAll(manager: manager) || (count > 1 && !manager.isManagementBusy)
+    }
+
     static func sourceFailures(manager: PluginSourceManager) -> [String] {
         manager.sourceURLs.filter { manager.health(for: $0).isFailed }
     }
 
-    static func hasTaskFailures(manager: PluginSourceManager) -> Bool {
-        manager.errorMessage != nil || !manager.updateBatch.failedPluginIds.isEmpty ||
-            !manager.installBatch.failedPluginIds.isEmpty
+    static func failedInstalls(manager: PluginSourceManager) -> [String] {
+        let failures = manager.installBatch.failedPluginIds
+        guard !failures.isEmpty else { return [] }
+        let visible = Set(manager.remotePlugins.map(\.id))
+        return failures.filter { visible.contains($0) && manager.installedVersion(for: $0) == nil }
+    }
+
+    static func failedUpdates(manager: PluginSourceManager) -> [String] {
+        manager.updateBatch.failedPluginIds.filter { manager.hasUpdate(for: $0) }
     }
 
     static func resolve(manager: PluginSourceManager, ids: [String], hasChecked: Bool) -> PluginManagementSummaryState {
         PluginManagementSummaryState.resolve(
             isRunning: manager.activeInstallationCount > 0,
-            hasTaskFailures: hasTaskFailures(manager: manager),
+            hasTaskFailures: manager.errorMessage != nil || !failedUpdates(manager: manager).isEmpty ||
+                !failedInstalls(manager: manager).isEmpty,
             updateCount: ids.filter { manager.hasUpdate(for: $0) }.count,
             isChecking: manager.isFetchingIndex || manager.isCheckingUpdates,
             hasSourceFailures: !sourceFailures(manager: manager).isEmpty,
@@ -66,11 +80,9 @@ enum TVPluginStatus {
     static func phase(_ id: String, manager: PluginSourceManager) -> PluginManagementRowPhase {
         let remote = manager.latestDisplayItem(for: id) ?? manager.remotePlugins.first { $0.id == id }
         let action = manager.managementActionState(for: id, remote: remote)
-        let isWaiting = manager.isPendingInstallation(for: id) &&
-            manager.installBatch.currentPluginId != id && manager.updateBatch.currentPluginId != id
         return PluginManagementRowPhase.resolve(
             actionState: action,
-            isWaiting: isWaiting,
+            isWaiting: manager.isWaitingForInstallation(for: id),
             isSuccessful: action == .installed &&
                 (manager.updateBatch.outcomes[id] == .updated || manager.installBatch.outcomes[id] == .installed))
     }
@@ -110,91 +122,186 @@ enum TVPluginInstallationActivity: Equatable {
     }
 }
 
+private struct TVPluginButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 18
+    var focusScale: CGFloat = 1.02
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(Surface(
+            cornerRadius: cornerRadius, focusScale: focusScale,
+            destructive: configuration.role == .destructive, isPressed: configuration.isPressed
+        ))
+    }
+
+    private struct Surface: ViewModifier {
+        let cornerRadius: CGFloat
+        let focusScale: CGFloat
+        let destructive: Bool
+        let isPressed: Bool
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        private var foreground: Color {
+            if destructive {
+                return isFocused
+                    ? Color(red: 158 / 255, green: 24 / 255, blue: 21 / 255)
+                    : Color(red: 255 / 255, green: 105 / 255, blue: 97 / 255)
+            }
+            return isFocused ? TVFullUISurface.focusForeground : .white
+        }
+
+        func body(content: Content) -> some View {
+            content
+                .foregroundStyle(foreground)
+                .tvFullUIRowSurface(isFocused: isFocused, cornerRadius: cornerRadius,
+                    idleFill: destructive ? Color.red.opacity(0.16) : TVFullUISurface.cardFill)
+                .scaleEffect(isFocused && !reduceMotion ? focusScale : 1)
+                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+                .opacity(isEnabled ? (isPressed ? 0.8 : 1) : 0.45)
+        }
+    }
+}
+
+/// Only the live host observes credentials and playlist changes. The offline audit has neither.
+struct TVPluginHostData {
+    let playlistCount: Int
+    let loggedInByPluginID: [String: Bool]
+}
+
+struct TVPluginHostDataReader<Content: View>: View {
+    @ObservedObject private var credentials = PlatformCredentialSyncService.shared
+    @State private var playlistCount = PlaylistInstanceStore.shared.all().count
+    let content: (TVPluginHostData) -> Content
+
+    var body: some View {
+        content(TVPluginHostData(playlistCount: playlistCount, loggedInByPluginID: credentials.loggedInByPluginId))
+            .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
+                playlistCount = PlaylistInstanceStore.shared.all().count
+            }
+    }
+}
+
 struct TVPluginManagementHeader: View {
     let manager: PluginSourceManager
     let ids: [String]
+    let availableCount: Int
     let hasChecked: Bool
+    let canStart: Bool
+    let playlistCount: Int
     let focus: FocusState<TVFullPluginFocus?>.Binding
     let summaryAction: () -> Void
-    let updateSummaryAll: () -> Void
-    let check: () -> Void
     let sources: () -> Void
+    let addSource: () -> Void
 
     var body: some View {
         let state = TVPluginStatus.resolve(manager: manager, ids: ids, hasChecked: hasChecked)
-        let updates = ids.filter { manager.hasUpdate(for: $0) }
-        let sourceFailures = TVPluginStatus.sourceFailures(manager: manager)
-        let showsUpdateAll = state.showsInstalledHeaderUpdateAll(
-            searchIsEmpty: true, isChecking: manager.isFetchingIndex || manager.isCheckingUpdates,
-            updateIDs: updates, retryUpdateIDs: manager.updateBatch.failedPluginIds
-        )
+        let failures = TVPluginStatus.sourceFailures(manager: manager).count
         VStack(alignment: .leading, spacing: TVPluginLayout.titleSpacing) {
-            Text("插件").font(.largeTitle.bold())
+            Text("插件").font(TVFullUIType.pageTitle)
                 .padding(.leading, -TVPluginLayout.titleInkInset)
                 .accessibilityAddTraits(.isHeader)
-            HStack(spacing: TVPluginLayout.cardSpacing) {
-                TVPluginSummaryCard(manager: manager, ids: ids, state: state, updates: updates,
-                    sourceFailureCount: sourceFailures.count, action: summaryAction)
+            HStack(spacing: TVPluginLayout.actionSpacing) {
+                TVPluginSummaryCard(manager: manager, ids: ids, availableCount: availableCount, state: state,
+                    sourceFailureCount: failures, isFocused: focus.wrappedValue == .summary, action: summaryAction)
                     .focused(focus, equals: .summary)
-                    .frame(maxWidth: .infinity)
-                VStack(spacing: TVPluginLayout.actionSpacing) {
-                    TVFullOperationRow(
-                        title: showsUpdateAll ? "全部更新" : (manager.isFetchingIndex ? "检查中" : "检查更新"),
-                        symbol: showsUpdateAll ? "arrow.down.circle" : "arrow.clockwise",
-                        trailing: showsUpdateAll ? String(updates.count) : nil,
-                        disabled: manager.isManagementBusy,
-                        action: showsUpdateAll ? updateSummaryAll : check
-                    )
-                        .focused(focus, equals: .check)
-                    TVFullOperationRow(title: "来源", symbol: "link",
-                        trailing: sourceFailures.isEmpty
-                            ? String(manager.sourceURLs.count + PlaylistInstanceStore.shared.all().count)
-                            : "\(sourceFailures.count) 个异常",
-                        trailingColor: sourceFailures.isEmpty ? .secondary : .orange,
-                        action: sources)
-                        .focused(focus, equals: .sources)
+                    .frame(maxWidth: TVPluginLayout.summaryWidth)
+                sourceButton(title: "来源", symbol: "link", action: sources) {
+                    Text(failures == 0 ? "\(manager.sourceURLs.count + playlistCount)" : "\(failures) 个异常")
+                        .font(TVFullUIType.cardMeta)
+                        .monospacedDigit()
+                        .foregroundStyle(sourceStatusColor(failures: failures))
                 }
-                .frame(maxWidth: .infinity)
+                .focused(focus, equals: .sources)
+                sourceButton(title: "添加来源", symbol: "plus", action: addSource) { EmptyView() }
+                    .focused(focus, equals: .addSource)
             }
+            .buttonStyle(TVPluginButtonStyle(cornerRadius: TVPluginLayout.headerRadius, focusScale: 1.03))
+            .focusEffectDisabled()
+            .fixedSize(horizontal: false, vertical: true)
             .focusSection()
         }
+    }
+
+    private func sourceStatusColor(failures: Int) -> Color {
+        if focus.wrappedValue == .sources { return TVFullUISurface.focusForeground }
+        return failures == 0 ? .white.opacity(0.72) : .orange
+    }
+
+    private func sourceButton<Status: View>(
+        title: String, symbol: String, action: @escaping () -> Void, @ViewBuilder status: () -> Status
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 18) {
+                Image(systemName: symbol)
+                    .frame(width: TVPluginLayout.actionSymbolSide)
+                    .accessibilityHidden(true)
+                Text(title)
+                Spacer(minLength: 0)
+                status()
+            }
+            .font(TVFullUIType.panelSection)
+            .lineLimit(1)
+            .padding(.horizontal, 28)
+            .frame(maxWidth: .infinity, minHeight: TVPluginLayout.headerHeight, maxHeight: .infinity)
+        }
+        .frame(maxWidth: TVPluginLayout.sourceWidth)
+        .disabled(!canStart)
     }
 }
 
 private struct TVPluginSummaryCard: View {
     let manager: PluginSourceManager
     let ids: [String]
+    let availableCount: Int
     let state: PluginManagementSummaryState
-    let updates: [String]
     let sourceFailureCount: Int
+    let isFocused: Bool
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .subheadline) private var subtitleSize: CGFloat = 23
 
     var body: some View {
+        let ink = isFocused ? TVFullUISurface.focusForeground : Color.white
         Button(action: action) {
-            HStack(spacing: 28) {
-                if case .updates = state {
-                    HStack(spacing: -22) {
-                        ForEach(Array(updates.prefix(3)), id: \.self) { id in
-                            TVPluginManagementIcon(pluginID: id, name: manager.managementDisplayName(for: id),
-                                remote: (manager.latestDisplayItem(for: id) ?? manager.remotePlugins.first { $0.id == id })?.item, size: 76)
-                        }
-                    }
-                } else {
-                    Image(systemName: symbol).font(.system(size: 52, weight: .medium))
-                        .foregroundStyle(color).frame(width: 76)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(title).font(.title3.bold()).monospacedDigit().lineLimit(1)
-                    Text(subtitle).font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                    Text(hint).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            HStack(spacing: 20) {
+                Image(systemName: symbol)
+                    .font(.system(size: 40, weight: .medium))
+                    .foregroundStyle(isFocused ? ink : color)
+                    .frame(width: 48)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: titleSize, weight: .bold))
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: title)
+                    Text(subtitle).font(.system(size: subtitleSize))
+                        .foregroundStyle(ink.opacity(0.72))
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: subtitle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 10) {
+                    Text(actionTitle)
+                    if state == .current || state == .unchecked, !manager.sourceURLs.isEmpty,
+                       !ids.isEmpty || availableCount == 0 {
+                        Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+                    }
+                }
+                .font(TVFullUIType.badge)
+                .padding(.horizontal, 22)
+                .frame(height: TVFullUILayout.minControlSize)
+                .background(ink.opacity(0.10), in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 32)
-            .frame(height: TVPluginLayout.summaryHeight)
+            .monospacedDigit()
+            .lineLimit(1)
+            .padding(.horizontal, 28)
+            .frame(maxWidth: .infinity, minHeight: TVPluginLayout.headerHeight, maxHeight: .infinity)
         }
-        .buttonStyle(.card)
         .accessibilityIdentifier("plugins.summary")
+        .accessibilityLabel(actionTitle)
+        .accessibilityValue("\(title)，\(subtitle)")
     }
 
     private var title: String {
@@ -203,36 +310,57 @@ private struct TVPluginSummaryCard: View {
             let count = manager.activeInstallationCount
             return manager.updateBatch.isRunning ? "正在更新 \(count) 个插件" : "正在安装 \(count) 个插件"
         case .failed:
-            if TVPluginStatus.hasTaskFailures(manager: manager) { return "部分操作未完成" }
+            if failedCount > 0 { return "\(failedCount) 个插件操作失败" }
+            if manager.errorMessage != nil { return "操作未完成" }
             return sourceFailureCount == manager.sourceURLs.count ? "来源未能检查" : "部分来源未能检查"
         case .updates(let count): return "\(count) 个更新可用"
         case .checking: return "正在检查更新"
-        case .current: return "全部最新"
-        case .unchecked: return ids.isEmpty ? "还没有安装插件" : "检查插件更新"
+        case .current, .unchecked:
+            if manager.sourceURLs.isEmpty { return "尚未添加订阅源" }
+            if ids.isEmpty { return "还没有安装插件" }
+            return state == .current ? "全部最新" : "检查插件更新"
         }
+    }
+
+    private var failedCount: Int {
+        let failed = TVPluginStatus.failedInstalls(manager: manager)
+        return failed.isEmpty ? TVPluginStatus.failedUpdates(manager: manager).count : failed.count
     }
 
     private var subtitle: String {
         switch state {
         case .running:
-            let id = manager.updateBatch.currentPluginId ?? manager.installBatch.currentPluginId
-            return id.map { manager.managementDisplayName(for: $0) } ?? "正在准备"
-        case .failed: return "打开来源可查看连接状态，旧版本仍可用"
-        case .updates: return updates.map { manager.managementDisplayName(for: $0) }.joined(separator: "、")
+            if manager.installBatch.isAwaitingConsent, let id = manager.activeBatchCurrentPluginId {
+                return "等待确认 \(manager.managementDisplayName(for: id))"
+            }
+            return manager.activeBatchStageDescription
+        case .failed:
+            if failedCount > 0 { return "可在插件详情中查看失败原因" }
+            if let message = manager.errorMessage { return TVPluginStatus.failureReason(message) }
+            if availableCount > 1 { return "发现 \(availableCount) 个可安装插件" }
+            return "打开来源可查看连接状态，旧版本仍可用"
+        case .updates:
+            if sourceFailureCount > 0 { return "\(sourceFailureCount) 个来源未能检查" }
+            return "已安装 \(ids.count) 个插件"
         case .checking: return "正在读取 \(manager.sourceURLs.count) 个订阅源"
-        case .current: return "已安装 \(ids.count) 个插件"
-        case .unchecked: return manager.sourceURLs.isEmpty ? "添加来源以发现插件" : "从发现货架选择插件"
+        case .current, .unchecked:
+            if manager.sourceURLs.isEmpty { return "扫描二维码输入订阅地址或播放列表地址" }
+            if !ids.isEmpty { return "已安装 \(ids.count) 个插件" }
+            return availableCount > 0 ? "发现 \(availableCount) 个可安装插件" : "未发现可安装插件"
         }
     }
 
-    private var hint: String {
+    private var actionTitle: String {
         switch state {
-        case .running: "全部停止"
-        case .failed: "按下重试"
-        case .updates:
-            sourceFailureCount > 0 ? "按下全部更新 · \(sourceFailureCount) 个来源未能检查" : "按下全部更新"
+        case .running: manager.activeBatchTotalCount > 1 ? "全部停止" : "停止"
+        case .failed: failedCount > 0 ? "重试失败项" : "重试"
+        case .updates: "全部更新"
         case .checking: "请稍候"
-        case .current, .unchecked: "按下检查更新"
+        case .current, .unchecked:
+            if manager.sourceURLs.isEmpty { "添加来源" }
+            else if ids.isEmpty && availableCount > 1 { "全部安装（\(availableCount)）" }
+            else if ids.isEmpty && availableCount == 1 { "查看插件" }
+            else { "检查更新" }
         }
     }
 
@@ -259,147 +387,231 @@ struct TVPluginShelf: View {
     let title: String
     let ids: [String]
     let installed: Bool
+    let host: TVPluginHostData?
     let completingIDs: Set<String>
     let manager: PluginSourceManager
     let availability: PluginAvailabilityService
     let focus: FocusState<TVFullPluginFocus?>.Binding
-    let open: (String, TVFullPluginFocus) -> Void
+    let open: (String) -> Void
     let action: (String) -> Void
-    let emptyAction: () -> Void
+    let installableCount: Int
+    var installAll: (() -> Void)?
+    var stop: (() -> Void)?
+    var moveFromInstallAll: ((MoveCommandDirection) -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let showsInstallAll = TVPluginStatus.showsInstallAll(manager: manager, count: installableCount)
         VStack(alignment: .leading, spacing: TVPluginLayout.headingSpacing) {
-            TVFullPluginSectionHeader(title: title, count: ids.count,
-                leadingInkInset: installed ? TVPluginLayout.installedHeadingInkInset : TVPluginLayout.headingInkInset)
+            HStack(alignment: .firstTextBaseline) {
+                TVFullPluginSectionHeader(title: title, count: installed ? ids.count : installableCount,
+                    leadingInkInset: installed ? TVPluginLayout.installedHeadingInkInset : TVPluginLayout.headingInkInset)
+                Spacer()
+                if !installed, showsInstallAll, let installAll, let stop, let moveFromInstallAll {
+                    TVPluginInstallAllButton(manager: manager, count: installableCount,
+                        installAll: installAll, stop: stop)
+                        .focused(focus, equals: .installAll)
+                        .onMoveCommand(perform: moveFromInstallAll)
+                }
+            }
+            .padding(.horizontal, TVPluginLayout.pageMargin)
+            .focusSection()
             if ids.isEmpty {
-                TVPluginEmptyState(title: installed ? "还没有安装插件" : "没有可安装的插件",
-                    message: manager.sourceURLs.isEmpty ? "添加来源以获取插件。" :
-                        (installed ? "从发现货架中选择插件安装。" : "可以在来源中刷新目录。"),
-                    actionTitle: "管理来源", action: emptyAction)
+                emptyContent
+                    .padding(.horizontal, TVPluginLayout.pageMargin)
             } else {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: TVPluginLayout.cardSpacing) {
                         ForEach(ids, id: \.self) { id in
-                            TVPluginShelfCard(pluginID: id, installed: installed, manager: manager,
+                            TVPluginShelfCard(pluginID: id, installed: installed, host: host, manager: manager,
                                 availability: availability, showsCompletion: completingIDs.contains(id), focus: focus,
-                                open: { open(id, .detailAction) }, action: { action(id) },
-                                uninstall: { open(id, .detailUninstall) })
+                                open: { open(id) }, action: { action(id) })
+                                .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
                         }
                     }
-                    .padding(.vertical, TVPluginLayout.focusBleed / 2)
                 }
-                .contentMargins(.horizontal, TVPluginLayout.focusBleed / 2, for: .scrollContent)
-                .padding(.horizontal, -TVPluginLayout.focusBleed / 2)
-                .padding(.vertical, -TVPluginLayout.focusBleed / 2)
+                .contentMargins(.horizontal, TVPluginLayout.pageMargin, for: .scrollContent)
+                .scrollClipDisabled()
+                .scrollIndicators(.hidden)
+                .focusSection()
+                .onMoveCommand { direction in
+                    guard direction == (installed ? .down : .up),
+                          TVPluginStatus.canFocusInstallAll(manager: manager, count: installableCount) else { return }
+                    focus.wrappedValue = .installAll
+                }
             }
         }
-        .padding(.bottom, installed && !ids.isEmpty ? -TVPluginLayout.captionBottomInset : 0)
-        .focusSection()
+    }
+
+    @ViewBuilder
+    private var emptyContent: some View {
+        let failures = TVPluginStatus.sourceFailures(manager: manager)
+        if manager.isFetchingIndex {
+            ProgressView("正在读取来源").font(TVFullUIType.body)
+                .frame(maxWidth: .infinity, minHeight: TVPluginLayout.cardHeight, alignment: .leading)
+        } else if let message = manager.errorMessage {
+            TVPluginEmptyState(title: "操作未完成", message: TVPluginStatus.failureReason(message))
+        } else if !failures.isEmpty {
+            TVPluginEmptyState(title: failures.count == manager.sourceURLs.count ? "来源无法读取" : "部分来源无法读取",
+                message: "请在来源中检查连接并刷新。")
+        } else {
+            TVPluginEmptyState(title: "没有可安装的插件", message: manager.sourceURLs.isEmpty
+                ? "选择上方的「添加来源」以发现插件。" : "可以在来源中刷新目录。")
+        }
+    }
+}
+
+private struct TVPluginInstallAllButton: View {
+    let manager: PluginSourceManager
+    let count: Int
+    let installAll: () -> Void
+    let stop: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let running = TVPluginStatus.isInstallingAll(manager: manager)
+        let title = running ? "全部停止" : "全部安装（\(count)）"
+        Button(action: running ? stop : installAll) {
+            HStack(spacing: 16) {
+                if running {
+                    TVPluginInstallationRing(
+                        activity: .progress(.downloading(manager.activeBatchProgressFraction)), showsStop: true)
+                        .frame(width: TVPluginLayout.actionSymbolSide, height: TVPluginLayout.actionSymbolSide)
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .frame(width: TVPluginLayout.actionSymbolSide, height: TVPluginLayout.actionSymbolSide)
+                        .accessibilityHidden(true)
+                }
+                ZStack {
+                    Text("全部安装（\(running ? manager.installBatch.pluginIds.count : count)）")
+                        .hidden().accessibilityHidden(true)
+                    Text(title).contentTransition(reduceMotion ? .identity : .numericText())
+                }
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+            }
+            .font(TVFullUIType.panelSection)
+            .frame(minWidth: 224)
+            .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: title)
+        }
+        .buttonStyle(TVFullUIPillButtonStyle(idleFill: TVFullUISurface.selectedFill))
+        .focusEffectDisabled()
+        .disabled(!TVPluginStatus.canFocusInstallAll(manager: manager, count: count))
+        .accessibilityIdentifier("plugins.installAll")
+        .accessibilityLabel(title)
+        .accessibilityValue(running
+            ? "已处理 \(manager.activeBatchCompletedCount) 个，共 \(manager.activeBatchTotalCount) 个，\(manager.activeBatchStageDescription)"
+            : "")
     }
 }
 
 private struct TVPluginShelfCard: View {
     let pluginID: String
     let installed: Bool
+    let host: TVPluginHostData?
     let manager: PluginSourceManager
     let availability: PluginAvailabilityService
     let showsCompletion: Bool
     let focus: FocusState<TVFullPluginFocus?>.Binding
     let open: () -> Void
     let action: () -> Void
-    let uninstall: () -> Void
-    @ObservedObject private var credentials = PlatformCredentialSyncService.shared
     @Environment(\.colorSchemeContrast) private var contrast
-    private var phase: PluginManagementRowPhase { TVPluginStatus.phase(pluginID, manager: manager) }
+    @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 27
+    @ScaledMetric(relativeTo: .subheadline) private var subtitleSize: CGFloat = 23
+    @ScaledMetric(relativeTo: .headline) private var cardWidth = TVPluginLayout.cardWidth
+
+    private var focusID: TVFullPluginFocus { installed ? .installed(pluginID) : .available(pluginID) }
 
     var body: some View {
-        let name = manager.managementDisplayName(for: pluginID)
         let entry = manager.latestDisplayItem(for: pluginID) ?? manager.remotePlugins.first { $0.id == pluginID }
-        let remote = entry?.item
-        let phase = phase
+        let name = host == nil ? (entry?.displayName ?? pluginID) : manager.managementDisplayName(for: pluginID)
+        let phase = TVPluginStatus.phase(pluginID, manager: manager)
         let activity = TVPluginInstallationActivity(phase: phase, manager: manager, pluginID: pluginID)
-        let subtitle = subtitle(phase: phase, activity: activity,
-                                requiresLogin: availability.requiresLogin(for: pluginID, remote: entry))
-        Button(action: open) {
-            if installed {
-                TVPluginInstalledArtwork(pluginID: pluginID, name: name, remote: remote,
-                    revision: availability.catalogRevision, phase: phase, activity: activity,
-                    showsCompletion: showsCompletion)
-                    .hoverEffect(.highlight)
-                Text(name).font(.headline).lineLimit(2, reservesSpace: true)
-                    .frame(width: TVPluginLayout.cardWidth, alignment: .leading)
-                Text(subtitle).font(.caption).foregroundStyle(captionColor(phase)).lineLimit(1)
-                    .frame(width: TVPluginLayout.cardWidth, alignment: .leading)
-            } else {
-                HStack(spacing: 24) {
-                    TVPluginCardProgress(activity: activity, showsCompletion: showsCompletion) {
-                        TVPluginManagementIcon(pluginID: pluginID, name: name, remote: remote,
-                            size: TVPluginLayout.discoveryIconSide, revision: availability.catalogRevision)
+        let version = manager.installedVersion(for: pluginID) ?? entry?.item.version
+        let status = statusText(phase: phase, activity: activity,
+            requiresLogin: availability.requiresLogin(for: pluginID, remote: entry))
+        let subtitle = [version, status].compactMap { $0 }.joined(separator: " · ")
+        Button(action: activity == nil ? open : action) {
+            HStack(spacing: 18) {
+                TVPluginCardProgress(activity: activity, showsCompletion: showsCompletion) {
+                    if host == nil {
+                        PluginManagementMonogram(pluginID: pluginID, displayName: name, size: TVPluginLayout.iconSide)
+                    } else if installed {
+                        TVPluginInstalledArtwork(pluginID: pluginID, name: name, remote: entry?.item,
+                            revision: availability.catalogRevision)
+                    } else {
+                        TVPluginManagementIcon(pluginID: pluginID, name: name, remote: entry?.item,
+                            size: TVPluginLayout.iconSide, revision: availability.catalogRevision)
                     }
-                    .frame(width: TVPluginLayout.discoveryIconSide, height: TVPluginLayout.discoveryIconSide)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(name).font(.headline).lineLimit(1)
-                        Text(subtitle).font(.caption).foregroundStyle(captionColor(phase)).lineLimit(1)
-                            .padding(.trailing, phase.isFailure ? TVPluginLayout.actionContentHeight : 0)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 24)
-                .frame(width: TVPluginLayout.discoveryWidth, height: TVPluginLayout.discoveryHeight)
-                .overlay(alignment: .topTrailing) { TVPluginCardBadge(phase: phase) }
+                .frame(width: TVPluginLayout.iconSide, height: TVPluginLayout.iconSide)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name)
+                        .font(.system(size: titleSize, weight: .semibold))
+                    HStack(spacing: 6) {
+                        if let version {
+                            Text(version).truncationMode(.middle)
+                        }
+                        if let status {
+                            Text(version == nil ? status : "· \(status)")
+                                .layoutPriority(1)
+                        }
+                    }
+                    .font(.system(size: subtitleSize))
+                    .monospacedDigit()
+                    .foregroundStyle(captionColor(phase))
+                    .minimumScaleFactor(0.85)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.horizontal, 20)
+            .frame(width: cardWidth)
+            .frame(minHeight: TVPluginLayout.cardHeight)
         }
-        .modifier(TVPluginShelfButtonStyle(installed: installed))
-        .focused(focus, equals: installed ? .installed(pluginID) : .available(pluginID))
+        .buttonStyle(TVPluginButtonStyle(cornerRadius: TVPluginLayout.cornerRadius, focusScale: 1.04))
+        .focusEffectDisabled()
+        .focused(focus, equals: focusID)
         .contextMenu {
-            TVPluginContextActions(pluginID: pluginID, manager: manager,
-                action: action, open: open, uninstall: uninstall)
+            if host != nil {
+                TVPluginContextActions(pluginID: pluginID, manager: manager, action: action, open: open)
+            }
         }
         .accessibilityIdentifier("plugins.item.\(pluginID)")
         .accessibilityLabel(name)
         .accessibilityValue(subtitle)
-        .frame(width: installed ? TVPluginLayout.cardWidth : TVPluginLayout.discoveryWidth, alignment: .leading)
+        .accessibilityHint(activity == nil ? selectionHint : "停止此插件的任务")
     }
 
-    private func subtitle(phase: PluginManagementRowPhase, activity: TVPluginInstallationActivity?, requiresLogin: Bool) -> String {
+    private var selectionHint: String {
+        if host != nil { return "查看插件详情" }
+        return installed ? "" : "安装插件"
+    }
+
+    private func statusText(
+        phase: PluginManagementRowPhase, activity: TVPluginInstallationActivity?, requiresLogin: Bool
+    ) -> String? {
         if let activity { return activity.title }
         switch phase {
-        case .idle:
-            let version = manager.installedVersion(for: pluginID) ?? "已安装"
-            guard requiresLogin else { return version }
-            let login = credentials.isLoggedIn(pluginId: pluginID) ? "已登录" : "需要登录"
-            return "\(version) · \(login)"
+        case .idle, .success:
+            if showsCompletion { return "已完成" }
+            guard requiresLogin else { return nil }
+            return host?.loggedInByPluginID[pluginID] == true ? "已登录" : "需要登录"
         case .install: return requiresLogin ? "需要登录" : "不需要登录"
         case .update: return "有更新"
-        case .success: return showsCompletion ? "已完成" : "已安装"
-        case .failed(let reason): return TVPluginStatus.failureReason(reason)
-        case .queued, .progress: return ""
+        case .failed: return installed ? "更新失败" : "安装失败"
+        case .queued, .progress: return nil
         }
     }
 
     private func captionColor(_ phase: PluginManagementRowPhase) -> Color {
+        if focus.wrappedValue == focusID { return TVFullUISurface.focusForeground.opacity(0.78) }
+        if contrast == .increased { return .white }
         switch phase {
-        case .failed: contrast == .increased ? .primary : TVPluginLayout.failure
-        case .success where showsCompletion: contrast == .increased ? .primary : TVPluginLayout.success
-        default: .secondary
-        }
-    }
-}
-
-private extension PluginManagementRowPhase {
-    var isFailure: Bool {
-        if case .failed = self { return true }
-        return false
-    }
-}
-
-private struct TVPluginShelfButtonStyle: ViewModifier {
-    let installed: Bool
-    func body(content: Content) -> some View {
-        if installed {
-            content.buttonStyle(.borderless)
-        } else {
-            content.buttonStyle(.card)
+        case .failed: return TVPluginLayout.failure
+        case .success where showsCompletion: return TVPluginLayout.success
+        default: return .white.opacity(0.68)
         }
     }
 }
@@ -409,38 +621,18 @@ private struct TVPluginInstalledArtwork: View {
     let name: String
     let remote: LiveParseRemotePluginItem?
     let revision: UInt
-    let phase: PluginManagementRowPhase
-    let activity: TVPluginInstallationActivity?
-    let showsCompletion: Bool
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
-    @State private var wash: Color?
     @State private var loaded = false
 
     var body: some View {
-        ZStack {
-            TVPluginLayout.installedSurface
-            if let wash {
-                wash.opacity(TVPluginLayout.brandWashOpacity)
+        icon
+            .task(id: [pluginID, String(revision), String(Double(displayScale))]) {
+                let slot = CGSize(width: TVPluginLayout.iconSide, height: TVPluginLayout.iconSide)
+                image = TVPlatformIconProvider.managementImage(
+                    pluginID: pluginID, targetSize: slot, displayScale: displayScale, remote: remote)
+                loaded = true
             }
-            TVPluginCardProgress(activity: activity, showsCompletion: showsCompletion, onDarkArtwork: true) { icon }
-        }
-        .frame(width: TVPluginLayout.cardWidth, height: TVPluginLayout.cardHeight)
-        .clipShape(RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius, style: .continuous))
-        .overlay(alignment: .topTrailing) { TVPluginCardBadge(phase: phase) }
-        .task(id: [pluginID, String(revision), String(Double(displayScale))]) {
-            let slot = CGSize(width: TVPluginLayout.iconSide, height: TVPluginLayout.iconSide)
-            let loadedImage = TVPlatformIconProvider.managementImage(
-                pluginID: pluginID, targetSize: slot, displayScale: displayScale, remote: remote)
-            image = loadedImage
-            if let loadedImage, let brand = TVPlatformIconProvider.managementShelfColor(
-                pluginID: pluginID, revision: revision, image: loadedImage) {
-                wash = TVPluginBrandWash.color(brand)
-            } else {
-                wash = nil
-            }
-            loaded = true
-        }
     }
 
     @ViewBuilder
@@ -471,44 +663,9 @@ private struct TVPluginInstalledArtwork: View {
     }
 }
 
-/// Brand tint stays at or below 0.12, and only when the icon color still clears 3:1 on the result.
-private enum TVPluginBrandWash {
-    static func color(_ brand: UIColor) -> Color? {
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        guard brand.getRed(&red, green: &green, blue: &blue, alpha: &alpha), alpha > 0 else { return nil }
-        let amount = TVPluginLayout.brandWashOpacity
-        let base: CGFloat = 25 / 255
-        let mixed = (
-            red: base * (1 - amount) + red * amount,
-            green: base * (1 - amount) + green * amount,
-            blue: base * (1 - amount) + blue * amount
-        )
-        guard contrast(mixed, against: (red, green, blue)) >= 3 else { return nil }
-        return Color(.sRGB, red: red, green: green, blue: blue, opacity: 1)
-    }
-
-    private static func contrast(
-        _ surface: (red: CGFloat, green: CGFloat, blue: CGFloat),
-        against brand: (CGFloat, CGFloat, CGFloat)
-    ) -> CGFloat {
-        let lighter = max(luminance(surface.red, surface.green, surface.blue), luminance(brand.0, brand.1, brand.2))
-        let darker = min(luminance(surface.red, surface.green, surface.blue), luminance(brand.0, brand.1, brand.2))
-        return (lighter + 0.05) / (darker + 0.05)
-    }
-
-    private static func luminance(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> CGFloat {
-        func channel(_ value: CGFloat) -> CGFloat {
-            let clamped = min(max(value, 0), 1)
-            return clamped <= 0.04045 ? clamped / 12.92 : pow((clamped + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
-    }
-}
-
 private struct TVPluginCardProgress<Artwork: View>: View {
     let activity: TVPluginInstallationActivity?
     let showsCompletion: Bool
-    var onDarkArtwork = false
     @ViewBuilder let artwork: () -> Artwork
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isFocused) private var isFocused
@@ -523,7 +680,7 @@ private struct TVPluginCardProgress<Artwork: View>: View {
                         .foregroundStyle(statusColor(TVPluginLayout.activity))
                         .accessibilityHidden(true)
                 } else {
-                    TVPluginInstallationRing(activity: activity, onDarkArtwork: onDarkArtwork)
+                    TVPluginInstallationRing(activity: activity)
                         .frame(width: TVPluginLayout.cardStatusSymbolSide, height: TVPluginLayout.cardStatusSymbolSide)
                 }
             } else if showsCompletion {
@@ -536,14 +693,13 @@ private struct TVPluginCardProgress<Artwork: View>: View {
     }
 
     private func statusColor(_ color: Color) -> Color {
-        guard contrast == .increased || isFocused else { return color }
-        return onDarkArtwork ? .white : .primary
+        if isFocused { return TVFullUISurface.focusForeground }
+        return contrast == .increased ? .white : color
     }
 }
 
 private struct TVPluginInstallationRing: View {
     let activity: TVPluginInstallationActivity
-    var onDarkArtwork = false
     var showsStop = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -551,8 +707,8 @@ private struct TVPluginInstallationRing: View {
 
     private var lineWidth: CGFloat { TVPluginLayout.progressLineWidth + (contrast == .increased ? 1 : 0) }
     private var color: Color {
-        guard contrast == .increased || isFocused else { return TVPluginLayout.activity }
-        return onDarkArtwork ? .white : .primary
+        if isFocused { return TVFullUISurface.focusForeground }
+        return contrast == .increased ? .white : TVPluginLayout.activity
     }
 
     var body: some View {
@@ -584,29 +740,11 @@ private struct TVPluginInstallationRing: View {
     }
 }
 
-private struct TVPluginCardBadge: View {
-    let phase: PluginManagementRowPhase
-    var body: some View {
-        Group {
-            if phase == .update {
-                Label("更新", systemImage: "arrow.down").font(.caption2.bold())
-                    .padding(10).background(.regularMaterial, in: Capsule()).padding(12)
-            } else if case .failed = phase {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.white)
-                    .padding(10).background(TVPluginLayout.failure, in: Circle()).padding(12)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
 struct TVPluginContextActions: View {
     let pluginID: String
     let manager: PluginSourceManager
     let action: () -> Void
     let open: () -> Void
-    let uninstall: () -> Void
     var body: some View {
         let phase = TVPluginStatus.phase(pluginID, manager: manager)
         if phase == .update { Button("更新", systemImage: "arrow.down.circle", action: action) }
@@ -617,7 +755,8 @@ struct TVPluginContextActions: View {
         if phase == .install { Button("安装", systemImage: "arrow.down.circle", action: open) }
         Button("查看详情", systemImage: "info.circle", action: open)
         if manager.installedVersion(for: pluginID) != nil {
-            Button("卸载", systemImage: "trash", role: .destructive, action: uninstall)
+            // Confirmation stays in the detail view. Enter it with the same safe focus as “查看详情”.
+            Button("卸载…", systemImage: "trash", role: .destructive, action: open)
         }
     }
 }
@@ -635,10 +774,13 @@ struct TVFullOperationRow: View {
                 Image(systemName: symbol).frame(width: TVPluginLayout.actionSymbolSide)
                 Text(title).lineLimit(1)
                 Spacer(minLength: 0)
-                if let trailing { Text(trailing).foregroundStyle(trailingColor).lineLimit(1) }
+                if let trailing {
+                    Text(trailing).font(TVFullUIType.cardMeta).foregroundStyle(trailingColor)
+                        .monospacedDigit().lineLimit(1)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: TVPluginLayout.actionContentHeight,
-                   maxHeight: TVPluginLayout.actionContentHeight, alignment: .leading)
+            .font(TVFullUIType.panelSection)
+            .frame(maxWidth: .infinity, minHeight: TVPluginLayout.actionContentHeight, alignment: .leading)
         }
         .buttonStyle(.bordered)
         .disabled(disabled)
@@ -651,8 +793,11 @@ struct TVFullPluginSectionHeader: View {
     var leadingInkInset: CGFloat = TVPluginLayout.headingInkInset
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 18) {
-            Text(title).font(.title3.bold())
-            if let count { Text(count, format: .number).font(.callout).foregroundStyle(.secondary) }
+            Text(title).font(TVFullUIType.sectionTitle)
+            if let count {
+                Text(count, format: .number).font(TVFullUIType.cardMeta).foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
         }
         .padding(.leading, -leadingInkInset)
         .accessibilityAddTraits(.isHeader)
@@ -667,15 +812,16 @@ struct TVPluginConfirmRow: View {
     var showsInstallationStop = false
     var destructive = false
     var disabled = false
-    var cancel: () -> Void = {}
+    var inPluginDetail = false
     let action: () -> Void
     @State private var deadline: Date?
     @Environment(\.isFocused) private var isFocused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button {
-            if confirmation != nil, deadline == nil {
-                deadline = Date().addingTimeInterval(3)
+        let button = Button(role: inPluginDetail && destructive ? .destructive : nil) {
+            if confirmation != nil, deadline.map({ $0 <= .now }) ?? true {
+                deadline = .now.addingTimeInterval(3)
             } else {
                 deadline = nil
                 action()
@@ -691,18 +837,30 @@ struct TVPluginConfirmRow: View {
                     }
                 }
                 .frame(width: TVPluginLayout.actionSymbolSide)
-                Text(deadline == nil ? title : confirmation ?? title).lineLimit(1)
+                .accessibilityHidden(true)
+                Text(deadline == nil ? title : confirmation ?? title)
+                    .lineLimit(1).monospacedDigit().minimumScaleFactor(0.82)
                 Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, minHeight: TVPluginLayout.actionContentHeight,
-                   maxHeight: TVPluginLayout.actionContentHeight, alignment: .leading)
+            .font(TVFullUIType.panelSection)
+            .padding(.horizontal, inPluginDetail ? 20 : 0)
+            .frame(maxWidth: .infinity, minHeight: TVPluginLayout.actionContentHeight, alignment: .leading)
             .overlay(alignment: .bottom) {
-                if let deadline { TVPluginCountdown(deadline: deadline, duration: 3, color: .white) }
+                if let deadline, !reduceMotion {
+                    TVPluginCountdown(deadline: deadline, duration: 3, color: inPluginDetail ? .red : .white)
+                        .padding(.horizontal, inPluginDetail ? 18 : 0)
+                }
             }
         }
-        .buttonStyle(.bordered)
-        .tint(deadline != nil ? (destructive ? TVPluginLayout.failure : TVPluginLayout.activity) : nil)
-        .foregroundStyle(deadline != nil ? .white : (destructive ? TVPluginLayout.failure : .primary))
+        Group {
+            if inPluginDetail {
+                button.buttonStyle(TVPluginButtonStyle()).focusEffectDisabled()
+            } else {
+                button.buttonStyle(.bordered)
+                    .tint(deadline != nil ? (destructive ? TVPluginLayout.failure : TVPluginLayout.activity) : nil)
+                    .foregroundStyle(deadline != nil ? .white : (destructive ? TVPluginLayout.failure : .primary))
+            }
+        }
         .disabled(disabled)
         .task(id: deadline) {
             guard let deadline else { return }
@@ -710,10 +868,9 @@ struct TVPluginConfirmRow: View {
             catch { return }
             guard !Task.isCancelled else { return }
             self.deadline = nil
-            cancel()
         }
         .onChange(of: isFocused) { _, focused in
-            if !focused && deadline != nil { deadline = nil; cancel() }
+            if !focused { deadline = nil }
         }
         .onDisappear { deadline = nil }
     }
@@ -738,34 +895,18 @@ struct TVPluginCountdown: View {
 struct TVPluginEmptyState: View {
     let title: String
     let message: String
-    let actionTitle: String
-    let action: () -> Void
     var body: some View {
-        Button(action: action) {
-            EmptyStateLabel(title: title, message: message, actionTitle: actionTitle)
-        }
-        .buttonStyle(.card)
-    }
-
-    private struct EmptyStateLabel: View {
-        let title: String
-        let message: String
-        let actionTitle: String
-        @Environment(\.isFocused) private var isFocused
-
-        var body: some View {
-            HStack(spacing: 24) {
-                AngelLiveKubaiBadgeIcon(.puzzle, tone: .accent, size: 42, isActive: isFocused)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(title).font(.headline).lineLimit(1)
-                    Text(message).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                Text(actionTitle).font(.callout).lineLimit(1)
+        HStack(spacing: TVPluginLayout.actionSpacing) {
+            AngelLiveKubaiBadgeIcon(.puzzle, tone: .accent, size: 42, isActive: false)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(TVFullUIType.cardTitle)
+                Text(message).font(TVFullUIType.cardMeta).foregroundStyle(.secondary)
+                    .tvReadableCopy()
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, minHeight: TVPluginLayout.discoveryHeight)
         }
+        .frame(maxWidth: .infinity, minHeight: TVPluginLayout.cardHeight, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -773,70 +914,95 @@ struct TVFullDualColumnLayout<Left: View, Right: View>: View {
     @ViewBuilder let left: () -> Left
     @ViewBuilder let right: () -> Right
     var body: some View {
-        GeometryReader { geometry in
-            HStack(alignment: .center, spacing: TVPluginLayout.pageMargin) {
-                ScrollView {
-                    left().frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, TVPluginLayout.focusBleed)
-                }.scrollClipDisabled()
-                ScrollView {
-                    right().frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, TVPluginLayout.focusBleed)
-                }.scrollClipDisabled()
+        HStack(alignment: .top, spacing: TVPluginLayout.pageMargin) {
+            left()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            ScrollView {
+                right().frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, TVPluginLayout.pageMargin)
-            .padding(.vertical, TVPluginLayout.topMargin)
-            .frame(width: geometry.size.width, height: geometry.size.height)
+            .scrollClipDisabled()
+            .frame(maxWidth: .infinity)
         }
+        .padding(.horizontal, TVPluginLayout.pageMargin)
+        .padding(.vertical, TVPluginLayout.topMargin)
         .ignoresSafeArea()
+        .background { TVFullUICanvasBackground() }
     }
 }
 
 struct TVPluginUndoNotice: View {
     let name: String
     let deadline: Date
+    let undo: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        HStack(spacing: 20) {
-            Image(systemName: "playpause").font(.title3)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("已卸载 \(name)").font(.headline).lineLimit(1)
-                Text("6 秒内按播放/暂停键撤销").font(.caption).foregroundStyle(.secondary)
+        Button(action: undo) {
+            HStack(spacing: 20) {
+                Label("撤销卸载", systemImage: "arrow.uturn.backward")
+                    .font(TVFullUIType.panelSection)
+                Text(name).font(TVFullUIType.cardMeta).lineLimit(1)
+                    .frame(maxWidth: 380, alignment: .leading)
+                TimelineView(.periodic(from: deadline.addingTimeInterval(-6), by: 1)) { context in
+                    let seconds = max(0, Int(ceil(deadline.timeIntervalSince(context.date))))
+                    Text("\(seconds) 秒").font(TVFullUIType.badge).monospacedDigit()
+                        .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
+                        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: seconds)
+                }
             }
+            .frame(minHeight: TVFullUILayout.defaultControlHeight)
         }
-        .padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius))
-        .overlay(alignment: .bottom) { TVPluginCountdown(deadline: deadline, duration: 6).padding(.horizontal, 24) }
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("plugins.undoUninstall")
+        .accessibilityLabel("撤销卸载 \(name)")
+    }
+}
+
+struct TVPluginReaderFocus: ViewModifier {
+    let isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius, style: .continuous)
+                        .strokeBorder(.white.opacity(0.32), lineWidth: 1.5)
+                        .padding(-TVPluginLayout.infoSpacing)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 
 struct TVPluginConsentSurface: View {
     let consent: PluginInstallConsentService
+    var stopBatch: (() -> Void)? = nil
     @FocusState private var focusContinue: Bool
+    @FocusState private var focusMessage: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
-            Text(consent.alertTitle).font(.title2)
+            Text(consent.alertTitle).font(TVFullUIType.panelTitle)
             ViewThatFits(in: .vertical) {
-                Text(consent.alertMessage).fixedSize(horizontal: false, vertical: true)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(consent.alertMessage.split(separator: "\n").enumerated()), id: \.offset) { _, line in
-                            Text(verbatim: String(line))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .focusable()
-                        }
-                    }
-                }
+                Text(consent.alertMessage).tvReadableCopy().fixedSize(horizontal: false, vertical: true)
+                TVPluginTextReader(paragraphs: [.body(consent.alertMessage)])
+                    .focused($focusMessage)
+                    .focusEffectDisabled()
+                    .modifier(TVPluginReaderFocus(isFocused: focusMessage))
             }
-            .font(.callout)
-            TVPluginConfirmRow(title: consent.continueButtonTitle, symbol: "checkmark",
-                confirmation: "再按一次继续", cancel: { consent.resolve(false) },
-                action: { consent.resolve(true) })
+            .font(TVFullUIType.body)
+            TVFullOperationRow(title: consent.continueButtonTitle, symbol: "checkmark") { consent.resolve(true) }
                 .focused($focusContinue)
-            TVFullOperationRow(title: "取消", symbol: "chevron.left") { consent.resolve(false) }
+            if let stopBatch {
+                TVFullOperationRow(title: "跳过此插件", symbol: "forward.end") { consent.resolve(false) }
+                TVFullOperationRow(title: "全部停止", symbol: "stop", action: stopBatch)
+            } else {
+                TVFullOperationRow(title: "取消", symbol: "chevron.left") { consent.resolve(false) }
+            }
         }
         .padding(TVPluginLayout.focusBleed).frame(maxWidth: 900)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius))
+        .padding(.vertical, TVPluginLayout.topMargin)
+        .focusSection()
         .defaultFocus($focusContinue, true)
         .onAppear { focusContinue = true }
     }

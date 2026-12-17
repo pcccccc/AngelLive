@@ -217,7 +217,7 @@ public struct PlatformAppearanceSnapshot: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
 
     public var schemaVersion = Self.currentSchemaVersion
-    public var globalBackground: PlatformBackgroundStyle = .defaultAsset
+    public var globalBackground: PlatformBackgroundStyle = .systemSurface
     public var backgroundBlurRadius: Double = 0
     public var contrastScrimEnabled = true
     public var gridDensity: PlatformGridDensity = .standard

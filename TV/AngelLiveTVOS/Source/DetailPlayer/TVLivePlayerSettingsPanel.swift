@@ -3,17 +3,6 @@ import AngelLiveDependencies
 import SharedAssets
 import SwiftUI
 
-struct TVPlaybackSleepTimer: Equatable {
-    let minutes: Int
-    let deadline: ContinuousClock.Instant
-
-    var remainingTime: String {
-        let remaining = ContinuousClock.now.duration(to: deadline).components
-        let seconds = max(0, remaining.seconds + (remaining.attoseconds > 0 ? 1 : 0))
-        return String(format: "%02lld:%02lld", seconds / 60, seconds % 60)
-    }
-}
-
 struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
     enum Page: Hashable {
         case menu, danmaku, subtitles, playback, sleepTimer
@@ -43,6 +32,7 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
     let onFavorite: () -> Void
     let onChooseLanguage: () -> Void
     let onClose: () -> Void
+    @Binding var aspectMode: TVPlayerAspectMode
 
     @Environment(AppState.self) private var app
     fileprivate var focus: FocusState<Item?>.Binding { $focusedItem }
@@ -51,17 +41,55 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
         case enabled, color, size(Int), alpha(Int), speed(Int), area(Int), keywords
         case avoidance(DanmakuAvoidanceMode)
         case subtitleEnabled, language, resource, translate, quality(DefaultPlaybackQuality)
+        case aspect(TVPlayerAspectMode)
         case close, danmaku, subtitles, playback, sleepTimer, sleepTimerOption(Int), statistics, favorite
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             TVPlayerPanelHeader(title: Text(page.title)) {
-                TVPlayerPanelCloseButton(isFocused: focusedItem == .close, action: onClose)
+                TVPlayerPanelCloseButton(isFocused: focusedItem == .close, isBack: page != .menu, action: onClose)
                     .focused($focusedItem, equals: .close)
             }
+            ZStack(alignment: .topLeading) {
+                pageContent
+                    .id(page)
+                    .transition(.asymmetric(
+                        insertion: .tvSubpagePushTransition(isForward: page != .menu, reduceMotion: reduceMotion),
+                        removal: .tvSubpagePushTransition(isForward: page == .menu, reduceMotion: reduceMotion)
+                    ))
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .clipped()
+            .padding(.horizontal, -12)
+            .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: page)
+        }
+        .tvPlayerPanelSurface()
+        .task(id: page) {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            switch page {
+            case .menu:
+                let preferred = returnsFrom ?? .danmaku
+                focusedItem = preferred == .danmaku && !room.supportsDanmu ? .subtitles : preferred
+            case .danmaku: focusedItem = .enabled
+            case .subtitles: focusedItem = .subtitleEnabled
+            case .playback: focusedItem = .quality(defaultQuality.wrappedValue)
+            case .sleepTimer: focusedItem = .sleepTimerOption(sleepTimer?.minutes ?? 0)
+            }
+        }
+        .onChange(of: languageSheetDismissal) {
+            if page == .subtitles {
+                focusedItem = room.subtitlePlayback.phase == .manualSelectionRequired ? .language : .subtitleEnabled
+            }
+        }
+    }
+
+    private var pageContent: some View {
+        VStack(alignment: .leading, spacing: 24) {
             if page == .menu, !room.isOnDemand {
                 TVLivePlayerRoomIdentity(room: room.currentRoom, translatesTitle: !room.isTVUIAuditFixture)
+                    .padding(.horizontal, 12)
             }
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
@@ -74,26 +102,10 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.top, 6)
+                .padding(.bottom, page == .danmaku ? TVFullUILayout.verticalSafeArea : 6)
             }
-            .clipped()
-        }
-        .tvPlayerPanelSurface()
-        .task(id: page) {
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            switch page {
-            case .menu: focusedItem = returnsFrom ?? (room.supportsDanmu ? .danmaku : .subtitles)
-            case .danmaku: focusedItem = .enabled
-            case .subtitles: focusedItem = .subtitleEnabled
-            case .playback: focusedItem = .quality(defaultQuality.wrappedValue)
-            case .sleepTimer: focusedItem = .sleepTimerOption(sleepTimer?.minutes ?? 0)
-            }
-        }
-        .onChange(of: languageSheetDismissal) {
-            if page == .subtitles {
-                focusedItem = room.subtitlePlayback.phase == .manualSelectionRequired ? .language : .subtitleEnabled
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -119,6 +131,7 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
         return $translation.isDanmakuEnabled
     }
 
+    @ViewBuilder
     private var playbackSettings: some View {
         section("默认画质") {
             ForEach(DefaultPlaybackQuality.allCases, id: \.self) { quality in
@@ -129,20 +142,30 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
             }
         }
         .accessibilityHint("进入直播间时按可用画质尽量匹配")
+        section("画面比例") {
+            ForEach(TVPlayerAspectMode.allCases, id: \.self) { mode in
+                row("\(mode.rawValue)", item: .aspect(mode), opensPanel: false,
+                    isSelected: aspectMode == mode) {
+                    aspectMode = mode
+                }
+            }
+        }
+        groupedRows { TVPlayerAudioRouteRow(isGrouped: true) }
     }
 
     private var subtitleSettings: some View {
         let playback = room.subtitlePlayback
         let activation = playback.activationID
-        return VStack(alignment: .leading, spacing: 8) {
-            row(playback.isEnabled ? "关闭实时字幕" : "开启实时字幕", item: .subtitleEnabled,
-                opensPanel: false) {
+        return groupedRows {
+            toggleRow("实时字幕", item: .subtitleEnabled, value: playback.isEnabled) {
                 if playback.isEnabled { playback.stop() }
                 else { playback.startAutomatically(activationID: activation) }
             }
             if playback.isEnabled {
                 if let message = playback.statusMessage {
                     Text(message).font(.system(size: 24)).foregroundStyle(.white.opacity(0.8))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 20)
                 }
                 switch playback.phase {
                 case .manualSelectionRequired:
@@ -177,11 +200,10 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
         VStack(alignment: .leading, spacing: 16) {
             section("常用") {
                 if room.supportsDanmu {
-                    row("弹幕", symbol: "captions.bubble", item: .danmaku) { onOpen(.danmaku) }
+                    row("弹幕", symbol: "bubble.left.and.text.bubble.right", item: .danmaku) { onOpen(.danmaku) }
                 }
-                row("字幕与翻译", symbol: "captions.bubble.fill", item: .subtitles) { onOpen(.subtitles) }
+                row("字幕与翻译", symbol: "character.bubble", item: .subtitles) { onOpen(.subtitles) }
             }
-            Divider().overlay(.white.opacity(0.12))
             section("更多") {
                 row("播放设置", symbol: "gearshape", item: .playback) { onOpen(.playback) }
                 row("定时关闭", symbol: "timer", item: .sleepTimer, countdown: sleepTimer) { onOpen(.sleepTimer) }
@@ -190,18 +212,17 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
                     item: .favorite, opensPanel: false, leadingIcon: {
                         KubaiLineIcon(.heart, isActive: focusedItem == .favorite,
                                       size: 24, strokeWidth: 2, variant: room.currentRoomIsLiked ? .fill : .outline,
-                                      color: .white)
+                                      color: focusedItem == .favorite ? TVFullUISurface.focusForeground : .white)
                             .frame(width: 30)
                     }, action: onFavorite)
                     .disabled(room.currentRoomLikeLoading)
             }
         }
-        .padding(.top, 16)
     }
 
     private var sleepTimerOptions: some View {
-        VStack(spacing: 0) {
-            ForEach([0, 15, 30, 60, 90, 120], id: \.self) { minutes in
+        groupedRows {
+            ForEach(TVPlaybackSleepTimer.options, id: \.self) { minutes in
                 row(minutes == 0 ? "关闭" : "\(minutes) 分钟", item: .sleepTimerOption(minutes),
                     opensPanel: false, isSelected: minutes == (sleepTimer?.minutes ?? 0)) {
                     onSetSleepTimer(minutes)
@@ -241,31 +262,6 @@ extension TVUIAuditSettings: TVPanelDanmakuSettings {
 }
 #endif
 
-struct TVFullUIDanmakuSettingsPage: View {
-    let onClose: () -> Void
-    @Environment(AppState.self) private var app
-    @FocusState private var focus: TVLivePlayerSettingsPanel.Item?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            TVPlayerPanelHeader(title: Text("弹幕设置")) {
-                TVPlayerPanelCloseButton(isFocused: focus == .close, action: onClose)
-                    .focused($focus, equals: .close)
-            }
-            ScrollView(showsIndicators: false) {
-                TVDanmakuPanelOptions(settings: app.danmuSettingsViewModel, focus: $focus)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-            }
-            .clipped()
-        }
-        .foregroundStyle(.white)
-        .focusSection()
-        .onAppear { focus = .enabled }
-        .tvFullUIBackCommand(perform: onClose)
-    }
-}
-
 private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
     let settings: any TVPanelDanmakuSettings
     let focus: FocusState<TVLivePlayerSettingsPanel.Item?>.Binding
@@ -274,18 +270,26 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            toggleRow("开启弹幕", item: .enabled, value: settings.showDanmu) { settings.showDanmu.toggle() }
-            toggleRow("彩色弹幕", item: .color, value: settings.showColorDanmu) { settings.showColorDanmu.toggle() }
+            groupedRows {
+                toggleRow("开启弹幕", item: .enabled, value: settings.showDanmu) { settings.showDanmu.toggle() }
+                toggleRow("彩色弹幕", item: .color, value: settings.showColorDanmu) { settings.showColorDanmu.toggle() }
+            }
             section("字号 · \(settings.danmuFontSize)") {
-                HStack(spacing: 12) {
-                    ForEach([-5, -1, 1, 5], id: \.self) { delta in
-                        stepButton(delta > 0 ? "+\(delta)" : "\(delta)", item: .size(delta)) {
-                            settings.danmuFontSize = min(100, max(10, settings.danmuFontSize + delta))
+                VStack(spacing: 28) {
+                    HStack(spacing: 12) {
+                        ForEach([-5, -1, 1, 5], id: \.self) { delta in
+                            stepButton(delta > 0 ? "+\(delta)" : "\(delta)", item: .size(delta)) {
+                                settings.danmuFontSize = min(100, max(10, settings.danmuFontSize + delta))
+                            }
+                            .accessibilityLabel(delta > 0 ? "字号增加 \(delta)" : "字号减小 \(-delta)")
+                            .accessibilityValue("\(settings.danmuFontSize)")
                         }
                     }
+                    Text("弹幕预览")
+                        .font(.system(size: max(23, CGFloat(settings.danmuFontSize))))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("弹幕预览").font(.system(size: CGFloat(settings.danmuFontSize)))
-                    .fixedSize(horizontal: false, vertical: true)
             }
             section("透明度 · \(settings.danmuAlpha, format: .number.precision(.fractionLength(1)))") {
                 HStack(spacing: 12) {
@@ -295,6 +299,8 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
                             settings.danmuAlpha = Double(min(10, max(1, step))) / 10
                             settings.danmuAlphaString = String(format: "%.1f", settings.danmuAlpha)
                         }
+                        .accessibilityLabel(delta > 0 ? "透明度增加 0.1" : "透明度减小 0.1")
+                        .accessibilityValue(Text(settings.danmuAlpha, format: .number.precision(.fractionLength(1))))
                     }
                 }
             }
@@ -319,7 +325,7 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
                         isSelected: settings.avoidanceMode == mode) { settings.avoidanceMode = mode }
                 }
             }
-            row("屏蔽关键词", item: .keywords, value: "\(settings.blockedKeywords.count)") { showsKeywords = true }
+            groupedRows { keywordRow }
         }
         .monospacedDigit()
         .tvFullUIModalPresentation(fullUI: true, isPresented: $showsKeywords, onDismiss: {
@@ -329,16 +335,26 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
         }
     }
 
+    private var keywordRow: some View {
+        row("屏蔽关键词", item: .keywords, value: "\(settings.blockedKeywords.count)") { showsKeywords = true }
+    }
+
     private func stepButton(_ title: String, item: Item, action: @escaping () -> Void) -> some View {
-        let focused = focus.wrappedValue == item
-        return Button(action: action) {
+        optionButton(item, action: action) { focused in
             Text(title)
                 .font(.system(size: 26, weight: .semibold).monospacedDigit())
-                .frame(maxWidth: .infinity, minHeight: 70)
-                .tvPanelRowHighlight(focused, idleOpacity: 0.08)
+                .foregroundStyle(focused ? focusedForeground : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: isSettingsPage ? TVFullUILayout.defaultControlHeight : nil)
+                .tvPanelRowHighlight(focused, idleOpacity: 0.08, isGrouped: !isSettingsPage)
         }
-        .buttonStyle(TVQualityItemButtonStyle(isFocused: focused, reduceMotion: reduceMotion))
-        .focused(focus, equals: item)
+    }
+}
+
+private struct TVGroupedPlayerOptionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.35)
     }
 }
 
@@ -346,68 +362,117 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
 private protocol TVSettingsPanelRows {
     var focus: FocusState<TVLivePlayerSettingsPanel.Item?>.Binding { get }
     var reduceMotion: Bool { get }
+    var isSettingsPage: Bool { get }
 }
 
 private extension TVSettingsPanelRows {
     typealias Item = TVLivePlayerSettingsPanel.Item
+    var isSettingsPage: Bool { false }
+
+    var focusedForeground: Color {
+        isSettingsPage ? TVPlayerPanelAppearance.foreground(isFocused: true) : TVFullUISurface.focusForeground
+    }
+
+    func optionButton(
+        _ item: Item, action: @escaping () -> Void, @ViewBuilder label: (Bool) -> some View
+    ) -> some View {
+        let focused = focus.wrappedValue == item
+        let button = Button(action: action) { label(focused) }
+        return Group {
+            if isSettingsPage {
+                button.buttonStyle(TVQualityItemButtonStyle(isFocused: focused, reduceMotion: reduceMotion))
+            } else {
+                // 内行保持 8pt 等距留白，聚焦仅改变表面和投影。
+                button.buttonStyle(TVGroupedPlayerOptionStyle())
+                    .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+            }
+        }
+        .focused(focus, equals: item)
+        .focusEffectDisabled()
+    }
 
     func toggleRow(_ title: LocalizedStringKey, item: Item, value: Bool, action: @escaping () -> Void) -> some View {
-        row(title, item: item, opensPanel: false, value: value ? "已开启" : "已关闭", action: action)
+        row(title, item: item, opensPanel: false, isOn: value, action: action)
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityValue(value ? Text("已开启") : Text("已关闭"))
+    }
+
+    func groupedRows<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        TVGroupedCardContainer {
+            VStack(alignment: .leading, spacing: 4, content: content)
+        }
     }
 
     func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.72))
-                .padding(.horizontal, 14)
+                .font(isSettingsPage ? TVFullUIType.panelSection : TVFullUIType.groupHeader)
+                .foregroundStyle(isSettingsPage ? Color.secondary : TVFullUISurface.groupHeader)
+                .padding(.horizontal, isSettingsPage ? 0 : TVFullUILayout.groupedCardPadding + 20)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0, content: content)
+            if isSettingsPage {
+                VStack(spacing: 4, content: content)
+                    .padding(10)
+                    .background(.quaternary, in: .rect(cornerRadius: 16, style: .continuous))
+            } else {
+                groupedRows(content)
+            }
         }
     }
 
     func row(
         _ title: LocalizedStringKey, symbol: String? = nil, item: Item, opensPanel: Bool = true,
-        countdown: TVPlaybackSleepTimer? = nil, isSelected: Bool = false, value: String? = nil,
+        countdown: TVPlaybackSleepTimer? = nil, isSelected: Bool = false, value: String? = nil, isOn: Bool? = nil,
         @ViewBuilder leadingIcon: () -> some View = { EmptyView() },
         action: @escaping () -> Void
     ) -> some View {
-        let focused = focus.wrappedValue == item
-        return Button(action: action) {
+        optionButton(item, action: action) { focused in
             HStack(spacing: 14) {
                 leadingIcon()
                 if let symbol {
                     Image(systemName: symbol)
                         .frame(width: 30)
+                        .accessibilityHidden(true)
                 }
                 Text(title)
                     .lineLimit(1)
+                    .minimumScaleFactor(isSettingsPage ? 1 : 0.85)
                 Spacer(minLength: 8)
-                if let value { Text(value).font(.system(size: 24).monospacedDigit()) }
+                if let isOn {
+                    TVGraphicalToggleTrack(isOn: isOn, isFocused: focused)
+                }
+                if let value {
+                    Text(value)
+                        .font(TVFullUIType.cardMeta.monospacedDigit())
+                        .foregroundStyle(focused ? focusedForeground : Color.secondary)
+                }
                 if let sleepTimer = countdown {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         Text(sleepTimer.remainingTime)
                             .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.72))
+                            .opacity(0.8)
                     }
                 }
                 if isSelected {
                     Image(systemName: "checkmark")
+                        .font(TVFullUIType.badge)
+                        .foregroundStyle(focused ? focusedForeground : (isSettingsPage ? Color.accentColor : TVFullUISurface.brandCoral))
                         .accessibilityHidden(true)
                 }
                 if opensPanel {
                     Image(systemName: "chevron.forward")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .font(TVFullUIType.badge)
+                        .opacity(0.72)
+                        .accessibilityHidden(true)
                 }
             }
-            .font(.system(size: 28, weight: focused ? .semibold : .regular))
-            .padding(.horizontal, 14)
-            .frame(height: TVFullUIPlayerControlMetrics.height)
-            .tvPanelRowHighlight(focused)
+            .font(.system(size: 28, weight: focused || isSelected ? .semibold : .regular))
+            .foregroundStyle(focused ? focusedForeground : Color.primary)
+            .padding(.horizontal, 20)
+            .padding(.vertical, isSettingsPage ? 16 : 0)
+            .frame(minHeight: isSettingsPage ? TVFullUILayout.defaultControlHeight : nil)
+            .tvPanelRowHighlight(focused, isSelected: isSelected, isGrouped: !isSettingsPage)
         }
-        .buttonStyle(TVQualityItemButtonStyle(isFocused: focused, reduceMotion: reduceMotion))
-        .focused(focus, equals: item)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

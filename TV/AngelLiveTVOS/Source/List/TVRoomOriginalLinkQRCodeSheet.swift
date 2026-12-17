@@ -37,9 +37,13 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
             roomInfo
             codePanel
             instructions
-            Button("关闭") {
+            Button {
                 TVBackCommandInput.markModalClosing(backSource)
                 dismiss()
+            } label: {
+                Text("关闭")
+                    .font(TVFullUIType.cardTitle)
+                    .tvReadableCopy(maxWidth: nil, centered: true)
             }
             .focused($closeFocused)
             .accessibilityIdentifier("originalLink.close")
@@ -68,60 +72,64 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
     private var roomInfo: some View {
         VStack(spacing: 12) {
             Text(LiveParseTools.getLivePlatformName(room.liveType))
-                .font(.caption.weight(.semibold))
+                .font(TVFullUIType.badge)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .tvReadableCopy(centered: true)
             Text(room.roomTitle.orDash)
-                .font(.title2.bold())
+                .font(TVFullUIType.sectionTitle)
                 .lineLimit(2)
+                .tvReadableCopy(centered: true)
                 .accessibilityAddTraits(.isHeader)
             Text(room.userName.orDash)
-                .font(.subheadline)
+                .font(TVFullUIType.cardMeta)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .tvReadableCopy(centered: true)
         }
     }
 
+    @ViewBuilder
     private var codePanel: some View {
-        Group {
-            switch phase {
-            case .loading:
-                ProgressView()
-                    .tint(.black)
-                    .accessibilityLabel("正在获取原链接")
-            case .ready(_, let image):
-                Image(uiImage: image)
-                    .resizable()
-                    .interpolation(.none)
-                    .scaledToFit()
-                    .accessibilityLabel("原链接二维码")
-            case .failed:
-                KubaiLineIcon(.triangleAlert, progress: 0, size: 48, strokeWidth: 2.1, color: .black)
-                    .accessibilityHidden(true)
+        if case .ready(_, let image) = phase {
+            Image(uiImage: image)
+                .tvFullUIQRCode()
+                .accessibilityLabel("原链接二维码")
+        } else {
+            Group {
+                if case .loading = phase {
+                    ProgressView()
+                        .tint(.black)
+                        .accessibilityLabel("正在获取原链接")
+                } else {
+                    KubaiLineIcon(.triangleAlert, progress: 0, size: 48, strokeWidth: 2.1, color: .black)
+                        .accessibilityHidden(true)
+                }
             }
+            .frame(width: 320, height: 320)
+            .background(.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
-        .padding(12)
-        .frame(width: 300, height: 300)
-        .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var instructions: some View {
         VStack(spacing: 12) {
             if case .failed(let message) = phase {
                 Text(message)
+                    .tvReadableCopy(centered: true)
             } else {
                 Text("使用手机相机或浏览器扫码打开原链接")
                     .foregroundStyle(.secondary)
+                    .tvReadableCopy(centered: true)
             }
             Text(verbatim: linkText)
-                .font(.caption.monospaced())
+                .font(TVFullUIType.cardMeta.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(1, reservesSpace: true)
                 .truncationMode(.middle)
-                .frame(maxWidth: 900)
+                .tvReadableCopy(centered: true)
                 .accessibilityHidden(linkText.isEmpty)
         }
-        .font(.subheadline)
+        .font(TVFullUIType.body)
     }
 
     private var linkText: String {

@@ -362,7 +362,7 @@ final class QRCodeActor: SyncManagerDelegate {
     
     func resetCurrentState() {
         startSyncTask = false
-        message = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(Common.getWiFiIPAddress() ?? ""):\(httpPort)"
+        message = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(Common.getWiFiIPAddress(includeLANFallback: false) ?? ""):\(httpPort)"
         syncType = nil
         needOverlay = nil
         roomList = nil
@@ -384,11 +384,11 @@ final class QRCodeActor: SyncManagerDelegate {
     }
     
     func setupSyncServer() -> String {
-        qrcode_url = "\(Common.getWiFiIPAddress() ?? ""):\(httpPort)"
+        qrcode_url = "\(Common.getWiFiIPAddress(includeLANFallback: false) ?? ""):\(httpPort)"
         syncManager = SyncManager()
         syncManager?.delegate = self
         udpManager = UDPListener()
-        message = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(Common.getWiFiIPAddress() ?? ""):\(httpPort)"
+        message = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(Common.getWiFiIPAddress(includeLANFallback: false) ?? ""):\(httpPort)"
         return qrcode_url
     }
     

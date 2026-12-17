@@ -32,6 +32,22 @@ public enum RoomEntryAnimation: String, CaseIterable, Sendable {
     case push
 }
 
+public enum TVStartupTab: String, CaseIterable, Sendable {
+    case recommended
+    case favorites
+    case platforms
+    case lastVisited
+
+    public var displayTitle: String {
+        switch self {
+        case .recommended: "推荐"
+        case .favorites: "收藏"
+        case .platforms: "平台"
+        case .lastVisited: "上次所在页"
+        }
+    }
+}
+
 @Observable
 public final class GeneralSettingModel {
 
@@ -41,6 +57,8 @@ public final class GeneralSettingModel {
     public static let roomEntryAnimationKey = "SimpleLive.Setting.roomEntryAnimation"
     public static let globalDeveloperMode = "SimpleLive.Setting.developerMode"
     public static let globalVodAutoplay = "SimpleLive.Setting.vodAutoplay"
+    public static let tvStartupTabKey = "SimpleLive.Setting.tvStartupTab"
+    public static let tvLastVisitedTabKey = "SimpleLive.Setting.tvLastVisitedTab"
 
     private static let sharedChanges = ObservationRegistrar()
     private let changes: ObservationRegistrar
@@ -54,6 +72,34 @@ public final class GeneralSettingModel {
     public init(defaults: UserDefaults, changes: ObservationRegistrar) {
         self.defaults = defaults
         self.changes = changes
+    }
+
+    @ObservationIgnored
+    public var tvStartupTab: TVStartupTab {
+        get {
+            changes.access(self, keyPath: \.tvStartupTab)
+            let value = defaults.string(forKey: Self.tvStartupTabKey)
+            return value.flatMap(TVStartupTab.init(rawValue:)) ?? .recommended
+        }
+        set {
+            changes.withMutation(of: self, keyPath: \.tvStartupTab) {
+                defaults.set(newValue.rawValue, forKey: Self.tvStartupTabKey, synchronize: true)
+            }
+        }
+    }
+
+    /// 记录实际访问的根页面，包括不在启动选项中的搜索与设置。
+    @ObservationIgnored
+    public var tvLastVisitedTabRawValue: String? {
+        get {
+            changes.access(self, keyPath: \.tvLastVisitedTabRawValue)
+            return defaults.string(forKey: Self.tvLastVisitedTabKey)
+        }
+        set {
+            changes.withMutation(of: self, keyPath: \.tvLastVisitedTabRawValue) {
+                defaults.set(newValue, forKey: Self.tvLastVisitedTabKey, synchronize: true)
+            }
+        }
     }
 
     @ObservationIgnored

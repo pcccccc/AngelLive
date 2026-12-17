@@ -18,10 +18,12 @@ struct AccountManagementView: View {
     private let isAuditFixture: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var platforms: [LoginPlatformEntry] = []
     @State private var currentPage: AccountPage = .main
     @State private var didLoadRecovery = false
+    @State private var didLoadSettingsAccounts = false
     @State private var detailPresentation = TVAccountDetailPresentation()
     @State private var returnPlatformID: String?
     @FocusState private var focusedPlatformID: String?
@@ -49,6 +51,7 @@ struct AccountManagementView: View {
     #endif
 
     private var usesFullUIBack: Bool { usesFullUI || isAuditFixture }
+    private var isSettingsPanel: Bool { usesFullUIBack && recoveryPluginIDs == nil }
 
     enum AccountPage: Equatable {
         case main
@@ -119,7 +122,9 @@ struct AccountManagementView: View {
             switch currentPage {
             case .main:
                 accountMainView
-                    .transition(.opacity)
+                    .transition(isSettingsPanel
+                        ? .tvSettingsSubpage(isDetail: false, reduceMotion: reduceMotion)
+                        : .opacity)
             case .platformDetail(let entry):
                 PlatformDetailPageView(
                     entry: entry,
@@ -128,12 +133,16 @@ struct AccountManagementView: View {
                         manualInputEntry = e
                     },
                     isAuditFixture: isAuditFixture,
+                    isSettingsPanel: isSettingsPanel,
                     presentation: $detailPresentation
                 )
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .transition(isSettingsPanel
+                    ? .tvSettingsSubpage(isDetail: true, reduceMotion: reduceMotion)
+                    : .move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: currentPage)
+        .animation(usesFullUIBack ? TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)
+                                  : .easeInOut(duration: 0.25), value: currentPage)
         .fullScreenCover(item: $manualInputEntry) { entry in
             PlatformManualInputPageView(
                 entry: entry,
@@ -144,7 +153,41 @@ struct AccountManagementView: View {
 
     // MARK: - 主页面
 
+    @ViewBuilder
     private var accountMainView: some View {
+        if isSettingsPanel {
+            TVAccountSyncPanel(title: "账号管理", subtitle: "选择平台，登录账号或管理已保存的凭证。") {
+                if platforms.isEmpty {
+                    if didLoadSettingsAccounts {
+                        Text("已安装的插件暂未提供此设备支持的登录方式。")
+                            .font(TVFullUIType.cardMeta)
+                            .foregroundStyle(.secondary)
+                            .tvReadableCopy()
+                        Button("返回", action: onBack)
+                    } else {
+                        ProgressView("正在读取登录方式")
+                    }
+                } else {
+                    TVAccountStatusContent(content: accountRows)
+                }
+            }
+            .defaultFocus($focusedPlatformID, returnPlatformID ?? platforms.first?.pluginId)
+            .task {
+                let available = await PlatformLoginRegistry.shared.availablePlatforms(for: .tvOS)
+                guard !Task.isCancelled else { return }
+                platforms = available
+                didLoadSettingsAccounts = true
+                if let returnPlatformID, available.contains(where: { $0.pluginId == returnPlatformID }) {
+                    focusedPlatformID = returnPlatformID
+                }
+                await PlatformCredentialSyncService.shared.refreshAllLoginStatus()
+            }
+        } else {
+            accountList
+        }
+    }
+
+    private var accountList: some View {
         // 平台列表在半屏容器里可能溢出,套 ScrollView 让 tvOS 焦点引擎自动滚动。
         // FullUI 在滚动区域内预留聚焦放大空间，列表上方的返回栏保持固定。
         ScrollView {
@@ -192,6 +235,7 @@ struct AccountManagementView: View {
                 HStack(spacing: 15) {
                     Text(entry.displayName)
                         .foregroundColor(.primary)
+                        .lineLimit(isSettingsPanel ? 2 : nil)
                     Spacer()
                     if entry.loginChallenge?.isSupportedByCurrentHost == true {
                         Image(systemName: "qrcode")
@@ -200,17 +244,26 @@ struct AccountManagementView: View {
                     }
                     if entry.supportsAPICredentials && !isAuditFixture {
                         PlatformAPITokenStatusLabel(pluginId: entry.pluginId)
+                            .font(isSettingsPanel ? TVFullUIType.cardMeta.monospacedDigit() : nil)
                     } else {
                         let isLoggedIn = statuses[entry.pluginId] == true
-                        Text(isLoggedIn ? "已登录" : "未登录")
-                            .font(.system(size: 30))
-                            .foregroundStyle(isLoggedIn ? Color.green : Color.gray)
+                        if isSettingsPanel {
+                            Text(isLoggedIn ? "已登录" : "未登录")
+                                .font(TVFullUIType.cardMeta.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        } else {
+                            Text(isLoggedIn ? "已登录" : "未登录")
+                                .font(.system(size: 30))
+                                .foregroundStyle(isLoggedIn ? Color.green : Color.gray)
+                        }
                     }
                     Image(systemName: "chevron.right")
                         .foregroundStyle(.secondary)
                 }
                 .colorMultiply(usesFullUIBack && focusedPlatformID == entry.pluginId ? .black : .white)
             }
+            .frame(minHeight: isSettingsPanel ? TVFullUILayout.defaultControlHeight : nil)
             .focused($focusedPlatformID, equals: entry.pluginId)
         }
     }
@@ -257,6 +310,7 @@ private struct PlatformDetailPageView: View {
     let onBack: () -> Void
     let onManualInput: (LoginPlatformEntry) -> Void
     let isAuditFixture: Bool
+    let isSettingsPanel: Bool
     @Binding var presentation: TVAccountDetailPresentation
 
     @Environment(\.usesFullUI) private var usesFullUI
@@ -331,7 +385,11 @@ private struct PlatformDetailPageView: View {
 
     @ViewBuilder
     private var detailPage: some View {
-        if usesScrollableDetail {
+        if isSettingsPanel {
+            TVAccountSyncPanel(title: entry.displayName, subtitle: "账号管理 · 登录方式与登录状态") {
+                detailContent
+            }
+        } else if usesScrollableDetail {
             GeometryReader { viewport in
                 ScrollView {
                     detailContent
@@ -347,8 +405,8 @@ private struct PlatformDetailPageView: View {
     }
 
     private var detailContent: some View {
-        VStack(spacing: 15) {
-            Spacer()
+        VStack(spacing: isSettingsPanel ? 12 : 15) {
+            if !isSettingsPanel { Spacer() }
 
             // 状态显示区域
             Group {
@@ -356,7 +414,7 @@ private struct PlatformDetailPageView: View {
                 else { statusSection }
             }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
+                .padding(.vertical, isSettingsPanel ? 16 : 40)
 
             // 已登录时的操作
             if hasAPIAccount {
@@ -430,7 +488,7 @@ private struct PlatformDetailPageView: View {
                 }
             }
 
-            Spacer(minLength: 200)
+            if !isSettingsPanel { Spacer(minLength: 200) }
         }
     }
 
@@ -451,8 +509,9 @@ private struct PlatformDetailPageView: View {
                 Text("验证失败")
                     .font(.title2)
                 Text(error)
-                    .font(.subheadline)
+                    .font(isSettingsPanel ? TVFullUIType.cardMeta : .subheadline)
                     .foregroundStyle(.secondary)
+                    .tvReadableCopy(centered: true)
             } else if isLoggedIn {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 60))
@@ -538,9 +597,10 @@ private struct TVPlatformLoginQRCodePageView: View {
 
     private var challengeLifecycle: some View {
         content
-            .padding(80)
-            .safeAreaPadding()
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.vertical, TVFullUILayout.verticalSafeArea)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(.container)
             .background(.thinMaterial)
             .task {
                 service.start(entry: entry, platform: .tvOS)
@@ -659,7 +719,8 @@ private struct TVPlatformLoginQRCodePageView: View {
         GeometryReader { geometry in
             ScrollView {
                 HStack(spacing: 88) {
-                    TVLoginQRCodeCard(image: qrCodeImage(presentation))
+                    Image(uiImage: qrCodeImage(presentation))
+                        .tvFullUIQRCode(size: 340)
                         .accessibilityLabel("\(entry.displayName) 登录二维码")
 
                     VStack(alignment: .leading, spacing: 24) {
@@ -670,14 +731,15 @@ private struct TVPlatformLoginQRCodePageView: View {
                         .font(.title2.weight(.semibold))
 
                         Text(presentation.hint)
-                            .font(.body)
+                            .font(TVFullUIType.body)
                             .foregroundStyle(.secondary)
-                            .lineSpacing(6)
+                            .tvReadableCopy()
                             .fixedSize(horizontal: false, vertical: true)
 
                         Text("请保持此页面打开，登录完成后会自动保存。")
-                            .font(.subheadline)
+                            .font(TVFullUIType.cardMeta)
                             .foregroundStyle(.secondary)
+                            .tvReadableCopy()
                             .fixedSize(horizontal: false, vertical: true)
 
                         Button("返回") { onBack() }
@@ -735,10 +797,9 @@ private struct TVPlatformLoginQRCodePageView: View {
                 Text("扫码登录失败")
                     .font(.title2.bold())
                 Text(failure.message)
-                    .font(.headline)
+                    .font(TVFullUIType.body)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 720)
+                    .tvReadableCopy(maxWidth: 720, centered: true)
 
                 HStack(spacing: 20) {
                     if failure.canRetry {
@@ -799,31 +860,6 @@ private struct TVPlatformLoginQRCodePageView: View {
             return image
         }
         return TVLoginQRCodeGenerator.generate(from: presentation.qrContent)
-    }
-}
-
-private struct TVLoginQRCodeCard: View {
-    let image: UIImage
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Image(uiImage: image)
-            .renderingMode(.original)
-            .interpolation(.none)
-            .resizable()
-            .scaledToFit()
-            .frame(width: 340, height: 340)
-            // 保留二维码原图和白色留边；深色适配只作用于外围底框。
-            .padding(24)
-            .background(.white, in: .rect(cornerRadius: 14))
-            .padding(10)
-            .background(.regularMaterial, in: .rect(cornerRadius: 24))
-            .overlay {
-                RoundedRectangle(cornerRadius: 24)
-                    .strokeBorder(.primary.opacity(colorScheme == .dark ? 0.14 : 0.06), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.18 : 0.12),
-                    radius: colorScheme == .dark ? 12 : 20, x: 0, y: 8)
     }
 }
 
@@ -925,28 +961,30 @@ struct PlatformManualInputPageView: View {
                             .font(.headline)
 
                         // 引导用户去 iOS/macOS 端走更顺畅的同步路径,Cookie 手输只是兜底。
-                        Text("使用AngelLive iOS/macOS版本同步更方便！支持WI-FI&iCloud同步")
-                            .font(.system(size: 30, weight: .semibold))
+                        Text("也可从 iPhone、iPad 或 Mac 通过局域网或 iCloud 同步。")
+                            .font(TVFullUIType.panelSection)
+                            .tvReadableCopy()
                             .foregroundStyle(.primary)
                             .padding(.bottom, 4)
 
                         Text("1. 在电脑浏览器中登录 \(websiteHost)")
-                            .font(.callout)
+                            .font(TVFullUIType.cardMeta)
                             .foregroundColor(.secondary)
                         Text("2. 按 F12 打开开发者工具")
-                            .font(.callout)
+                            .font(TVFullUIType.cardMeta)
                             .foregroundColor(.secondary)
                         Text("3. 切换到 Network (网络) 标签")
-                            .font(.callout)
+                            .font(TVFullUIType.cardMeta)
                             .foregroundColor(.secondary)
                         Text("4. 刷新页面，点击任意请求")
-                            .font(.callout)
+                            .font(TVFullUIType.cardMeta)
                             .foregroundColor(.secondary)
                         Text("5. 在 Headers 中找到 Cookie 字段并复制")
-                            .font(.callout)
+                            .font(TVFullUIType.cardMeta)
                             .foregroundColor(.secondary)
                         Text("提示：\(requiredCookieHint)")
-                            .font(.callout)
+                            .font(TVFullUIType.cardMeta)
+                            .tvReadableCopy()
                             .foregroundColor(.secondary)
                     }
                     .padding(.top, 20)
@@ -959,10 +997,10 @@ struct PlatformManualInputPageView: View {
             // 右侧：远程输入二维码
             cookieRemoteInputQRPanel
         }
-        .padding(80)
-        .safeAreaPadding()
-        // 撑满整个 cover 再贴材质,否则 HStack 只会包到内容自身的宽度,两侧会漏出底层视图。
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.vertical, TVFullUILayout.verticalSafeArea)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(.container)
         .background(.thinMaterial)
         .interactiveDismissDisabled(usesFullUI)
         .onExitCommand(perform: usesFullUI ? nil : onBack)
@@ -986,20 +1024,8 @@ struct PlatformManualInputPageView: View {
             Spacer()
             if service.isRunning && !service.localIPAddress.isEmpty {
                 Image(uiImage: Common.generateQRCode(from: url))
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 280, height: 280)
-                    .padding(28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                            )
-                    )
-                    .shadow(color: Color.black.opacity(0.35), radius: 24, x: 0, y: 18)
+                    .tvFullUIQRCode()
+                    .accessibilityLabel("在手机上输入登录信息")
 
                 Text("扫码用手机输入")
                     .font(.headline)
@@ -1007,8 +1033,7 @@ struct PlatformManualInputPageView: View {
                 Text("在手机上粘贴 Cookie 更方便")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
+                    .tvReadableCopy(maxWidth: 360, centered: true)
             } else {
                 ProgressView()
                 Text("正在启动远程输入...")
@@ -1052,10 +1077,8 @@ struct LANSyncPageView: View {
     var body: some View {
         Group {
             if usesFullUI {
-                ViewThatFits(in: .vertical) {
+                TVAccountSyncPanel(title: "局域网同步", subtitle: "数据同步 · 从同一网络中的设备接收登录信息。") {
                     pageContent
-                    ScrollView { pageContent }
-                        .scrollClipDisabled()
                 }
             } else {
                 pageContent
@@ -1079,8 +1102,8 @@ struct LANSyncPageView: View {
     }
 
     private var pageContent: some View {
-        VStack(spacing: 15) {
-            Spacer()
+        VStack(spacing: usesFullUI ? 12 : 15) {
+            Spacer(minLength: usesFullUI ? 0 : nil)
 
             // 状态区域
             VStack(spacing: 20) {
@@ -1091,7 +1114,7 @@ struct LANSyncPageView: View {
                     Text("同步成功")
                         .font(.title2.bold())
                     Text(syncedPlatformSummary.isEmpty ? "登录信息已保存" : syncedPlatformSummary)
-                        .font(.subheadline)
+                        .font(usesFullUI ? TVFullUIType.cardMeta : .subheadline)
                         .foregroundColor(.secondary)
                     Button {
                         onBack()
@@ -1121,7 +1144,7 @@ struct LANSyncPageView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 40)
+            .padding(.vertical, usesFullUI ? 16 : 40)
 
             // 操作步骤
             VStack(alignment: .leading, spacing: 16) {
@@ -1152,7 +1175,7 @@ struct LANSyncPageView: View {
             }
             .padding(.top, 10)
 
-            Spacer(minLength: 200)
+            Spacer(minLength: usesFullUI ? 0 : 200)
         }
     }
 

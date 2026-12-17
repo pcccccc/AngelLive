@@ -26,8 +26,32 @@ extension AppFavoriteModel {
         return false
     }
 
+    /// 身份与置顶共用同一版本，较新的 nil 也要覆盖旧置顶。换键时显式指定保留的身份，
+    /// 直播状态与观看人数仍来自本机。
+    static func mergingFavoriteMetadata(
+        from incoming: LiveModel, into current: LiveModel, keepingIdentityOf member: LiveModel? = nil
+    ) -> LiveModel {
+        let isNewer = (incoming.identityUpdatedAt ?? .distantPast) > (current.identityUpdatedAt ?? .distantPast)
+        guard isNewer || member != nil else { return current }
+        let latest = isNewer ? incoming : current
+        let identity = member ?? latest
+        return LiveModel(
+            userName: identity.userName,
+            roomTitle: identity.roomTitle,
+            roomCover: identity.roomCover,
+            userHeadImg: identity.userHeadImg,
+            liveType: identity.liveType,
+            liveState: current.liveState,
+            userId: identity.userId,
+            roomId: identity.roomId,
+            liveWatchedCount: current.liveWatchedCount,
+            identityUpdatedAt: latest.identityUpdatedAt,
+            pinnedAt: latest.pinnedAt
+        )
+    }
+
     /// 成员快照决定存在性和顺序，已有成员保留内存中最新的直播状态。
-    /// 同平台的任一有效 ID 都能匹配，所以这里不需要读取插件的主键偏好。
+    /// 同平台的任一有效 ID 都能匹配。仅在同版本换键时核对成员的稳定主键。
     static func mergingMembership(_ members: [LiveModel], preserving current: [LiveModel]) -> [LiveModel] {
         struct Identity: Hashable {
             enum Dimension: Hashable { case user, room, name }
@@ -67,7 +91,15 @@ extension AppFavoriteModel {
             guard let index = identities(for: member).compactMap({ firstIndex[$0] }).min() else {
                 return member
             }
-            return current[index]
+            let previous = current[index]
+            // 同批删除旧键、写入新键时，存储层可能沿用了旧键上更新的置顶版本。
+            // 此时两侧时间相同，仍须切换到存储层选定的新键。
+            if member.identityUpdatedAt != nil, member.identityUpdatedAt == previous.identityUpdatedAt,
+               member.roomId != previous.roomId || member.userId != previous.userId,
+               favoriteUniqueKey(for: member) != favoriteUniqueKey(for: previous) {
+                return mergingFavoriteMetadata(from: member, into: previous, keepingIdentityOf: member)
+            }
+            return mergingFavoriteMetadata(from: member, into: previous)
         }
     }
 
@@ -84,7 +116,7 @@ extension AppFavoriteModel {
     /// manifest 声明 `preserveFavoriteRoomInfoOnRefresh` 保留原房间信息。
     ///
     /// 也故意**不**把昵称/标题/封面/头像纳入触发条件:高频快照若当触发器会导致几乎每次
-    /// 刷新都全量回写 → 写放大(§3 R3)。快照仍随记录上云(makeRecord 写全字段),只是不单独触发。
+    /// 刷新都全量回写 → 写放大(§3 R3)。快照仍随收藏记录上云，只是不单独触发。
     static func favoriteIdentityChanged(old: LiveModel, new: LiveModel) -> Bool {
         favoriteIdentityChanged(
             old: old,
@@ -129,7 +161,8 @@ extension AppFavoriteModel {
                 userId: userId,
                 roomId: roomId,
                 liveWatchedCount: incoming.liveWatchedCount,
-                identityUpdatedAt: old.identityUpdatedAt
+                identityUpdatedAt: old.identityUpdatedAt,
+                pinnedAt: old.pinnedAt
             )
         }
 
@@ -163,18 +196,29 @@ extension AppFavoriteModel {
         return candidate
     }
 
-    /// 按多维度身份去重(同平台 userId 或 roomId 任一有效维度相同即合并),保留先到的。
+    /// 同平台任一有效身份相同即合并，保留先到的成员位置和主键，按操作时间合并置顶。
     static func deduplicated(_ rooms: [LiveModel]) -> [LiveModel] {
-        var byUser: [String: Int] = [:]   // "liveType|userId" -> result 下标
-        var byRoom: [String: Int] = [:]   // "liveType|roomId" -> result 下标
+        struct Identity: Hashable {
+            let source: LiveType
+            let value: String
+        }
+        var byUser: [Identity: Int] = [:]
+        var byRoom: [Identity: Int] = [:]
         var result: [LiveModel] = []
         result.reserveCapacity(rooms.count)
         for room in rooms {
-            let lt = room.liveType.rawValue
-            let uKey = validIdentity(room.userId).map { "\(lt)|\($0)" }
-            let rKey = validIdentity(room.roomId).map { "\(lt)|\($0)" }
-            if let uKey, byUser[uKey] != nil { continue }
-            if let rKey, byRoom[rKey] != nil { continue }
+            let uKey = validIdentity(room.userId).map { Identity(source: room.liveType, value: $0) }
+            let rKey = validIdentity(room.roomId).map { Identity(source: room.liveType, value: $0) }
+            if let index = uKey.flatMap({ byUser[$0] }) ?? rKey.flatMap({ byRoom[$0] }) {
+                let current = result[index]
+                result[index] = mergingFavoriteMetadata(
+                    from: room, into: current,
+                    keepingIdentityOf: favoriteUniqueKey(for: current) != favoriteUniqueKey(for: room) ? current : nil
+                )
+                if let uKey, result[index].userId != current.userId, byUser[uKey] == nil { byUser[uKey] = index }
+                if let rKey, result[index].roomId != current.roomId, byRoom[rKey] == nil { byRoom[rKey] = index }
+                continue
+            }
             let idx = result.count
             result.append(room)
             if let uKey { byUser[uKey] = idx }

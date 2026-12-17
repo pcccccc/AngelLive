@@ -89,6 +89,13 @@ public actor FavoriteLocalStore {
         (load(), revision)
     }
 
+    /// 在同一轮 actor 执行中读取和修改最新快照。成员已被删除或操作已过期时放弃写入。
+    func editRooms(_ edit: @Sendable (inout [LiveModel]) -> Bool) -> Bool {
+        var rooms = load()
+        guard edit(&rooms) else { return false }
+        return save(rooms)
+    }
+
     /// 原子写入本地收藏快照。
     @discardableResult
     public func save(_ rooms: [LiveModel]) -> Bool {

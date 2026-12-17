@@ -5,110 +5,92 @@
 //  Created by pc on 2024/4/1.
 //
 
-import SwiftUI
+import AngelLiveCore
 import AngelLiveDependencies
+import SwiftUI
 
 struct SyncView: View {
-    
-    @Environment(AppState.self) var appViewModel
-    @StateObject var playerCoordinator = KSVideoPlayer.Coordinator()
-    var qrCodeStore = QRCodeViewModel()
-    var playerOption = {
+    @Environment(AppState.self) private var appViewModel
+    @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var playerCoordinator = KSVideoPlayer.Coordinator()
+    @State private var qrCodeStore = QRCodeViewModel()
+    private let playerOption = {
         let option = KSOptions()
         option.isLoopPlay = true
         option.registerRemoteControll = false
         return option
     }()
 
-    
     var body: some View {
-        
         @Bindable var qrCodeVM = qrCodeStore
-        
-        VStack {
+
+        ZStack {
             if qrCodeStore.fullScreenLoading {
-                KSVideoPlayer(coordinator: playerCoordinator, url: Bundle.main.url(forResource: "loading", withExtension: "mp4")!, options: playerOption)
-                    .background(Color.black)
-                    .onAppear {
-                        playerCoordinator.playerLayer?.play()
-                    }
-                    .ignoresSafeArea()
-                    .overlay {
-                        VStack {
-                            HStack {
-                                Spacer()
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 15) {
-                                        Text(qrCodeStore.currentTaskState.description)
-                                            .font(.title3)
-                                        HStack {
-                                            if qrCodeStore.favoriteSyncTaskStart {
-                                                VStack(alignment: .leading, spacing: 10) {
-                                                    Text("主播：\(appViewModel.favoriteViewModel.syncProgressInfo.0)")
-                                                        .lineLimit(1)
-                                                    Text("平台：\(appViewModel.favoriteViewModel.syncProgressInfo.1)")
-                                                }
-                                                Spacer()
-                                                Text(appViewModel.favoriteViewModel.syncProgressInfo.2)
-                                                    .foregroundStyle(appViewModel.favoriteViewModel.syncProgressInfo.2 == "失败" ? Color.red : Color.green)
-                                            }else {
-                                                VStack(alignment: .leading, spacing: 10) {
-                                                    Text(qrCodeStore.fullScreenSyncState)
-                                                }
-                                            }
-                                        }
-                                        if qrCodeStore.favoriteSyncTaskStart {
-                                            ProgressView(value: Float(appViewModel.favoriteViewModel.syncProgressInfo.3) / Float(appViewModel.favoriteViewModel.syncProgressInfo.4), total: 1)
-                                                .progressViewStyle(.linear)
-                                        }else {
-                                            ProgressView(value: qrCodeStore.progress, total: 1)
-                                                .progressViewStyle(.linear)
-                                        }
-                                           
-                                    }
-                                    .frame(maxWidth: 450)
-                                    .padding([.top, .bottom], 30)
-                                    .padding([.leading, .trailing], 50)
-                                }
-                                .background(.thinMaterial)
-                                .cornerRadius(10)
-                                .padding([.top, .trailing], 30)
-                            }
-                            Spacer()
-                        }
-                        .frame(width: 1920, height: 1080)
-                    }
-            }else {
-                VStack {
-                    Spacer(minLength: 30)
-                    QRCodeView()
+                syncProgress
+            } else {
+                QRCodeView()
                     .environment(qrCodeStore)
                     .environment(appViewModel)
-                    Spacer()
-                }
-                .frame(width: 1920, height: 1080)
-                .simpleToast(isPresented: $qrCodeVM.showToast, options: qrCodeVM.toastOptions) {
-                    VStack(alignment: .leading) {
-                        Label("提示", systemImage: qrCodeVM.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
-                            .font(.headline.bold())
-                        Text(qrCodeVM.toastTitle)
+                    .simpleToast(isPresented: $qrCodeVM.showToast, options: qrCodeVM.toastOptions) {
+                        VStack(alignment: .leading) {
+                            Label("提示", systemImage: qrCodeVM.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
+                                .font(TVFullUIType.panelSection)
+                            Text(qrCodeVM.toastTitle)
+                                .font(TVFullUIType.cardMeta)
+                                .tvReadableCopy()
+                        }
+                        .padding()
+                        .tvStaticPanelSurface()
                     }
-                    .padding()
-                    .background(.black.opacity(0.6))
-                    .foregroundColor(Color.white)
-                    .cornerRadius(10)
-                }
             }
         }
-        .task {
-            await qrCodeStore.setupSyncServer()
-        }
-        .onDisappear {
-            qrCodeStore.stopSyncServer()
-        }
-        
+        .tvFullUIBackCommand(enabled: usesFullUI && !qrCodeStore.currentState.0) { dismiss() }
+        .task { await qrCodeStore.setupSyncServer() }
+        .onDisappear { qrCodeStore.stopSyncServer() }
     }
 
+    private var syncProgress: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black
+            if !reduceMotion, let url = Bundle.main.url(forResource: "loading", withExtension: "mp4") {
+                KSVideoPlayer(coordinator: playerCoordinator, url: url, options: playerOption)
+                    .onAppear { playerCoordinator.playerLayer?.play() }
+                    .accessibilityHidden(true)
+            }
+
+            VStack(alignment: .leading, spacing: 16) {
+                Text(qrCodeStore.currentTaskState.description)
+                    .font(TVFullUIType.panelSection)
+                if qrCodeStore.favoriteSyncTaskStart {
+                    let info = appViewModel.favoriteViewModel.syncProgressInfo
+                    HStack {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("主播：\(info.0)").lineLimit(1)
+                            Text("平台：\(info.1)").lineLimit(1)
+                        }
+                        Spacer()
+                        Text(info.2).foregroundStyle(info.2 == "失败" ? Color.red : Color.green)
+                    }
+                    ProgressView(value: info.4 > 0 ? Double(info.3) / Double(info.4) : nil)
+                        .progressViewStyle(.linear)
+                } else {
+                    Text(qrCodeStore.fullScreenSyncState)
+                        .tvReadableCopy()
+                    ProgressView(value: qrCodeStore.progress, total: 1)
+                        .progressViewStyle(.linear)
+                }
+            }
+            .font(TVFullUIType.cardMeta.monospacedDigit())
+            .frame(maxWidth: 450, alignment: .leading)
+            .padding(30)
+            .tvStaticPanelSurface()
+            .padding(.top, TVFullUILayout.verticalSafeArea)
+            .padding(.trailing, TVFullUILayout.horizontalSafeArea)
+        }
+        .ignoresSafeArea(.container)
+    }
 }
 
 #Preview {

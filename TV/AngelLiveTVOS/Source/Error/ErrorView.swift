@@ -93,14 +93,14 @@ struct ErrorView: View {
                     // 需要登录且已有平台登录时显示额外提示
                     if showLoginButton && onLogin == nil && isAnyPlatformLoggedIn {
                         Text("tvOS 用户如已经登录依旧报错，请等待几分钟后重试")
-                            .font(.system(size: 20, weight: .medium))
+                            .font(usesFullUI ? TVFullUIType.cardMeta : .system(size: 20, weight: .medium))
                             .foregroundColor(.yellow)
                             .lineSpacing(4)
                     }
 
                     if let errorCode = errorCode {
                         Text("错误代码：\(errorCode)")
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(usesFullUI ? TVFullUIType.badge : .system(size: 20, weight: .semibold))
                             .foregroundColor(.white.opacity(0.7))
                     }
 
@@ -175,21 +175,27 @@ struct ErrorView: View {
 
                 VStack(spacing: 16) {
                     Spacer()
-                    Image(uiImage: Common.generateQRCode(from: qrCodeURL ?? (usesFullUI ? "https://github.com/pcccccc/AngelLive" : "https://github.com/pcccccc/SimpleLiveTVOS")))
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 280, height: 280)
-                        .padding(28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                .fill(.ultraThinMaterial)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                                )
-                        )
-                        .shadow(color: Color.black.opacity(0.35), radius: 24, x: 0, y: 18)
+                    let image = Image(uiImage: Common.generateQRCode(from: qrCodeURL ?? (usesFullUI ? "https://github.com/pcccccc/AngelLive" : "https://github.com/pcccccc/SimpleLiveTVOS")))
+                    if usesFullUI {
+                        image.tvFullUIQRCode()
+                            .accessibilityLabel("帮助文档二维码")
+                    } else {
+                        image
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 280, height: 280)
+                            .padding(28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                                    )
+                            )
+                            .shadow(color: Color.black.opacity(0.35), radius: 24, x: 0, y: 18)
+                    }
 
                     Text("扫码查看帮助文档")
                         .font(.caption)
@@ -365,9 +371,9 @@ private struct FullUIErrorDetailOverlay: View {
                     if let curlCommand, !curlCommand.isEmpty {
                         VStack(spacing: 16) {
                             Image(uiImage: Common.generateQRCode(from: curlCommand))
-                                .interpolation(.none).resizable().scaledToFit()
-                                .frame(maxWidth: 240, maxHeight: 240)
-                            Text("扫码获取 CURL 命令").font(.callout)
+                                .tvFullUIQRCode()
+                                .accessibilityLabel("请求命令二维码")
+                            Text("扫码获取 CURL 命令").font(TVFullUIType.cardMeta)
                         }
                     }
                 }

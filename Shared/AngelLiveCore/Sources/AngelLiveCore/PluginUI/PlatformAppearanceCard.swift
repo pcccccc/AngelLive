@@ -1,7 +1,25 @@
 import SwiftUI
 
-public struct PlatformAppearanceCard: View {
-    private static let lightCardInk = Color(.sRGB, red: 0.09, green: 0.09, blue: 0.11, opacity: 1)
+public struct PlatformAppearanceFocusOverlayContext: Sendable {
+    public let smallWordmark: CGImage?
+    public let squareIcon: CGImage?
+    public let customLogo: CGImage?
+    public let logoMode: PlatformLogoMode
+    public let usesLightArtwork: Bool
+    public let cornerRadius: CGFloat
+
+    @MainActor
+    public func icon(pluginID: String, title: String, side: CGFloat) -> some View {
+        PlatformAppearanceIcon(
+            pluginID: pluginID, title: title, mode: logoMode,
+            customImage: customLogo, square: squareIcon,
+            side: side, radius: side * 0.24, isAnimated: false
+        )
+    }
+}
+
+public struct PlatformAppearanceCard<FocusOverlay: View>: View {
+    private static var lightCardInk: Color { Color(.sRGB, red: 0.09, green: 0.09, blue: 0.11, opacity: 1) }
 
     private let pluginID: String
     private let title: String
@@ -15,6 +33,7 @@ public struct PlatformAppearanceCard: View {
     private let scrim: Bool
     private let catalogRevision: UInt
     private let isFocused: Bool
+    private let tvFocusOverlay: @MainActor (PlatformAppearanceFocusOverlayContext) -> FocusOverlay
     @Environment(\.platformAppearanceLibrary) private var library
 
     @Environment(\.colorScheme) private var colorScheme
@@ -56,7 +75,8 @@ public struct PlatformAppearanceCard: View {
         idiom: PlatformDeviceIdiom,
         defaultBackground: Image,
         catalogRevision: UInt = 0,
-        isFocused: Bool = false
+        isFocused: Bool = false,
+        @ViewBuilder tvFocusOverlay: @escaping @MainActor (PlatformAppearanceFocusOverlayContext) -> FocusOverlay
     ) {
         self.pluginID = pluginID
         self.title = title
@@ -70,28 +90,37 @@ public struct PlatformAppearanceCard: View {
         scrim = snapshot.contrastScrimEnabled
         self.catalogRevision = catalogRevision
         self.isFocused = isFocused
+        self.tvFocusOverlay = tvFocusOverlay
     }
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         GeometryReader { proxy in
             let size = proxy.size
+            let backdrop = PlatformAppearanceBackdrop(
+                style: backgroundStyle,
+                image: backgroundImage,
+                defaultBackground: defaultBackground,
+                aura: artwork?.dominantColor ?? neutralAura,
+                size: size,
+                blur: blur,
+                scrim: scrim
+            )
+            // Composite the badge and title together so their effects leave the backdrop edge unchanged.
+            let content = foreground(in: size).compositingGroup()
             ZStack {
-                PlatformAppearanceBackdrop(
-                    style: backgroundStyle,
-                    image: backgroundImage,
-                    defaultBackground: defaultBackground,
-                    aura: artwork?.dominantColor ?? neutralAura,
-                    size: size,
-                    blur: blur,
-                    scrim: scrim
-                )
-                .blur(radius: isFocused ? 8 : 0)
-
-                foreground(in: size)
-                    // Composite the badge and title together so their effects leave the backdrop edge unchanged.
-                    .compositingGroup()
-                    .opacity(idiom == .tv && isFocused ? 0 : 1)
+                if idiom == .tv {
+                    backdrop.blur(radius: isFocused ? 10 : 0)
+                    content
+                        .blur(radius: isFocused ? 10 : 0)
+                        .opacity(isFocused ? 0 : 1)
+                    tvFocusOverlay(focusOverlayContext)
+                        .opacity(isFocused ? 1 : 0)
+                        .allowsHitTesting(false)
+                } else {
+                    backdrop.blur(radius: isFocused ? 8 : 0)
+                    content
+                }
             }
             .frame(width: size.width, height: size.height)
         }
@@ -103,7 +132,7 @@ public struct PlatformAppearanceCard: View {
             }
         }
         .contentShape(shape)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isFocused)
+        .animation(reduceMotion ? nil : .easeInOut(duration: idiom == .tv ? 0.25 : 0.2), value: isFocused)
         .accessibilityHidden(true)
         .task(
             id: ArtworkRequest(
@@ -133,6 +162,13 @@ public struct PlatformAppearanceCard: View {
     }
 
     // MARK: - Card Content
+
+    private var focusOverlayContext: PlatformAppearanceFocusOverlayContext {
+        .init(
+            smallWordmark: artwork?.smallWordmark, squareIcon: artwork?.square, customLogo: logoImage,
+            logoMode: appearance.logoMode, usesLightArtwork: usesLightArtwork, cornerRadius: radius
+        )
+    }
 
     private func foreground(in size: CGSize) -> some View {
         let inset = min(idiom == .tv ? 20 : 12, size.height * 0.12)
@@ -251,6 +287,25 @@ public struct PlatformAppearanceCard: View {
     }
 }
 
+public extension PlatformAppearanceCard where FocusOverlay == EmptyView {
+    init(
+        pluginID: String,
+        title: String,
+        liveType: LiveType,
+        appearance: PlatformCardAppearanceOverride,
+        snapshot: PlatformAppearanceSnapshot,
+        idiom: PlatformDeviceIdiom,
+        defaultBackground: Image,
+        catalogRevision: UInt = 0,
+        isFocused: Bool = false
+    ) {
+        self.init(
+            pluginID: pluginID, title: title, liveType: liveType, appearance: appearance, snapshot: snapshot,
+            idiom: idiom, defaultBackground: defaultBackground, catalogRevision: catalogRevision, isFocused: isFocused
+        ) { _ in EmptyView() }
+    }
+}
+
 // MARK: - Artwork
 
 struct ArtworkRequest: Equatable {
@@ -314,8 +369,12 @@ struct PlatformAppearanceBackdrop: View {
                     )
                 }
         case .systemSurface:
+            #if os(tvOS)
+            Color.white.opacity(0.09)
+            #else
             Rectangle()
                 .fill(.background.secondary)
+            #endif
         case .preset(let preset):
             let colors = preset.colors
             LinearGradient(

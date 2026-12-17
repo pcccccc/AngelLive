@@ -20,8 +20,17 @@ enum PluginManagementAutoAction: Sendable {
 
 @Observable
 class AppState {
-    /// ShellUI 从收藏启动；FullUI 在推荐能力确认后由 ContentView 决定是否回退。
+    /// 与根 Tab 的 tag 对应。搜索和设置只参与“上次所在页”的恢复。
+    private static let fullUITabNames = [
+        0: TVStartupTab.favorites.rawValue,
+        1: TVStartupTab.platforms.rawValue,
+        2: "search",
+        3: "settings",
+        4: TVStartupTab.recommended.rawValue
+    ]
+
     var selection = 4
+    private(set) var homeRecommendationAvailability = HomeStartupTabPolicy.Availability.unconfirmed
     var favoriteViewModel: AppFavoriteModel
     var pluginAvailability: PluginAvailabilityService
     // These observable services own their own changes. Deferred construction allows
@@ -31,7 +40,9 @@ class AppState {
     @ObservationIgnored lazy var consentService = PluginInstallConsentService()
     @ObservationIgnored lazy var bookmarkService = StreamBookmarkService()
     @ObservationIgnored lazy var shellHistoryService = ShellHistoryService()
-    @ObservationIgnored lazy var remoteInputService = RemoteInputService()
+    @ObservationIgnored lazy var remoteInputService = RemoteInputService(usesFullUI: { [weak self] in
+        self?.pluginAvailability.hasAvailablePlugins == true
+    })
     @ObservationIgnored lazy var danmuSettingsViewModel = DanmuSettingModel()
     @ObservationIgnored lazy var searchViewModel = SearchViewModel()
     var historyViewModel: HistoryModel
@@ -63,12 +74,48 @@ class AppState {
         _ = playerSettingsViewModel
         _ = generalSettingsViewModel
         remoteInputService.start()
-        let stored = UserDefaults.standard.object(forKey: "SimpleLive.Setting.ShowHomeRecommendation") as? Bool
-        let policy = HomeStartupTabPolicy(prefersRecommendations: stored ?? true)
-        selection = policy.initialTab(hasAvailablePlugins: pluginAvailability.hasAvailablePlugins) == .recommendations ? 4 : 0
+        if pluginAvailability.hasAvailablePlugins {
+            // 用同一份本地快照决定首帧有哪些 Tab 和选中哪个 Tab。
+            selection = fullUIStartupSelection()
+            updateHomeRecommendationAvailability()
+        } else {
+            selection = 0
+        }
 
         // 注入插件安装确认请求器
         pluginSourceManager.consentRequester = consentService
+    }
+
+    // 旧版关闭推荐时默认打开收藏。启动、选择器和摘要都读取同一个有效值。
+    var fullUIStartupTab: TVStartupTab {
+        let preference = generalSettingsViewModel.tvStartupTab
+        if UserDefaults.shared.object(forKey: GeneralSettingModel.tvStartupTabKey) == nil,
+           UserDefaults.standard.object(forKey: "SimpleLive.Setting.ShowHomeRecommendation") as? Bool == false {
+            return .favorites
+        }
+        return preference
+    }
+
+    private func fullUIStartupSelection() -> Int {
+        let startup = fullUIStartupTab
+        let name = startup == .lastVisited ? generalSettingsViewModel.tvLastVisitedTabRawValue : startup.rawValue
+        return Self.fullUITabNames.first { $0.value == name }?.key ?? 4
+    }
+
+    func rememberFullUITab(_ selection: Int) {
+        guard pluginAvailability.hasAvailablePlugins, let name = Self.fullUITabNames[selection],
+              generalSettingsViewModel.tvLastVisitedTabRawValue != name else { return }
+        generalSettingsViewModel.tvLastVisitedTabRawValue = name
+    }
+
+    func updateHomeRecommendationAvailability() {
+        let supportsHomeFeed = pluginAvailability.hasAvailablePlugins && SandboxPluginCatalog
+            .availablePlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
+            .contains { PlatformCapability.supports(.homeFeed, for: $0.liveType) }
+        homeRecommendationAvailability = supportsHomeFeed ? .available : .unavailable
+        if homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: selection == 4) {
+            selection = 0
+        }
     }
 
 #if DEBUG

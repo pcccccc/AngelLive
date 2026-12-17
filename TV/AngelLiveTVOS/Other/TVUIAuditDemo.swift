@@ -40,6 +40,7 @@ struct TVUIAuditDemoApp: App {
 
 private enum TVUIAuditDestination: String, CaseIterable, Identifiable {
     case player, capability, error, account, subtitles
+    case pluginInstallAll
 
     var id: Self { self }
 
@@ -50,6 +51,7 @@ private enum TVUIAuditDestination: String, CaseIterable, Identifiable {
         case .error: "长文本错误"
         case .account: "多平台登录恢复"
         case .subtitles: "翻译与字幕"
+        case .pluginInstallAll: "插件全部安装"
         }
     }
 
@@ -97,6 +99,9 @@ private struct TVUIAuditMenu: View {
                 TVUIAuditError { destination = nil }
             case .account:
                 TVUIAuditAccountRecovery(platforms: TVUIAuditFixtures.loginPlatforms)
+            case .pluginInstallAll:
+                TVUIAuditPluginInstallAll { destination = nil }
+                    .environment(fixtures.app)
             case .subtitles:
                 GeometryReader { geometry in
                     TranslationSettingView(auditFixture: translation)
@@ -113,11 +118,52 @@ private struct TVUIAuditMenu: View {
     }
 }
 
+private struct TVUIAuditPluginInstallAll: View {
+    let onClose: () -> Void
+    @State private var fixture: TVPluginInstallAuditFixture?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            if let fixture {
+                // The management view supplies its own TVFullUICanvasBackground.
+                TVFullPluginManagementView(audit: fixture, onClose: onClose)
+            } else {
+                VStack {
+                    if failed {
+                        TVPluginEmptyState(title: "无法准备插件审查", message: "请返回后重新打开。")
+                        Button("返回", action: onClose)
+                    } else {
+                        ProgressView("正在准备插件审查")
+                    }
+                }
+                .frame(maxWidth: TVFullUILayout.maxReadableMeasure)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { TVFullUICanvasBackground() }
+                .tvFullUIBackCommand(perform: onClose)
+            }
+        }
+        .task {
+            failed = false
+            do {
+                let catalog = try await TVPluginInstallAuditFixture.prepare()
+                try Task.checkCancellation()
+                fixture = catalog
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+        .onDisappear { fixture = nil }
+    }
+}
+
 private struct TVUIAuditPlayer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var room: RoomInfoViewModel
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
     @State private var sleepTimer: TVPlaybackSleepTimer?
+    @State private var aspectMode = TVPlayerAspectMode.fit
+    @State private var hasOpenPlayerPanel = false
     @State private var recovery: AuthenticationRecoveryRequest?
     @State private var accountRecoveryIsActive = false
 
@@ -133,8 +179,13 @@ private struct TVUIAuditPlayer: View {
             accountRecoveryIsActive: accountRecoveryIsActive,
             onSetSleepTimer: setSleepTimer,
             onBottomControlVisibilityChange: { _ in },
-            onRouteOnDemandRoom: { _ in }
+            onRouteOnDemandRoom: { _ in },
+            aspectMode: $aspectMode,
+            onPanelVisibilityChange: { hasOpenPlayerPanel = $0 }
         )
+        .overlay { TVLivePlayerToast(sleepTimer: sleepTimer, aspectMode: aspectMode) }
+        .tvSleepTimer($sleepTimer, allowsReminder: !hasOpenPlayerPanel && !accountRecoveryIsActive,
+                      onExpire: { dismiss() })
         .background { Color.black.ignoresSafeArea() }
         .ignoresSafeArea(.container)
         .environment(\.tvUIAuditStatistics, true)
@@ -165,10 +216,7 @@ private struct TVUIAuditPlayer: View {
     }
 
     private func setSleepTimer(_ minutes: Int) {
-        sleepTimer = minutes == 0 ? nil : .init(
-            minutes: minutes,
-            deadline: .now.advanced(by: .seconds(minutes * 60))
-        )
+        sleepTimer = TVPlaybackSleepTimer.scheduled(minutes: minutes)
     }
 }
 

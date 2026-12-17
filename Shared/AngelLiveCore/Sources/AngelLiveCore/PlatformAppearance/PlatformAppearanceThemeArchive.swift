@@ -356,6 +356,17 @@ public enum PlatformAppearanceThemeArchive {
 
 // MARK: - ZIP32
 
+#if DEBUG && os(tvOS)
+extension PlatformAppearanceThemeArchive {
+    static func tvAuditZIP(manifest: LiveParsePluginManifest, script: Data) throws -> Data {
+        var zip = ZIPWriter()
+        zip.append("manifest.json", data: try JSONEncoder().encode(manifest))
+        zip.append(manifest.entry, data: script)
+        return zip.finish()
+    }
+}
+#endif
+
 private extension PlatformAppearanceThemeArchive {
     /// Images are already compressed. Store the entries verbatim with their IEEE CRC-32.
     struct ZIPWriter {

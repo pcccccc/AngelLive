@@ -185,6 +185,121 @@ struct PluginLoginInstallConsentTests {
         }
     }
 
+    @Test("Per-plugin approval publishes immediately and a refusal skips only the current plugin",
+          arguments: [true, false])
+    func individualBatchConsent(approveIndexed: Bool) async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let indexed = try fixture.archive("source-a", indexed: true, flow: true)
+        let deferred = try fixture.archive("source-b", challenge: true)
+        let ordinary = try fixture.archive("source-c")
+        let items = [indexed, deferred, ordinary]
+        try fixture.publish(items)
+        let manager = fixture.manager
+        await manager.fetchAllSourceIndexes()
+        let batch = manager.installBatch
+        let consent = ConsentRecorder { reason in
+            guard case .installingLoginPlugin(let id, _) = reason else {
+                Issue.record("Each prompt must name exactly one plugin")
+                return false
+            }
+            #expect(batch.currentPluginId == id)
+            #expect(batch.isAwaitingConsent)
+            #expect(fixture.storage.listInstalledVersions(pluginId: id).isEmpty)
+            if id == indexed.pluginId {
+                #expect(batch.outcomes.isEmpty)
+                #expect(manager.installationProgress(for: id) == nil)
+                return approveIndexed
+            }
+            #expect(id == deferred.pluginId)
+            #expect(batch.outcomes[indexed.pluginId] == (approveIndexed ? .installed : .cancelled))
+            #expect(fixture.storage.listInstalledVersions(pluginId: indexed.pluginId).count == (approveIndexed ? 1 : 0))
+            #expect(manager.installationProgress(for: id) == .verifyingAndExtracting)
+            return !approveIndexed
+        }
+        manager.consentRequester = consent
+        defer { manager.consentRequester = nil }
+        let count = await manager.installPlugins(pluginIds: items.map(\.pluginId), confirmLoginIndividually: true)
+
+        #expect(count == 2)
+        let expectedPrompts = try [indexed, deferred].map { item in
+            let name = try #require(item.platformName)
+            return PluginInstallConsentReason.installingLoginPlugin(pluginId: item.pluginId, displayName: name)
+        }
+        #expect(consent.reasons == expectedPrompts)
+        #expect(batch.outcomes[deferred.pluginId] == (approveIndexed ? .cancelled : .installed))
+        #expect(batch.outcomes[ordinary.pluginId] == .installed)
+        #expect(batch.failedPluginIds.isEmpty)
+        #expect(batch.cancelledCount == 1)
+        #expect(!batch.isAwaitingConsent)
+        #expect(!manager.isManagementBusy)
+        for item in items {
+            let id = item.pluginId
+            #expect(manager.installationProgress(for: id) == nil)
+            #expect((manager.installedVersion(for: id) != nil) == (batch.outcomes[id] == .installed))
+        }
+    }
+
+    @Test("Declining staged login clears the catalog item before the next prompt")
+    func declinedManifestReleasesCatalogItem() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let staged = try fixture.archive("source-a", flow: true)
+        let next = try fixture.archive("source-b", indexed: true)
+        try fixture.publish([staged, next])
+        let manager = fixture.manager
+        await manager.fetchAllSourceIndexes()
+        let item = try #require(manager.remotePlugins.first { $0.id == staged.pluginId })
+        let consent = ConsentRecorder { reason in
+            guard case .installingLoginPlugin(let id, _) = reason else {
+                Issue.record("Expected one prompt for each login plugin")
+                return false
+            }
+            if id == staged.pluginId { return false }
+            #expect(id == next.pluginId)
+            #expect(manager.installBatch.outcomes[item.id] == .cancelled)
+            #expect(manager.installationProgress(for: item.id) == nil)
+            #expect(manager.managementActionState(for: item.id, remote: item) == .install)
+            #expect(item.installState == .notInstalled)
+            return true
+        }
+        manager.consentRequester = consent
+        defer { manager.consentRequester = nil }
+        let count = await manager.installPlugins(pluginIds: [item.id, next.pluginId], confirmLoginIndividually: true)
+        #expect(count == 1)
+        #expect(consent.reasons.count == 2)
+        #expect(manager.installBatch.outcomes[next.pluginId] == .installed)
+    }
+
+    @Test("Stopping during an individual prompt cancels the rest of the queue")
+    func stopDuringIndividualConsent() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let items = try [fixture.archive("source-a"), fixture.archive("source-b", flow: true), fixture.archive("source-c")]
+        try fixture.publish(items)
+        let manager = fixture.manager
+        await manager.fetchAllSourceIndexes()
+        var operation: Task<Int, Never>?
+        let consent = ConsentRecorder { _ in
+            #expect(manager.installBatch.currentPluginId == "source-b")
+            operation?.cancel()
+            return true
+        }
+        manager.consentRequester = consent
+        defer { manager.consentRequester = nil }
+        let installation = Task {
+            await manager.installPlugins(pluginIds: items.map(\.pluginId), confirmLoginIndividually: true)
+        }
+        operation = installation
+        let count = await installation.value
+        #expect(count == 1)
+        #expect(consent.reasons.count == 1)
+        #expect(manager.installBatch.outcomes == ["source-a": .installed, "source-b": .cancelled, "source-c": .cancelled])
+        #expect(manager.installedVersion(for: "source-b") == nil)
+        #expect(manager.installedVersion(for: "source-c") == nil)
+        #expect(!manager.isManagementBusy)
+    }
+
     @Test("Manager reports staged login plugins as active work, not queued rows")
     func managerReportsDeferredProgress() async throws {
         let fixture = try CatalogFixture()
@@ -335,6 +450,56 @@ struct PluginLoginInstallConsentTests {
         #expect(fixture.storage.listInstalledVersions(pluginId: item.pluginId).isEmpty)
     }
 
+    @Test("Cancelling an input before validation leaves the subscriptions and displayed catalog unchanged")
+    func cancelledSourceInput() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        try fixture.publish([fixture.archive("source-a")])
+        let manager = fixture.manager
+        await manager.fetchAllSourceIndexes()
+        let subscriptions = manager.sourceURLs
+        let original = try #require(manager.remotePlugins.first)
+        let input = fixture.root.appendingPathComponent("cancelled.json").absoluteString
+        let submission = Task { @MainActor in await manager.addSourceOrDetectPlaylist(input) }
+        submission.cancel()
+        #expect(await submission.value == .sources([]))
+        #expect(manager.sourceURLs == subscriptions)
+        #expect(manager.remotePlugins.first === original)
+        #expect(manager.health(for: input) == .unknown)
+        #expect(manager.errorMessage == nil)
+        #expect(!manager.isManagementBusy)
+    }
+
+    @Test("Adding a source can restore the ordered catalog without re-fetching or duplicating plugins")
+    func mergeLoadedCatalogs() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.archive("source-a")
+        let additions = try [fixture.archive("source-b"), fixture.archive("source-c")]
+        let newSource = fixture.root.appendingPathComponent("added.json")
+        try fixture.publish([first])
+        try fixture.publish([first] + additions, to: newSource)
+        let manager = fixture.manager
+        await manager.fetchAllSourceIndexes()
+        let original = try #require(manager.remotePlugins.first)
+        let result = await manager.addSourceOrDetectPlaylist(newSource.absoluteString)
+        try #require(result == .sources([newSource.absoluteString]))
+        #expect(manager.sourceURLs.last == newSource.absoluteString)
+        let added = manager.remotePlugins
+        #expect(added.first !== original)
+        // Empty the files to distinguish a snapshot merge from a second download.
+        try fixture.publish([])
+        try fixture.publish([], to: newSource)
+
+        await manager.refreshCatalogFromLoadedSources()
+        #expect(manager.remotePlugins.first === added.first)
+        await manager.refreshCatalogFromLoadedSources(displaysAllSources: true)
+        #expect(manager.remotePlugins.map(\.id) == [first.pluginId] + additions.map(\.pluginId))
+        #expect(manager.remotePlugins.first === original)
+        #expect(manager.remotePlugins.last === added.last)
+        #expect(!manager.isManagementBusy)
+    }
+
     @Test("A same-version republish refreshes scoped, displayed and latest metadata while preserving source priority")
     func refreshMetadata() async throws {
         let fixture = try CatalogFixture()
@@ -449,7 +614,10 @@ private struct CatalogFixture {
         self.runtime = runtime
         availability = PluginAvailabilityService(initialInstalledPluginIds: [], pluginManager: { runtime })
         updater = LiveParsePluginUpdater(storage: storage, session: session)
-        manager = PluginSourceManager(pluginManager: runtime, defaults: defaults, isFullUIEnabled: { fullUIEnabled })
+        manager = PluginSourceManager(
+            pluginManager: runtime, defaults: defaults, syncSourceChanges: false,
+            isFullUIEnabled: { fullUIEnabled }
+        )
         try publish([], to: otherSource)
     }
 

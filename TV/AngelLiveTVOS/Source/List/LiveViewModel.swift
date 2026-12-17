@@ -27,6 +27,7 @@ class LiveViewModel {
     let sidebarWidth: CGFloat = 320
     let sidebarPeekWidth: CGFloat = 50  // 收起时露出的宽度
     var isSidebarExpanded: Bool = false
+    var expandedCategoryIndices: Set<Int> = []
 
     // 旧属性保持兼容（逐步移除）
     var showOverlay: Bool {
@@ -43,20 +44,29 @@ class LiveViewModel {
     var livePlatformName: String = ""
 
     //菜单列表
-    var categories: [LiveMainListModel] = []
-    
-    //当前选中的主分类与子分类
-    var selectedMainListCategory: LiveMainListModel?
-    var selectedSubCategory: [LiveCategoryModel] = []
-    var selectedSubListIndex: Int = -1
+    private(set) var categories: [LiveMainListModel] = []
+
+    // 分类名称和业务 ID 都可能重复。下标与当前目录、分页缓存及焦点共同使用。
+    private(set) var selectedMainListIndex = -1
+    private(set) var selectedSubListIndex = -1
+    var selectedMainListCategory: LiveMainListModel? {
+        guard categories.indices.contains(selectedMainListIndex) else { return nil }
+        return categories[selectedMainListIndex]
+    }
+    var selectedCategory: LiveCategoryModel? {
+        guard let parent = selectedMainListCategory,
+              parent.subList.indices.contains(selectedSubListIndex) else { return nil }
+        return parent.subList[selectedSubListIndex]
+    }
     var selectedRoomListIndex: Int = -1
     
     //加载状态
     private var storedIsLoading = false
     var isLoading: Bool {
         get {
-            if usesCategoryRoomCache, let model = displayedCategoryModel {
-                return model.isLoading || storedIsLoading
+            if usesCategoryRoomCache, let key = displayedCategoryKey, let model = displayedCategoryModel {
+                // 同一次按键返回前就占用请求，覆盖 Task 开始执行前的短暂空隙。
+                return categoryTaskTokens[key] != nil || model.isLoading || storedIsLoading
             }
             return storedIsLoading
         }
@@ -69,7 +79,6 @@ class LiveViewModel {
     var currentError: Error? = nil
     /// 平台房间列表才按分类缓存。首页、收藏、历史和搜索继续用整表。
     var usesCategoryRoomCache = false
-    var dismissedRoomFailure = false
 
     //直播列表分页
     var subPageNumber = 0
@@ -79,8 +88,9 @@ class LiveViewModel {
     }
     private var storedRoomList: [LiveModel] = []
     private var categoryModels: [String: CategoryRoomListModel] = [:]
+    @ObservationIgnored private var catalogTask: Task<Void, Never>?
     @ObservationIgnored private var categoryTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var categoryTaskTokens: [String: UUID] = [:]
+    private var categoryTaskTokens: [String: UUID] = [:]
     private var displayedCategoryKey: String?
     private var catalogResolved = false
     private(set) var platformRoomContentRevision = 0
@@ -95,11 +105,11 @@ class LiveViewModel {
             return storedIsLoading ? .skeleton : .empty
         }
         if let displayedCategoryModel { return displayedCategoryModel.phase }
-        if catalogResolved && categories.isEmpty { return .empty }
+        if catalogResolved { return .empty }
         return .skeleton
     }
     var displayedRoomError: Error? {
-        guard usesCategoryRoomCache, !dismissedRoomFailure, displayedCategoryModel?.phase == .failure else { return nil }
+        guard usesCategoryRoomCache, displayedCategoryModel?.phase == .failure else { return nil }
         return displayedCategoryModel?.error
     }
     var isLoadingMoreRooms: Bool {
@@ -158,8 +168,6 @@ class LiveViewModel {
     var toastOptions = SimpleToastOptions(
         alignment: .topLeading, hideAfter: 1.5
     )
-    var endFirstLoading = false
-    var lodingTimer: Timer?
     private var catalogRequestGeneration = UUID()
     private var fullUIHistoryGeneration = UUID()
     let searchRequest = SearchRequestModel.makeLiveModel()
@@ -173,9 +181,7 @@ class LiveViewModel {
         guard shouldLoadData else { return }
         switch roomListType {
             case .live:
-                Task {
-                    await getCategoryList()
-                }
+                refreshDisplayedRooms()
             case .history:
                 selectedRoomListIndex = 0
                 roomList = appViewModel.historyViewModel.watchList
@@ -185,68 +191,48 @@ class LiveViewModel {
         }
     }
 
-    /**
-     获取平台直播分类。
-     
-     - 展示左侧列表子列表
-    */
-    func showSubCategoryList(currentCategory: LiveMainListModel) {
-        if self.selectedSubCategory.count == 0 {
-            self.selectedMainListCategory = currentCategory
-            self.selectedSubCategory.removeAll()
-            self.getSubCategoryList()
-        }else {
-            self.selectedSubCategory.removeAll()
-        }
+    isolated deinit {
+        catalogTask?.cancel()
+        cancelCategoryLoads(except: nil)
     }
-    
-    //MARK: 获取相关
-    
-    func getCategoryList() async {
+
+    // MARK: - 平台列表
+
+    /// 初次进入、刷新和重试共用入口。空目录没有可刷新的分类，需要重新取目录。
+    func refreshDisplayedRooms() {
+        guard roomListType == .live, !isLoading else { return }
+        if let key = displayedCategoryKey {
+            startCategoryLoad(key: key, refresh: true)
+            return
+        }
+
         let generation = UUID()
         catalogRequestGeneration = generation
         livePlatformName = LiveParseTools.getLivePlatformName(liveType)
         usesCategoryRoomCache = true
-        catalogResolved = false
         isLoading = true
-        defer {
-            if catalogRequestGeneration == generation {
-                isLoading = false
+        catalogTask = Task { @MainActor [weak self, liveType] in
+            defer {
+                if self?.catalogRequestGeneration == generation {
+                    self?.isLoading = false
+                    self?.catalogTask = nil
+                }
             }
-        }
-        do {
-            let fetchedCategories = try await LiveService.fetchCategoryList(liveType: liveType)
-            guard !Task.isCancelled, catalogRequestGeneration == generation else { return }
-            cancelCategoryLoads(except: nil)
-            categoryModels.removeAll()
-            displayedCategoryKey = nil
-            categories = fetchedCategories
-            catalogResolved = true
-            hasError = false
-            currentError = nil
-            dismissedRoomFailure = false
-            if let parent = categories.first, !parent.subList.isEmpty {
-                selectedMainListCategory = parent
-                selectedSubCategory = parent.subList
-                selectedSubListIndex = 0
-                selectedRoomListIndex = 0
-                let key = "0-0"
-                ensureCategoryModel(key: key, parent: parent, subIndex: 0)
-                displayedCategoryKey = key
-                await startCategoryLoad(key: key, refresh: true).value
-            } else {
-                selectedMainListCategory = nil
-                selectedSubCategory = []
-                selectedSubListIndex = -1
+            do {
+                let fetchedCategories = try await LiveService.fetchCategoryList(liveType: liveType)
+                guard let self, !Task.isCancelled, catalogRequestGeneration == generation else { return }
+                categories = fetchedCategories
+                catalogResolved = true
+                hasError = false
+                currentError = nil
+                expandedCategoryIndices.removeAll()
+                if let parent = categories.firstIndex(where: { !$0.subList.isEmpty }) {
+                    selectCategory(parentIndex: parent, subIndex: 0)
+                }
+            } catch {
+                guard let self, !Task.isCancelled, catalogRequestGeneration == generation else { return }
+                handleError(error)
             }
-            Task {
-                try? await Task.sleep(nanoseconds: 1_500_000_000) // 1.5 seconds
-                guard !Task.isCancelled, self.catalogRequestGeneration == generation else { return }
-                self.endFirstLoading = true
-            }
-        } catch {
-            guard !Task.isCancelled, catalogRequestGeneration == generation else { return }
-            handleError(error)
         }
     }
 
@@ -257,11 +243,9 @@ class LiveViewModel {
         guard parent.subList.indices.contains(subIndex) else { return false }
 
         usesCategoryRoomCache = true
-        selectedMainListCategory = parent
-        selectedSubCategory = parent.subList
+        selectedMainListIndex = parentIndex
         selectedSubListIndex = subIndex
         selectedRoomListIndex = 0
-        dismissedRoomFailure = false
         let key = "\(parentIndex)-\(subIndex)"
         if displayedCategoryKey != key {
             cancelCategoryLoads(except: key)
@@ -270,11 +254,6 @@ class LiveViewModel {
         displayedCategoryKey = key
         startCategoryLoad(key: key, refresh: true)
         return true
-    }
-
-    func refreshDisplayedRooms() async {
-        guard usesCategoryRoomCache, let key = displayedCategoryKey else { return }
-        await startCategoryLoad(key: key, refresh: true).value
     }
 
     func loadMoreDisplayedRooms() {
@@ -288,16 +267,6 @@ class LiveViewModel {
         searchRequest.submit(input: input, kind: kind, pluginID: pluginID)
     }
 
-    /**
-     获取平台直播主分类获取子分类。
-     
-     - Returns: 子分类列表
-    */
-    func getSubCategoryList() {
-        let subList = self.selectedMainListCategory?.subList ?? []
-        self.selectedSubCategory = subList
-    }
-    
     /// Only the FullUI history page calls this; the legacy history path is unchanged.
     func refreshFullUIHistoryRooms(_ rooms: [LiveModel]) async {
         let generation = UUID()
@@ -421,33 +390,34 @@ class LiveViewModel {
         }
     }
 
-    @discardableResult
-    private func startCategoryLoad(key: String, refresh: Bool) -> Task<Void, Never> {
+    private func startCategoryLoad(key: String, refresh: Bool) {
+        guard let model = categoryModels[key] else { return }
         let previous = categoryTasks[key]
         previous?.cancel()
         let generation = catalogRequestGeneration
         let token = UUID()
         categoryTaskTokens[key] = token
-        let task = Task { @MainActor in
+        categoryTasks[key] = Task { @MainActor [weak self] in
+            defer {
+                if self?.categoryTaskTokens[key] == token {
+                    self?.categoryTaskTokens[key] = nil
+                    self?.categoryTasks[key] = nil
+                }
+            }
             await previous?.value
             guard !Task.isCancelled,
-                  self.catalogRequestGeneration == generation,
-                  let model = self.categoryModels[key] else { return }
+                  self?.catalogRequestGeneration == generation,
+                  self?.categoryTaskTokens[key] == token,
+                  self?.displayedCategoryModel === model else { return }
             let previousRooms = model.rooms
             await model.load(refresh: refresh)
-            if self.appViewModel.pluginAvailability.hasAvailablePlugins,
-               self.displayedCategoryModel === model,
+            guard let self, !Task.isCancelled, catalogRequestGeneration == generation,
+                  categoryTaskTokens[key] == token, displayedCategoryModel === model else { return }
+            if appViewModel.pluginAvailability.hasAvailablePlugins,
                !previousRooms.isTriviallyIdentical(to: model.rooms) {
-                self.platformRoomContentRevision &+= 1
+                platformRoomContentRevision &+= 1
             }
-            guard self.categoryTaskTokens[key] == token else { return }
-            if model.phase != .failure {
-                self.dismissedRoomFailure = false
-            }
-            self.categoryTasks[key] = nil
         }
-        categoryTasks[key] = task
-        return task
     }
 
     private func cancelCategoryLoads(except key: String?) {

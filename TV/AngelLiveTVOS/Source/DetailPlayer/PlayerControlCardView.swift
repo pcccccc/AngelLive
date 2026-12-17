@@ -16,6 +16,7 @@ struct PlayerControlCardView: View {
     @Environment(\.displayScale) private var displayScale
     @FocusState var topState: PlayControlTopField?
     let changeRoom: (LiveModel) -> Void
+    let drawerFocus: FocusState<PlayControlTopField?>.Binding
 
     
     let cardGradient = LinearGradient(stops: [
@@ -25,14 +26,20 @@ struct PlayerControlCardView: View {
     ], startPoint: .bottom, endPoint: .top)
     
     var body: some View {
+        if usesFullUI {
+            fullUICard
+        } else {
+            legacyCard
+        }
+    }
+
+    private var legacyCard: some View {
         VStack {
             Button {
                 changeRoom(playControlCardViewModel.liveModel)
             } label: {
                 ZStack(alignment: .bottom) {
-                    if usesFullUI {
-                        fullUICover
-                    } else {
+                    Group {
                         KFImage(URL(string: playControlCardViewModel.liveModel.roomCover))
                             .placeholder {
                                 Image("placeholder")
@@ -137,7 +144,6 @@ struct PlayerControlCardView: View {
                 .padding(.leading, 15)
                 .padding(.top, 10)
                 .animation(.easeInOut(duration: 0.25), value: topState == .list(playControlCardViewModel.cardIndex))
-//                                .focused($state, equals: .listContent(i))
         }
         .task(id: topState) {
             guard case .list = topState else { return }
@@ -156,20 +162,134 @@ struct PlayerControlCardView: View {
         
     }
 
-    @ViewBuilder private var fullUICover: some View {
-        let url = URL(string: playControlCardViewModel.liveModel.roomCover)
-        let size = CGSize(width: 320, height: 210)
-        let focusSize = CGSize(width: size.width * 1.25, height: size.height * 1.25)
-        let placeholder = Image("placeholder").resizable().frame(width: size.width, height: size.height)
-        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale, blurRadius: 10)
-            .placeholder { placeholder }
-            .resizable()
-            .frame(width: size.width, height: size.height)
-        KFImage.tvListThumbnail(url: url, size: focusSize, displayScale: displayScale)
-            .placeholder { placeholder }
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(height: size.height)
-            .background(.thinMaterial)
+    @ScaledMetric(relativeTo: .body) private var authorSize: CGFloat = 23
+    @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 25
+    @State private var resolvedState: String?
+    @State private var checkingState = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var fullUICard: some View {
+        let index = playControlCardViewModel.cardIndex
+        let focused = drawerFocus.wrappedValue == .list(index)
+        let room = drawerRoom
+        let width: CGFloat = 336
+        let size = CGSize(width: width, height: TVFullUILayout.roomCoverHeight(for: width))
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return VStack(alignment: .leading, spacing: TVFullUILayout.roomInfoSpacing) {
+            Button { changeRoom(room) } label: {
+                KFImage.tvListThumbnail(url: URL(string: room.roomCover), size: size, displayScale: displayScale)
+                    .placeholder { Image("placeholder").resizable().scaledToFill() }
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .overlay(alignment: .top) { coverBadges(room) }
+                    .overlay(alignment: .bottomTrailing) { watchedCount(room) }
+                    .clipShape(shape)
+                    .overlay {
+                        if focused && reduceMotion {
+                            shape.strokeBorder(.white, lineWidth: 3)
+                        }
+                    }
+            }
+            .buttonStyle(.card)
+            .focusEffectDisabled(reduceMotion)
+            .focused(drawerFocus, equals: .list(index))
+            .onMoveCommand { direction in
+                if direction == .up { drawerFocus.wrappedValue = .section(playControlCardViewModel.selectIndex) }
+            }
+            .accessibilityLabel(Text(verbatim: "\(room.roomTitle.orDash)，\(room.userName.orDash)"))
+            .accessibilityValue(checkingState ? "正在获取直播状态" : room.liveStateFormat())
+
+            VStack(alignment: .leading, spacing: TVFullUILayout.roomTitleSpacing) {
+                TranslatedRoomTitle(room.roomTitle.orDash)
+                    .font(.system(size: max(25, titleSize), weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(verbatim: room.userName.orDash)
+                    .font(.system(size: max(23, authorSize), weight: .medium))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+            }
+            .frame(width: width, alignment: .leading)
+            .offset(y: focused && !reduceMotion ? TVFullUILayout.roomFocusOffset : 0)
+            .padding(.bottom, TVFullUILayout.roomFocusOffset)
+            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+            .accessibilityHidden(true)
+        }
+        .frame(width: width)
+        .task(id: focused) {
+            guard focused, needsStatus(room) else {
+                checkingState = false
+                return
+            }
+            checkingState = true
+            do {
+                let latest = try await ApiManager.fetchLastestLiveInfo(liveModel: room)
+                guard !Task.isCancelled else { return }
+                resolvedState = latest.liveState
+            } catch {
+                guard !Task.isCancelled else { return }
+                Logger.warning("获取关联房间直播状态失败", category: .network)
+            }
+            checkingState = false
+        }
+    }
+
+    private var drawerRoom: LiveModel {
+        var room = playControlCardViewModel.liveModel
+        if let resolvedState { room.liveState = resolvedState }
+        return room
+    }
+
+    private func needsStatus(_ room: LiveModel) -> Bool {
+        guard let state = room.liveState, let status = LiveState(rawValue: state) else { return true }
+        return status == .unknow
+    }
+
+    @ViewBuilder private func coverBadges(_ room: LiveModel) -> some View {
+        if playControlCardViewModel.selectIndex != 2 {
+            HStack(spacing: 8) {
+                if let image = TVPlatformIconProvider.tabImage(for: room.liveType) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 40, height: 40)
+                        .clipShape(.rect(cornerRadius: 8, style: .continuous))
+                }
+                Spacer(minLength: 0)
+                if checkingState {
+                    ProgressView().tint(.white)
+                        .frame(width: 40, height: 40)
+                        .background(.black.opacity(0.58), in: Circle())
+                } else {
+                    HStack(spacing: 6) {
+                        Circle().fill(room.liveState == LiveState.live.rawValue ? Color.green : Color.gray)
+                            .frame(width: 10, height: 10)
+                        Text(room.liveStateFormat()).font(TVFullUIType.badge).lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 40)
+                    .background(.black.opacity(0.58), in: Capsule())
+                }
+            }
+            .padding(10)
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder private func watchedCount(_ room: LiveModel) -> some View {
+        if let count = room.liveWatchedCount, !count.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "eye.fill").font(.system(size: 16))
+                Text(count.formatWatchedCount()).font(TVFullUIType.cardMeta.monospacedDigit()).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(.black.opacity(0.64), in: .rect(cornerRadius: 10, style: .continuous))
+            .padding(10)
+            .allowsHitTesting(false)
+        }
     }
 }
