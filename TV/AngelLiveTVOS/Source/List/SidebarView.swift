@@ -138,6 +138,7 @@ struct SidebarView: View {
                     }
                 }
                 .padding(.top, 10)
+                .padding(.leading, 16)
                 .transition(.opacity)
             }
         }
@@ -149,12 +150,13 @@ struct SidebarView: View {
         expanded: Bool? = nil, action: @escaping () -> Void
     ) -> some View {
         let isParent = expanded != nil
+        let hasRemoteIcon = icon.hasPrefix("http")
         let focused = focusState == target
         return Button(action: action) {
             HStack(spacing: 12) {
-                if icon.hasPrefix("http") {
-                    let size: CGFloat = isParent ? 36 : 32
-                    let shape = RoundedRectangle(cornerRadius: isParent ? 9 : 8, style: .continuous)
+                if hasRemoteIcon {
+                    let size: CGFloat = isParent ? 36 : 34
+                    let shape = RoundedRectangle(cornerRadius: isParent ? 8 : 7, style: .continuous)
                     SidebarRemoteIcon(icon: icon, size: size) {
                         shape.fill(focused ? Color.black.opacity(0.08) : Color.white.opacity(0.10))
                             .overlay {
@@ -170,22 +172,20 @@ struct SidebarView: View {
                 }
                 Text(title)
                     .font(isParent ? TVFullUIType.panelSection : TVFullUIType.cardMeta)
-                    .lineLimit(2)
-                    .tvReadableCopy(maxWidth: .infinity)
-                if let expanded {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 20, weight: .semibold))
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                } else if selected {
-                    Image(systemName: "checkmark")
-                        .font(TVFullUIType.badge)
-                }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: isParent ? "chevron.right" : "checkmark")
+                    .font(isParent ? .system(size: 20, weight: .semibold) : TVFullUIType.badge)
+                    .rotationEffect(.degrees(expanded == true ? 90 : 0))
+                    .frame(width: 22, height: 22)
+                    .opacity(isParent || selected ? 1 : 0)
             }
-            .padding(.leading, isParent ? 0 : 12)
-            .padding(.vertical, isParent ? 16 : 12)
-            .padding(.horizontal, 16)
-            .frame(minHeight: TVFullUILayout.minControlSize)
-            .tvFullUIRowSurface(isFocused: focused, isSelected: selected, cornerRadius: 16)
+            .padding(.leading, hasRemoteIcon ? (isParent ? 15 : 12) : (isParent ? 18 : 16))
+            .padding(.trailing, isParent ? 15 : 14)
+            .padding(.vertical, hasRemoteIcon ? (isParent ? 15 : 12) : (isParent ? 16 : 13))
+            .frame(maxWidth: .infinity, minHeight: isParent ? 66 : (hasRemoteIcon ? 58 : 56), alignment: .leading)
+            .tvFullUIRowSurface(isFocused: focused, isSelected: selected, cornerRadius: 18)
         }
         .buttonStyle(TVSettingButtonStyle())
         .focusEffectDisabled()

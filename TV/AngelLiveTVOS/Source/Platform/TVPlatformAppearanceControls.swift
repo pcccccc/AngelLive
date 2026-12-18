@@ -570,15 +570,17 @@ struct TVSettingsPlatformAppearancePreview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let referenceWidth: CGFloat = 1920
     private let stageLimit = CGSize(width: 760, height: 460)
+    private let stagePadding: CGFloat = 24
     private let inset = TVFullUILayout.horizontalSafeArea
     private let spacing = TVFullUILayout.gridCardSpacing
+    private var referenceContentWidth: CGFloat { referenceWidth - 2 * inset }
 
     var body: some View {
         let store = appearanceLibrary?.store ?? .shared
         let snapshot = store.snapshot
         let metrics = snapshot.metrics(for: .tv)
         let columns = metrics.useCustomMetrics ? metrics.columns : snapshot.gridDensity.columns(
-            for: .tv, availableWidth: referenceWidth - 2 * inset, spacing: spacing
+            for: .tv, availableWidth: referenceContentWidth, spacing: spacing
         )
         let size = metrics.useCustomMetrics
             ? Text("高 \(Int(metrics.cardHeight))pt")
@@ -613,7 +615,7 @@ struct TVSettingsPlatformAppearancePreview: View {
     ) -> some View {
         let items = previewItems(snapshot)
         let planner = PlatformGridLayoutPlanner(
-            containerWidth: referenceWidth, columnsCount: columns, spacing: spacing, horizontalPadding: inset
+            containerWidth: referenceContentWidth, columnsCount: columns, spacing: spacing, horizontalPadding: 0
         )
         let placements = planner.placements(spansTwoColumns: items.map {
             snapshot.appearance(for: $0.pluginId).spansTwoColumns
@@ -623,46 +625,45 @@ struct TVSettingsPlatformAppearancePreview: View {
             ? metrics.cardHeight
             : planner.unitWidth * snapshot.cardAspect.heightToWidth
         let gridHeight = CGFloat(rows) * cardHeight + CGFloat(rows - 1) * spacing
-        let verticalInset = TVFullUILayout.verticalSafeArea
-        // 先按电视网格排版，连同安全区一起缩放，超出舞台高度的行只在底部渐隐。
-        let visibleHeight = min(gridHeight, referenceWidth * stageLimit.height / stageLimit.width - 2 * verticalInset)
-        return GeometryReader { proxy in
-            let scale = proxy.size.width / referenceWidth
-            PlatformAppearanceGridLayout(
-                idiom: .tv, density: snapshot.gridDensity, aspect: snapshot.cardAspect,
-                metrics: metrics, spacing: spacing, horizontalPadding: inset
-            ) {
-                ForEach(items) { platform in
-                    let appearance = snapshot.appearance(for: platform.pluginId)
-                    let isPlaylist = PlaylistPlatformIdentity.isPlaylist(platform.liveType)
-                    PlatformAppearanceCard(
-                        pluginID: platform.pluginId, title: platform.title, liveType: platform.liveType,
-                        appearance: appearance, snapshot: snapshot, idiom: .tv,
-                        defaultBackground: .shared("platform-bg"),
-                        catalogRevision: isPlaylist ? catalogRevision &+ playlistArtworkRevision : catalogRevision
-                    )
-                    .platformAppearanceGridSpan(appearance.spansTwoColumns)
-                }
+        // 只缩放网格内容，舞台内边距不随电视安全区缩放。
+        let maxContentWidth = stageLimit.width - 2 * stagePadding
+        let maxContentHeight = stageLimit.height - 2 * stagePadding
+        let scale = maxContentWidth / referenceContentWidth
+        let scaledGridHeight = gridHeight * scale
+        let scaledHeight = min(scaledGridHeight, maxContentHeight)
+
+        return PlatformAppearanceGridLayout(
+            idiom: .tv, density: snapshot.gridDensity, aspect: snapshot.cardAspect,
+            metrics: metrics, spacing: spacing, horizontalPadding: 0
+        ) {
+            ForEach(items) { platform in
+                let appearance = snapshot.appearance(for: platform.pluginId)
+                let isPlaylist = PlaylistPlatformIdentity.isPlaylist(platform.liveType)
+                PlatformAppearanceCard(
+                    pluginID: platform.pluginId, title: platform.title, liveType: platform.liveType,
+                    appearance: appearance, snapshot: snapshot, idiom: .tv,
+                    defaultBackground: .shared("platform-bg"),
+                    catalogRevision: isPlaylist ? catalogRevision &+ playlistArtworkRevision : catalogRevision
+                )
+                .platformAppearanceGridSpan(appearance.spansTwoColumns)
             }
-            .frame(width: referenceWidth, height: gridHeight, alignment: .topLeading)
-            .scaleEffect(scale, anchor: .topLeading)
-            .frame(width: proxy.size.width, height: visibleHeight * scale, alignment: .topLeading)
-            .clipped()
-            .mask {
-                if gridHeight > visibleHeight {
-                    LinearGradient(
-                        colors: [.black, .clear],
-                        startPoint: UnitPoint(x: 0.5, y: 1 - verticalInset / visibleHeight), endPoint: .bottom
-                    )
-                } else {
-                    Color.black
-                }
-            }
-            .padding(.vertical, verticalInset * scale)
-            .tvInnerGroupSurface(cornerRadius: 24)
         }
-        .aspectRatio(referenceWidth / (visibleHeight + 2 * verticalInset), contentMode: .fit)
-        .frame(maxWidth: stageLimit.width, maxHeight: stageLimit.height)
+        .frame(width: referenceContentWidth, height: gridHeight, alignment: .topLeading)
+        .scaleEffect(scale, anchor: .topLeading)
+        .frame(width: maxContentWidth, height: scaledHeight, alignment: .topLeading)
+        .clipped()
+        .mask {
+            if scaledGridHeight > scaledHeight {
+                LinearGradient(
+                    colors: [.black, .clear],
+                    startPoint: UnitPoint(x: 0.5, y: 1 - stagePadding / scaledHeight), endPoint: .bottom
+                )
+            } else {
+                Color.black
+            }
+        }
+        .padding(stagePadding)
+        .tvInnerGroupSurface(cornerRadius: 28)
         .accessibilityHidden(true)
     }
 }

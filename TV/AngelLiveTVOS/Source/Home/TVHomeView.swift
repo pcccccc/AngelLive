@@ -1051,10 +1051,10 @@ private struct TVHomeSeeAllButtonStyle: ButtonStyle {
         func body(content: Content) -> some View {
             content
                 .font(dynamicTypeSize.isAccessibilitySize
-                      ? .body.weight(.semibold) : .system(size: 22, weight: .semibold))
-                .padding(.horizontal, 18)
+                      ? .body.weight(.semibold) : .system(size: 23, weight: .semibold))
+                .padding(.horizontal, 20)
                 .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
-                .frame(minHeight: 44)
+                .frame(minHeight: 48)
                 .foregroundStyle(isFocused ? TVFullUISurface.focusForeground : Color.white.opacity(0.88))
                 .background {
                     Capsule()

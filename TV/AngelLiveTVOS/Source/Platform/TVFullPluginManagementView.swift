@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
+import Combine
 import AngelLiveCore
 import AngelLiveDependencies
 
-/// FullUI owns its shelf navigation and leaves the ShellUI entry points intact.
+/// FullUI keeps the catalog, source drawer and reversible uninstall in one focus hierarchy.
 struct TVFullPluginManagementView: View {
     let pluginSourceManager: PluginSourceManager
     let pluginAvailability: PluginAvailabilityService
@@ -22,13 +23,12 @@ struct TVFullPluginManagementView: View {
     @Environment(AppState.self) private var appViewModel
     @State private var selectedPlugin: TVFullPluginSelection?
     @State private var showSources = false
+    @State private var returnToSourcesWhenIdle = false
     @State private var showAddSource = false
     @State private var loadedCatalog = false
     @State private var operationInProgress = false
     @State private var focusToRestore: TVFullPluginFocus = .summary
     @State private var lastManagementFocus: TVFullPluginFocus = .summary
-    @State private var lastInstalledID: String?
-    @State private var lastAvailableID: String?
     @FocusState private var focusedAction: TVFullPluginFocus?
     @State private var deferredUninstall: PluginDeferredUninstall
     @State private var hasChecked = false
@@ -41,6 +41,14 @@ struct TVFullPluginManagementView: View {
 
     private var installableIDs: [String] {
         availableIDs.filter { pluginSourceManager.installedVersion(for: $0) == nil }
+    }
+
+    private var managementIsVisible: Bool {
+        selectedPlugin == nil && !showSources && !showAddSource
+    }
+
+    private var showsConsent: Bool {
+        consentService.isPresenting && managementIsVisible
     }
 
     private var stopBatchAction: (() -> Void)? {
@@ -74,192 +82,316 @@ struct TVFullPluginManagementView: View {
 
     var body: some View {
         let nextCompletionDeadline = completionDeadlines.values.min()
-        let managementIsVisible = selectedPlugin == nil && !showSources && !showAddSource
-        let showsConsent = consentService.isPresenting && managementIsVisible
-        ScrollView {
-            #if DEBUG
-            if audit != nil { shelves(host: nil) } else { hostShelves }
-            #else
-            hostShelves
-            #endif
-        }
-        .scrollClipDisabled()
-        .toolbar(.hidden, for: .navigationBar)
-        .defaultFocus($focusedAction, .summary)
-        .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
-            if let id = deferredUninstall.pendingUninstallPluginId,
-               let deadline = deferredUninstall.pendingUninstallDeadline {
-                TVPluginUndoNotice(name: pluginSourceManager.managementDisplayName(for: id),
-                    deadline: deadline, undo: undoUninstall)
-                    .focused($focusedAction, equals: .undo)
-                    .padding(.horizontal, TVPluginLayout.pageMargin)
-                    .padding(.bottom, TVPluginLayout.topMargin)
-                    .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
-            }
-        }
-        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion),
-                   value: deferredUninstall.pendingUninstallPluginId)
-        .disabled(showsConsent)
-        .allowsHitTesting(!showsConsent)
-        .accessibilityHidden(showsConsent)
-        .ignoresSafeArea()
-        .background { TVFullUICanvasBackground() }
-        .preferredColorScheme(.dark)
-        .overlay {
-            if showsConsent {
-                TVPluginConsentSurface(consent: consentService, stopBatch: stopBatchAction)
-                    .id(pluginSourceManager.installBatch.currentPluginId)
-            }
-        }
-        .interactiveDismissDisabled()
-        .tvFullUIBackCommand(enabled: managementIsVisible) {
-            guard selectedPlugin == nil, !showSources, !showAddSource else { return }
-            if consentService.isPresenting { consentService.resolve(false) } else { closeManagement() }
-        }
-        .onChange(of: focusedAction) { _, focus in
-            guard !showsConsent, let focus else { return }
-            lastManagementFocus = focus
-            if case .installed(let id) = focus { lastInstalledID = id }
-            if case .available(let id) = focus { lastAvailableID = id }
-        }
-        .onChange(of: showsConsent) { wasShowing, isShowing in
-            if isShowing {
-                focusToRestore = lastManagementFocus
-            } else if wasShowing && managementIsVisible {
-                restoreManagementFocus(focusToRestore)
-            }
-        }
-        .task {
-            guard !Task.isCancelled else { return }
-            guard !loadedCatalog else { rebuildShelves(); return }
-            loadedCatalog = true
-            seenInstallSuccesses = installSuccesses
-            seenUpdateSuccesses = updateSuccesses
-            rebuildShelves()
-            #if DEBUG
-            if audit != nil {
-                pluginSourceManager.consentRequester = consentService
-                hasChecked = true
-                return
-            }
-            #endif
-            if let action = appViewModel.pendingPluginManagementAction {
-                appViewModel.pendingPluginManagementAction = nil
-                startOperation {
-                    await reloadCatalog()
-                    guard !Task.isCancelled else { return }
-                    await runAutoAction(action)
+        content
+            .toolbar(.hidden, for: .navigationBar)
+            .ignoresSafeArea()
+            .background { TVFullUICanvasBackground() }
+            .preferredColorScheme(.dark)
+            .overlay {
+                if showsConsent {
+                    TVPluginConsentSurface(consent: consentService, stopBatch: stopBatchAction)
+                        .id(pluginSourceManager.installBatch.currentPluginId)
                 }
-            } else {
-                await reloadCatalog()
+            }
+            .interactiveDismissDisabled()
+            .tvFullUIBackCommand(enabled: managementIsVisible) {
+                guard managementIsVisible else { return }
+                if consentService.isPresenting { consentService.resolve(false) } else { closeManagement() }
+            }
+            .onChange(of: focusedAction) { previous, focus in
+                guard managementIsVisible, !showsConsent, let focus else { return }
+                if previous != nil { returnToSourcesWhenIdle = false }
+                lastManagementFocus = focus
+            }
+            .onChange(of: showsConsent) { wasShowing, isShowing in
+                if isShowing {
+                    focusToRestore = lastManagementFocus
+                } else if wasShowing {
+                    restoreManagementFocus(focusToRestore)
+                }
+            }
+            .task(id: nextCompletionDeadline) {
+                guard let nextCompletionDeadline else { return }
+                let clock = ContinuousClock()
+                do { try await clock.sleep(until: nextCompletionDeadline) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                let now = clock.now
+                withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) {
+                    completionDeadlines = completionDeadlines.filter { $0.value > now }
+                    rebuildCatalog()
+                }
+            }
+            .onChange(of: installSuccesses) { rebuildCatalog() }
+            .onChange(of: updateSuccesses) { rebuildCatalog() }
+            .onChange(of: pluginAvailability.catalogRevision) { rebuildCatalog() }
+            .onChange(of: pluginSourceManager.sourceURLs) { hasChecked = false }
+            .onChange(of: pluginSourceManager.remotePlugins.map(\.id)) { rebuildCatalog() }
+            .onChange(of: pluginSourceManager.latestRemoteItemsByPluginId) { rebuildCatalog() }
+            .onChange(of: pluginSourceManager.installBatch.isRunning) { _, running in
+                if !running { rebuildCatalog() }
+            }
+            .fullScreenCover(item: $selectedPlugin, onDismiss: {
+                restoreManagementFocus(deferredUninstall.pendingUninstallPluginId == nil ? focusToRestore : .undo)
+            }) { selection in
+                TVFullPluginDetailView(pluginID: selection.id, manager: pluginSourceManager,
+                    availability: pluginAvailability,
+                    performAction: performPluginAction, install: installPlugin, uninstall: stageUninstall,
+                    onClose: { selectedPlugin = nil })
+                    .environment(appViewModel)
+                    .environment(consentService)
+            }
+            .fullScreenCover(isPresented: $showAddSource, onDismiss: { restoreManagementFocus(focusToRestore) }) {
+                TVFullPluginSourceInputView(onAdded: refreshAfterSourceAdded)
+                    .environment(appViewModel)
+            }
+            .onDisappear {
+                if managementIsVisible {
+                    consentService.endFullUIPresentation()
+                    commitUninstall()
+                }
+            }
+            .background {
+                TVFullPluginConsentLifetime(consent: consentService)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if DEBUG
+        if audit != nil { page(host: nil) } else { hostPage }
+        #else
+        hostPage
+        #endif
+    }
+
+    private var hostPage: some View {
+        TVPluginHostDataReader { page(host: $0) }
+    }
+
+    private func catalogIsEmpty(playlistCount: Int) -> Bool {
+        pluginSourceManager.sourceURLs.isEmpty && installedIDs.isEmpty &&
+            availableIDs.isEmpty && playlistCount == 0
+    }
+
+    private func page(host: TVPluginHostData?) -> some View {
+        let playlistCount = host?.playlistCount ?? 0
+        let isEmpty = catalogIsEmpty(playlistCount: playlistCount)
+        let blocked = showSources || showsConsent
+        return GeometryReader { geometry in
+            ZStack {
+                ZStack(alignment: .bottom) {
+                    catalog(host: host, isEmpty: isEmpty)
+                    undoNotice
+                }
+                .defaultFocus($focusedAction, isEmpty ? .addSource : catalogFocus)
+                .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion),
+                           value: deferredUninstall.pendingUninstallPluginId)
+                .disabled(blocked)
+                .allowsHitTesting(!blocked)
+                .accessibilityHidden(blocked)
+
+                if showSources {
+                    TVFullUISurface.drawerScrim
+                        .ignoresSafeArea()
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    if showSources {
+                        TVFullPluginSourcesDrawer(manager: pluginSourceManager, isPreview: host == nil,
+                            onClose: closeSources, refreshAll: { startOperation(reloadCatalog) },
+                            refreshCatalog: refreshAfterSourceAdded,
+                            refreshAfterMutation: refreshAfterMutation, commitUninstall: commitUninstall)
+                            .tvPlayerPanelFrame(in: geometry.size)
+                            .transition(.tvRightDrawerTransition(reduceMotion: reduceMotion))
+                    }
+                }
+                .allowsHitTesting(showSources)
+                .accessibilityHidden(!showSources)
             }
         }
-        .task(id: nextCompletionDeadline) {
-            guard let nextCompletionDeadline else { return }
-            let clock = ContinuousClock()
-            do { try await clock.sleep(until: nextCompletionDeadline) }
-            catch { return }
-            guard !Task.isCancelled else { return }
-            let now = clock.now
-            withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) {
-                completionDeadlines = completionDeadlines.filter { $0.value > now }
-                rebuildShelves()
-            }
-        }
-        .onChange(of: installSuccesses) { rebuildShelves() }
-        .onChange(of: updateSuccesses) { rebuildShelves() }
-        .onChange(of: pluginAvailability.catalogRevision) { rebuildShelves() }
-        .onChange(of: pluginSourceManager.remotePlugins.map(\.id)) { rebuildShelves() }
-        .onChange(of: pluginSourceManager.latestRemoteItemsByPluginId) { rebuildShelves() }
-        .onChange(of: pluginSourceManager.installBatch.isRunning) { _, running in
-            if !running { rebuildShelves() }
-        }
+        .task { await prepareCatalog() }
         .onChange(of: deferredUninstall.pendingUninstallPluginId) { _, pending in
             let wasOnUndo = (focusedAction ?? lastManagementFocus) == .undo
-            rebuildShelves()
+            rebuildCatalog()
             if pending == nil, wasOnUndo {
-                restoreManagementFocus(focusToRestore)
+                restoreManagementFocus(catalogIsEmpty(playlistCount: playlistCount) ? .addSource : focusToRestore)
             }
         }
-        .fullScreenCover(item: $selectedPlugin, onDismiss: {
-            restoreManagementFocus(deferredUninstall.pendingUninstallPluginId == nil ? focusToRestore : .undo)
-        }) { selection in
-            TVFullPluginDetailView(pluginID: selection.id, manager: pluginSourceManager,
-                availability: pluginAvailability,
-                performAction: performPluginAction, install: installPlugin, uninstall: stageUninstall,
-                onClose: { selectedPlugin = nil })
-                .environment(appViewModel)
-                .environment(consentService)
+        .onChange(of: showSources) { _, showing in
+            guard !showing else { return }
+            // The source button is disabled until its refresh finishes.
+            returnToSourcesWhenIdle = pluginSourceManager.isManagementBusy
+            if !returnToSourcesWhenIdle { restoreManagementFocus(isEmpty ? .addSource : .sources) }
         }
-        .fullScreenCover(isPresented: $showSources, onDismiss: { restoreManagementFocus(focusToRestore) }) {
-            TVFullPluginSourcesView(manager: pluginSourceManager,
-                onClose: { showSources = false }, refreshCatalog: refreshAfterSourceAdded,
-                refreshAfterMutation: refreshAfterMutation, commitUninstall: commitUninstall)
-                .environment(appViewModel)
-        }
-        .fullScreenCover(isPresented: $showAddSource, onDismiss: { restoreManagementFocus(focusToRestore) }) {
-            TVFullPluginSourceInputView(onAdded: refreshAfterSourceAdded)
-                .environment(appViewModel)
-        }
-        .onDisappear {
-            if selectedPlugin == nil && !showSources && !showAddSource {
-                consentService.endFullUIPresentation()
-                commitUninstall()
+        .onChange(of: pluginSourceManager.isManagementBusy) { _, busy in
+            guard !busy else { return }
+            if returnToSourcesWhenIdle {
+                returnToSourcesWhenIdle = false
+                restoreManagementFocus(isEmpty ? .addSource : .sources)
+            } else if focusedAction == nil {
+                restoreManagementFocus(isEmpty ? .addSource : lastManagementFocus)
             }
-        }
-        .background {
-            TVFullPluginConsentLifetime(consent: consentService)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
         }
     }
 
-    private var hostShelves: some View {
-        TVPluginHostDataReader { shelves(host: $0) }
+    @ViewBuilder
+    private var undoNotice: some View {
+        if let id = deferredUninstall.pendingUninstallPluginId,
+           let deadline = deferredUninstall.pendingUninstallDeadline {
+            TVPluginUndoNotice(name: pluginSourceManager.managementDisplayName(for: id),
+                deadline: deadline, undo: undoUninstall, focus: $focusedAction)
+                .frame(maxWidth: .infinity)
+                .focusSection()
+                .padding(.horizontal, TVPluginLayout.pageMargin)
+                .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
+        }
     }
 
-    private func shelves(host: TVPluginHostData?) -> some View {
-        let completingIDs = Set(completionDeadlines.keys)
+    private func catalog(host: TVPluginHostData?, isEmpty: Bool) -> some View {
         let canStart = host != nil && !operationInProgress && !pluginSourceManager.isManagementBusy
         let availableCount = installableIDs.count
-        return VStack(alignment: .leading, spacing: TVPluginLayout.sectionSpacing) {
-            TVPluginManagementHeader(manager: pluginSourceManager, ids: installedIDs,
-                availableCount: availableCount, hasChecked: hasChecked, canStart: canStart,
-                playlistCount: host?.playlistCount ?? 0, focus: $focusedAction,
-                summaryAction: performSummaryAction, sources: openSources, addSource: openAddSource)
+        return ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: TVPluginLayout.sectionSpacing) {
+                    TVPluginManagementHeader(manager: pluginSourceManager, ids: installedIDs,
+                        availableCount: availableCount, hasChecked: hasChecked, canStart: canStart,
+                        playlistCount: host?.playlistCount ?? 0, isEmpty: isEmpty, focus: $focusedAction,
+                        summaryAction: performSummaryAction, sources: openSources, addSource: openAddSource)
+                    if !availableIDs.isEmpty {
+                        VStack(alignment: .leading, spacing: TVPluginLayout.headingSpacing) {
+                            discoveryHeading(count: availableCount)
+                            grid(installed: false, host: host)
+                        }
+                    }
+                    if !installedIDs.isEmpty {
+                        VStack(alignment: .leading, spacing: TVPluginLayout.headingSpacing) {
+                            if !availableIDs.isEmpty { installedHeading }
+                            grid(installed: true, host: host)
+                        }
+                    }
+                    if !isEmpty { catalogFeedback }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, TVPluginLayout.pageMargin)
-            if !installedIDs.isEmpty {
-                TVPluginShelf(title: "已安装", ids: installedIDs, installed: true, host: host,
-                    completingIDs: completingIDs, manager: pluginSourceManager, availability: pluginAvailability,
-                    focus: $focusedAction, open: openPlugin, action: performPluginAction,
-                    installableCount: availableCount)
+                .padding(.top, TVPluginLayout.topMargin)
+                .padding(.bottom, TVPluginLayout.pageMargin)
             }
-            TVPluginShelf(title: "发现", ids: availableIDs, installed: false, host: host,
-                completingIDs: completingIDs, manager: pluginSourceManager, availability: pluginAvailability,
-                focus: $focusedAction, open: openPlugin, action: performPluginAction,
-                installableCount: availableCount, installAll: installAllAvailable, stop: stopOperation,
-                moveFromInstallAll: moveFromInstallAll)
-            if !availableIDs.isEmpty, let message = pluginSourceManager.errorMessage {
-                TVPluginEmptyState(title: "操作未完成", message: TVPluginStatus.failureReason(message))
-                    .padding(.horizontal, TVPluginLayout.pageMargin)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollClipDisabled()
+            if isEmpty {
+                TVPluginEmptyGuide(addSource: openAddSource, focus: $focusedAction)
+                    .disabled(!canStart)
             }
         }
-        .padding(.vertical, TVPluginLayout.topMargin)
     }
 
-    private var installedShelfFocus: TVFullPluginFocus {
-        let id = lastInstalledID.flatMap { installedIDs.contains($0) ? $0 : nil } ?? installedIDs.first
-        return id.map(TVFullPluginFocus.installed) ?? .summary
+    private func discoveryHeading(count: Int) -> some View {
+        HStack(alignment: .center, spacing: 18) {
+            HStack(alignment: .center, spacing: 12) {
+                Text("发现新插件")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(.white)
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(count)")
+                    .font(TVFullUIType.badge)
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(.white.opacity(0.10), in: Capsule(style: .continuous))
+            }
+            .accessibilityElement(children: .combine)
+            if TVPluginStatus.showsInstallAll(manager: pluginSourceManager, count: count) {
+                TVPluginInstallAllButton(manager: pluginSourceManager, count: count,
+                    installAll: installAllAvailable, stop: stopOperation)
+                    .focused($focusedAction, equals: .installAll)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 52)
+        .focusSection()
     }
 
-    private func moveFromInstallAll(_ direction: MoveCommandDirection) {
-        switch direction {
-        case .up: focusedAction = installedShelfFocus
-        case .down:
-            let id = lastAvailableID.flatMap { availableIDs.contains($0) ? $0 : nil } ?? availableIDs.first
-            if let id { focusedAction = .available(id) }
-        default: break
+    private var installedHeading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("已安装")
+                .font(.system(size: 28, weight: .bold))
+                .foregroundStyle(.white.opacity(0.60))
+            Text("\(installedIDs.count)")
+                .font(TVFullUIType.badge)
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.42))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func grid(installed: Bool, host: TVPluginHostData?) -> some View {
+        TVPluginGrid(ids: installed ? installedIDs : availableIDs, installed: installed, host: host,
+            completingIDs: Set(completionDeadlines.keys), manager: pluginSourceManager,
+            availability: pluginAvailability, focus: $focusedAction, open: openPlugin, action: performPluginAction)
+    }
+
+    @ViewBuilder
+    private var catalogFeedback: some View {
+        if let message = pluginSourceManager.errorMessage {
+            TVPluginEmptyState(title: "操作未完成", message: TVPluginStatus.failureReason(message))
+        } else if installedIDs.isEmpty && availableIDs.isEmpty {
+            let failures = TVPluginStatus.sourceFailures(manager: pluginSourceManager)
+            if pluginSourceManager.isFetchingIndex || pluginSourceManager.isCheckingUpdates {
+                ProgressView("正在读取来源").font(TVFullUIType.body)
+            } else if !failures.isEmpty {
+                TVPluginEmptyState(title: failures.count == pluginSourceManager.sourceURLs.count
+                    ? "来源无法读取" : "部分来源无法读取", message: "请在来源中检查连接并刷新。")
+            } else {
+                TVPluginEmptyState(title: "没有可安装的插件", message: pluginSourceManager.sourceURLs.isEmpty
+                    ? "选择上方的「添加来源」以发现插件。" : "可以在来源中刷新目录。")
+            }
+        }
+    }
+
+    private var catalogFocus: TVFullPluginFocus {
+        if let id = availableIDs.first {
+            return TVPluginStatus.canFocusInstallAll(manager: pluginSourceManager, count: installableIDs.count)
+                ? .installAll : .available(id)
+        }
+        return installedIDs.first.map(TVFullPluginFocus.installed) ?? .summary
+    }
+
+    private func prepareCatalog() async {
+        guard !Task.isCancelled else { return }
+        guard !loadedCatalog else { rebuildCatalog(); return }
+        loadedCatalog = true
+        seenInstallSuccesses = installSuccesses
+        seenUpdateSuccesses = updateSuccesses
+        rebuildCatalog()
+        let firstFocus = catalogFocus
+        if firstFocus != .summary { restoreManagementFocus(firstFocus) }
+        #if DEBUG
+        if audit != nil {
+            pluginSourceManager.consentRequester = consentService
+            hasChecked = true
+            return
+        }
+        #endif
+        if let action = appViewModel.pendingPluginManagementAction {
+            appViewModel.pendingPluginManagementAction = nil
+            startOperation {
+                await reloadCatalog()
+                guard !Task.isCancelled else { return }
+                await runAutoAction(action)
+            }
+        } else {
+            await reloadCatalog()
+            guard !Task.isCancelled, focusedAction == nil || focusedAction == firstFocus else { return }
+            if catalogFocus != .summary { restoreManagementFocus(catalogFocus) }
         }
     }
 
@@ -271,7 +403,7 @@ struct TVFullPluginManagementView: View {
         Set(pluginSourceManager.updateBatch.outcomes.compactMap { $0.value == .updated ? $0.key : nil })
     }
 
-    private func rebuildShelves() {
+    private func rebuildCatalog() {
         let installs = installSuccesses
         let updates = updateSuccesses
         let completed = installs.subtracting(seenInstallSuccesses).union(updates.subtracting(seenUpdateSuccesses))
@@ -297,7 +429,6 @@ struct TVFullPluginManagementView: View {
             else { return nil }
             return id
         }
-        guard selectedPlugin == nil, !showSources, !showAddSource, !consentService.isPresenting else { return }
         if let focus = focusedAction {
             restoreManagementFocus(focus)
         } else if lastManagementFocus == .installAll {
@@ -319,15 +450,16 @@ struct TVFullPluginManagementView: View {
     }
 
     private func restoreManagementFocus(_ target: TVFullPluginFocus) {
+        guard managementIsVisible, !consentService.isPresenting else { return }
         let destination: TVFullPluginFocus
         switch target {
         case .installed(let id) where !installedIDs.contains(id):
-            destination = availableIDs.contains(id) ? .available(id) : .summary
+            destination = availableIDs.contains(id) ? .available(id) : catalogFocus
         case .available(let id) where installedIDs.contains(id): destination = .installed(id)
-        case .available(let id) where !availableIDs.contains(id): destination = .summary
+        case .available(let id) where !availableIDs.contains(id): destination = catalogFocus
         case .installAll where !TVPluginStatus.canFocusInstallAll(manager: pluginSourceManager, count: installableIDs.count):
-            destination = installableIDs.first.map(TVFullPluginFocus.available) ?? installedShelfFocus
-        case .undo where deferredUninstall.pendingUninstallPluginId == nil: destination = .summary
+            destination = installableIDs.first.map(TVFullPluginFocus.available) ?? catalogFocus
+        case .undo where deferredUninstall.pendingUninstallPluginId == nil: destination = catalogFocus
         default: destination = target
         }
         if focusedAction != destination { focusedAction = destination }
@@ -336,14 +468,17 @@ struct TVFullPluginManagementView: View {
     private func openSources() {
         guard !pluginSourceManager.isManagementBusy, !consentService.isPresenting else { return }
         commitUninstall()
-        focusToRestore = focusedAction ?? .sources
-        showSources = true
+        withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) { showSources = true }
+    }
+
+    private func closeSources() {
+        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion)) { showSources = false }
     }
 
     private func openAddSource() {
         guard !operationInProgress, !pluginSourceManager.isManagementBusy, !consentService.isPresenting else { return }
         commitUninstall()
-        focusToRestore = focusedAction ?? .summary
+        focusToRestore = .addSource
         showAddSource = true
     }
 
@@ -359,7 +494,7 @@ struct TVFullPluginManagementView: View {
             (index > 0 ? installedIDs[index - 1] : nil)
         guard deferredUninstall.stageUninstall(pluginId: id) else { return }
         focusToRestore = neighbor.map(TVFullPluginFocus.installed) ?? .summary
-        withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) { rebuildShelves() }
+        withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) { rebuildCatalog() }
         selectedPlugin = nil
     }
 
@@ -375,7 +510,7 @@ struct TVFullPluginManagementView: View {
             return
         }
         deferredUninstall.undoPendingUninstall()
-        withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) { rebuildShelves() }
+        withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) { rebuildCatalog() }
         focusToRestore = .installed(id)
         focusedAction = .installed(id)
     }
@@ -394,12 +529,7 @@ struct TVFullPluginManagementView: View {
                 checkUpdates()
             }
         case .updates: updateSummaryAll()
-        case .unchecked, .current:
-            if pluginSourceManager.sourceURLs.isEmpty { openAddSource() }
-            else if installedIDs.isEmpty, let id = installableIDs.first {
-                if installableIDs.count > 1 { installAllAvailable() }
-                else { openPlugin(id) }
-            } else { checkUpdates() }
+        case .unchecked, .current: checkUpdates()
         case .checking: break
         }
     }
@@ -429,6 +559,8 @@ struct TVFullPluginManagementView: View {
         guard !pluginSourceManager.isManagementBusy else { return }
         if pluginSourceManager.installedVersion(for: id) != nil {
             if pluginSourceManager.hasUpdate(for: id) { updatePlugins([id]) }
+        } else if case .failed = TVPluginStatus.phase(id, manager: pluginSourceManager) {
+            installPlugin(id)
         } else {
             openPlugin(id)
         }
@@ -481,28 +613,29 @@ struct TVFullPluginManagementView: View {
     private func reloadCatalog() async {
         guard !pluginSourceManager.isManagementBusy else { return }
         await pluginSourceManager.fetchAllSourceIndexes()
+        guard !Task.isCancelled else { return }
         hasChecked = !pluginSourceManager.sourceURLs.isEmpty &&
             TVPluginStatus.sourceFailures(manager: pluginSourceManager).isEmpty
-        rebuildShelves()
+        rebuildCatalog()
     }
 
     private func refreshAfterMutation() async {
         #if DEBUG
         if audit != nil {
-            rebuildShelves()
+            rebuildCatalog()
             return
         }
         #endif
         PluginAppGroupSync.syncToAppGroup()
         await pluginAvailability.refresh()
         await pluginSourceManager.refreshCatalogFromLoadedSources()
-        rebuildShelves()
+        rebuildCatalog()
     }
 
     private func refreshAfterSourceAdded() async {
         await pluginSourceManager.refreshCatalogFromLoadedSources(displaysAllSources: true)
-        rebuildShelves()
-        if installableIDs.count > 1 { focusToRestore = .installAll }
+        rebuildCatalog()
+        if showAddSource, !availableIDs.isEmpty { focusToRestore = catalogFocus }
     }
 
     private func runAutoAction(_ action: PluginManagementAutoAction) async {
@@ -662,7 +795,7 @@ private struct TVFullPluginDetailView: View {
                     .accessibilityHidden(true)
                 Text(installed ? "已安装" : "可安装").fixedSize()
                 if let version, !version.isEmpty {
-                    Text("· \(version.hasPrefix("v") ? version : "v" + version)")
+                    Text("· \(TVPluginLayout.versionText(version))")
                         .monospacedDigit().lineLimit(1).truncationMode(.middle)
                 }
             }
@@ -672,9 +805,12 @@ private struct TVFullPluginDetailView: View {
                 if let host = sourceHost {
                     Text("来自 \(host)").lineLimit(2).truncationMode(.middle)
                 }
-                Text(needsLogin ? (credentials.isLoggedIn(pluginId: pluginID) ? "已登录" : "需要登录") : "不需要登录")
+                if needsLogin {
+                    Text(credentials.isLoggedIn(pluginId: pluginID) ? "已登录" : "需要登录")
+                }
                 if manager.hasUpdate(for: pluginID), let latest = manager.latestVersion(for: pluginID) {
-                    Text("可更新至 \(latest)").monospacedDigit().lineLimit(1).truncationMode(.middle)
+                    Text("可更新至 \(TVPluginLayout.versionText(latest))")
+                        .monospacedDigit().lineLimit(1).truncationMode(.middle)
                 }
             }
             .font(TVFullUIType.cardMeta)
@@ -866,7 +1002,8 @@ private struct TVPluginDetailInformation: View {
             }
             if !changes.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("更新日志" + (release.map { " · \($0)" } ?? "")).font(TVFullUIType.panelSection)
+                    Text("更新日志" + (release.map { " · \(TVPluginLayout.versionText($0))" } ?? ""))
+                        .font(TVFullUIType.panelSection)
                     Text(changes.map { "• \($0)" }.joined(separator: "\n"))
                 }
             }
@@ -933,87 +1070,71 @@ struct TVPluginTextReader: UIViewRepresentable {
     }
 }
 
-private struct TVFullPluginSourcesView: View {
+private struct TVFullPluginSourcesDrawer: View {
     let manager: PluginSourceManager
+    let isPreview: Bool
     let onClose: () -> Void
+    let refreshAll: () -> Void
     let refreshCatalog: @MainActor () async -> Void
-    let refreshAfterMutation: () async -> Void
+    let refreshAfterMutation: @MainActor () async -> Void
     let commitUninstall: () -> Void
+
     @Environment(AppState.self) private var appViewModel
     @State private var selectedSource: TVFullSourceSelection?
     @State private var selectedPlaylist: PlaylistInstance?
     @State private var showAddSource = false
-    @State private var playlists = PlaylistInstanceStore.shared.all()
+    @State private var playlists: [PlaylistInstance] = []
+    @Namespace private var focusScope
     @FocusState private var focus: TVFullPluginFocus?
-    @State private var savedFocus: TVFullPluginFocus = .sourceAdd
+    @State private var savedFocus: TVFullPluginFocus?
+    private let rowFocusInset: CGFloat = 12
+
+    private var initialFocus: TVFullPluginFocus {
+        if isPreview { return .sourceBack }
+        if let url = manager.sourceURLs.first { return .source(url) }
+        if let playlist = playlists.first { return .playlist(playlist.id) }
+        return .sourceAdd
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: TVPluginLayout.sectionSpacing) {
-                HStack {
-                    Text("来源").font(TVFullUIType.pageTitle)
-                        .padding(.leading, -TVPluginLayout.titleInkInset)
-                    Spacer()
-                    TVFullOperationRow(title: "添加来源", symbol: "plus") {
-                        savedFocus = .sourceAdd
-                        showAddSource = true
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    group("插件订阅源") {
+                        if manager.sourceURLs.isEmpty { emptyGroup("尚未添加订阅源") }
+                        ForEach(manager.sourceURLs, id: \.self) { url in
+                            sourceRow(url)
+                        }
                     }
-                    .frame(width: 340).focused($focus, equals: .sourceAdd)
+                    group("播放列表") {
+                        if playlists.isEmpty { emptyGroup("尚未添加播放列表") }
+                        ForEach(playlists) { instance in
+                            playlistRow(instance)
+                        }
+                    }
                 }
-                VStack(alignment: .leading, spacing: TVPluginLayout.headingSpacing) {
-                    TVFullPluginSectionHeader(title: "插件订阅源", count: manager.sourceURLs.count)
-                    if manager.sourceURLs.isEmpty {
-                        TVPluginEmptyState(title: "尚未添加订阅源", message: "选择「添加来源」，用手机扫码输入订阅地址或兑换码。")
-                    }
-                    ForEach(manager.sourceURLs, id: \.self) { url in
-                        TVFullOperationRow(title: URL(string: url)?.host() ?? url, symbol: "link",
-                            trailing: sourceStatus(url),
-                            trailingColor: manager.health(for: url).isFailed ? TVPluginLayout.failure : .secondary) {
-                                savedFocus = .source(url)
-                                selectedSource = TVFullSourceSelection(id: url)
-                            }
-                            .focused($focus, equals: .source(url))
-                            .contextMenu {
-                                Button("刷新", systemImage: "arrow.clockwise") {
-                                    Task { _ = await manager.refreshSource(url) }
-                                }.disabled(manager.isManagementBusy)
-                                Button("查看详情", systemImage: "info.circle") {
-                                    savedFocus = .source(url)
-                                    selectedSource = TVFullSourceSelection(id: url)
-                                }
-                            }
-                    }
-                }.focusSection()
-                VStack(alignment: .leading, spacing: TVPluginLayout.headingSpacing) {
-                    TVFullPluginSectionHeader(title: "播放列表", count: playlists.count)
-                    if playlists.isEmpty {
-                        TVPluginEmptyState(title: "尚未添加播放列表", message: "选择「添加来源」，用手机扫码输入 M3U 播放列表地址。")
-                    }
-                    ForEach(playlists) { instance in
-                        TVFullOperationRow(title: instance.name, symbol: "list.and.film",
-                            trailing: "播放列表") {
-                                savedFocus = .playlist(instance.id)
-                                selectedPlaylist = instance
-                            }
-                            .focused($focus, equals: .playlist(instance.id))
-                    }
-                }.focusSection()
-                TVFullOperationRow(title: "返回", symbol: "chevron.left", action: onClose)
-                    .frame(width: 520).focused($focus, equals: .sourceBack)
+                .padding(.horizontal, rowFocusInset)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
-            .padding(.horizontal, TVPluginLayout.pageMargin)
-            .padding(.vertical, TVPluginLayout.topMargin)
+            .clipped()
+            .padding(.horizontal, -rowFocusInset)
         }
-        .scrollClipDisabled()
-        .toolbar(.hidden, for: .navigationBar)
-        .defaultFocus($focus, .sourceAdd)
-        .interactiveDismissDisabled()
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .tvStaticPanelSurface(cornerRadius: 28)
+        .focusScope(focusScope)
+        .defaultFocus($focus, initialFocus)
         .tvFullUIBackCommand(enabled: selectedSource == nil && selectedPlaylist == nil && !showAddSource, perform: onClose)
-        .ignoresSafeArea()
-        .background { TVFullUICanvasBackground() }
-        .preferredColorScheme(.dark)
-        .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
-            playlists = PlaylistInstanceStore.shared.all()
+        .onAppear {
+            reloadPlaylists()
+            restoreFocus()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .playlistInstancesDidChange).receive(on: RunLoop.main)
+        ) { _ in
+            reloadPlaylists()
         }
         .fullScreenCover(item: $selectedSource, onDismiss: restoreFocus) { selection in
             TVFullSourceDetailView(sourceURL: selection.id, manager: manager,
@@ -1026,25 +1147,160 @@ private struct TVFullPluginSourcesView: View {
                 .environment(appViewModel)
         }
         .fullScreenCover(isPresented: $showAddSource, onDismiss: restoreFocus) {
-            NavigationStack {
-                TVFullPluginSourceInputView(onAdded: refreshCatalog)
-            }
-            .environment(appViewModel)
+            TVFullPluginSourceInputView(onAdded: refreshCatalog)
+                .environment(appViewModel)
         }
     }
 
-    private func restoreFocus() {
-        if case .source(let url) = savedFocus, !manager.sourceURLs.contains(url) { savedFocus = .sourceAdd }
-        if case .playlist(let id) = savedFocus, !playlists.contains(where: { $0.id == id }) { savedFocus = .sourceAdd }
-        focus = savedFocus
+    private var header: some View {
+        HStack(spacing: 16) {
+            Text("订阅来源")
+                .font(.system(size: 34, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            control("刷新全部来源", symbol: "arrow.clockwise", target: .sourceRefresh, action: refreshAll)
+                .disabled(manager.isManagementBusy || manager.sourceURLs.isEmpty)
+            control("添加来源", symbol: "plus", target: .sourceAdd) {
+                savedFocus = .sourceAdd
+                showAddSource = true
+            }
+            .disabled(isPreview || manager.isManagementBusy)
+            control("关闭订阅来源", symbol: "xmark", target: .sourceBack, action: onClose)
+        }
+        .focusSection()
     }
 
-    private func sourceStatus(_ url: String) -> String {
-        switch manager.health(for: url) {
+    private func control(_ title: String, symbol: String, target: TVFullPluginFocus,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(TVFullUIType.panelSection)
+                .frame(width: TVFullUILayout.minControlSize, height: TVFullUILayout.minControlSize)
+        }
+        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focus == target, shape: .circle))
+        .focused($focus, equals: target)
+        .accessibilityLabel(title)
+    }
+
+    private func group<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(TVFullUIType.groupHeader)
+                .foregroundStyle(TVFullUISurface.groupHeader)
+                .accessibilityAddTraits(.isHeader)
+            rows()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
+    }
+
+    private func emptyGroup(_ message: String) -> some View {
+        Text(message)
+            .font(TVFullUIType.cardMeta)
+            .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func sourceRow(_ url: String) -> some View {
+        let health = manager.health(for: url)
+        let status = sourceStatus(health)
+        if isPreview {
+            rowLabel(title: "示例订阅源", status: status, address: "本地示例目录",
+                failed: health.isFailed, isFocused: false)
+                .tvFullUIRowSurface(isFocused: false, cornerRadius: 18)
+                .accessibilityElement(children: .combine)
+        } else {
+            Button {
+                openSource(url)
+            } label: {
+                rowLabel(title: URL(string: url)?.host() ?? "订阅源", status: status,
+                    address: abbreviatedURL(url), failed: health.isFailed, isFocused: focus == .source(url))
+            }
+            .buttonStyle(TVPluginButtonStyle())
+            .focusEffectDisabled()
+            .focused($focus, equals: .source(url))
+            .contextMenu {
+                Button("刷新", systemImage: "arrow.clockwise") {
+                    Task { _ = await manager.refreshSource(url) }
+                }
+                .disabled(manager.isManagementBusy || health == .checking)
+                Button("查看详情", systemImage: "info.circle") { openSource(url) }
+            }
+            .accessibilityHint("查看订阅源详情")
+        }
+    }
+
+    private func playlistRow(_ instance: PlaylistInstance) -> some View {
+        Button {
+            savedFocus = .playlist(instance.id)
+            selectedPlaylist = instance
+        } label: {
+            rowLabel(title: instance.name, status: "M3U", address: abbreviatedURL(instance.sourceURL),
+                failed: false, isFocused: focus == .playlist(instance.id))
+        }
+        .buttonStyle(TVPluginButtonStyle())
+        .focusEffectDisabled()
+        .focused($focus, equals: .playlist(instance.id))
+        .accessibilityHint("查看播放列表详情")
+    }
+
+    private func rowLabel(title: String, status: String, address: String,
+                          failed: Bool, isFocused: Bool) -> some View {
+        let muted = isFocused ? TVFullUISurface.focusForeground.opacity(0.68) : .white.opacity(0.68)
+        let failure = isFocused ? TVPluginStatusColor.focusedFailure : TVPluginStatusColor.failure
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: title)
+                .font(TVFullUIType.cardTitle)
+                .truncationMode(.middle)
+            HStack(spacing: 0) {
+                Text(status)
+                    .foregroundStyle(failed ? failure : muted)
+                    .layoutPriority(1)
+                Text(verbatim: " · \(address)")
+                    .foregroundStyle(muted)
+                    .truncationMode(.middle)
+            }
+            .font(TVFullUIType.cardMeta)
+            .monospacedDigit()
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+    }
+
+    // Paths and query strings can include subscription credentials. Show only the origin in the drawer.
+    private func abbreviatedURL(_ value: String) -> String {
+        guard let url = URL(string: value), let scheme = url.scheme, let host = url.host(), !host.isEmpty else {
+            return "地址已隐藏"
+        }
+        let port = url.port.map { ":\($0)" } ?? ""
+        return "\(scheme)://\(host)\(port)/…"
+    }
+
+    private func openSource(_ url: String) {
+        savedFocus = .source(url)
+        selectedSource = TVFullSourceSelection(id: url)
+    }
+
+    private func reloadPlaylists() {
+        guard !isPreview else { return }
+        playlists = PlaylistInstanceStore.shared.all()
+    }
+
+    private func restoreFocus() {
+        if case .source(let url) = savedFocus, !manager.sourceURLs.contains(url) { savedFocus = nil }
+        if case .playlist(let id) = savedFocus, !playlists.contains(where: { $0.id == id }) { savedFocus = nil }
+        focus = savedFocus ?? initialFocus
+    }
+
+    private func sourceStatus(_ health: PluginSourceHealth) -> String {
+        switch health {
         case .unknown: "未检查"
         case .checking: "检查中"
         case .healthy(let count): "\(count) 个插件"
-        case .failed: "读取失败 · 查看详情"
+        case .failed: "读取失败"
         }
     }
 }
@@ -1054,7 +1310,7 @@ private struct TVFullSourceSelection: Identifiable { let id: String }
 private struct TVFullSourceDetailView: View {
     let sourceURL: String
     let manager: PluginSourceManager
-    let refreshAfterMutation: () async -> Void
+    let refreshAfterMutation: @MainActor () async -> Void
     let commitUninstall: () -> Void
     let onClose: () -> Void
     @FocusState private var focus: TVFullPluginFocus?
@@ -1188,29 +1444,64 @@ private struct TVPlaylistDetailView: View {
     }
 }
 
+private struct TVPluginRemoteInputLayout<Form: View>: View {
+    @ViewBuilder let form: () -> Form
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 64) {
+            TVPluginRemoteInputPanel()
+            GeometryReader { geometry in
+                ScrollView {
+                    form()
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollClipDisabled()
+            }
+        }
+        .frame(maxWidth: 1440)
+        .padding(.horizontal, TVPluginLayout.pageMargin)
+        .padding(.vertical, TVPluginLayout.topMargin)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .background { TVFullUICanvasBackground() }
+        .preferredColorScheme(.dark)
+    }
+}
+
 private struct TVPluginRemoteInputPanel: View {
-    let title: String
-    let instruction: String
     @Environment(AppState.self) private var appViewModel
 
     var body: some View {
         let service = appViewModel.remoteInputService
-        VStack(spacing: TVPluginLayout.actionSpacing) {
-            Text(title).font(TVFullUIType.panelTitle)
-            Text(instruction).font(TVFullUIType.body).foregroundStyle(.secondary)
-                .tvReadableCopy(centered: true)
+        VStack(alignment: .center, spacing: 16) {
+            Text("手机扫码输入")
+                .font(TVFullUIType.panelSection)
+                .foregroundStyle(.white)
+                .accessibilityAddTraits(.isHeader)
             if service.isRunning && !service.localIPAddress.isEmpty {
-                let url = "http://\(service.localIPAddress):\(service.port)/config?mode=plugins"
-                Image(uiImage: Common.generateQRCode(from: url))
-                    .tvFullUIQRCode()
-                    .accessibilityLabel("扫码用手机输入")
-                Text(url).font(TVFullUIType.cardMeta).monospacedDigit()
-                    .foregroundStyle(.secondary).tvReadableCopy(centered: true)
+                let urlString = "http://\(service.localIPAddress):\(service.port)/config?mode=plugins"
+                if let url = URL(string: urlString), let image = TVURLQRCode.makeImage(for: url) {
+                    Image(uiImage: image)
+                        .tvFullUIQRCode()
+                        .accessibilityLabel("扫码用手机输入")
+                }
+                Text(verbatim: urlString)
+                    .font(TVFullUIType.cardMeta)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.62)
+                    .frame(maxWidth: 304)
             } else {
-                ProgressView("正在启动远程输入…").font(TVFullUIType.cardMeta)
+                ProgressView("正在启动远程输入…")
+                    .font(TVFullUIType.cardMeta)
+                    .frame(width: 304, height: 304)
             }
         }
-        .frame(maxWidth: .infinity)
+        .padding(28)
+        .frame(width: 360)
+        .tvInnerGroupSurface(cornerRadius: 28)
     }
 }
 
@@ -1237,10 +1528,9 @@ private struct TVPlaylistEditView: View {
 
     var body: some View {
         let isSaving = saveTask != nil
-        TVFullDualColumnLayout {
-            TVPluginRemoteInputPanel(title: "编辑播放列表", instruction: "用手机扫码填写播放列表地址和名称。")
-        } right: {
-            VStack(spacing: TVPluginLayout.actionSpacing) {
+        TVPluginRemoteInputLayout {
+            VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
+                TVFullPluginSectionHeader(title: "编辑播放列表")
                 Group {
                     TextField("名称", text: $name).focused($focus, equals: .playlistName)
                     TextField("播放列表地址", text: $source).focused($focus, equals: .playlistURL)
@@ -1328,9 +1618,7 @@ private struct TVFullPluginSourceInputView: View {
     private var isProcessing: Bool { inputTask != nil }
 
     var body: some View {
-        TVFullDualColumnLayout {
-            TVPluginRemoteInputPanel(title: "添加来源", instruction: "用手机扫码输入订阅地址、兑换码或 M3U 播放列表地址。")
-        } right: {
+        TVPluginRemoteInputLayout {
             inputColumn
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -1472,7 +1760,7 @@ private struct TVFullPluginSourceInputView: View {
 
     private var sourceColumn: some View {
         VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
-            TVFullPluginSectionHeader(title: "订阅地址、兑换码或 M3U 地址")
+            TVFullPluginSectionHeader(title: "添加来源")
             TextField("输入订阅地址、兑换码或 M3U 地址", text: $inputURL)
                 .accessibilityLabel("订阅地址、兑换码或 M3U 地址")
                 .disabled(isProcessing)

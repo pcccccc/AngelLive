@@ -5,16 +5,19 @@ import UIKit
 enum TVURLQRCode {
     private static let context = CIContext()
 
-    static func makeImage(for url: URL) -> UIImage? {
+    static func makeImage(for url: URL, quietZoneModules: Int = 0) -> UIImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(url.absoluteString.utf8)
         filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
+        guard let output = filter.outputImage, output.extent.width > 2, output.extent.height > 2 else { return nil }
 
-        // 在模块坐标中补足四周各四个模块的纯白静区，再整数倍放大。
-        let extent = output.extent.insetBy(dx: -4, dy: -4)
+        // 去掉生成器自带的一模块静区，FullUI 默认由显示层统一留白。
+        let matrixExtent = output.extent.insetBy(dx: 1, dy: 1)
+        let matrix = output.cropped(to: matrixExtent)
+        let padding = CGFloat(quietZoneModules)
+        let extent = padding > 0 ? matrixExtent.insetBy(dx: -padding, dy: -padding) : matrixExtent
         let white = CIImage(color: .white).cropped(to: extent)
-        let code = output.composited(over: white)
+        let code = matrix.composited(over: white)
             .cropped(to: extent)
             .samplingNearest()
             .transformed(by: CGAffineTransform(scaleX: 10, y: 10))

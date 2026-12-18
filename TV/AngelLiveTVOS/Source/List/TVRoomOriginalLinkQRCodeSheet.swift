@@ -106,8 +106,8 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: 320, height: 320)
-            .background(.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .frame(width: 304, height: 304)
+            .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 
