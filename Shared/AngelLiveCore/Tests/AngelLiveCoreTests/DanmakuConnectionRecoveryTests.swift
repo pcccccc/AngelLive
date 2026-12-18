@@ -465,6 +465,20 @@ struct DanmakuConnectionRecoveryTests {
         #expect(snapshot == .init(started: 1, cancelled: 1, active: 0))
     }
 
+    @Test func consoleErrorDescriptionPreservesHTTPUpgradeStatusWithoutResponseHeaders() {
+        let rejected = WebSocketConnection.consoleErrorDescription(
+            for: HTTPUpgradeError.notAnUpgrade(403, ["Set-Cookie": "session=fixture-secret"])
+        )
+        #expect(rejected.contains("status: 403"))
+        #expect(rejected.contains("domain: Starscream.HTTPUpgradeError code: 0"))
+        #expect(!rejected.contains("fixture-secret"))
+        #expect(!rejected.contains("Set-Cookie"))
+
+        let invalid = WebSocketConnection.consoleErrorDescription(for: HTTPUpgradeError.invalidData)
+        #expect(invalid.contains("invalid response data"))
+        #expect(invalid.contains("domain: Starscream.HTTPUpgradeError code: 1"))
+    }
+
     private func makeWebSocket(url: String = "wss://socket.example.invalid") -> WebSocketConnection {
         let plan = LiveParseDanmakuPlan(args: [:], transport: .init(kind: .websocket, url: url), runtime: .init(driver: .pluginJSV1))
         return WebSocketConnection(parameters: nil, headers: nil, liveType: "fixture.plugin", pluginId: "fixture.plugin", roomId: "room", userId: nil, danmakuPlan: plan)
