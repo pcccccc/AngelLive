@@ -24,6 +24,7 @@ struct RoomPlayerView: View {
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(HistoryModel.self) private var historyModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.macPlayerWindowAspectController) private var windowAspectController
     @State private var viewModel: RoomInfoViewModel
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
     @StateObject private var playbackSession = KSPlayerPlaybackSession(
@@ -159,6 +160,9 @@ struct RoomPlayerView: View {
                 playbackSession.activate()
             }
             disableWindowBackgroundDrag()
+            if usesFullUI {
+                windowAspectController?.setPlaybackActive(true)
+            }
             historyModel.addHistory(room: viewModel.currentRoom)
         }
         .onKeyPress(.space) {
@@ -255,6 +259,12 @@ struct RoomPlayerView: View {
                 allowSleep()
             }
             disableWindowBackgroundDrag()
+            syncWindowAspectRatio()
+        }
+        .onChange(of: viewModel.hasObservedPlaybackProgress) { _, observed in
+            if observed {
+                syncWindowAspectRatio()
+            }
         }
         .onChange(of: viewModel.recoveryNotice) { _, notice in
             showRecoveryNotice(notice)
@@ -262,6 +272,7 @@ struct RoomPlayerView: View {
         .onChange(of: coordinator.state) { _, _ in
             playbackSession.attach(playerLayer: coordinator.playerLayer)
             disableWindowBackgroundDrag()
+            syncWindowAspectRatio()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -558,13 +569,27 @@ private extension RoomPlayerView {
                 applyAudioSettings()
             }
             .onChange(of: viewModel.currentPlayURL) { _, _ in
+                if usesFullUI {
+                    windowAspectController?.resetForMediaChange()
+                }
                 // URL 变化时重新绑定业务回调和采样 layer。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     viewModel.setPlayerDelegate(playerCoordinator: coordinator)
                     applyAudioSettings()
+                    syncWindowAspectRatio()
                 }
             }
             .ignoresSafeArea()
+    }
+
+    @MainActor
+    private func syncWindowAspectRatio() {
+        guard usesFullUI,
+              let windowAspectController,
+              let url = viewModel.currentPlayURL,
+              let player = coordinator.playerLayer?.player else { return }
+        let mediaKey = "\(viewModel.currentRoom.roomId)|\(url.absoluteString)"
+        windowAspectController.updateVideoNaturalSize(player.naturalSize, mediaKey: mediaKey)
     }
 
     @MainActor

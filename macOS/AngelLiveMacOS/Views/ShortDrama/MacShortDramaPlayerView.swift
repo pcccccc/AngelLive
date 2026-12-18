@@ -15,6 +15,7 @@ struct MacShortDramaPlayerView: View {
     let room: LiveModel
     let onClose: (@MainActor () -> Void)?
     let onExitFullscreen: (@MainActor () -> Bool)?
+    @Environment(\.macPlayerWindowAspectController) private var windowAspectController
     @State private var model: ShortDramaPlaybackModel
     @State private var controller = KSShortDramaPlayerController()
     @StateObject private var playbackSession = KSPlayerPlaybackSession(role: .primary, supportedGlobalCapabilities: [.audioFocus])
@@ -201,6 +202,7 @@ struct MacShortDramaPlayerView: View {
         .ignoresSafeArea()
         .task {
             isLeaving = false
+            windowAspectController?.setPlaybackActive(true)
             await model.load()
         }
         .task(id: closeDeadline) {
@@ -227,6 +229,7 @@ struct MacShortDramaPlayerView: View {
             }
         }
         .onChange(of: model.playback?.id) { _, _ in
+            windowAspectController?.resetForMediaChange()
             seekTask?.cancel()
             seekTask = nil
             seekPreview.cancel()

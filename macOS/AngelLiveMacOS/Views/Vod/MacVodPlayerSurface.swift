@@ -29,6 +29,7 @@ struct MacVodPlayerSurface: View {
     let pictureMode: MacVodPictureMode
     let subtitleBottomOffset: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.macPlayerWindowAspectController) private var windowAspectController
     let hidesSubtitles: Bool
     let onState: () -> Void
 
@@ -114,6 +115,7 @@ struct MacVodPlayerSurface: View {
     private func handleState(_ layer: KSPlayerLayer, _ state: KSPlayerState) {
         guard owns(layer) else { return }
         updatePresentation()
+        windowAspectController?.updateVideoNaturalSize(layer.player.naturalSize, mediaKey: playback.id.uuidString)
         layer.player.playbackRate = rate
         layer.player.playbackVolume = volume
         playbackSession.attach(playerLayer: layer)
