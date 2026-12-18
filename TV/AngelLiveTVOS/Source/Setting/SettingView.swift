@@ -1103,8 +1103,8 @@ struct TranslationSettingView: View {
                 Text("扫码暂不可用，请检查局域网连接或直接在电视上输入。")
                     .font(TVFullUIType.cardMeta)
                     .foregroundStyle(.secondary)
-                    .tvReadableCopy(maxWidth: 320, centered: true)
-                    .frame(width: 320, height: 320)
+                    .tvReadableCopy(maxWidth: 304, centered: true)
+                    .frame(width: 304, height: 304)
             }
         }
         .onChange(of: url, initial: true) { _, newURL in

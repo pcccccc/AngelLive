@@ -131,7 +131,14 @@ struct SearchRoomView: View {
                 closeIdentifier: "tv.search.scan.close",
                 onClose: { showsRemoteInput = false }
             ) {
-                RemoteInputCode(service: appViewModel.remoteInputService)
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    RemoteInputCode(service: appViewModel.remoteInputService)
+                        .padding(28)
+                        .frame(width: 360)
+                        .tvInnerGroupSurface(cornerRadius: 28)
+                    Spacer(minLength: 0)
+                }
             }
             // 弹窗可能使搜索页暂时离屏，弹窗挂载期间由它接收输入。
             .onChange(of: appViewModel.remoteInputService.lastEvent?.id, initial: true) { _, id in
@@ -389,15 +396,15 @@ struct SearchRoomView: View {
         let guide = service.isRunning && !service.localIPAddress.isEmpty
             ? "用遥控器输入，或用同一局域网内的手机扫码，再选择「搜索」"
             : "请使用遥控器输入关键词或口令，再选择「搜索」"
-        return HStack(spacing: TVFullUILayout.gridCardSpacing) {
-            VStack(spacing: 18) {
+        return HStack(alignment: .center, spacing: 80) {
+            VStack(alignment: .leading, spacing: 14) {
                 AngelLiveKubaiBadgeIcon(
                     hasSearched || keyword ? .search : .link,
                     tone: hasSearched ? .neutral : .accent,
                     size: 64,
                     triggerKey: searchKind
                 )
-                VStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     Text(hasSearched ? "暂无搜索结果" : (keyword ? "搜索主播和直播间" : "解析分享内容"))
                         .font(TVFullUIType.sectionTitle)
                         .foregroundStyle(.white)
@@ -407,25 +414,25 @@ struct SearchRoomView: View {
                         .foregroundStyle(Color.white.opacity(0.60))
                         .lineLimit(2)
                         .minimumScaleFactor(0.8)
-                        .tvReadableCopy(maxWidth: 760, centered: true)
                 }
+                .tvReadableCopy(maxWidth: 452)
             }
-            .frame(maxWidth: .infinity)
+            .frame(width: 452, alignment: .leading)
             .accessibilityElement(children: .contain)
 
-            VStack(spacing: 16) {
+            VStack(alignment: .center, spacing: 16) {
                 Text("手机扫码输入")
                     .font(TVFullUIType.panelSection)
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 RemoteInputCode(service: service)
             }
-            .frame(maxWidth: 500)
-            .padding(24)
-            .tvInnerGroupSurface(cornerRadius: 24)
+            .padding(28)
+            .frame(width: 360)
+            .tvInnerGroupSurface(cornerRadius: 28)
             .accessibilityElement(children: .contain)
         }
-        .frame(maxWidth: Layout.contentWidth, maxHeight: .infinity)
+        .frame(maxWidth: Layout.contentWidth, maxHeight: .infinity, alignment: .center)
     }
 
     private func resultGrid(cardWidth: CGFloat, margin: CGFloat) -> some View {
@@ -549,30 +556,37 @@ struct SearchRoomView: View {
                             .accessibilityIdentifier("tv.search.scan.qr")
                     } else {
                         Text("无法生成二维码，请在手机浏览器中打开下方地址。")
+                            .frame(minHeight: 304)
                     }
                     Text(verbatim: url.absoluteString)
-                        .font(TVFullUIType.cardMeta.monospaced())
+                        .font(TVFullUIType.cardMeta)
+                        .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.82)
+                        .frame(maxWidth: 304)
                 } else if service.isStarting || url != nil {
                     ProgressView("正在准备扫码输入…")
+                        .frame(minHeight: 304)
                 } else {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(TVFullUIType.sectionTitle)
-                        .accessibilityHidden(true)
-                    Text(service.isRunning ? "未获取到局域网地址，请检查电视的网络连接。" : "扫码输入暂时不可用，请稍后重试。")
-                        .tvReadableCopy(centered: true)
-                    Button("重试", action: service.refreshNetworkAddressIfNeeded)
-                        .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
-                        .focusEffectDisabled()
-                        .accessibilityLabel("重新连接扫码输入服务")
-                        .accessibilityIdentifier("tv.search.scan.retry")
+                    VStack(spacing: 16) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(TVFullUIType.sectionTitle)
+                            .accessibilityHidden(true)
+                        Text(service.isRunning ? "未获取到局域网地址，请检查电视的网络连接。" : "扫码输入暂时不可用，请稍后重试。")
+                            .tvReadableCopy(maxWidth: 304, centered: true)
+                        Button("重试", action: service.refreshNetworkAddressIfNeeded)
+                            .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                            .focusEffectDisabled()
+                            .accessibilityLabel("重新连接扫码输入服务")
+                            .accessibilityIdentifier("tv.search.scan.retry")
+                    }
+                    .frame(minHeight: 304)
                 }
             }
             .font(TVFullUIType.cardMeta)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity, minHeight: 320)
+            .frame(width: 304)
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { service.refreshNetworkAddressIfNeeded() }
             }

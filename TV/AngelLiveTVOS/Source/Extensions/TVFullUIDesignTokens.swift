@@ -364,7 +364,7 @@ private struct TVSettingOptionCard<Options: View>: View {
                 .focusSection()
         }
         .padding(16)
-        .tvInnerGroupSurface(cornerRadius: 18)
+        .tvInnerGroupSurface(cornerRadius: 20)
     }
 }
 
