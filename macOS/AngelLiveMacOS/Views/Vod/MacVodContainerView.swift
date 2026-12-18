@@ -8,6 +8,7 @@ struct MacVodContainerView: View {
     let onClose: @MainActor () -> Void
     let onExitFullscreen: @MainActor () -> Bool
 
+    @Environment(\.macPlayerWindowAspectController) private var windowAspectController
     @State private var model: VodPlaybackModel
     @State private var activeLaunch: Launch?
     @State private var reloadRevision = 0
@@ -50,7 +51,14 @@ struct MacVodContainerView: View {
         }
         .toolbar(.hidden, for: .windowToolbar)
         .navigationBarBackButtonHidden()
+        .onChange(of: showsPlayer, initial: true) { _, active in
+            windowAspectController?.setPlaybackActive(active)
+        }
         .onDisappear { model.cancel() }
+    }
+
+    private var showsPlayer: Bool {
+        VodHostRouting.usesDirectPlayer(room) || activeLaunch != nil
     }
 
     private func returnToDetail() {

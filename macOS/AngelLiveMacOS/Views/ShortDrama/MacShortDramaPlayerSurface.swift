@@ -17,6 +17,7 @@ struct MacShortDramaPlayerSurface: View {
     let onReady: (UUID) -> Void
     let onPlayingChanged: (UUID, Bool) -> Void
 
+    @Environment(\.macPlayerWindowAspectController) private var windowAspectController
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
     @State private var options: KSOptions
     @State private var didReportReady = false
@@ -65,6 +66,7 @@ struct MacShortDramaPlayerSurface: View {
         .clipped()
         .background(Color.black)
         .onAppear {
+            windowAspectController?.setPlaybackActive(true)
             coordinator.playbackRate = playbackRate
             controller.attach(
                 coordinator, playbackID: playback.id, url: playback.url,
@@ -88,6 +90,7 @@ struct MacShortDramaPlayerSurface: View {
               controller.playbackID == playback.id,
               layer === coordinator.playerLayer else { return }
         layer.player.contentMode = .scaleAspectFit
+        windowAspectController?.updateVideoNaturalSize(layer.player.naturalSize, mediaKey: playback.id.uuidString)
         playbackSession.attach(playerLayer: layer)
         playbackSession.activate()
         layer.player.playbackRate = playbackRate
