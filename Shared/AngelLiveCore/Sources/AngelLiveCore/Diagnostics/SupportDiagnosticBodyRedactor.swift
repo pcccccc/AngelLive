@@ -3,11 +3,20 @@ import Foundation
 /// Replaces sensitive value spans in place. Unchanged HTML and JSON stay byte-for-byte identical;
 /// parsing and re-encoding the entire document would destroy the original response formatting.
 enum SupportDiagnosticBodyRedactor {
+    private static let htmlInputTagRegex = try! NSRegularExpression(pattern: #"(?i)<input\b[^>]*>"#)
+    private static let htmlInputNameRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:name|id)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#
+    )
+    private static let htmlInputValueRegex = try! NSRegularExpression(
+        pattern: #"(?i)\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#
+    )
+
     static func redact(
         _ text: String,
         isSensitiveKey: (String) -> Bool,
         sanitizeString: (String) -> String = { $0 }
     ) -> String {
+        guard text.utf8.contains(34) else { return redactHTMLInputs(text, isSensitiveKey: isSensitiveKey) }
         let bytes = Array(text.utf8)
         var result = [UInt8]()
         var copiedThrough = 0
@@ -17,10 +26,23 @@ enum SupportDiagnosticBodyRedactor {
                 cursor += 1
                 continue
             }
-            let token = Data(bytes[cursor..<end])
-            guard let decoded = try? JSONSerialization.jsonObject(with: token, options: [.fragmentsAllowed]) as? String else {
-                cursor = end
-                continue
+            let content = bytes[(cursor + 1)..<(end - 1)]
+            let decoded: String
+            if content.contains(92) {
+                guard let string = try? JSONSerialization.jsonObject(
+                    with: Data(bytes[cursor..<end]), options: [.fragmentsAllowed]
+                ) as? String else {
+                    cursor = end
+                    continue
+                }
+                decoded = string
+            } else {
+                // Raw control bytes (e.g. line breaks in quoted log text) are invalid JSON.
+                guard !content.contains(where: { $0 < 0x20 }) else {
+                    cursor = end
+                    continue
+                }
+                decoded = String(decoding: content, as: UTF8.self)
             }
             var next = end
             while next < bytes.count, isWhitespace(bytes[next]) { next += 1 }
@@ -46,6 +68,7 @@ enum SupportDiagnosticBodyRedactor {
             }
             cursor = end
         }
+        guard copiedThrough != 0 else { return redactHTMLInputs(text, isSensitiveKey: isSensitiveKey) }
         result.append(contentsOf: bytes[copiedThrough...])
         return redactHTMLInputs(String(decoding: result, as: UTF8.self), isSensitiveKey: isSensitiveKey)
     }
@@ -92,23 +115,20 @@ enum SupportDiagnosticBodyRedactor {
     }
 
     private static func redactHTMLInputs(_ text: String, isSensitiveKey: (String) -> Bool) -> String {
-        guard text.range(of: "<input", options: .caseInsensitive) != nil,
-              let tags = try? NSRegularExpression(pattern: #"(?i)<input\b[^>]*>"#),
-              let names = try? NSRegularExpression(pattern: #"(?i)\b(?:name|id)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#),
-              let values = try? NSRegularExpression(pattern: #"(?i)\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#) else { return text }
+        guard text.utf8.contains(60), text.range(of: "<input", options: .caseInsensitive) != nil else { return text }
         var output = text
-        for tagMatch in tags.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+        for tagMatch in htmlInputTagRegex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let tagRange = Range(tagMatch.range, in: output) else { continue }
             var tag = String(output[tagRange])
             let range = NSRange(tag.startIndex..., in: tag)
-            let sensitive = names.matches(in: tag, range: range).contains { match in
+            let sensitive = htmlInputNameRegex.matches(in: tag, range: range).contains { match in
                 (1..<match.numberOfRanges).contains { index in
                     guard let range = Range(match.range(at: index), in: tag) else { return false }
                     return isSensitiveKey(String(tag[range]))
                 }
             }
             guard sensitive else { continue }
-            for match in values.matches(in: tag, range: range).reversed() {
+            for match in htmlInputValueRegex.matches(in: tag, range: range).reversed() {
                 for index in 1..<match.numberOfRanges {
                     if let valueRange = Range(match.range(at: index), in: tag) {
                         tag.replaceSubrange(valueRange, with: "&lt;redacted&gt;")

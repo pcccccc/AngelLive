@@ -41,12 +41,13 @@ public extension View {
 private enum SupportDiagnosticsPhase {
     case start
     case recording
+    case processing
     case report
 
     var currentStep: Int {
         switch self {
         case .start: 1
-        case .recording: 2
+        case .recording, .processing: 2
         case .report: 3
         }
     }
@@ -81,6 +82,8 @@ public struct SupportDiagnosticsView: View {
     @State private var service = SupportDiagnosticsService.shared
     @State private var description: String
     @State private var savedDescription: String
+    @State private var isSavingDescription = false
+    @State private var previewAfterSave = false
     @State private var notice: SupportDiagnosticsNotice?
     @State private var isPreviewPresented = false
     @State private var showRestartConfirmation = false
@@ -100,6 +103,8 @@ public struct SupportDiagnosticsView: View {
 
     private var phase: SupportDiagnosticsPhase {
         if service.isRecording { return .recording }
+        // During finalization lastReport can still belong to the previous recording.
+        if service.isProcessing && !isSavingDescription { return .processing }
         return service.lastReport == nil ? .start : .report
     }
 
@@ -111,7 +116,7 @@ public struct SupportDiagnosticsView: View {
         switch phase {
         case .report:
             return 680
-        case .start, .recording:
+        case .start, .recording, .processing:
             return 560
         }
         #endif
@@ -149,28 +154,40 @@ public struct SupportDiagnosticsView: View {
                 }
                 #endif
 
-                if let errorMessage = service.errorMessage, !errorMessage.isEmpty {
+                if isSavingDescription {
+                    ProgressView("正在整理诊断报告…")
+                        #if os(tvOS)
+                        .focusable()
+                        .focused($focusedReportAction, equals: .reportSaving)
+                        #endif
+                } else if let errorMessage = service.errorMessage, !errorMessage.isEmpty {
                     SupportDiagnosticsNoticeView(notice: .failure(errorMessage))
                 } else if let notice {
                     SupportDiagnosticsNoticeView(notice: notice)
                 }
 
                 switch phase {
-                case .start, .recording:
+                case .start, .recording, .processing:
                     #if os(tvOS)
                     SupportDiagnosticsTVCapturePhase(
                         startedAt: service.startedAt,
+                        isProcessing: service.isProcessing,
                         onStart: startRecording,
                         onReturn: { dismiss() },
                         onStop: stopRecording
                     )
                     #else
-                    SupportDiagnosticsCapturePhase(
-                        startedAt: service.startedAt,
-                        onStart: startRecording,
-                        onReturn: { dismiss() },
-                        onStop: stopRecording
-                    )
+                    if service.isProcessing {
+                        ProgressView("正在整理诊断报告…")
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        SupportDiagnosticsCapturePhase(
+                            startedAt: service.startedAt,
+                            onStart: startRecording,
+                            onReturn: { dismiss() },
+                            onStop: stopRecording
+                        )
+                    }
                     #endif
                 case .report:
                     if let report = service.lastReport {
@@ -188,22 +205,14 @@ public struct SupportDiagnosticsView: View {
                             savedDescription: savedDescription,
                             isDescriptionEditorPresented: $isDescriptionEditorPresented,
                             focusedAction: $focusedReportAction,
-                            onSaveDescription: { draft in
-                                guard !service.isRecording,
-                                      service.lastReport?.sessionID == report.sessionID else {
-                                    return "报告已更新，请返回后重试。"
-                                }
-                                description = draft
-                                saveDescription()
-                                if service.errorMessage == nil {
-                                    notice = nil
-                                }
-                                return service.errorMessage
+                            onSaveDescription: { [sessionID = report.sessionID] draft in
+                                await saveDescription(draft, for: sessionID)
                             },
                             onOpenPreview: openPreview,
                             onRestart: { showRestartConfirmation = true },
                             onClear: { showDiscardConfirmation = true }
                         )
+                        .disabled(isSavingDescription && !isDescriptionEditorPresented)
                         .id(report.sessionID)
                         #else
                         SupportDiagnosticsReportPhase(
@@ -216,11 +225,12 @@ public struct SupportDiagnosticsView: View {
                             isErrorSnapshot: isErrorSnapshot(report),
                             description: $description,
                             savedDescription: savedDescription,
-                            onSaveDescription: saveDescription,
+                            onSaveDescription: { saveDescription() },
                             onOpenPreview: openPreview,
                             onRestart: { showRestartConfirmation = true },
                             onClear: { showDiscardConfirmation = true }
                         )
+                        .disabled(isSavingDescription)
                         #endif
                     }
                 }
@@ -277,6 +287,9 @@ public struct SupportDiagnosticsView: View {
         .onAppear {
             syncDescriptionFromReport()
         }
+        .onDisappear {
+            previewAfterSave = false
+        }
         .onChange(of: service.lastReport?.sessionID) { _, _ in
             // A different report owns a different draft, including when its
             // first disk write failed but the new snapshot is available.
@@ -308,6 +321,10 @@ public struct SupportDiagnosticsView: View {
             Text("清除后，本机保存的诊断报告将被删除。")
         }
         #if os(tvOS)
+        .onChange(of: isSavingDescription) { _, saving in
+            guard phase == .report, !isDescriptionEditorPresented, !isPreviewPresented else { return }
+            focusedReportAction = saving ? .reportSaving : (previewAfterSave ? .reportPreview : .reportDescription)
+        }
         .onChange(of: service.isRecording) { _, isRecording in
             if isRecording { isDescriptionEditorPresented = false }
         }
@@ -325,6 +342,7 @@ public struct SupportDiagnosticsView: View {
     }
 
     private func startRecording() {
+        guard !service.isProcessing else { return }
         notice = nil
         service.startRecording()
         if let errorMessage = service.errorMessage, !errorMessage.isEmpty {
@@ -333,43 +351,72 @@ public struct SupportDiagnosticsView: View {
     }
 
     private func stopRecording() {
-        service.stopRecording()
-        if let errorMessage = service.errorMessage, !errorMessage.isEmpty {
-            notice = .failure(errorMessage)
-        } else {
-            notice = nil
+        guard let startedAt = service.startedAt, !service.isProcessing else { return }
+        notice = nil
+        Task {
+            guard service.startedAt == startedAt else { return }
+            await service.stopRecordingAsync()
         }
     }
 
-    private func saveDescription() {
-        service.updateDescription(description)
+    private func saveDescription(thenPreview: Bool = false) {
+        guard !isSavingDescription, !service.isProcessing, !service.isRecording,
+              let sessionID = service.lastReport?.sessionID else { return }
+        let revision = service.currentReportRevision
+        let draft = description
+        previewAfterSave = thenPreview
+        Task {
+            guard revision == service.currentReportRevision, description == draft,
+                  await saveDescription(draft, for: sessionID) == nil else { return }
+            if thenPreview {
+                if previewAfterSave && description == savedDescription {
+                    isPreviewPresented = true
+                }
+            } else {
+                notice = .success("补充已保存。")
+            }
+        }
+    }
+
+    private func saveDescription(_ draft: String, for sessionID: UUID) async -> String? {
+        guard !isSavingDescription, !service.isProcessing, !service.isRecording,
+              service.lastReport?.sessionID == sessionID else {
+            return "报告已更新，请返回后重试。"
+        }
+        let revision = service.currentReportRevision
+        isSavingDescription = true
+        defer { isSavingDescription = false }
+        description = draft
+        notice = nil
+        await service.updateDescriptionAsync(draft)
+        guard !service.isRecording, !service.isProcessing,
+              service.currentReportRevision == revision &+ 1,
+              let report = service.lastReport, report.sessionID == sessionID else {
+            return "报告已更新，请返回后重试。"
+        }
+
+        // A failed write still changes the in-memory report. Keep the dirty draft for retry.
         if let errorMessage = service.errorMessage, !errorMessage.isEmpty {
             notice = .failure(errorMessage)
-            return
+            return errorMessage
         }
-        savedDescription = service.lastReport?.userDescription ?? ""
-        description = savedDescription
-        notice = .success("补充已保存。")
+        savedDescription = report.userDescription ?? ""
+        if description == draft { description = savedDescription }
+        return nil
     }
 
     private func openPreview() {
-        guard service.lastReport != nil, !service.isRecording else { return }
-
-        // The service updates its in-memory report before attempting disk I/O.
-        // Only treat the edit as saved when the service cleared errorMessage.
+        guard service.lastReport != nil, !service.isRecording, !service.isProcessing,
+              !isSavingDescription, !isPreviewPresented else { return }
         if description != savedDescription {
-            service.updateDescription(description)
-            if let errorMessage = service.errorMessage, !errorMessage.isEmpty {
-                notice = .failure(errorMessage)
-                return
-            }
-            savedDescription = service.lastReport?.userDescription ?? ""
-            description = savedDescription
+            saveDescription(thenPreview: true)
+        } else {
+            isPreviewPresented = true
         }
-        isPreviewPresented = true
     }
 
     private func clearReport() {
+        guard !service.isProcessing else { return }
         service.discardReport()
         description = ""
         savedDescription = ""
@@ -383,7 +430,7 @@ public struct SupportDiagnosticsView: View {
     private func syncDescriptionFromReport() {
         // A failed updateDescription mutates the in-memory snapshot before the
         // save error is known. Keep the edit visible until the user can retry.
-        guard service.errorMessage == nil else { return }
+        guard !isSavingDescription, service.errorMessage == nil else { return }
         let reportDescription = service.lastReport?.userDescription ?? ""
         description = reportDescription
         savedDescription = reportDescription
@@ -1159,8 +1206,8 @@ private struct SupportDiagnosticsReportPreviewView: View {
 
     let service: SupportDiagnosticsService
 
-    @State private var exportedFileURL: URL?
-    @State private var exportErrorMessage: String?
+    @State private var preparedExport: SupportDiagnosticPreparedExport?
+    @State private var isPreparing = false
     @State private var notice: SupportDiagnosticsNotice?
     #if os(tvOS)
     @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
@@ -1173,23 +1220,43 @@ private struct SupportDiagnosticsReportPreviewView: View {
         self.service = service
         _previewSessionID = State(initialValue: service.lastReport?.sessionID)
     }
+    #else
+    @State private var retryTask: Task<Void, Never>?
     #endif
 
     private var canUseReport: Bool {
+        guard !service.isRecording else { return false }
         #if os(tvOS)
         guard let reportSessionID = service.lastReport?.sessionID else { return false }
-        return !service.isRecording && previewSessionID == reportSessionID
+        return previewSessionID == reportSessionID
         #else
-        service.lastReport != nil && !service.isRecording
+        return service.lastReport != nil
         #endif
     }
 
-    var body: some View {
+    private var previewTaskKey: UInt64? {
+        canUseReport && !service.isProcessing ? service.currentReportRevision : nil
+    }
+
+    private var currentExport: SupportDiagnosticPreparedExport? {
+        guard let preparedExport, preparedExport.reportRevision == previewTaskKey else { return nil }
+        return preparedExport
+    }
+
+    private var isFileExportSupported: Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
+    }
+
+    private var previewContent: some View {
+        #if os(tvOS)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                #if os(tvOS)
                 HStack(alignment: .top, spacing: 0) {
-                    SupportDiagnosticsReportTextView(reportText: service.reportText)
+                    reportPreview
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 90)
                         .containerRelativeFrame(
@@ -1201,6 +1268,7 @@ private struct SupportDiagnosticsReportPreviewView: View {
                     SupportDiagnosticsTVPreviewActionPanel(
                         reportSharingService: reportSharingService,
                         showLANShare: $showLANShare,
+                        canDownload: currentExport != nil && !isPreparing,
                         onStart: startLANShare,
                         onClose: closeLANShare,
                         onReturn: { dismiss() },
@@ -1215,58 +1283,65 @@ private struct SupportDiagnosticsReportPreviewView: View {
                         spacing: 0
                     )
                 }
-                #else
-                Text("报告会保存在本机。请检查脱敏后的完整内容，再选择复制、系统分享或导出文件。")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                SupportDiagnosticsReportTextView(reportText: service.reportText)
-
-                #endif
             }
-            #if os(tvOS)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 0)
             .padding(.vertical, 60)
-            #else
-            .frame(maxWidth: usesSettingsPresentation ? .infinity : 760, alignment: .leading)
-            .padding(.horizontal, usesSettingsPresentation ? 30 : 20)
-            .padding(.vertical, 24)
-            #endif
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background {
+        #else
+        VStack(alignment: .leading, spacing: 16) {
+            Text("报告会保存在本机。请检查脱敏后的报告预览，再选择复制、系统分享或导出文件。")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            reportPreview
+        }
+        .frame(maxWidth: usesSettingsPresentation ? .infinity : 760, alignment: .leading)
+        .padding(.horizontal, usesSettingsPresentation ? 30 : 20)
+        .padding(.top, 16)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        #endif
+    }
+
+    var body: some View {
+        previewContent.background {
             SupportDiagnosticsSystemBackground()
                 .ignoresSafeArea()
         }
         #if !os(tvOS)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let notice {
-                    SupportDiagnosticsNoticeView(notice: notice)
-                }
-                SupportDiagnosticsPreviewActions(
-                    reportText: service.reportText,
-                    exportedFileURL: exportedFileURL,
-                    exportErrorMessage: exportErrorMessage,
-                    onCopy: copyReport,
-                    onRetryExport: prepareExport
-                )
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background {
-                SupportDiagnosticsSystemBackground()
-                    .overlay(alignment: .top) {
-                        if !usesSettingsPresentation { Divider() }
+            if let preparedExport = currentExport {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let notice {
+                        SupportDiagnosticsNoticeView(notice: notice)
                     }
+                    SupportDiagnosticsPreviewActions(
+                        preparedExport: preparedExport,
+                        isPreparing: isPreparing,
+                        onCopy: copyReport,
+                        onRetryExport: retryExport
+                    )
+                    .disabled(isPreparing)
+                }
+                .frame(maxWidth: usesSettingsPresentation ? .infinity : 760, alignment: .leading)
+                .padding(.horizontal, usesSettingsPresentation ? 30 : 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .background {
+                    SupportDiagnosticsSystemBackground()
+                        .overlay(alignment: .top) {
+                            if !usesSettingsPresentation { Divider() }
+                        }
+                }
             }
         }
         #endif
         #if os(tvOS)
         .focusSection()
-        .defaultFocus($focusedAction, .previewDownload)
+        .defaultFocus($focusedAction, currentExport == nil ? .previewReturn : .previewDownload)
         .modifier(SupportDiagnosticsTVBackNavigation(enabled: true) {
             if showLANShare {
                 closeLANShare()
@@ -1274,11 +1349,8 @@ private struct SupportDiagnosticsReportPreviewView: View {
                 dismiss()
             }
         })
-        .onDisappear {
-            showLANShare = false
-            reportSharingService.stop()
-        }
         #endif
+        .onDisappear(perform: resetPreviewActivity)
         .disabled(!canUseReport)
         .navigationTitle("报告预览")
         .macSettingsPage("报告预览", showsBackButton: true)
@@ -1292,57 +1364,52 @@ private struct SupportDiagnosticsReportPreviewView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .onAppear {
-            guard canUseReport else {
-                dismissFromInvalidatedReport()
-                return
-            }
+        .onChange(of: canUseReport, initial: true) { _, usable in
+            if !usable { dismiss() }
+        }
+        .task(id: previewTaskKey) {
+            guard !Task.isCancelled else { return }
+            resetPreviewActivity()
+            await prepareExport()
+        }
+    }
+
+    private var reportPreview: some View {
+        let preparedExport = currentExport
+        let reportTextView = SupportDiagnosticsReportTextView(
+            reportText: preparedExport?.previewText,
+            isPreviewTruncated: preparedExport?.isPreviewTruncated ?? false
+        )
+        return VStack(alignment: .leading, spacing: 8) {
             #if os(tvOS)
-            focusedAction = .previewDownload
+            reportTextView
             #endif
+            if let preparedExport, preparedExport.isPreviewTruncated {
+                let formattedByteCount = Int64(preparedExport.totalByteCount).formatted(.byteCount(style: .file))
+                #if os(tvOS)
+                let message: LocalizedStringKey = "完整报告共 \(formattedByteCount)，预览仅展示前部以保持流畅；手机下载的文件包含完整内容。"
+                #else
+                let message: LocalizedStringKey = "完整报告共 \(formattedByteCount)，预览仅展示前部以保持流畅；复制、分享与导出文件均包含完整内容。"
+                #endif
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             #if !os(tvOS)
-            if exportedFileURL == nil {
-                prepareExport()
-            }
-            #endif
-        }
-        .onChange(of: service.reportText) { _, _ in
-            exportedFileURL = nil
-            exportErrorMessage = nil
-            notice = nil
-            #if os(tvOS)
-            showLANShare = false
-            reportSharingService.stop()
-            #else
-            if canUseReport { prepareExport() }
-            #endif
-        }
-        .onChange(of: service.isRecording) { _, isRecording in
-            guard isRecording else { return }
-            dismissFromInvalidatedReport()
-        }
-        .onChange(of: service.lastReport?.sessionID) { _, newSessionID in
-            #if os(tvOS)
-            guard newSessionID == previewSessionID else {
-                dismissFromInvalidatedReport()
-                return
-            }
-            #else
-            guard newSessionID != nil else {
-                dismissFromInvalidatedReport()
-                return
-            }
+            reportTextView
             #endif
         }
     }
 
+    #if !os(tvOS)
     private func copyReport() {
-        guard canUseReport else { return }
+        guard !isPreparing, let preparedExport = currentExport else { return }
         #if os(iOS)
-        UIPasteboard.general.string = service.reportText
+        UIPasteboard.general.string = preparedExport.fullText
         #elseif os(macOS)
         NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(service.reportText, forType: .string) else {
+        guard NSPasteboard.general.setString(preparedExport.fullText, forType: .string) else {
             notice = .failure("无法复制报告，请重试。")
             return
         }
@@ -1350,30 +1417,57 @@ private struct SupportDiagnosticsReportPreviewView: View {
         notice = .success("报告已复制。")
     }
 
-    private func prepareExport() {
-        guard canUseReport else { return }
-        do {
-            exportedFileURL = try service.exportReport()
-            exportErrorMessage = nil
-        } catch {
-            exportedFileURL = nil
-            exportErrorMessage = "无法导出报告：\(error.localizedDescription)"
+    private func retryExport() {
+        guard retryTask == nil, !isPreparing else { return }
+        retryTask = Task {
+            await prepareExport(forceRetry: true)
+            if !Task.isCancelled { retryTask = nil }
         }
     }
+    #endif
 
-    private func dismissFromInvalidatedReport() {
+    private func prepareExport(forceRetry: Bool = false) async {
+        guard !Task.isCancelled, let revision = previewTaskKey else { return }
+        if forceRetry {
+            guard !isPreparing, currentExport?.exportErrorMessage != nil else { return }
+        } else {
+            guard currentExport == nil else { return }
+            preparedExport = nil
+            #if os(tvOS)
+            focusedAction = .previewReturn
+            #endif
+        }
+        notice = nil
+        isPreparing = true
+        let result = await service.preparePreviewAndExport(includeFile: isFileExportSupported)
+        guard !Task.isCancelled, previewTaskKey == revision else { return }
+        isPreparing = false
+        guard let result, result.reportRevision == revision else {
+            dismiss()
+            return
+        }
+        preparedExport = result
+        #if os(tvOS)
+        focusedAction = .previewDownload
+        #endif
+    }
+
+    private func resetPreviewActivity() {
+        isPreparing = false
         #if os(tvOS)
         showLANShare = false
         reportSharingService.stop()
+        #else
+        retryTask?.cancel()
+        retryTask = nil
         #endif
-        dismiss()
     }
 
     #if os(tvOS)
     private func startLANShare() {
-        guard canUseReport else { return }
+        guard !isPreparing, let preparedExport = currentExport else { return }
         showLANShare = true
-        reportSharingService.start(reportText: service.reportText)
+        reportSharingService.start(reportText: preparedExport.fullText)
     }
 
     private func closeLANShare() {
@@ -1385,35 +1479,54 @@ private struct SupportDiagnosticsReportPreviewView: View {
 }
 
 private struct SupportDiagnosticsReportTextView: View {
-    let reportText: String
+    let reportText: String?
+    let isPreviewTruncated: Bool
+
+    private var reportLabel: String {
+        isPreviewTruncated ? "诊断报告预览，仅显示前部内容" : "完整诊断报告文本"
+    }
 
     var body: some View {
-        #if os(tvOS)
-        SupportDiagnosticsTVReportTextView(reportText: reportText)
-            .frame(maxWidth: .infinity)
-            .frame(height: 520, alignment: .leading)
-            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .accessibilityLabel("完整诊断报告文本")
-        #else
-        ScrollView(.vertical) {
-            Text(verbatim: reportText)
-                .font(.system(.footnote, design: .monospaced))
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+        Group {
+            if let reportText {
+                #if os(tvOS)
+                SupportDiagnosticsTVReportTextView(reportText: reportText, reportLabel: reportLabel)
+                    .accessibilityLabel(reportLabel)
+                #else
+                ScrollView(.vertical) {
+                    Text(verbatim: reportText)
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
+                .accessibilityLabel(reportLabel)
+                #endif
+            } else {
+                ProgressView("正在生成诊断报告…")
+                    #if os(tvOS)
+                    .frame(maxWidth: .infinity)
+                    #else
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    #endif
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 240, maxHeight: 520, alignment: .leading)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityLabel("完整诊断报告文本")
+        #if os(tvOS)
+        .frame(maxWidth: .infinity)
+        .frame(height: 520, alignment: .leading)
+        #else
+        .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity, alignment: .topLeading)
         #endif
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
 #if os(tvOS)
 private struct SupportDiagnosticsTVReportTextView: UIViewRepresentable {
     let reportText: String
+    let reportLabel: String
 
     func makeUIView(context: Context) -> UITextView {
         let textView = UITextView()
@@ -1439,12 +1552,13 @@ private struct SupportDiagnosticsTVReportTextView: UIViewRepresentable {
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         textView.textContainer.lineFragmentPadding = 0
         textView.text = reportText
-        textView.accessibilityLabel = "完整诊断报告文本"
+        textView.accessibilityLabel = reportLabel
         textView.accessibilityHint = "使用上下方向浏览文本，使用左右方向切换焦点"
         return textView
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
+        uiView.accessibilityLabel = reportLabel
         guard uiView.text != reportText else { return }
         uiView.text = reportText
         uiView.setContentOffset(.zero, animated: false)
@@ -1453,9 +1567,8 @@ private struct SupportDiagnosticsTVReportTextView: UIViewRepresentable {
 #endif
 
 private struct SupportDiagnosticsPreviewActions: View {
-    let reportText: String
-    let exportedFileURL: URL?
-    let exportErrorMessage: String?
+    let preparedExport: SupportDiagnosticPreparedExport
+    let isPreparing: Bool
     let onCopy: () -> Void
     let onRetryExport: () -> Void
 
@@ -1464,35 +1577,47 @@ private struct SupportDiagnosticsPreviewActions: View {
         VStack(alignment: .leading, spacing: 12) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    shareTextButton
-                    copyButton
-                    if let exportedFileURL {
-                        shareFileButton(exportedFileURL)
-                    }
+                    actions
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 VStack(alignment: .leading, spacing: 12) {
-                    shareTextButton
-                    copyButton
-                    if let exportedFileURL {
-                        shareFileButton(exportedFileURL)
-                    }
+                    actions
                 }
             }
 
             exportError
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         #else
         EmptyView()
         #endif
     }
 
     #if os(iOS) || os(macOS)
-    private var shareTextButton: some View {
-        ShareLink(item: reportText) {
-            Label("分享报告", systemImage: "square.and.arrow.up")
-                .frame(minHeight: 44)
+    @ViewBuilder
+    private var actions: some View {
+        Group {
+            if preparedExport.totalByteCount > 64 * 1_024, let exportedFileURL = preparedExport.fileURL {
+                ShareLink(item: exportedFileURL) {
+                    shareLabel
+                }
+            } else {
+                ShareLink(item: preparedExport.fullText) {
+                    shareLabel
+                }
+            }
         }
         .buttonStyle(.borderedProminent)
+        copyButton
+        if let exportedFileURL = preparedExport.fileURL {
+            shareFileButton(exportedFileURL)
+        }
+    }
+
+    private var shareLabel: some View {
+        Label("分享报告", systemImage: "square.and.arrow.up")
+            .frame(minHeight: 44)
     }
 
     private var copyButton: some View {
@@ -1513,7 +1638,9 @@ private struct SupportDiagnosticsPreviewActions: View {
 
     @ViewBuilder
     private var exportError: some View {
-        if let exportErrorMessage, !exportErrorMessage.isEmpty {
+        if isPreparing {
+            ProgressView("正在生成诊断报告…")
+        } else if let exportErrorMessage = preparedExport.exportErrorMessage, !exportErrorMessage.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Label(exportErrorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
@@ -1563,6 +1690,7 @@ private enum SupportDiagnosticsTVFocus: Hashable {
     case recordReturn
     case stop
     case reportPreview
+    case reportSaving
     case reportDescription
     case reportRestart
     case reportClear
@@ -1576,14 +1704,15 @@ private enum SupportDiagnosticsTVFocus: Hashable {
 
 private struct SupportDiagnosticsTVCapturePhase: View {
     let startedAt: Date?
+    var isProcessing = false
     let onStart: () -> Void
     let onReturn: () -> Void
     let onStop: () -> Void
 
     @FocusState private var focusedAction: SupportDiagnosticsTVFocus?
 
-    private var isRecording: Bool {
-        startedAt != nil
+    private var showsStop: Bool {
+        startedAt != nil || isProcessing
     }
 
     var body: some View {
@@ -1593,18 +1722,25 @@ private struct SupportDiagnosticsTVCapturePhase: View {
                     Text("记录一次问题")
                         .font(.largeTitle.weight(.semibold))
 
-                    Text(
-                        isRecording
-                            ? "返回出现问题的页面，按平时的方式重现一次，完成后回来结束记录。离开此页不会停止记录。"
-                            : "开始后，回到出现问题的页面，按平时的方式重现一次。完成后回来结束记录并检查报告。"
-                    )
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    if isProcessing {
+                        ProgressView("正在整理诊断报告…")
+                            .font(.callout)
+                    } else {
+                        Text(
+                            showsStop
+                                ? "返回出现问题的页面，按平时的方式重现一次，完成后回来结束记录。离开此页不会停止记录。"
+                                : "开始后，回到出现问题的页面，按平时的方式重现一次。完成后回来结束记录并检查报告。"
+                        )
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
-                SupportDiagnosticsTVRecordingStatus(startedAt: startedAt)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !isProcessing {
+                    SupportDiagnosticsTVRecordingStatus(startedAt: startedAt)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 90)
@@ -1617,27 +1753,30 @@ private struct SupportDiagnosticsTVCapturePhase: View {
 
             VStack(alignment: .leading, spacing: 15) {
                 SupportDiagnosticsTVOperationRow(
-                    title: isRecording ? "结束记录" : "开始记录",
-                    systemImage: isRecording ? "stop.fill" : "record.circle",
-                    action: isRecording ? onStop : onStart,
+                    title: showsStop ? "结束记录" : "开始记录",
+                    systemImage: showsStop ? "stop.fill" : "record.circle",
+                    action: showsStop ? onStop : onStart,
                     focusedAction: $focusedAction,
-                    focusTarget: isRecording ? .stop : .start,
-                    accessibilityHint: isRecording ? "结束诊断记录并生成报告" : "开始诊断记录"
+                    focusTarget: showsStop ? .stop : .start,
+                    accessibilityHint: showsStop ? "结束诊断记录并生成报告" : "开始诊断记录"
                 )
+                .disabled(isProcessing)
 
-                if isRecording {
+                if showsStop {
                     SupportDiagnosticsTVOperationRow(
-                        title: "返回并复现",
+                        title: isProcessing ? "返回" : "返回并复现",
                         systemImage: "arrow.uturn.backward",
                         action: onReturn,
                         focusedAction: $focusedAction,
                         focusTarget: .recordReturn,
-                        accessibilityHint: "返回刚才的页面，诊断记录会继续"
+                        accessibilityHint: isProcessing ? "返回刚才的页面，报告会继续生成" : "返回刚才的页面，诊断记录会继续"
                     )
                 }
 
-                SupportDiagnosticsTVGuidanceView()
-                    .padding(.top, 5)
+                if !isProcessing {
+                    SupportDiagnosticsTVGuidanceView()
+                        .padding(.top, 5)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.trailing, 50)
@@ -1650,12 +1789,12 @@ private struct SupportDiagnosticsTVCapturePhase: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .focusSection()
-        .defaultFocus($focusedAction, isRecording ? .recordReturn : .start)
+        .defaultFocus($focusedAction, showsStop ? .recordReturn : .start)
         .onAppear {
-            focusedAction = isRecording ? .recordReturn : .start
+            focusedAction = showsStop ? .recordReturn : .start
         }
-        .onChange(of: isRecording) { _, newValue in
-            focusedAction = newValue ? .recordReturn : .start
+        .onChange(of: startedAt) { _, _ in
+            focusedAction = showsStop ? .recordReturn : .start
         }
     }
 }
@@ -1799,7 +1938,7 @@ private struct SupportDiagnosticsTVReportPhase: View {
     let savedDescription: String
     @Binding var isDescriptionEditorPresented: Bool
     let focusedAction: FocusState<SupportDiagnosticsTVFocus?>.Binding
-    let onSaveDescription: (String) -> String?
+    let onSaveDescription: @MainActor (String) async -> String?
     let onOpenPreview: () -> Void
     let onRestart: () -> Void
     let onClear: () -> Void
@@ -1838,7 +1977,7 @@ private struct SupportDiagnosticsTVReportPhase: View {
                     action: onOpenPreview,
                     focusedAction: focusedAction,
                     focusTarget: .reportPreview,
-                    accessibilityHint: "打开完整报告预览"
+                    accessibilityHint: "打开诊断报告预览"
                 )
                 SupportDiagnosticsTVOperationRow(
                     title: description.isEmpty ? "补充问题描述" : "编辑问题描述",
@@ -2017,12 +2156,13 @@ private struct SupportDiagnosticsTVDescriptionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
 
-    let onSave: (String) -> String?
+    let onSave: @MainActor (String) async -> String?
     @State private var draft: String
     @State private var errorMessage: String?
+    @State private var isSaving = false
     @FocusState private var focusedAction: SupportDiagnosticsTVFocus?
 
-    init(initialText: String, onSave: @escaping (String) -> String?) {
+    init(initialText: String, onSave: @escaping @MainActor (String) async -> String?) {
         self.onSave = onSave
         _draft = State(initialValue: initialText)
     }
@@ -2054,8 +2194,12 @@ private struct SupportDiagnosticsTVDescriptionEditor: View {
                             .frame(maxWidth: .infinity)
                             .focused($focusedAction, equals: .descriptionInput)
                             .accessibilityLabel("问题描述")
+                            .disabled(isSaving)
 
-                        if let errorMessage, !errorMessage.isEmpty {
+                        if isSaving {
+                            ProgressView("正在保存补充…")
+                                .font(.callout)
+                        } else if let errorMessage, !errorMessage.isEmpty {
                             Label {
                                 Text(errorMessage)
                                     .font(.callout)
@@ -2074,13 +2218,14 @@ private struct SupportDiagnosticsTVDescriptionEditor: View {
                             focusTarget: .descriptionSave,
                             accessibilityHint: "保存问题描述并返回报告"
                         )
+                        .disabled(isSaving)
                         SupportDiagnosticsTVOperationRow(
-                            title: "取消",
-                            systemImage: "xmark",
-                            action: { dismiss() },
+                            title: isSaving ? "返回报告" : "取消",
+                            systemImage: isSaving ? "arrow.uturn.backward" : "xmark",
+                            action: closeEditor,
                             focusedAction: $focusedAction,
                             focusTarget: .descriptionCancel,
-                            accessibilityHint: "放弃未保存的修改并返回报告"
+                            accessibilityHint: isSaving ? "返回报告，保存会继续" : "放弃未保存的修改并返回报告"
                         )
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2108,20 +2253,34 @@ private struct SupportDiagnosticsTVDescriptionEditor: View {
         }
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled(usesFullUIBackNavigation)
-        .tvFullUIBackCommand(enabled: usesFullUIBackNavigation) { dismiss() }
+        .tvFullUIBackCommand(enabled: usesFullUIBackNavigation, perform: closeEditor)
         .focusSection()
         .defaultFocus($focusedAction, .descriptionInput)
         .onAppear {
             focusedAction = .descriptionInput
         }
+        .onDisappear { isSaving = false }
+    }
+
+    private func closeEditor() {
+        isSaving = false
+        dismiss()
     }
 
     private func saveDraft() {
-        if let errorMessage = onSave(draft), !errorMessage.isEmpty {
-            self.errorMessage = errorMessage
-            focusedAction = .descriptionSave
-        } else {
-            dismiss()
+        guard !isSaving else { return }
+        isSaving = true
+        focusedAction = .descriptionCancel
+        Task { [draft] in
+            let error = await onSave(draft)
+            guard isSaving else { return }
+            isSaving = false
+            if let error, !error.isEmpty {
+                errorMessage = error
+                focusedAction = .descriptionSave
+            } else {
+                dismiss()
+            }
         }
     }
 }
@@ -2129,6 +2288,7 @@ private struct SupportDiagnosticsTVDescriptionEditor: View {
 private struct SupportDiagnosticsTVPreviewActionPanel: View {
     let reportSharingService: SupportReportSharingService
     @Binding var showLANShare: Bool
+    let canDownload: Bool
     let onStart: () -> Void
     let onClose: () -> Void
     let onReturn: () -> Void
@@ -2154,6 +2314,7 @@ private struct SupportDiagnosticsTVPreviewActionPanel: View {
                     focusTarget: .previewDownload,
                     accessibilityHint: "在同一局域网内扫码下载，链接五分钟后失效"
                 )
+                .disabled(!canDownload)
             }
 
             SupportDiagnosticsTVOperationRow(
@@ -2181,6 +2342,7 @@ private struct SupportDiagnosticsTVPreviewActionPanel: View {
                     focusTarget: .previewRetry,
                     accessibilityHint: "重新开启局域网手机下载"
                 )
+                .disabled(!canDownload)
             }
         }
     }

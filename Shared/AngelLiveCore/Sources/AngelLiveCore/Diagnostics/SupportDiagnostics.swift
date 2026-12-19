@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -136,12 +137,33 @@ public struct SupportDiagnosticReport: Codable, Sendable {
     public var environment: [String: String]? = nil
 }
 
+public struct SupportDiagnosticPreparedExport: Sendable, Equatable {
+    public let reportRevision: UInt64
+    public let fullText: String
+    public let previewText: String
+    public let isPreviewTruncated: Bool
+    public let totalByteCount: Int
+    public let fileURL: URL?
+    public let exportErrorMessage: String?
+}
+
 /// Best-effort redaction for support artifacts. It deliberately preserves useful error codes and
 /// messages, but callers must omit values from runtime APIs that are known to be sensitive.
 public enum SupportDiagnosticSanitizer {
     public static let maximumBodyBytes = 1_048_576
-    private static let sensitiveKeyPattern =
-        #"(?i)(authorization|proxy-authorization|cookie|set-cookie|token|jwt|password|passwd|secret|session|csrf|api[_-]?key|credential|signature|(?:^|[_-])(?:auth|sign|sig)(?:$|[_-]))"#
+    private static let sensitiveKeyRegex = try! NSRegularExpression(
+        pattern: #"(?i)(authorization|proxy-authorization|cookie|set-cookie|token|jwt|password|passwd|secret|session|csrf|api[_-]?key|credential|signature|(?:^|[_-])(?:auth|sign|sig)(?:$|[_-]))"#
+    )
+    private static let embeddedURLRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s\"'<>]+"#, options: [.caseInsensitive]
+    )
+    private static let credentialRegexes = (
+        header: try! NSRegularExpression(pattern: #"(?im)^\s*((?:proxy-)?authorization|set-cookie|cookie)\s*:\s*[^\r\n]*"#),
+        authorization: try! NSRegularExpression(pattern: #"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+"#),
+        assignment: try! NSRegularExpression(
+            pattern: #"(?i)\b((?:authorization|cookie|token|jwt|password|passwd|secret|session|csrf|api[_-]?key|credential))\s*([:=])\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;&\"'<>}\]]+)"#
+        )
+    )
 
     public static func text(_ value: String, limit: Int = 16_384) -> String {
         let jsonSanitized = SupportDiagnosticBodyRedactor.redact(
@@ -184,37 +206,40 @@ public enum SupportDiagnosticSanitizer {
     }
 
     private static func isSensitiveKey(_ key: String) -> Bool {
-        key.range(of: sensitiveKeyPattern, options: .regularExpression) != nil
+        sensitiveKeyRegex.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)) != nil
     }
 
     private static func sanitizeEmbeddedURLs(_ value: String) -> String {
-        guard let expression = try? NSRegularExpression(pattern: #"https?://[^\s\"'<>]+"#, options: [.caseInsensitive]) else {
-            return value
-        }
+        guard value.utf8.contains(58), value.range(of: "://", options: .literal) != nil else { return value }
         let range = NSRange(value.startIndex..., in: value)
-        let matches = expression.matches(in: value, range: range).reversed()
+        let matches = embeddedURLRegex.matches(in: value, range: range).reversed()
         var result = value
         for match in matches {
             guard let swiftRange = Range(match.range, in: result) else { continue }
-            result.replaceSubrange(swiftRange, with: url(String(result[swiftRange])))
+            let original = String(result[swiftRange])
+            let sanitized = url(original)
+            if sanitized != original { result.replaceSubrange(swiftRange, with: sanitized) }
         }
         return result
     }
 
     private static func redactCredentials(in value: String) -> String {
-        let patterns = [
-            (#"(?im)^\s*((?:proxy-)?authorization|set-cookie|cookie)\s*:\s*[^\r\n]*"#, "$1: <redacted>"),
-            (#"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+"#, "$1 <redacted>"),
-            (#"(?i)\b((?:authorization|cookie|token|jwt|password|passwd|secret|session|csrf|api[_-]?key|credential))\s*([:=])\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;&\"'<>}\]]+)"#, "$1$2<redacted>")
-        ]
-        return patterns.reduce(value) { result, item in
-            guard let expression = try? NSRegularExpression(pattern: item.0) else { return result }
-            return expression.stringByReplacingMatches(
-                in: result,
-                range: NSRange(result.startIndex..., in: result),
-                withTemplate: item.1
-            )
+        var result = value
+        func replace(_ regex: NSRegularExpression, with template: String) {
+            let range = NSRange(result.startIndex..., in: result)
+            guard regex.firstMatch(in: result, range: range) != nil else { return }
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: template)
         }
+
+        let hasColon = value.utf8.contains(58)
+        if hasColon { replace(credentialRegexes.header, with: "$1: <redacted>") }
+        // Bearer and Basic allow any regex whitespace, including tabs and Unicode spaces.
+        if (result.utf8.contains(66) || result.utf8.contains(98)),
+           result.unicodeScalars.contains(where: { $0.properties.isWhitespace }) {
+            replace(credentialRegexes.authorization, with: "$1 <redacted>")
+        }
+        if hasColon || result.utf8.contains(61) { replace(credentialRegexes.assignment, with: "$1$2<redacted>") }
+        return result
     }
 
     private static func redactMalformedUserInfo(_ base: String) -> String {
@@ -227,20 +252,21 @@ public enum SupportDiagnosticSanitizer {
 
     private static func truncate(_ value: String, limit: Int) -> String {
         let byteLimit = max(0, limit)
-        let bytes = value.lengthOfBytes(using: .utf8)
+        let bytes = value.utf8.count
         guard bytes > byteLimit else { return value }
 
         let marker = "[已截断；脱敏后原始内容 \(bytes) 字节]"
-        let prefixLimit = max(0, byteLimit - marker.lengthOfBytes(using: .utf8))
-        var prefix = ""
-        var prefixBytes = 0
-        for character in value {
-            let characterBytes = String(character).lengthOfBytes(using: .utf8)
-            guard prefixBytes + characterBytes <= prefixLimit else { break }
-            prefix.append(character)
-            prefixBytes += characterBytes
+        let prefixLimit = max(0, byteLimit - marker.utf8.count)
+        return String(characterPrefix(of: value, maxBytes: prefixLimit)) + marker
+    }
+
+    fileprivate static func characterPrefix(of value: String, maxBytes: Int) -> Substring {
+        let utf8 = value.utf8
+        var cut = utf8.index(utf8.startIndex, offsetBy: min(utf8.count, max(0, maxBytes)))
+        while cut > utf8.startIndex, cut.samePosition(in: value) == nil {
+            utf8.formIndex(before: &cut)
         }
-        return prefix + marker
+        return value[..<cut]
     }
 }
 
@@ -250,14 +276,26 @@ public final class SupportDiagnosticsService {
     public static let shared = SupportDiagnosticsService()
 
     public private(set) var isRecording = false
+    public private(set) var isProcessing = false
     public private(set) var startedAt: Date?
-    public private(set) var lastReport: SupportDiagnosticReport?
+    public private(set) var lastReport: SupportDiagnosticReport? {
+        didSet {
+            reportRevision &+= 1
+            cachedReportText = nil
+        }
+    }
+    public var currentReportRevision: UInt64 { reportRevision }
     public private(set) var errorMessage: String?
 
-    private static let maximumActions = 200
-    private static let maximumEntries = 280
-    private static let maximumReportBytes = 16 * 1_024 * 1_024
-    private static let reportLimitHeadroom = 1_024
+    private var reportRevision: UInt64 = 0
+    @ObservationIgnored private var cachedReportText: (revision: UInt64, text: String)?
+    @ObservationIgnored private var mutationGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingSave: Task<PreparedSave?, Never>?
+
+    nonisolated private static let maximumActions = 200
+    nonisolated private static let maximumEntries = 280
+    nonisolated private static let maximumReportBytes = 16 * 1_024 * 1_024
+    nonisolated private static let reportLimitHeadroom = 1_024
 
     private let storageDirectory: URL
     private let entriesProvider: @MainActor @Sendable () -> [PluginConsoleEntry]
@@ -288,8 +326,9 @@ public final class SupportDiagnosticsService {
 
     public func startRecording() {
         guard !isRecording else { return }
+        beginMutation()
         do {
-            try prepareStorage()
+            try Self.prepareStorage(in: storageDirectory)
         } catch {
             errorMessage = "无法准备诊断缓存：\(SupportDiagnosticSanitizer.text(error.localizedDescription))"
             return
@@ -321,32 +360,67 @@ public final class SupportDiagnosticsService {
 
     /// A delayed UI callback can retain this ID and will not stop a newer recording.
     public func stopRecording(sessionID: UUID) {
-        guard sessionID == activeSessionID, let start = startedAt else { return }
+        guard let snapshot = finishRecording(sessionID: sessionID, processing: false) else { return }
+        save(Self.makeRecordingReport(from: snapshot), errorPrefix: "无法保存诊断报告：")
+    }
+
+    public func stopRecordingAsync() async {
+        guard !Task.isCancelled, let sessionID = activeSessionID,
+              let snapshot = finishRecording(sessionID: sessionID, processing: true) else { return }
+        await saveAsync(generation: snapshot.generation, errorPrefix: "无法保存诊断报告：") {
+            Self.makeRecordingReport(from: snapshot)
+        }
+    }
+
+    private struct RecordingSnapshot: Sendable {
+        let generation: UInt64
+        let sessionID: UUID
+        let startedAt: Date
+        let endedAt: Date
+        let rawEntries: [PluginConsoleEntry]
+        let actions: [SupportDiagnosticActionRecord]
+        let droppedActionCount: Int
+        let failure: SupportDiagnosticFailureSummary?
+        let environment: [String: String]?
+        let omissionSummary: PluginConsoleOmissionSummary
+    }
+
+    private func finishRecording(sessionID: UUID, processing: Bool) -> RecordingSnapshot? {
+        guard sessionID == activeSessionID, let start = startedAt else { return nil }
+        let generation = beginMutation(processing: processing)
 
         // Clear the runtime marker before taking the snapshot. Later callbacks cannot enter this report.
         sessionSetter(nil)
-        let report = makeRecordingReport(sessionID: sessionID, startedAt: start, endedAt: Date())
         automaticStopTask?.cancel()
         automaticStopTask = nil
         activeSessionID = nil
         isRecording = false
         startedAt = nil
+        let capturedActions = actions
+        let failure = pendingFailure
+        let environment = recordingEnvironment
+        let dropped = droppedActionCount
         actions.removeAll(keepingCapacity: true)
         droppedActionCount = 0
         pendingFailure = nil
-        lastReport = boundedMemoryReport(from: report)
         recordingEnvironment = nil
-
-        do {
-            lastReport = try save(lastReport ?? report)
-            try invalidateExport()
-            errorMessage = nil
-        } catch {
-            errorMessage = "无法保存诊断报告：\(SupportDiagnosticSanitizer.text(error.localizedDescription))"
-        }
+        let snapshot = RecordingSnapshot(
+            generation: generation,
+            sessionID: sessionID,
+            startedAt: start,
+            endedAt: Date(),
+            rawEntries: entriesProvider(),
+            actions: capturedActions,
+            droppedActionCount: dropped,
+            failure: failure,
+            environment: environment,
+            omissionSummary: omissionSummaryProvider(sessionID)
+        )
+        return generation == mutationGeneration ? snapshot : nil
     }
 
     public func discardReport() {
+        beginMutation()
         lastReport = nil
         do {
             let fileURL = reportFileURL
@@ -391,18 +465,20 @@ public final class SupportDiagnosticsService {
 
     public func updateDescription(_ description: String) {
         guard var report = lastReport else { return }
+        beginMutation()
         report.userDescription = SupportDiagnosticSanitizer.text(description)
-        lastReport = boundedMemoryReport(from: report)
-        do {
-            lastReport = try save(lastReport ?? report)
-            try invalidateExport()
-            errorMessage = nil
-        } catch {
-            errorMessage = "无法保存用户补充：\(SupportDiagnosticSanitizer.text(error.localizedDescription))"
-        }
+        save(report, errorPrefix: "无法保存用户补充：")
+    }
+
+    public func updateDescriptionAsync(_ description: String) async {
+        guard !Task.isCancelled, var report = lastReport else { return }
+        let generation = beginMutation(processing: true)
+        report.userDescription = SupportDiagnosticSanitizer.text(description)
+        await saveAsync(generation: generation, errorPrefix: "无法保存用户补充：") { [report] in report }
     }
 
     public func makeReportForError(title: String, message: String, detail: String?) {
+        beginMutation()
         guard !isRecording else {
             pendingFailure = SupportDiagnosticFailureSummary(
                 title: SupportDiagnosticSanitizer.text(title),
@@ -435,14 +511,7 @@ public final class SupportDiagnosticsService {
             limitations: Self.cacheLimitations(prefix: "此为当前错误快照；未启动录制，因此未采集插件调用、HTTP 请求或平台返回。"),
             environment: SupportDiagnosticEnvironment.snapshot()
         )
-        lastReport = boundedMemoryReport(from: report)
-        do {
-            lastReport = try save(lastReport ?? report)
-            try invalidateExport()
-            errorMessage = nil
-        } catch {
-            errorMessage = "无法保存错误快照：\(SupportDiagnosticSanitizer.text(error.localizedDescription))"
-        }
+        save(report, errorPrefix: "无法保存错误快照：")
     }
 
     /// Writes a readable, sanitized text copy locally. The caller chooses whether to share the URL.
@@ -450,20 +519,72 @@ public final class SupportDiagnosticsService {
         guard lastReport != nil else {
             throw SupportDiagnosticsError.noReport
         }
-        try prepareStorage()
-        let outputURL = storageDirectory.appendingPathComponent("support-report.txt")
+        try Self.prepareStorage(in: storageDirectory)
+        let outputURL = exportFileURL
         try Data(reportText.utf8).write(to: outputURL, options: [.atomic])
         return outputURL
     }
 
     public var reportText: String {
         guard let report = lastReport else { return "暂无诊断报告。" }
+        if let cachedReportText, cachedReportText.revision == reportRevision { return cachedReportText.text }
+        let text = Self.renderReportText(for: report)
+        cachedReportText = (reportRevision, text)
+        return text
+    }
+
+    public func preparePreviewAndExport(
+        includeFile: Bool = true,
+        maxPreviewBytes: Int = 96 * 1_024
+    ) async -> SupportDiagnosticPreparedExport? {
+        guard !Task.isCancelled, !isProcessing, let report = lastReport else { return nil }
+        let generation = mutationGeneration
+        let revision = reportRevision
+        let cachedText = cachedReportText?.revision == revision ? cachedReportText?.text : nil
+        let directory = storageDirectory
+        let task = Task.detached(priority: .userInitiated) {
+            let text = cachedText ?? Self.renderReportText(for: report)
+            let preview = Self.makePreviewText(from: text, maxBytes: maxPreviewBytes)
+            let file = includeFile && !Task.isCancelled ? Self.stage(Data(text.utf8), in: directory) : nil
+            return (text, preview, text.utf8.count, file)
+        }
+        let (text, preview, byteCount, file) = await Self.waitForResult(of: task)
+        guard !Task.isCancelled, generation == mutationGeneration, revision == reportRevision else {
+            file?.discard()
+            return nil
+        }
+
+        cachedReportText = (revision, text)
+        let failure = file?.publish(to: exportFileURL)
+        return SupportDiagnosticPreparedExport(
+            reportRevision: revision,
+            fullText: text,
+            previewText: preview.text,
+            isPreviewTruncated: preview.isTruncated,
+            totalByteCount: byteCount,
+            fileURL: includeFile && failure == nil ? exportFileURL : nil,
+            exportErrorMessage: failure.map { "无法导出报告：\($0)" }
+        )
+    }
+
+    nonisolated static func makePreviewText(from fullText: String, maxBytes: Int) -> (text: String, isTruncated: Bool) {
+        guard fullText.utf8.count > maxBytes else { return (fullText, false) }
+        let prefix = SupportDiagnosticSanitizer.characterPrefix(of: fullText, maxBytes: maxBytes)
+        if let newline = prefix.lastIndex(where: \.isNewline) {
+            return (String(prefix[...newline]), true)
+        }
+        return (String(prefix), true)
+    }
+
+    nonisolated static func renderReportText(for report: SupportDiagnosticReport) -> String {
+        let dateFormatter = ISO8601DateFormatter()
+        dateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var lines = [
             "AngelLive 支持诊断报告",
             "架构版本：\(report.schemaVersion)",
             "会话：\(report.sessionID.uuidString)",
-            "开始：\(Self.dateFormatter.string(from: report.startedAt))",
-            "结束：\(Self.dateFormatter.string(from: report.endedAt))",
+            "开始：\(dateFormatter.string(from: report.startedAt))",
+            "结束：\(dateFormatter.string(from: report.endedAt))",
             "应用版本：\(report.appVersion) (\(report.build))",
             "系统：\(report.hostPlatform) · \(report.operatingSystem)"
         ]
@@ -479,7 +600,7 @@ public final class SupportDiagnosticsService {
             for (title, entries) in groups where !entries.isEmpty {
                 lines += ["", title]
                 for entry in entries {
-                    lines.append("[\(Self.dateFormatter.string(from: entry.timestamp))] 来源=\(entry.pluginID)\(entry.pluginVersion.map { " version=\($0)" } ?? "") method=\(entry.method) 结果=\(SupportDiagnosticReportSummary.status(entry)) id=\(entry.id.uuidString)\(entry.operationID.map { " operation=\($0.uuidString)" } ?? "")\(entry.duration.map { " duration=\(Self.durationText($0))" } ?? "")")
+                    lines.append("[\(dateFormatter.string(from: entry.timestamp))] 来源=\(entry.pluginID)\(entry.pluginVersion.map { " version=\($0)" } ?? "") method=\(entry.method) 结果=\(SupportDiagnosticReportSummary.status(entry)) id=\(entry.id.uuidString)\(entry.operationID.map { " operation=\($0.uuidString)" } ?? "")\(entry.duration.map { " duration=\(Self.durationText($0))" } ?? "")")
                     if let request = entry.requestBody {
                         lines.append(entry.kind == .playerLog ? "  日志位置：\(request)" : "  插件调用参数（凭证已脱敏）：\n\(request)")
                     }
@@ -495,7 +616,7 @@ public final class SupportDiagnosticsService {
                         }
                     }
                     for request in entry.httpRecords {
-                        lines.append("  [\(Self.dateFormatter.string(from: request.startedAt))] HTTP \(request.method) \(request.url) id=\(request.id.uuidString) association=\(request.association)\(request.statusCode.map { " status=\($0)" } ?? "")\(request.duration.map { " duration=\(Self.durationText($0))" } ?? "")")
+                        lines.append("  [\(dateFormatter.string(from: request.startedAt))] HTTP \(request.method) \(request.url) id=\(request.id.uuidString) association=\(request.association)\(request.statusCode.map { " status=\($0)" } ?? "")\(request.duration.map { " duration=\(Self.durationText($0))" } ?? "")")
                         if !request.headers.isEmpty { lines.append("    请求头：\(Self.formatHeaders(request.headers))") }
                         if let body = request.body { lines.append("    HTTP 请求正文\(Self.bodyNote(kind: request.bodyKind, byteCount: request.bodyByteCount, wasTruncated: request.bodyWasTruncated))：\n\(body)\n    [HTTP 请求正文结束]") }
                         else if request.bodyKind == PluginConsoleBodyKind.omittedSensitive.rawValue { lines.append("    请求体：已因敏感运行时数据省略\(Self.bodyNote(kind: request.bodyKind, byteCount: request.bodyByteCount, wasTruncated: request.bodyWasTruncated))") }
@@ -515,22 +636,22 @@ public final class SupportDiagnosticsService {
         return SupportDiagnosticSanitizer.text(lines.joined(separator: "\n"), limit: Self.maximumReportBytes)
     }
 
-    private func makeRecordingReport(sessionID: UUID, startedAt: Date, endedAt: Date) -> SupportDiagnosticReport {
-        let matchingEntries = entriesProvider()
-            .filter { $0.diagnosticSessionID == sessionID }
+    nonisolated private static func makeRecordingReport(from snapshot: RecordingSnapshot) -> SupportDiagnosticReport {
+        let matchingEntries = snapshot.rawEntries
+            .filter { $0.diagnosticSessionID == snapshot.sessionID }
             .sorted { $0.timestamp < $1.timestamp }
-        let retainedEntries = Array(matchingEntries.suffix(Self.maximumEntries)).map(Self.sanitize)
+        let retainedEntries = matchingEntries.suffix(Self.maximumEntries).map(Self.sanitize)
         var limitations: [String] = []
         if matchingEntries.count > retainedEntries.count {
             limitations.append("插件调用最多保留 \(Self.maximumEntries) 条；另有 \(matchingEntries.count - retainedEntries.count) 条较早调用未写入报告。")
         }
-        if droppedActionCount > 0 {
-            limitations.append("业务操作最多保留 \(Self.maximumActions) 条；另有 \(droppedActionCount) 条未写入报告。")
+        if snapshot.droppedActionCount > 0 {
+            limitations.append("业务操作最多保留 \(Self.maximumActions) 条；另有 \(snapshot.droppedActionCount) 条未写入报告。")
         }
         if retainedEntries.isEmpty {
             limitations.append("本次录制未采集到插件调用或 HTTP 请求；这不表示平台返回成功。")
         }
-        let omissionSummary = omissionSummaryProvider(sessionID)
+        let omissionSummary = snapshot.omissionSummary
         if omissionSummary.entryCount > 0 {
             limitations.append("业务调用最多保留 200 条，优先保留错误和录制起点；另有 \(omissionSummary.entryCount) 条调用未保留。")
         }
@@ -553,23 +674,23 @@ public final class SupportDiagnosticsService {
         limitations = Self.cacheLimitations(prefix: nil, existing: limitations)
         return SupportDiagnosticReport(
             schemaVersion: SupportDiagnosticReport.currentSchemaVersion,
-            sessionID: sessionID,
-            startedAt: startedAt,
-            endedAt: endedAt,
+            sessionID: snapshot.sessionID,
+            startedAt: snapshot.startedAt,
+            endedAt: snapshot.endedAt,
             appVersion: Self.appVersion,
             build: Self.buildNumber,
             operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,
             hostPlatform: Self.hostPlatform,
             userDescription: nil,
-            actions: actions,
+            actions: snapshot.actions,
             entries: retainedEntries,
-            failure: pendingFailure,
+            failure: snapshot.failure,
             limitations: limitations,
-            environment: recordingEnvironment
+            environment: snapshot.environment
         )
     }
 
-    private static func sanitize(_ entry: PluginConsoleEntry) -> SupportDiagnosticPluginEntry {
+    nonisolated private static func sanitize(_ entry: PluginConsoleEntry) -> SupportDiagnosticPluginEntry {
         SupportDiagnosticPluginEntry(
             id: entry.id,
             pluginID: SupportDiagnosticSanitizer.text(entry.tag),
@@ -589,7 +710,7 @@ public final class SupportDiagnosticsService {
         )
     }
 
-    private static func sanitize(_ record: PluginConsoleHTTPRecord) -> SupportDiagnosticHTTPRecord {
+    nonisolated private static func sanitize(_ record: PluginConsoleHTTPRecord) -> SupportDiagnosticHTTPRecord {
         SupportDiagnosticHTTPRecord(
             id: record.id,
             startedAt: record.startedAt,
@@ -616,7 +737,7 @@ public final class SupportDiagnosticsService {
         )
     }
 
-    private static func sanitize(_ exception: LiveParseJSExceptionSnapshot) -> SupportDiagnosticException {
+    nonisolated private static func sanitize(_ exception: LiveParseJSExceptionSnapshot) -> SupportDiagnosticException {
         SupportDiagnosticException(
             name: exception.name.map { SupportDiagnosticSanitizer.text($0, limit: 256) },
             message: SupportDiagnosticSanitizer.text(exception.message),
@@ -627,7 +748,7 @@ public final class SupportDiagnosticsService {
         )
     }
 
-    private static func statusText(_ status: PluginConsoleEntryStatus) -> String {
+    nonisolated private static func statusText(_ status: PluginConsoleEntryStatus) -> String {
         switch status {
         case .loading: "loading"
         case .success: "success"
@@ -636,9 +757,10 @@ public final class SupportDiagnosticsService {
     }
 
     private var reportFileURL: URL { storageDirectory.appendingPathComponent("latest.json") }
+    private var exportFileURL: URL { storageDirectory.appendingPathComponent("support-report.txt") }
 
-    private func prepareStorage() throws {
-        try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+    nonisolated private static func prepareStorage(in directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
     private func restoreLastReport() {
@@ -651,20 +773,119 @@ public final class SupportDiagnosticsService {
         }
     }
 
-    private func boundedMemoryReport(from report: SupportDiagnosticReport) -> SupportDiagnosticReport {
-        (try? boundedReport(report)) ?? report
+    @discardableResult
+    private func beginMutation(processing: Bool = false) -> UInt64 {
+        mutationGeneration &+= 1
+        pendingSave?.cancel()
+        pendingSave = nil
+        isProcessing = processing
+        return mutationGeneration
     }
 
-    private func save(_ report: SupportDiagnosticReport) throws -> SupportDiagnosticReport {
-        let bounded = try boundedReport(report)
-        try prepareStorage()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(bounded).write(to: reportFileURL, options: [.atomic])
-        return bounded
+    private struct PreparedSave: Sendable {
+        let report: SupportDiagnosticReport
+        let file: StagedFile
     }
 
-    private func boundedReport(_ report: SupportDiagnosticReport) throws -> SupportDiagnosticReport {
+    // Workers only write unique files. The generation check and atomic rename share one
+    // main-actor turn so a late worker cannot restore a discarded or superseded file.
+    private enum StagedFile: Sendable {
+        case ready(URL)
+        case failed(String)
+
+        func discard() {
+            if case let .ready(url) = self { try? FileManager.default.removeItem(at: url) }
+        }
+
+        func publish(to destination: URL) -> String? {
+            switch self {
+            case .failed(let message):
+                return message
+            case .ready(let url):
+                guard Darwin.rename(url.path, destination.path) == 0 else {
+                    let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    discard()
+                    return SupportDiagnosticSanitizer.text(error.localizedDescription)
+                }
+                return nil
+            }
+        }
+    }
+
+    nonisolated private static func stage(_ data: Data, in directory: URL) -> StagedFile {
+        do {
+            try prepareStorage(in: directory)
+            let url = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
+            try data.write(to: url, options: .atomic)
+            return .ready(url)
+        } catch {
+            return .failed(SupportDiagnosticSanitizer.text(error.localizedDescription))
+        }
+    }
+
+    nonisolated private static func prepareSave(_ report: SupportDiagnosticReport, in directory: URL) -> PreparedSave {
+        do {
+            let bounded = try buildBoundedReport(report)
+            return PreparedSave(report: bounded.report, file: stage(bounded.encodedData, in: directory))
+        } catch {
+            return PreparedSave(report: report, file: .failed(SupportDiagnosticSanitizer.text(error.localizedDescription)))
+        }
+    }
+
+    private func save(_ report: SupportDiagnosticReport, errorPrefix: String) {
+        publish(Self.prepareSave(report, in: storageDirectory), errorPrefix: errorPrefix)
+    }
+
+    private func saveAsync(
+        generation: UInt64,
+        errorPrefix: String,
+        makeReport: @escaping @Sendable () -> SupportDiagnosticReport
+    ) async {
+        guard generation == mutationGeneration else { return }
+        let directory = storageDirectory
+        let task = Task.detached(priority: .userInitiated) { () -> PreparedSave? in
+            guard !Task.isCancelled else { return nil }
+            let report = makeReport()
+            guard !Task.isCancelled else { return nil }
+            return Self.prepareSave(report, in: directory)
+        }
+        pendingSave = task
+        let result = await Self.waitForResult(of: task)
+        defer {
+            if generation == mutationGeneration {
+                pendingSave = nil
+                isProcessing = false
+            }
+        }
+        guard !Task.isCancelled, generation == mutationGeneration, let result else {
+            result?.file.discard()
+            return
+        }
+        publish(result, errorPrefix: errorPrefix)
+    }
+
+    nonisolated private static func waitForResult<Value: Sendable>(of task: Task<Value, Never>) async -> Value {
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func publish(_ prepared: PreparedSave, errorPrefix: String) {
+        var failure = prepared.file.publish(to: reportFileURL)
+        do {
+            try invalidateExport()
+        } catch {
+            failure = failure ?? SupportDiagnosticSanitizer.text(error.localizedDescription)
+        }
+        lastReport = prepared.report
+        errorMessage = failure.map { errorPrefix + $0 }
+    }
+
+    nonisolated private static func buildBoundedReport(
+        _ report: SupportDiagnosticReport
+    ) throws -> (report: SupportDiagnosticReport, encodedData: Data) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         var bounded = report
@@ -672,7 +893,10 @@ public final class SupportDiagnosticsService {
         var trimmedBodyCount = 0
         while true {
             let data = try encoder.encode(bounded)
-            guard data.count > Self.maximumReportBytes - Self.reportLimitHeadroom else { break }
+            if data.count <= Self.maximumReportBytes - Self.reportLimitHeadroom {
+                if droppedEntries == 0 && trimmedBodyCount == 0 { return (bounded, data) }
+                break
+            }
 
             // Keep invocation inputs, response identity/status and the recording's beginning.
             // Only at the total cap shorten the largest response, with an inline byte-count marker.
@@ -703,13 +927,14 @@ public final class SupportDiagnosticsService {
         if droppedEntries > 0 {
             bounded.limitations.append("报告 JSON 总量上限为 \(Self.maximumReportBytes) 字节；另有 \(droppedEntries) 条记录未持久化。优先保留业务起点和失败记录。")
         }
-        guard try encoder.encode(bounded).count <= Self.maximumReportBytes else {
+        let data = try encoder.encode(bounded)
+        guard data.count <= Self.maximumReportBytes else {
             throw SupportDiagnosticsError.reportTooLarge
         }
-        return bounded
+        return (bounded, data)
     }
 
-    private func largestResponse(in report: SupportDiagnosticReport) -> (entryIndex: Int, httpIndex: Int?, bytes: Int)? {
+    nonisolated private static func largestResponse(in report: SupportDiagnosticReport) -> (entryIndex: Int, httpIndex: Int?, bytes: Int)? {
         var largest: (entryIndex: Int, httpIndex: Int?, bytes: Int)?
         for (entryIndex, entry) in report.entries.enumerated() {
             let bytes = entry.responseBody?.utf8.count ?? 0
@@ -723,9 +948,8 @@ public final class SupportDiagnosticsService {
     }
 
     private func invalidateExport() throws {
-        let exportURL = storageDirectory.appendingPathComponent("support-report.txt")
-        if FileManager.default.fileExists(atPath: exportURL.path) {
-            try FileManager.default.removeItem(at: exportURL)
+        if Darwin.unlink(exportFileURL.path) != 0, errno != ENOENT {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
     }
 
@@ -734,7 +958,7 @@ public final class SupportDiagnosticsService {
             .appendingPathComponent("SupportDiagnostics", isDirectory: true)
     }
 
-    private static func cacheLimitations(prefix: String?, existing: [String] = []) -> [String] {
+    nonisolated private static func cacheLimitations(prefix: String?, existing: [String] = []) -> [String] {
         var limitations = existing
         if let prefix { limitations.insert(prefix, at: 0) }
         #if os(tvOS)
@@ -743,15 +967,15 @@ public final class SupportDiagnosticsService {
         return limitations
     }
 
-    private static var appVersion: String {
+    nonisolated private static var appVersion: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "未知"
     }
 
-    private static var buildNumber: String {
+    nonisolated private static var buildNumber: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "未知"
     }
 
-    private static var hostPlatform: String {
+    nonisolated private static var hostPlatform: String {
         #if os(iOS)
         "iOS"
         #elseif os(tvOS)
@@ -763,21 +987,15 @@ public final class SupportDiagnosticsService {
         #endif
     }
 
-    private static let dateFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    private static func formatHeaders(_ headers: [String: String]) -> String {
+    nonisolated private static func formatHeaders(_ headers: [String: String]) -> String {
         headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", ")
     }
 
-    private static func durationText(_ duration: TimeInterval) -> String {
+    nonisolated private static func durationText(_ duration: TimeInterval) -> String {
         String(format: "%.3fs", duration)
     }
 
-    private static func bodyNote(kind: String?, byteCount: Int?, wasTruncated: Bool) -> String {
+    nonisolated private static func bodyNote(kind: String?, byteCount: Int?, wasTruncated: Bool) -> String {
         var notes: [String] = []
         if wasTruncated { notes.append("已截断") }
         if let byteCount { notes.append("原始 \(byteCount) 字节") }
