@@ -4,27 +4,13 @@ import AngelLiveDependencies
 import SwiftUI
 import UIKit
 
-enum TVVodPictureMode: String, CaseIterable {
-    case fit = "适应"
-    case fill = "填充"
-    case stretch = "拉伸"
-
-    var contentMode: UIView.ContentMode {
-        switch self {
-        case .fit: .scaleAspectFit
-        case .fill: .scaleAspectFill
-        case .stretch: .scaleToFill
-        }
-    }
-}
-
 struct TVVodPlayerSurface: View {
     let playback: VodResolvedPlayback
     let model: VodPlaybackModel
     let controller: KSOnDemandPlayerController
     let playbackSession: KSPlayerPlaybackSession
     let rate: Float
-    let pictureMode: TVVodPictureMode
+    let pictureMode: TVPlayerAspectMode
     let subtitleBottomOffset: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let hidesSubtitles: Bool
@@ -35,7 +21,7 @@ struct TVVodPlayerSurface: View {
     @State private var options: KSOptions
 
     init(playback: VodResolvedPlayback, model: VodPlaybackModel, controller: KSOnDemandPlayerController,
-         playbackSession: KSPlayerPlaybackSession, rate: Float, pictureMode: TVVodPictureMode,
+         playbackSession: KSPlayerPlaybackSession, rate: Float, pictureMode: TVPlayerAspectMode,
          hidesSubtitles: Bool, subtitleBottomOffset: CGFloat, shouldPlay: Bool, onState: @escaping () -> Void) {
         self.playback = playback
         self.model = model
@@ -82,15 +68,24 @@ struct TVVodPlayerSurface: View {
 
     private func applyPresentation() {
         guard let layer = coordinator.playerLayer, controller.playbackID == playback.id else { return }
-        layer.player.contentMode = pictureMode.contentMode
-        layer.subtitleView.contentMode = pictureMode.contentMode
+        let mode = pictureMode.contentMode
+        if layer.player.contentMode != mode { layer.player.contentMode = mode }
+        if layer.subtitleView.contentMode != mode { layer.subtitleView.contentMode = mode }
         layer.subtitleView.isHidden = hidesSubtitles
         let view = layer.subtitleView
         let transform = CGAffineTransform(translationX: 0, y: hidesSubtitles ? 0 : -subtitleBottomOffset)
         guard view.transform != transform else { return }
-        UIView.animate(withDuration: reduceMotion ? 0 : 0.22, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        guard let animation = TVFullUIMotion.playerChrome(reduceMotion: reduceMotion) else {
             view.transform = transform
+            return
+        }
+        if #available(tvOS 18.0, *) {
+            UIView.animate(animation) { view.transform = transform }
+        } else {
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+                view.transform = transform
+            }
         }
     }
 

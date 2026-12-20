@@ -6,11 +6,12 @@ import SwiftUI
 import UIKit
 
 struct TVVodPlayerView: View {
+    let room: LiveModel
     let model: VodPlaybackModel
     var episode: VodEpisode? = nil
     let sourceID: String?
     let settings: GeneralSettingModel
-    let onExit: (String?) -> Void
+    let onExit: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,7 +23,8 @@ struct TVVodPlayerView: View {
     )
     @State private var playbackStatus = KSOnDemandPlayerController.PlaybackStatus.preparing
     @State private var rate: Float = 1
-    @State private var pictureMode: TVVodPictureMode = .fit
+    @State private var pictureMode: TVPlayerAspectMode = .fit
+    @State private var sleepTimer: TVPlaybackSleepTimer?
     @State private var clock = PlaybackClock()
     @State private var preview = SeekPreviewModel()
     @State private var seek: Seek?
@@ -33,7 +35,7 @@ struct TVVodPlayerView: View {
     @State private var pendingFocus: Control?
     @State private var lastBottomControl: Control = .playPause
     @State private var panel: TVVodSelectionPanel.Kind?
-    @State private var panelPage: TVVodSelectionPanel.Page = .main
+    @State private var panelPage: TVEpisodePanelPage = .main
     @State private var panelSourceControl: Control = .settings
     @State private var countdown = 8
     @State private var creditsHeight: CGFloat = 0
@@ -58,6 +60,17 @@ struct TVVodPlayerView: View {
     fileprivate final class PlaybackClock {
         var position = 0.0
         var duration = 0.0
+    }
+
+    /// Observe elapsed time below the player root so a clock tick doesn't recreate
+    /// the surface configuration or the currently focused drawer.
+    private struct PlaybackMetadata: ViewModifier {
+        let clock: PlaybackClock
+        let item: @MainActor (Double, Double) -> TVNowPlayingManager.Item?
+
+        func body(content: Content) -> some View {
+            content.tvNowPlaying(item(clock.duration, clock.position))
+        }
     }
 
     private struct Seek {
@@ -97,22 +110,40 @@ struct TVVodPlayerView: View {
     private var scrubTarget: Double? { seek?.previews == true ? seek?.target : nil }
     private var overlayHold: Bool { panel != nil || seek != nil || scenePhase != .active }
     private var countdownOffer: VodCreditsOffer? {
-        guard settings.vodAutoplayEnabled, !overlayHold, !isPreparing else { return nil }
+        guard settings.vodAutoplayEnabled, !overlayHold, !isPreparing, error == nil else { return nil }
         return model.creditsOffer
     }
-    private var canAutoHide: Bool {
-        showsControls && !overlayHold && isPlaying && !isPreparing && countdownOffer == nil && !voiceOverEnabled
+    private var showsIntro: Bool {
+        !overlayHold && !isPreparing && error == nil && countdownOffer == nil
+            && canSeek && model.activeIntroSkipTarget != nil
     }
-    private var visibilityAnimation: Animation {
-        TVFullUIPlayerControlMetrics.visibilityAnimation(reduceMotion: reduceMotion)
+    private var canAutoHide: Bool {
+        showsControls && !overlayHold && isPlaying && !isPreparing && countdownOffer == nil
+            && focus != nil && !voiceOverEnabled
+    }
+    private var visibilityAnimation: Animation? {
+        TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
+    }
+    private func nowPlaying(duration: Double, elapsed: Double) -> TVNowPlayingManager.Item? {
+        guard !didExit, let playback = model.playback, let detail = model.detail,
+              let episode = model.selectedEpisode, controller.playbackID == playback.id else { return nil }
+        let artwork = episode.stillURL ?? detail.posterURL ?? detail.backdropURL ?? room.roomCover
+        let playing = isPlaying && controller.wantsPlayback && !isPreparing && error == nil
+            && seek == nil && scenePhase == .active
+        return .episode(id: playback.id, title: detail.title, episode: isSeries ? episode.tvVodTitle : episode.title,
+                        liveType: room.liveType, artworkURL: URL(string: artwork),
+                        duration: duration, elapsed: elapsed, rate: playing ? Double(rate) : 0)
     }
 
     var body: some View {
         playerLifecycle
-            .tvFullUIBackCommand(enabled: panel == nil, perform: handleBack)
+            .modifier(PlaybackMetadata(clock: clock, item: nowPlaying))
+            .tvFullUIBackCommand(enabled: !didExit, perform: handleBack)
             .onPlayPauseCommand {
-                if panel == nil { togglePlayback() }
+                if panel == nil, !didExit { togglePlayback() }
             }
+            .tvSleepTimer($sleepTimer, allowsReminder: !didExit && !overlayHold && !isPreparing
+                          && error == nil && countdownOffer == nil, onExpire: exit)
     }
 
     private var playerLifecycle: some View {
@@ -137,7 +168,7 @@ struct TVVodPlayerView: View {
             .task(id: pendingFocus) {
                 guard let target = pendingFocus else { return }
                 await Task.yield()
-                guard !Task.isCancelled, pendingFocus == target, panel == nil else { return }
+                guard !Task.isCancelled, !didExit, pendingFocus == target, panel == nil else { return }
                 focus = target
                 pendingFocus = nil
             }
@@ -164,10 +195,18 @@ struct TVVodPlayerView: View {
             .onChange(of: model.selectionNote) { _, note in
                 if let note { showNotice(note) }
             }
-            .onChange(of: countdownOffer) { oldOffer, offer in
-                if let offer, offer != oldOffer, !showsControls, panel == nil {
+            .onChange(of: showsIntro) { _, visible in
+                if visible, !showsControls, focus == .reveal || pendingFocus == .reveal {
+                    pendingFocus = .intro
+                } else if !visible, panel == nil, countdownOffer == nil, error == nil,
+                          (pendingFocus ?? focus) == .intro {
+                    pendingFocus = showsControls ? (canSeek ? .timeline : .playPause) : .reveal
+                }
+            }
+            .onChange(of: countdownOffer) { _, offer in
+                if offer != nil {
                     pendingFocus = .playNext
-                } else if offer == nil, focus == .playNext || focus == .dismissNext {
+                } else if panel == nil, error == nil, focus == .playNext || focus == .dismissNext {
                     pendingFocus = showsControls ? .playPause : .reveal
                 }
             }
@@ -196,12 +235,13 @@ struct TVVodPlayerView: View {
                                        shouldPlay: scenePhase == .active,
                                        onState: refreshPlaybackStatus)
                     .id(playback.id)
-                    .clipped()
+                    .tvPlayerFrame(in: geometry.size, pictureMode: pictureMode)
                 }
                 if let error {
                     errorView(error)
                 } else if panel == nil {
                     if showsControls {
+                        TVPlayerScrim()
                         controls(width: geometry.size.width)
                             .transition(.opacity)
                     } else {
@@ -210,10 +250,19 @@ struct TVVodPlayerView: View {
                     if let target = scrubTarget {
                         TVPlayerSeekReadout(time: target, duration: clock.duration, preview: preview)
                     }
-                    if let offer = countdownOffer { creditsCard(offer) }
+                    if showsIntro {
+                        introButton
+                            .padding(.leading, TVFullUILayout.horizontalSafeArea)
+                            .padding(.bottom, promptBottomInset)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                            .transition(.opacity)
+                    }
+                    if let offer = countdownOffer {
+                        creditsCard(offer).transition(.opacity)
+                    }
                 }
                 ZStack {
-                    if isPreparing {
+                    if isPreparing, !didExit {
                         ProgressView()
                             .fullUIArcLoadingStyle(size: 64, lineWidth: 2.5)
                             .tint(.white)
@@ -228,13 +277,15 @@ struct TVVodPlayerView: View {
                         .font(.system(size: 23, weight: .medium))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 12)
-                        .tvPlayerGlass(in: Capsule(), interactive: false)
+                        .tvStaticPanelSurface(cornerRadius: 28)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, TVFullUIPlayerControlMetrics.screenInset)
+                        .padding(.top, TVFullUILayout.verticalSafeArea)
                         .allowsHitTesting(false)
                 }
                 if let panel { panelLayout(panel, size: geometry.size) }
             }
+            .animation(visibilityAnimation, value: showsIntro)
+            .animation(visibilityAnimation, value: countdownOffer)
         }
     }
 
@@ -250,7 +301,7 @@ struct TVVodPlayerView: View {
     }
 
     private func controls(width: CGFloat) -> some View {
-        let inset = TVFullUIPlayerControlMetrics.screenInset
+        let inset = TVFullUILayout.horizontalSafeArea
         let titleWidth = max(0, width - 2 * inset) * 0.46
         return ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
@@ -258,21 +309,13 @@ struct TVVodPlayerView: View {
                 Spacer(minLength: 0)
                 transport
             }
-            .padding(.vertical, inset)
+            .padding(.vertical, TVFullUILayout.verticalSafeArea)
             .opacity(scrubTarget == nil ? 1 : 0)
             .disabled(scrubTarget != nil)
             .accessibilityHidden(scrubTarget != nil)
             if clock.duration > 0 {
                 timeline
-                    .padding(.bottom, timelineInset)
-            }
-            if canSeek, model.activeIntroSkipTarget != nil {
-                VStack {
-                    Spacer()
-                    introButton
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, timelineInset + TVPlayerTimeline.height + TVPlayerTimeline.buttonGap)
-                }
+                    .padding(.bottom, TVPlayerTimeline.bottomInset)
             }
         }
         .padding(.horizontal, inset)
@@ -327,10 +370,10 @@ struct TVVodPlayerView: View {
             }
             TVFullUIPlayerControlGroup {
                 iconButton("字幕与音轨", symbol: "captions.bubble", control: .tracks) { openPanel(.tracks, from: .tracks) }
-                controlButton("倍速 \(tvVodRateLabel(rate))", control: .rate, shape: .capsule) {
+                controlButton("倍速 \(tvPlayerRateLabel(rate))", control: .rate, shape: .capsule) {
                     openPanel(.rate, from: .rate)
                 } label: {
-                    Text(tvVodRateLabel(rate)).font(.system(size: 24, weight: .semibold)).monospacedDigit()
+                    Text(tvPlayerRateLabel(rate)).font(.system(size: 24, weight: .semibold)).monospacedDigit()
                 }
                 iconButton("播放设置", symbol: "gearshape", control: .settings) { openPanel(.settings, from: .settings) }
             }
@@ -348,16 +391,13 @@ struct TVVodPlayerView: View {
     }
 
     private var subtitleBottomOffset: CGFloat {
-        guard panel == nil, error == nil else { return 0 }
-        let controls = showsControls ? timelineInset + TVPlayerTimeline.height + TVPlayerTimeline.buttonGap : 0
-        if countdownOffer != nil {
-            return max(controls, TVFullUIPlayerControlMetrics.screenInset) + creditsHeight + 12
-        }
-        return controls
+        if countdownOffer != nil { return promptBottomInset + creditsHeight + TVPlayerTimeline.buttonGap }
+        return showsControls && panel == nil && error == nil ? 196 : 64
     }
 
-    private var timelineInset: CGFloat {
-        TVFullUIPlayerControlMetrics.bottomControlBand + TVPlayerTimeline.buttonGap
+    private var promptBottomInset: CGFloat {
+        showsControls ? TVPlayerTimeline.bottomInset + TVPlayerTimeline.height + TVPlayerTimeline.buttonGap
+                      : TVFullUILayout.verticalSafeArea
     }
 
     private var timeline: some View {
@@ -382,7 +422,7 @@ struct TVVodPlayerView: View {
                 if let target = scrubTarget { finishSeek(target, returningToControls: true) }
                 else { focus = lastBottomControl }
             case .up:
-                if canSeek, model.activeIntroSkipTarget != nil { focus = .intro }
+                if showsIntro { focus = .intro }
                 else if countdownOffer != nil { focus = .playNext }
             @unknown default: break
             }
@@ -428,14 +468,16 @@ struct TVVodPlayerView: View {
         TVFullUIPlayerControlGroup {
             controlButton("跳过片头", control: .intro, shape: .capsule) {
                 guard canSeek, let id = model.playback?.id, let target = model.skipIntro(playbackID: id) else { return }
-                focus = .timeline
+                pendingFocus = showsControls ? .timeline : .reveal
                 seekTo(target)
             } label: {
                 Text("跳过片头").font(.system(size: 24, weight: .semibold))
             }
         }
         .onMoveCommand { direction in
-            if direction == .down { focus = .timeline }
+            if direction == .down {
+                showControls(focusing: .timeline)
+            }
         }
     }
 
@@ -444,26 +486,28 @@ struct TVVodPlayerView: View {
         return MediaUpNextCard(episodeTitle: next.tvVodTitle, countdown: countdown) {
             TVVodArtwork(path: next.stillURL)
         } actions: {
-            Button(action: advance) { Label("立即播放", systemImage: "play.fill") }
-                .buttonStyle(MediaUpNextButtonStyle(primary: true))
+            Button(action: advance) { Label("立即播放下一集", systemImage: "play.fill") }
+                .buttonStyle(TVVodPillStyle(selected: true))
+                .focusEffectDisabled()
                 .focused($focus, equals: .playNext)
             Button("仍看片尾") {
                 model.dismissCreditsOffer(playbackID: offer.playbackID)
                 focus = showsControls ? .playPause : .reveal
             }
-            .buttonStyle(MediaUpNextButtonStyle(primary: false))
+            .buttonStyle(TVVodPillStyle())
+            .focusEffectDisabled()
             .focused($focus, equals: .dismissNext)
         }
-        .tvPlayerGlass(in: RoundedRectangle(cornerRadius: 28))
+        .font(TVFullUIType.badge)
+        .tvStaticPanelSurface(cornerRadius: 28)
         .frame(maxWidth: 720, alignment: .trailing)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { creditsHeight = $0 }
         .focusSection()
         .onMoveCommand { direction in
-            if direction == .down, showsControls { focus = canSeek ? .timeline : .playPause }
+            if direction == .down { showControls(focusing: canSeek ? .timeline : .playPause) }
         }
-        .padding(.trailing, TVFullUIPlayerControlMetrics.screenInset)
-        .padding(.bottom, showsControls ? timelineInset + TVPlayerTimeline.height + TVPlayerTimeline.buttonGap
-                 : TVFullUIPlayerControlMetrics.screenInset)
+        .padding(.trailing, TVFullUILayout.horizontalSafeArea)
+        .padding(.bottom, promptBottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
 
@@ -478,7 +522,8 @@ struct TVVodPlayerView: View {
     private func controlButton<Label: View>(_ title: String, control: Control, shape: TVPlayerControlShape,
                                             action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
         Button(action: action, label: label)
-            .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focus == control, shape: shape))
+            .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focus == control,
+                                                         shape: shape, isPrimary: control == .playPause))
             .focused($focus, equals: control)
             .accessibilityLabel(title)
     }
@@ -486,7 +531,7 @@ struct TVVodPlayerView: View {
     private func errorView(_ message: String) -> some View {
         VStack(spacing: 24) {
             Text("播放失败").font(.title.bold()).accessibilityAddTraits(.isHeader)
-            Text(verbatim: message).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(verbatim: message).foregroundStyle(.secondary).tvReadableCopy(centered: true)
             HStack(spacing: 26) {
                 Button("重试", action: retry)
                     .focused($focus, equals: .retry)
@@ -495,24 +540,22 @@ struct TVVodPlayerView: View {
             .buttonStyle(TVVodPillStyle())
         }
         .defaultFocus($focus, .retry)
-        .padding(TVFullUIPlayerControlMetrics.screenInset)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.vertical, TVFullUILayout.verticalSafeArea)
     }
 
     private func panelLayout(_ kind: TVVodSelectionPanel.Kind, size: CGSize) -> some View {
         HStack {
             Spacer()
             TVVodSelectionPanel(kind: kind, model: model, controller: controller, settings: settings,
-                                page: $panelPage, rate: $rate, pictureMode: $pictureMode,
+                                page: $panelPage, rate: $rate, pictureMode: $pictureMode, sleepTimer: $sleepTimer,
                                 onSelect: { selectEpisode($0) },
                                 onSource: { source in
                                     if let id = model.selectedEpisodeID { selectEpisode(id, sourceID: source) }
-                                }, onClose: closePanel)
-                .tvFullUIBackCommand {
-                    if panel == kind { handleBack() }
-                }
+                                }, onClose: handleBack)
                 .tvPlayerPanelFrame(in: size)
         }
-        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+        .transition(.tvRightDrawerTransition(reduceMotion: reduceMotion))
         .zIndex(2)
     }
 
@@ -521,17 +564,18 @@ struct TVVodPlayerView: View {
         panelSourceControl = source
         panelPage = .main
         pendingFocus = nil
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) { panel = kind }
+        withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) { panel = kind }
         focus = nil
     }
 
     private func closePanel() {
         guard panel != nil else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) { panel = nil }
+        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion)) { panel = nil }
         showControls(focusing: panelSourceControl)
     }
 
     private func handleBack() {
+        guard !didExit else { return }
         if panel != nil {
             if panelPage == .main { closePanel() }
             else { panelPage = .main }
@@ -556,7 +600,7 @@ struct TVVodPlayerView: View {
 
     private func hideControls() {
         withAnimation(visibilityAnimation) { showsControls = false }
-        pendingFocus = countdownOffer == nil ? .reveal : .playNext
+        pendingFocus = countdownOffer != nil ? .playNext : (showsIntro ? .intro : .reveal)
     }
 
     private func autoHide() async {
@@ -592,7 +636,6 @@ struct TVVodPlayerView: View {
                 if clock.duration != sample.duration { clock.duration = sample.duration }
                 model.recordProgress(id: id, position: sample.current, duration: sample.duration)
                 if let start = model.playback?.creditsMarker?.start, sample.current < start { countdown = 8 }
-                if focus == .intro, model.activeIntroSkipTarget == nil { focus = canSeek ? .timeline : .playPause }
             }
             try? await Task.sleep(for: .milliseconds(250))
         }
@@ -771,9 +814,8 @@ struct TVVodPlayerView: View {
 
     private func exit() {
         guard !didExit else { return }
-        let id = model.selectedEpisodeID
         cleanup()
-        onExit(id)
+        onExit()
     }
 }
 #endif

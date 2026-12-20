@@ -32,6 +32,8 @@ struct DetailPlayerView: View {
     @State private var lastBannerRoomID: String?
     @State private var roomBannerTask: Task<Void, Never>?
     @State private var showsBottomControls = false
+    @State private var hasOpenPlayerPanel = false
+    @State private var aspectMode = TVPlayerAspectMode.fit
     @State private var mountedControlsRoomID: String?
     @State private var sleepTimer: TVPlaybackSleepTimer?
     @State private var routedOnDemandRoom: LiveModel?
@@ -62,7 +64,36 @@ struct DetailPlayerView: View {
         #endif
     }
 
+    @ViewBuilder
     private var livePlayer: some View {
+        if usesFullUI {
+            livePlayerContent
+                .overlay {
+                    TVLivePlayerToast(sleepTimer: sleepTimer, aspectMode: aspectMode, hasOpenPanel: hasOpenPlayerPanel)
+                }
+                .tvSleepTimer($sleepTimer, allowsReminder: !hasOpenPlayerPanel && !accountRecoveryIsActive
+                              && !roomInfoViewModel.showTop && !didCleanup, onExpire: endPlay)
+                .tvNowPlaying(publishesLivePlayback
+                              ? .live(room: roomInfoViewModel.currentRoom, isPlaying: isPlayingLiveStream)
+                              : nil)
+        } else {
+            livePlayerContent
+        }
+    }
+
+    private var publishesLivePlayback: Bool {
+        !didCleanup && roomInfoViewModel.currentPlayURL != nil && !roomInfoViewModel.hasError
+            && roomInfoViewModel.displayState != .streamerOffline
+    }
+
+    private var isPlayingLiveStream: Bool {
+        guard let layer = playerCoordinator.playerLayer, layer.url == roomInfoViewModel.currentPlayURL else {
+            return false
+        }
+        return roomInfoViewModel.isPlaying && !roomInfoViewModel.userPaused && layer.player.isPlaying
+    }
+
+    private var livePlayerContent: some View {
         playerContent
             .fullScreenCover(item: $authenticationRecovery, onDismiss: { accountRecoveryIsActive = false }) { request in
                 AccountManagementView(recoveryPluginIDs: request.pluginIDs)
@@ -125,16 +156,8 @@ struct DetailPlayerView: View {
                 }
                 roomInfoViewModel.refreshPlayback()
             }
-            .task(id: sleepTimer) {
-                guard usesFullUI, let timer = sleepTimer else { return }
-                do { try await ContinuousClock().sleep(until: timer.deadline) }
-                catch { return }
-                guard !Task.isCancelled, !didCleanup, sleepTimer == timer else { return }
-                endPlay()
-            }
             .onDisappear {
                 cancelRoomBanner()
-                sleepTimer = nil
                 // Presenting account recovery keeps this room alive for a manual retry.
                 guard !accountRecoveryIsActive else { return }
                 cleanupPlayer()
@@ -150,6 +173,8 @@ struct DetailPlayerView: View {
     private func showRoomBanner(for roomID: String) {
         cancelRoomBanner()
         lastBannerRoomID = roomID
+        // 控件已显示房间信息时，不在控件收起后补弹同一房间的临时提示。
+        guard !roomInfoViewModel.showControl else { return }
         roomBannerID = roomID
         roomBannerTask = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
@@ -342,7 +367,11 @@ struct DetailPlayerView: View {
             }
         if usesFullUI {
             surface
+                .tvPlayerFrame(in: size, pictureMode: aspectMode)
                 .frame(width: size.width, height: size.height)
+                .onChange(of: aspectMode, initial: true) { applyAspectMode() }
+                // 切换线路或内核后 KSPlayer 会将新画面重置为等比适应。
+                .onChange(of: playerCoordinator.state) { applyAspectMode() }
                 .onChange(of: avoidance, initial: true) { _, playback in
                     guard let playback, playback.input.isActivelyLocallyVisible else {
                         danmakuAvoidance?.stop()
@@ -363,10 +392,17 @@ struct DetailPlayerView: View {
         }
     }
 
+    private func applyAspectMode() {
+        guard let layer = playerCoordinator.playerLayer, layer.url == roomInfoViewModel.currentPlayURL else { return }
+        let mode = aspectMode.contentMode
+        if layer.player.contentMode != mode { layer.player.contentMode = mode }
+        if layer.subtitleView.contentMode != mode { layer.subtitleView.contentMode = mode }
+    }
+
     private func avoidancePlayback(url: URL, mode: DanmakuAvoidanceMode, layer: KSPlayerLayer?, size: CGSize) -> TVDanmakuAvoidancePlayback {
         let player = layer?.player
         let displayMode: DanmakuVideoDisplayMode
-        switch player?.contentMode {
+        switch aspectMode.contentMode {
         case .scaleAspectFill: displayMode = .fill
         case .scaleToFill: displayMode = .stretch
         default: displayMode = .fit
@@ -400,8 +436,13 @@ struct DetailPlayerView: View {
                           sleepTimer: sleepTimer,
                           accountRecoveryIsActive: accountRecoveryIsActive,
                           onSetSleepTimer: setSleepTimer,
-                          onBottomControlVisibilityChange: { showsBottomControls = $0 },
-                          onRouteOnDemandRoom: { routedOnDemandRoom = $0 })
+                          onBottomControlVisibilityChange: { visible in
+                              showsBottomControls = visible
+                              if visible { cancelRoomBanner() }
+                          },
+                          onRouteOnDemandRoom: { routedOnDemandRoom = $0 },
+                          aspectMode: $aspectMode,
+                          onPanelVisibilityChange: { hasOpenPlayerPanel = $0 })
             .zIndex(3)
             .frame(width: usesFullUI ? nil : 1920, height: usesFullUI ? nil : 1080)
             .safeAreaPadding(.all, usesFullUI ? 0 : nil)
@@ -439,8 +480,11 @@ struct DetailPlayerView: View {
                     coordinator: playerCoordinator,
                     playback: roomInfoViewModel.subtitlePlayback,
                     playbackIdentity: url.absoluteString,
-                    bottomPadding: 64
+                    bottomPadding: usesFullUI && showsBottomControls ? 196 : 64
                 )
+                .opacity(usesFullUI && roomInfoViewModel.showTop ? 0 : 1)
+                .animation(TVFullUIMotion.playerChrome(reduceMotion: accessibilityReduceMotion),
+                           value: usesFullUI && showsBottomControls)
                 .zIndex(2.5)
         }
         #endif
@@ -451,6 +495,15 @@ struct DetailPlayerView: View {
         let settings = appViewModel.danmuSettingsViewModel
         let height = settings.getDanmuArea(in: availableSize.height).0
         let bottomAligned = settings.danmuAreaIndex >= 3
+        let danmakuOpacity: Double = if !settings.showDanmu {
+            0
+        } else if roomInfoViewModel.showTop || hasOpenPlayerPanel {
+            0.15
+        } else if showsBottomControls {
+            0.28
+        } else {
+            1.0
+        }
         // Video and overlay share the viewport. UIKit applies window overscan inside this area.
         let origin = CGPoint(x: 0, y: bottomAligned ? availableSize.height - height : 0)
         DanmuView(
@@ -463,15 +516,14 @@ struct DetailPlayerView: View {
         )
         .frame(width: availableSize.width, height: height)
         .frame(width: availableSize.width, height: availableSize.height, alignment: bottomAligned ? .bottom : .top)
-        .opacity(settings.showDanmu ? 1 : 0)
+        .opacity(danmakuOpacity)
+        .animation(TVFullUIMotion.playerChrome(reduceMotion: accessibilityReduceMotion), value: danmakuOpacity)
         .environment(appViewModel)
     }
 
     private func setSleepTimer(minutes: Int) {
         guard usesFullUI else { return }
-        sleepTimer = minutes == 0 ? nil : TVPlaybackSleepTimer(
-            minutes: minutes, deadline: .now + .seconds(minutes * 60)
-        )
+        sleepTimer = TVPlaybackSleepTimer.scheduled(minutes: minutes)
     }
 
     @MainActor func endPlay() {
@@ -541,6 +593,62 @@ struct DetailPlayerView: View {
         default:
             return true
         }
+    }
+}
+
+/// 提示跟随整个播放页，起播取参、换台或面板切换时都不依赖控制条的生命周期。
+struct TVLivePlayerToast: View {
+    @Environment(RoomInfoViewModel.self) private var room
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let sleepTimer: TVPlaybackSleepTimer?
+    let aspectMode: TVPlayerAspectMode
+    var hasOpenPanel = false
+
+    var body: some View {
+        @Bindable var model = room
+        let animation = TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
+        let showsHeader = room.showControl && !room.isOnDemand && !room.showTop && !hasOpenPanel
+        Color.clear
+            .simpleToast(isPresented: $model.showToast, options: SimpleToastOptions(
+                alignment: .topLeading, animation: animation ?? .easeOut(duration: 0.15),
+                dismissOnTap: false, disableDragGesture: true
+            )) {
+                Text(verbatim: room.toastTitle)
+                    .font(TVFullUIType.panelSection.monospacedDigit())
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
+                    .tvStaticPanelSurface(cornerRadius: 16)
+                    .frame(maxWidth: TVFullUILayout.maxReadableMeasure, alignment: .leading)
+            }
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.top, showsHeader ? TVPlayerScrim.topHeight : TVFullUILayout.verticalSafeArea)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            // 连续触发同一条提示也要重启倒计时，旧任务不能清掉下一条。
+            .task(id: room.showToast ? room.toastID : nil) { [id = room.toastID] in
+                guard room.showToast, id == room.toastID else { return }
+                AccessibilityNotification.Announcement(room.toastTitle).post()
+                guard let timeout = room.toastOptions.hideAfter else { return }
+                do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+                guard !Task.isCancelled, id == room.toastID else { return }
+                withAnimation(animation) { room.showToast = false }
+            }
+            .onChange(of: aspectMode) { _, mode in
+                room.showToast(true, title: "画面比例已切换为\(mode.rawValue)")
+            }
+            .onChange(of: sleepTimer) { old, new in
+                if let new {
+                    if let old, new.isExtension(of: old) {
+                        room.showToast(true, title: "定时关闭已延后 \(TVPlaybackSleepTimer.extensionMinutes) 分钟")
+                    } else {
+                        room.showToast(true, title: "将在 \(new.minutes) 分钟后关闭播放")
+                    }
+                } else if let old, old.deadline > .now {
+                    room.showToast(true, title: "已取消定时关闭")
+                }
+            }
     }
 }
 
@@ -655,6 +763,7 @@ struct TVStreamLoadingOverlay: View {
 }
 
 private struct TVStreamSpeedText: View {
+    @Environment(\.usesFullUI) private var usesFullUI
     @ObservedObject var info: DynamicInfo
     var isInline = false
 
@@ -663,11 +772,12 @@ private struct TVStreamSpeedText: View {
             let (value, unit) = SpeedFormatter.split(bytesPerSecond: Int64(info.networkSpeed))
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(value)
-                    .font(.system(size: isInline ? 34 : 44, weight: isInline ? .light : .ultraLight, design: .rounded))
+                    .font(.system(size: isInline ? 34 : 44,
+                                  weight: usesFullUI ? .medium : (isInline ? .light : .ultraLight), design: .rounded))
                     .foregroundStyle(.white.opacity(isInline ? 0.72 : 1))
                     .monospacedDigit()
                 Text(unit)
-                    .font(.system(size: isInline ? 19 : 18, weight: .medium))
+                    .font(.system(size: usesFullUI ? 23 : (isInline ? 19 : 18), weight: .medium))
                     .tracking(1)
                     .foregroundStyle(.white.opacity(isInline ? 0.72 : 0.55))
             }

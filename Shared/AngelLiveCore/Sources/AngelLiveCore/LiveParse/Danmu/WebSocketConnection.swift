@@ -251,14 +251,14 @@ public final class WebSocketConnection {
 
     /// 强制把"断开/失败"回调给 delegate(致命错误 / 最终放弃):总是通知。
     fileprivate func notifyDisconnected(error: Error?) {
-        consoleFinishEntry(status: .error, message: consoleErrorDescription(for: error))
+        consoleFinishEntry(status: .error, message: Self.consoleErrorDescription(for: error))
         hasNotifiedDisconnect = true
         delegate?.webSocketDidDisconnect(error: error)
     }
 
     /// 去重版断开回调:重连期间只首次通知 UI,后续失败仅记日志,避免刷屏。
     fileprivate func notifyDisconnectedOnce(error: Error?) {
-        consoleFinishEntry(status: .error, message: consoleErrorDescription(for: error))
+        consoleFinishEntry(status: .error, message: Self.consoleErrorDescription(for: error))
         guard !hasNotifiedDisconnect else { return }
         hasNotifiedDisconnect = true
         delegate?.webSocketDidDisconnect(error: error)
@@ -302,9 +302,26 @@ private extension WebSocketConnection {
             errorMessage: status == .error ? message : nil
         )
     }
+}
 
-    func consoleErrorDescription(for error: Error?) -> String {
+extension WebSocketConnection {
+    static func consoleErrorDescription(for error: Error?) -> String {
         guard let error else { return "未知错误" }
+        if let upgradeError = error as? HTTPUpgradeError {
+            let nsError = error as NSError
+            switch upgradeError {
+            case .notAnUpgrade(let statusCode, _):
+                return """
+                WebSocket HTTP upgrade rejected (status: \(statusCode))
+                domain: \(nsError.domain) code: \(nsError.code)
+                """
+            case .invalidData:
+                return """
+                WebSocket HTTP upgrade received invalid response data
+                domain: \(nsError.domain) code: \(nsError.code)
+                """
+            }
+        }
         if let nsError = error as NSError? {
             var lines: [String] = [nsError.localizedDescription]
             lines.append("domain: \(nsError.domain) code: \(nsError.code)")

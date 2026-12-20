@@ -8,6 +8,7 @@ struct SupportDiagnosticsTests {
     final class Fixture {
         var entries: [PluginConsoleEntry] = []
         var recordedSessionIDs: [UUID?] = []
+        var onSnapshot: (@MainActor @Sendable () -> Void)?
     }
 
     @Test("sanitizer removes credentials from JSON, headers, URLs, and Unicode truncation")
@@ -353,5 +354,187 @@ struct SupportDiagnosticsTests {
         service.stopRecording()
         #expect(service.lastReport != nil)
         #expect(service.errorMessage?.contains("无法保存") == true)
+    }
+
+    @Test("JSON redaction preserves unchanged spelling and handles escaped keys and credentials")
+    func redactionFastPathsPreserveFormat() throws {
+        let ordinary = "{\n  \"items\": [" + String(repeating: #"{"name":"ordinary","number":12},"#, count: 3_000) + #"{"name":"last"}], "url":"https://example.invalid/list?q=one%20two&page=2" }"#
+        #expect(SupportDiagnosticSanitizer.body(ordinary) == ordinary)
+
+        let largePrefix = #"{"items":["# + String(repeating: #"{"name":"ordinary"},"#, count: 10_000) + #"{"name":"last"}],"#
+        let largeInput = largePrefix + #""t\u006fken":"fixture-secret","url":"https://example.invalid/?room=room-a&page=2","note":"Basic\tfixture-secret","message":"Bearer fixture-secret","header":"Cookie: fixture-secret","plain":"escaped\ntext"}"#
+        let largeExpected = largePrefix + #""t\u006fken":"<redacted>","url":"https://example.invalid/?room=room-a&page=2","note":"Basic <redacted>","message":"Bearer <redacted>","header":"Cookie: <redacted>","plain":"escaped\ntext"}"#
+        #expect(SupportDiagnosticSanitizer.body(largeInput) == largeExpected)
+
+        let input = #"{"t\u006fken":"fixture-secret","url":"https://example.invalid/?room=room-a&token=fixture-secret","message":"Bearer fixture-secret","cookie":"fixture-secret","plain":"escaped\ntext"}"#
+        let result = SupportDiagnosticSanitizer.body(input)
+        #expect(!result.contains("fixture-secret"))
+        #expect(result.contains(#""t\u006fken":"<redacted>""#))
+        #expect(result.contains("room=room-a"))
+        #expect(result.contains(#""plain":"escaped\ntext""#))
+        #expect(try JSONSerialization.jsonObject(with: Data(result.utf8)) is [String: Any])
+
+        let grapheme = "👨‍👩‍👧‍👦"
+        let value = String(repeating: grapheme, count: 100)
+        let truncated = SupportDiagnosticSanitizer.body(value, limit: 150)
+        let prefix = try #require(truncated.components(separatedBy: "[已截断").first)
+        #expect(prefix == String(repeating: grapheme, count: prefix.count))
+        #expect(truncated.utf8.count <= 150)
+    }
+
+    @Test("async recording, editing and export retain the report on disk and in cache")
+    @MainActor
+    func asyncRecordingAndExport() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = Fixture()
+        let service = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { fixture.entries }, sessionSetter: { fixture.recordedSessionIDs.append($0) })
+        service.startRecording()
+        let sessionID = try #require(fixture.recordedSessionIDs.last ?? nil)
+        var entry = PluginConsoleEntry(tag: "fixture.plugin", method: "getRooms", diagnosticSessionID: sessionID)
+        entry.responseBody = #"{"message":"ordinary","token":"fixture-secret"}"#
+        fixture.entries = [entry]
+        await service.stopRecordingAsync()
+        #expect(!service.isRecording)
+        #expect(!service.isProcessing)
+        #expect(service.lastReport?.sessionID == sessionID)
+        #expect(service.errorMessage == nil)
+        let restored = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { [] }, sessionSetter: { _ in })
+        #expect(restored.lastReport?.sessionID == sessionID)
+
+        let initial = try #require(await service.preparePreviewAndExport())
+        #expect(initial.reportRevision == service.currentReportRevision)
+        #expect(initial.fullText == service.reportText)
+        #expect(!initial.fullText.contains("fixture-secret"))
+        let initialURL = try #require(initial.fileURL)
+        #expect(try String(contentsOf: initialURL, encoding: .utf8) == initial.fullText)
+        let withoutFile = try #require(await service.preparePreviewAndExport(includeFile: false, maxPreviewBytes: initial.totalByteCount))
+        #expect(withoutFile.fileURL == nil)
+        #expect(withoutFile.previewText == initial.fullText)
+        #expect(!withoutFile.isPreviewTruncated)
+        let emptyPreview = try #require(await service.preparePreviewAndExport(includeFile: false, maxPreviewBytes: 0))
+        #expect(emptyPreview.previewText.isEmpty)
+        #expect(emptyPreview.isPreviewTruncated)
+        let negativePreview = try #require(await service.preparePreviewAndExport(includeFile: false, maxPreviewBytes: -1))
+        #expect(negativePreview.previewText.isEmpty)
+        #expect(negativePreview.isPreviewTruncated)
+        await service.updateDescriptionAsync("补充信息 token=fixture-secret")
+        #expect(!service.isProcessing)
+        #expect(service.lastReport?.userDescription?.contains("fixture-secret") == false)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("support-report.txt").path))
+        let synchronousText = service.reportText
+        #expect(synchronousText.contains("补充信息"))
+        #expect(synchronousText != initial.fullText)
+        let updated = try #require(await service.preparePreviewAndExport())
+        #expect(updated.reportRevision != initial.reportRevision)
+        #expect(updated.fullText.contains("补充信息"))
+        #expect(updated.fullText == service.reportText)
+        let updatedURL = try #require(updated.fileURL)
+        #expect(try String(contentsOf: updatedURL, encoding: .utf8) == updated.fullText)
+        let reloaded = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { [] }, sessionSetter: { _ in })
+        #expect(reloaded.lastReport?.userDescription == service.lastReport?.userDescription)
+    }
+
+    @Test("a new recording supersedes an async stop before its result is committed")
+    @MainActor
+    func asyncStopDoesNotOverwriteNewRecording() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = Fixture()
+        let service = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: {
+            let entries = fixture.entries
+            fixture.onSnapshot?()
+            return entries
+        }, sessionSetter: { fixture.recordedSessionIDs.append($0) })
+        service.startRecording()
+        let oldID = try #require(fixture.recordedSessionIDs.last ?? nil)
+        fixture.onSnapshot = {
+            fixture.onSnapshot = nil
+            #expect(service.isProcessing)
+            #expect(!service.isRecording)
+            service.startRecording()
+            _ = service.recordAction(.openedSettings)
+        }
+        await service.stopRecordingAsync()
+        fixture.onSnapshot = nil
+        let newID = try #require(fixture.recordedSessionIDs.last ?? nil)
+        #expect(newID != oldID)
+        #expect(service.isRecording)
+        #expect(service.lastReport?.sessionID != oldID)
+        #expect(!service.isProcessing)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("latest.json").path))
+        service.stopRecording()
+        #expect(service.lastReport?.sessionID == newID)
+        #expect(service.lastReport?.actions.map(\.action) == [.openedSettings])
+    }
+
+    @Test("async storage failures keep the in-memory report and edited description")
+    @MainActor
+    func asyncWriteFailureKeepsPreview() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { [] }, sessionSetter: { _ in })
+        service.startRecording()
+        _ = service.recordAction(.openedHome)
+        try FileManager.default.removeItem(at: directory)
+        try Data("not-a-directory".utf8).write(to: directory)
+        await service.stopRecordingAsync()
+        #expect(service.lastReport != nil)
+        #expect(service.errorMessage?.contains("无法保存") == true)
+        #expect(!service.isProcessing)
+        await service.updateDescriptionAsync("仍可预览")
+        #expect(service.lastReport?.userDescription == "仍可预览")
+        #expect(service.errorMessage?.contains("无法保存") == true)
+        let prepared = try #require(await service.preparePreviewAndExport())
+        #expect(prepared.fullText.contains("仍可预览"))
+        #expect(prepared.fileURL == nil)
+        #expect(prepared.exportErrorMessage != nil)
+    }
+
+    @Test("cancelled preparation does not publish or write an export")
+    @MainActor
+    func cancelledPreparationDoesNotWrite() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { [] }, sessionSetter: { _ in })
+        service.makeReportForError(title: "错误", message: "fixture", detail: nil)
+        let task = Task { @MainActor in await service.preparePreviewAndExport() }
+        task.cancel()
+        let result = await task.value
+        #expect(result == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("support-report.txt").path))
+    }
+
+    @Test("large single-line JSON stays complete in export while preview is bounded", .timeLimit(.minutes(1)))
+    @MainActor
+    func largeReportPreviewAndExport() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = Fixture()
+        let service = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { fixture.entries }, sessionSetter: { fixture.recordedSessionIDs.append($0) })
+        service.startRecording()
+        let sessionID = try #require(fixture.recordedSessionIDs.last ?? nil)
+        let body = #"{"items":["# + Array(repeating: #"{"name":"ordinary","value":"诊断"}"#, count: 19_000).joined(separator: ",") + #"],"tail":"complete"}"#
+        #expect(body.utf8.count < SupportDiagnosticSanitizer.maximumBodyBytes)
+        fixture.entries = (0..<2).map { _ in
+            var entry = PluginConsoleEntry(tag: "fixture.plugin", method: "getRooms", diagnosticSessionID: sessionID)
+            entry.responseBody = body
+            return entry
+        }
+        await service.stopRecordingAsync()
+        let prepared = try #require(await service.preparePreviewAndExport(maxPreviewBytes: 96 * 1_024))
+        #expect(prepared.totalByteCount > 1_400_000)
+        #expect(prepared.isPreviewTruncated)
+        #expect(prepared.previewText.utf8.count <= 96 * 1_024)
+        #expect(prepared.previewText.hasPrefix("AngelLive 支持诊断报告"))
+        #expect(prepared.fullText.hasPrefix(prepared.previewText))
+        #expect(prepared.totalByteCount == prepared.fullText.utf8.count)
+        #expect(String(data: Data(prepared.previewText.utf8), encoding: .utf8) == prepared.previewText)
+        let report = try #require(service.lastReport)
+        #expect(report.entries.count == 2)
+        #expect(report.entries.allSatisfy { $0.responseBody == body })
+        #expect(prepared.fullText.contains(body))
+        let fileURL = try #require(prepared.fileURL)
+        #expect(try Data(contentsOf: fileURL) == Data(prepared.fullText.utf8))
     }
 }

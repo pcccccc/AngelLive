@@ -46,7 +46,6 @@ struct PlatformView: View {
         if appViewModel.generalSettingsViewModel.generalDisableMaterialBackground {
             ListMainView(platform: platform, appViewModel: appViewModel)
                 .background(Color("sl-background", bundle: nil))
-                .safeAreaPadding(.all)
                 .id("\(platform.id)-\(PlatformAPITokenService.shared.contentRevision)")
         } else {
             ListMainView(platform: platform, appViewModel: appViewModel)
@@ -65,6 +64,7 @@ struct TVFullPlatformGrid: View {
     @State private var drawer: Drawer?
     @State private var returnFocus: FocusTarget?
     @State private var playlistArtworkRevision: UInt = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.platformAppearanceLibrary) private var library
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
@@ -85,42 +85,28 @@ struct TVFullPlatformGrid: View {
         }
     }
 
-    private let horizontalInset: CGFloat = 80
+    private let horizontalInset = TVFullUILayout.horizontalSafeArea
 
     var body: some View {
         let ordered = store.snapshot.ordered(platforms.platformInfo, id: \.pluginId)
         GeometryReader { geometry in
-            grid(ordered)
-                .fullScreenCover(item: $drawer, onDismiss: restoreFocus) { presentedDrawer in
-                    ZStack(alignment: .trailing) {
-                        Color.black.opacity(0.22)
-                            .ignoresSafeArea()
-                            .accessibilityHidden(true)
-
-                        drawerView(presentedDrawer, width: geometry.size.width * 0.46)
-                    }
-                    .presentationBackground(.clear)
-                    .environment(\.platformAppearanceLibrary, library)
-                    .interactiveDismissDisabled()
-                }
+            grid(ordered, topInset: max(0, TVFullUILayout.verticalSafeArea - geometry.safeAreaInsets.top))
+        }
+        .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+        .background { TVFullUICanvasBackground() }
+        .fullScreenCover(item: $drawer, onDismiss: restoreFocus) { presentedDrawer in
+            TVPlatformAppearanceDrawer(
+                platforms: platforms,
+                initialPlatformID: presentedDrawer.platformID,
+                onClose: { setDrawer(nil) }
+            )
+            .presentationBackground(.clear)
+            .environment(\.platformAppearanceLibrary, library)
+            .interactiveDismissDisabled()
         }
         .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
             playlistArtworkRevision &+= 1
         }
-    }
-
-    private func drawerView(_ drawer: Drawer, width: CGFloat) -> some View {
-        TVPlatformAppearanceControls(
-            platforms: platforms,
-            initialPlatformID: drawer.platformID,
-            onClose: closeDrawer
-        )
-        .padding(.horizontal, 20)
-        .padding(.vertical, 32)
-        .frame(width: width)
-        .adaptiveGlassEffectRoundedRect(cornerRadius: 36)
-        .padding(.vertical, 36)
-        .padding(.trailing, horizontalInset)
     }
 
     private func restoreFocus() {
@@ -133,7 +119,7 @@ struct TVFullPlatformGrid: View {
         returnFocus = nil
     }
 
-    private func grid(_ ordered: [Platformdescription]) -> some View {
+    private func grid(_ ordered: [Platformdescription], topInset: CGFloat) -> some View {
         let snapshot = store.snapshot
         let order = ordered.map(\.pluginId)
         return ScrollView {
@@ -142,19 +128,21 @@ struct TVFullPlatformGrid: View {
                 Button("页面外观", systemImage: "slider.horizontal.3") {
                     openDrawer(.page, from: .toolbar)
                 }
-                .buttonBorderShape(.capsule)
-                .opacity(drawer == nil ? 1 : 0)
+                .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                .focusEffectDisabled()
                 .disabled(!store.isReady)
                 .focused($focus, equals: .toolbar)
                 .accessibilityIdentifier("platform.appearance.open")
             }
             .focusSection()
             .padding(.horizontal, horizontalInset)
-            .padding(.bottom, 14)
+            .padding(.top, topInset)
+            .padding(.bottom, 32)
 
             PlatformAppearanceGridLayout(
                 idiom: .tv, density: snapshot.gridDensity, aspect: snapshot.cardAspect,
-                metrics: snapshot.metrics(for: .tv), spacing: 50, horizontalPadding: horizontalInset
+                metrics: snapshot.metrics(for: .tv), spacing: TVFullUILayout.gridCardSpacing,
+                horizontalPadding: horizontalInset
             ) {
                 ForEach(ordered) { platform in
                     let appearance = snapshot.appearance(for: platform.pluginId)
@@ -167,17 +155,14 @@ struct TVFullPlatformGrid: View {
                             appearance: appearance, snapshot: snapshot, idiom: .tv,
                             defaultBackground: .shared("platform-bg"),
                             catalogRevision: artworkRevision(for: platform),
-                            isFocused: focus == target
-                        )
-                        .overlay {
-                            if focus == target {
-                                focusDescription(platform, showsTitle: appearance.titleVisibility != .hidden)
-                                    .clipShape(.rect(cornerRadius: snapshot.cardCornerRadius(for: .tv)))
-                                    .allowsHitTesting(false)
+                            isFocused: focus == target,
+                            tvFocusOverlay: { context in
+                                focusDescription(platform, context: context, titleVisibility: appearance.titleVisibility)
                             }
-                        }
+                        )
                     }
                     .buttonStyle(.card)
+                    .focusEffectDisabled(reduceMotion)
                     .buttonBorderShape(.roundedRectangle(radius: snapshot.cardCornerRadius(for: .tv)))
                     .focused($focus, equals: target)
                     .zIndex(focus == target ? 1 : 0)
@@ -188,41 +173,81 @@ struct TVFullPlatformGrid: View {
                             }
                         }
                     }
-                    .onPlayPauseCommand {
-                        guard store.isReady, drawer == nil, focus == target else { return }
-                        openDrawer(.card(platform.pluginId), from: target)
-                    }
                     .accessibilityLabel(Text(verbatim: platform.title))
+                    .accessibilityValue(Text(verbatim: platform.descripiton))
                     .accessibilityIdentifier("platform.card.\(platform.pluginId)")
                     .platformAppearanceGridSpan(appearance.spansTwoColumns)
                 }
             }
             .focusSection()
-            .padding(.bottom, 42)
+            .padding(.bottom, TVFullUILayout.verticalSafeArea)
         }
-        .padding(.top, 22)
         .scrollClipDisabled()
     }
 
-    private func focusDescription(_ platform: Platformdescription, showsTitle: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if showsTitle {
-                Text(verbatim: platform.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            Spacer(minLength: 0)
+    private func focusDescription(
+        _ platform: Platformdescription,
+        context: PlatformAppearanceFocusOverlayContext,
+        titleVisibility: PlatformTitleVisibility
+    ) -> some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            // The five-column compact preset can be shorter than the 180 pt custom minimum.
+            let inset: CGFloat = 24
+            let verticalInset = max(0, inset - max(0, 180 - height) / 2)
+            let headerHeight = min(52, max(44, height * 0.21))
+            let arrowSize: CGFloat = 24
+            let headerGap: CGFloat = 12
+            let wordmark = context.logoMode == .auto ? context.smallWordmark : nil
+            let description = platform.descripiton.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            Text(verbatim: platform.descripiton)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(3)
-                .minimumScaleFactor(0.75)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    if let wordmark {
+                        let available = max(0, proxy.size.width - 2 * inset - headerGap - arrowSize)
+                        let naturalWidth = headerHeight * CGFloat(wordmark.width) / CGFloat(wordmark.height)
+                        Image(decorative: wordmark, scale: 1)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: min(available, naturalWidth), height: headerHeight, alignment: .leading)
+                    } else {
+                        context.icon(pluginID: platform.pluginId, title: platform.title, side: 44)
+                    }
+                    Spacer(minLength: headerGap)
+                    Image(systemName: "arrow.up.forward")
+                        .font(.system(size: arrowSize, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .frame(width: arrowSize)
+                }
+                .frame(height: wordmark == nil ? 44 : headerHeight)
+
+                Spacer(minLength: 16)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    if titleVisibility != .hidden {
+                        Text(verbatim: platform.title)
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    if !description.isEmpty {
+                        Text(verbatim: description)
+                            .font(.system(size: 23, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineSpacing(4)
+                            .lineLimit(height < 210 ? 1 : 2)
+                    }
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, inset)
+            .padding(.vertical, verticalInset)
+            .background(usesSolidBackground
+                        ? AnyShapeStyle(Color("sl-background", bundle: nil)) : AnyShapeStyle(.thinMaterial))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(20)
-        .background(usesSolidBackground ? AnyShapeStyle(Color("sl-background", bundle: nil)) : AnyShapeStyle(.thinMaterial))
+        .environment(\.colorScheme, .dark)
     }
 
     private func artworkRevision(for platform: Platformdescription) -> UInt {
@@ -233,10 +258,61 @@ struct TVFullPlatformGrid: View {
     private func openDrawer(_ drawer: Drawer, from target: FocusTarget) {
         guard self.drawer == nil else { return }
         returnFocus = target
-        self.drawer = drawer
+        setDrawer(drawer)
     }
 
-    private func closeDrawer() {
-        drawer = nil
+    // Only the cover itself is instantaneous. Its contents own both transitions.
+    private func setDrawer(_ value: Drawer?) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { drawer = value }
+    }
+}
+
+private struct TVPlatformAppearanceDrawer: View {
+    let platforms: PlatformViewModel
+    let initialPlatformID: String?
+    let onClose: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isVisible = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .trailing) {
+                TVFullUISurface.drawerScrim
+                    .opacity(isVisible ? 1 : 0)
+                    .accessibilityHidden(true)
+
+                if isVisible {
+                    TVPlatformAppearanceControls(
+                        platforms: platforms,
+                        initialPlatformID: initialPlatformID,
+                        onClose: dismissDrawer
+                    )
+                    .tvPlayerPanelSurface()
+                    .tvPlayerPanelFrame(in: geometry.size)
+                    .transition(.tvRightDrawerTransition(reduceMotion: reduceMotion))
+                    .zIndex(1)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) {
+                isVisible = true
+            }
+        }
+    }
+
+    private func dismissDrawer() {
+        guard isVisible else { return }
+        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion), completionCriteria: .removed) {
+            isVisible = false
+        } completion: {
+            onClose()
+        }
     }
 }

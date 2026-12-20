@@ -4,6 +4,7 @@ import AngelLiveCore
 #if os(tvOS)
 public extension EnvironmentValues {
     @Entry var tvFullUISubtitlePresentation = false
+    @Entry var tvSpeechResourcesPresented: Binding<Bool>?
     #if DEBUG
     @Entry var tvUIAuditSubtitleLanguages: [Locale]? = nil
     @Entry var tvUIAuditSpeechSettings: LiveSubtitleSettings? = nil
@@ -15,6 +16,17 @@ public extension EnvironmentValues {
 #if os(tvOS)
 private extension EnvironmentValues {
     @Entry var tvModalBackSource: UUID?
+}
+
+private extension View {
+    @ViewBuilder
+    func tvSubtitleReadableCopy() -> some View {
+        if #available(tvOS 26.0, *) {
+            lineHeight(.multiple(factor: 1.45))
+        } else {
+            lineSpacing(10)
+        }
+    }
 }
 
 /// A presenter can disappear temporarily beneath its own full-screen cover.
@@ -119,8 +131,9 @@ public struct TVFullUIModalCard<Content: View>: View {
                 }
                 Text(subtitle)
                     .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .tvSubtitleReadableCopy()
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 12) { content }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -410,6 +423,7 @@ public struct LiveSubtitleSettingsSection<SubtitleLabel: View, SourceLanguageLab
     private let usesFullUI: Bool
     #if os(tvOS)
     @Environment(\.tvFullUISubtitlePresentation) private var tvFullUI
+    @Environment(\.tvSpeechResourcesPresented) private var speechResourcesPresented
     #endif
     private let subtitleLabel: SubtitleLabel
     private let sourceLanguageLabel: SourceLanguageLabel
@@ -465,36 +479,64 @@ public struct LiveSubtitleSettingsSection<SubtitleLabel: View, SourceLanguageLab
     public var body: some View {
         let section = Group {
             #if os(tvOS)
-            VStack(alignment: .leading, spacing: 18) {
-                Text("实时字幕")
-                    .font(.system(size: 30, weight: .semibold))
+            VStack(alignment: .leading, spacing: tvFullUI ? 12 : 18) {
+                if !tvFullUI {
+                    Text("实时字幕")
+                        .font(.system(size: 30, weight: .semibold))
+                }
                 HStack {
                     Text("实时字幕")
-                        .font(.system(size: 28, weight: .semibold))
+                        .font(.system(size: tvFullUI ? 26 : 28, weight: .semibold))
+                        .accessibilityAddTraits(tvFullUI ? .isHeader : [])
                     Spacer()
-                    Text("在播放器中开启")
-                        .foregroundStyle(.secondary)
+                    if tvFullUI {
+                        Text("在播放器中开启")
+                            .font(.system(size: 23, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("在播放器中开启")
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .frame(minHeight: 55)
+                .frame(minHeight: tvFullUI ? nil : 55)
                 modelResourceRow
-                    .frame(minHeight: 55)
+                    .frame(minHeight: tvFullUI ? 66 : 55)
                 if tvFullUI {
-                    Button("系统语音包") { showSpeechResources = true }
-                        .focused($speechButtonFocused)
-                        .accessibilityIdentifier("tv.subtitles.resources.open")
+                    Button("系统语音包") {
+                        speechResourcesPresented?.wrappedValue = true
+                        showSpeechResources = true
+                    }
+                    .frame(minHeight: 66)
+                    .focused($speechButtonFocused)
+                    .accessibilityIdentifier("tv.subtitles.resources.open")
                 } else {
                     Button("系统语音包") { showSpeechResources = true }
                 }
-                if let downloadError {
-                    Text(downloadError)
+                if tvFullUI {
+                    if let downloadError {
+                        Text(downloadError)
+                            .font(.system(size: 23, weight: .medium))
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .tvSubtitleReadableCopy()
+                    }
+                    Text(explanation)
+                        .font(.system(size: 23, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .tvSubtitleReadableCopy()
+                } else {
+                    if let downloadError {
+                        Text(downloadError)
+                            .font(.system(size: 22))
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(explanation)
                         .font(.system(size: 22))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(explanation)
-                    .font(.system(size: 22))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .focusSection()
@@ -552,7 +594,10 @@ public struct LiveSubtitleSettingsSection<SubtitleLabel: View, SourceLanguageLab
         }
         #if os(tvOS)
         section.tvFullUIModalPresentation(fullUI: tvFullUI, isPresented: $showSpeechResources, onDismiss: {
-            if tvFullUI { speechButtonFocused = true }
+            if tvFullUI {
+                speechResourcesPresented?.wrappedValue = false
+                speechButtonFocused = true
+            }
         }) {
             if tvFullUI {
                 TVFullUIModalCard(title: "系统语音包", subtitle: "提前下载语音包，开启字幕时仍会自动识别语言。字幕需要系统 26 或更高版本。",
@@ -769,10 +814,15 @@ private struct LiveSubtitleSpeechResourcesSection: View {
                 }
             } else {
                 Text(fullUIResourceMessage)
+                    .tvSubtitleReadableCopy()
             }
-            if let downloadError { Text(downloadError) }
+            if let downloadError {
+                Text(downloadError)
+                    .foregroundStyle(.red)
+                    .tvSubtitleReadableCopy()
+            }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
     }
 
     private var fullUIResourceMessage: String {

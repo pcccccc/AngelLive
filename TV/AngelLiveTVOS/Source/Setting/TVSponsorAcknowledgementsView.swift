@@ -1,3 +1,4 @@
+import AngelLiveCore
 import SharedAssets
 import SwiftUI
 
@@ -7,12 +8,12 @@ struct TVSponsorAcknowledgementsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 12) {
+            VStack(spacing: 8) {
                 Text("赞助商")
-                    .font(.system(size: 57, weight: .semibold))
+                    .font(TVFullUIType.pageTitle)
                     .accessibilityAddTraits(.isHeader)
                 Text(SponsorAcknowledgements.introduction)
-                    .font(.subheadline)
+                    .font(TVFullUIType.cardMeta)
                     .foregroundStyle(.secondary)
             }
             .multilineTextAlignment(.center)
@@ -25,6 +26,9 @@ struct TVSponsorAcknowledgementsView: View {
                 .padding(.top, 16)
         }
         .frame(maxWidth: 1500, maxHeight: .infinity)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.vertical, TVFullUILayout.verticalSafeArea)
+        .ignoresSafeArea(.container)
         .defaultFocus($backButtonFocused, true)
     }
 }
@@ -32,21 +36,21 @@ struct TVSponsorAcknowledgementsView: View {
 private struct TVSponsorAcknowledgementsList: View {
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 60) {
+            HStack(spacing: 60) {
                 TVSponsorQRCodeCard(
                     image: TVSponsorQRCodes.packyCode,
-                    caption: "注册 PackyCode"
+                    caption: "扫码注册 PackyCode"
                 )
                 TVPackyCodeSponsorContent()
             }
 
             Divider()
-                .padding(.vertical, 38.4)
+                .padding(.vertical, 20)
 
-            HStack(alignment: .top, spacing: 60) {
+            HStack(spacing: 60) {
                 TVSponsorQRCodeCard(
                     image: TVSponsorQRCodes.ksPlayer,
-                    caption: "查看 KSPlayer 项目"
+                    caption: "扫码查看 KSPlayer 项目"
                 )
                 TVKSPlayerSponsorContent()
             }
@@ -67,11 +71,11 @@ private struct TVPackyCodeSponsorContent: View {
                 .accessibilityLabel("PackyCode")
                 .accessibilityAddTraits(.isHeader)
             Text(SponsorAcknowledgements.packyCodeThanks)
-                .font(.headline)
+                .font(TVFullUIType.panelSection)
             Text(SponsorAcknowledgements.packyCodeDescription)
-                .font(.body)
+                .font(TVFullUIType.body)
                 .foregroundStyle(.secondary)
-                .lineSpacing(4)
+                .tvReadableCopy(maxWidth: nil)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -85,11 +89,11 @@ private struct TVKSPlayerSponsorContent: View {
                 .font(.system(size: 48, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
             Text(SponsorAcknowledgements.ksPlayerAcknowledgement)
-                .font(.headline)
+                .font(TVFullUIType.panelSection)
             Text(SponsorAcknowledgements.ksPlayerThanks)
-                .font(.body)
+                .font(TVFullUIType.body)
                 .foregroundStyle(.secondary)
-                .lineSpacing(4)
+                .tvReadableCopy(maxWidth: nil)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -101,30 +105,22 @@ private struct TVSponsorQRCodeCard: View {
     let caption: LocalizedStringKey
 
     var body: some View {
-        VStack(spacing: 12) {
-            Group {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                }
+        VStack(spacing: 8) {
+            if let image {
+                Image(uiImage: image)
+                    .tvFullUIQRCode()
+                    .accessibilityLabel("二维码")
+                Text(caption)
+                    .font(TVFullUIType.badge)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("暂时无法生成二维码")
+                    .font(TVFullUIType.cardMeta)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 320, height: 320)
             }
-            .padding(12)
-            .frame(width: 250, height: 250)
-            .background(Color.white)
-            .clipShape(.rect(cornerRadius: 12))
-            .accessibilityLabel("二维码")
-
-            Text(caption)
-                .font(.system(size: 27, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-            Text("使用手机相机扫描二维码")
-                .font(.system(size: 22))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 250)
+        .frame(width: 320)
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
     }

@@ -11,228 +11,266 @@ import AngelLiveDependencies
 import SharedAssets
 
 struct FavoriteMainView: View {
-    
-    @FocusState var focusState: Int?
-    @Environment(LiveViewModel.self) var liveViewModel
-    @Environment(AppState.self) var appViewModel
-    @Environment(\.scenePhase) var scenePhase
-    @State var timer: Timer?
-    @State var second = 0
-    @State var firstLoad = true
+    @Environment(LiveViewModel.self) private var liveViewModel
+    @Environment(AppState.self) private var appViewModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var timer: Timer?
+    @State private var second = 0
+    @State private var firstLoad = true
+    @State private var isVisible = false
     @State private var isManualRefreshRunning = false
     @State private var refreshCycle = 0
-    @State private var displaySections = TVFullUIArrayProjection<LiveModel, FavoriteLiveSectionModel> {
-        $0.groupedByDisplayLiveState()
-    }
-    @ScaledMetric(relativeTo: .body) private var emptyActionContentHeight = 36
+    // 卡片是全屏页的呈现者，播放中取消收藏或刷新分组时保留原卡片，关闭后再展示最新列表。
+    @State private var coveredRooms: [LiveModel]?
 
-    private var favoriteSections: [FavoriteLiveSectionModel] {
-        let model = appViewModel.favoriteViewModel
-        // 仅 FullUI 收藏页采用统一显示状态分组，不改共享状态或 ShellUI。
-        let style = AngelLiveFavoriteStyle(
+    private var favorites: AppFavoriteModel { appViewModel.favoriteViewModel }
+
+    private var groupsByPlatform: Bool {
+        AngelLiveFavoriteStyle(
             rawValue: appViewModel.generalSettingsViewModel.globalGeneralSettingFavoriteStyle
-        ) ?? .liveState
-        if style == .section {
-            return model.groupedRoomList
+        ) == .section
+    }
+
+    private var favoriteSections: [FavoriteSection] {
+        let rooms = coveredRooms ?? favorites.roomList
+        let byPlatform = groupsByPlatform
+        // 分组和播放器使用同一份全局顺序。收藏主键还支持以主播为身份及房间号缺失的情况。
+        var seen = Set<FavoriteItem.ID>()
+        var groups: [FavoriteSection.ID: [FavoriteItem]] = [:]
+        for (index, room) in rooms.enumerated() {
+            let key = FavoriteItem.ID(source: room.liveType, key: favorites.favoriteKey(for: room))
+            guard seen.insert(key).inserted else { continue }
+            let group: FavoriteSection.ID = byPlatform ? .platform(room.liveType) : .state(room.liveStateFormat())
+            groups[group, default: []].append(FavoriteItem(id: key, index: index, room: room))
         }
-        return displaySections.values(for: model.roomList)
+        if byPlatform {
+            return groups.map { FavoriteSection(id: $0.key, items: $0.value) }.sorted { lhs, rhs in
+                let order = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if order == .orderedSame, case .platform(let a) = lhs.id, case .platform(let b) = rhs.id {
+                    return a.rawValue < b.rawValue
+                }
+                return order == .orderedAscending
+            }
+        }
+        // 与 Core 的 groupedByDisplayLiveState 一致，缺失或未知的原始值按其显示状态合并。
+        return LiveStateDisplayName.sortOrder.compactMap { name in
+            let id = FavoriteSection.ID.state(name)
+            guard let items = groups[id] else { return nil }
+            return FavoriteSection(id: id, items: items)
+        }
     }
 
     var body: some View {
         let sections = favoriteSections
-        VStack {
-            if appViewModel.favoriteViewModel.roomList.isEmpty {
-                emptyFavorites
-            } else if sections.isEmpty {
-                Text(appViewModel.favoriteViewModel.cloudKitStateString)
-                    .font(.title3)
-                Button {
-                    getViewStateAndFavoriteList(manual: true)
-                } label: {
-                    Label("刷新", systemImage: "arrow.counterclockwise")
-                }
-            } else {
-                ScrollView(.vertical) {
-                    // 按直播状态分组展示：正在直播用竖向列表，其他用横向列表
-                    ForEach(sections, id: \.id) { section in
-                        if section.title == "正在直播" {
-                            // 正在直播 - 竖向网格布局
-                            VStack(alignment: .leading, spacing: 20) {
-                                // Section Header
-                                FavoriteSectionHeader(
-                                    title: section.title,
-                                    count: section.roomList.count,
-                                    isLive: true,
-                                    showsRefreshHint: section.id == sections.first?.id
-                                )
-                                    .padding(.leading, 50)
-
-                                LazyVGrid(
-                                    columns: [
-                                        GridItem(.fixed(380), spacing: 50),
-                                        GridItem(.fixed(380), spacing: 50),
-                                        GridItem(.fixed(380), spacing: 50),
-                                        GridItem(.fixed(380), spacing: 50)
-                                    ],
-                                    alignment: .center,
-                                    spacing: 50
-                                ) {
-                                    ForEach(section.roomList.tvIndexedRooms, id: \.element.id) { index, room in
-                                        LiveCardView(
-                                            index: index,
-                                            currentLiveModel: room,
-                                            contentRevision: appViewModel.favoriteViewModel.listVersion
-                                        )
-                                            .environment(liveViewModel)
-                                            .environment(appViewModel)
-                                            .frame(width: 370, height: 280)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                            }
-                            .padding(.bottom, 40)
-                            .focusSection()
-                        } else {
-                            // 其他状态（已下播、回放/轮播、未知状态） - 横向滚动列表
-                            VStack(alignment: .leading, spacing: 20) {
-                                // Section Header
-                                FavoriteSectionHeader(
-                                    title: section.title,
-                                    count: section.roomList.count,
-                                    isLive: false,
-                                    showsRefreshHint: section.id == sections.first?.id
-                                )
-                                    .padding(.leading, 50)
-
-                                ScrollView(.horizontal) {
-                                    LazyHGrid(rows: [GridItem(.fixed(280), spacing: 50, alignment: .leading)], spacing: 50) {
-                                        ForEach(section.roomList.tvIndexedRooms, id: \.element.id) { index, room in
-                                            LiveCardView(
-                                                index: index,
-                                                currentLiveModel: room,
-                                                contentRevision: appViewModel.favoriteViewModel.listVersion
-                                            )
-                                                .environment(liveViewModel)
-                                                .environment(appViewModel)
-                                                .frame(width: 370, height: 280)
-                                        }
-                                    }
-                                    .safeAreaPadding([.leading, .trailing], 50)
-                                    .padding(.vertical, 30) // 为焦点放大效果留出空间
-                                }
-                                .padding(.top, -30) // 抵消上方多余的 padding
-                            }
-                            .padding(.bottom, 20)
-                            .focusSection()
-                        }
-                    }
-                    if appViewModel.favoriteViewModel.isLoading {
-                        HStack {
-                            LoadingView()
-                                .frame(width: 370, height: 280)
-                                .cornerRadius(5)
-                                .shimmering(active: true)
-                                .redacted(reason: .placeholder)
-                            Spacer()
-                        }
-                        .padding(.leading, 50)
-                    }
+        GeometryReader { geometry in
+            let available = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
+            let width = TVFullUILayout.roomCardWidth(in: available)
+            VStack(alignment: .leading, spacing: 0) {
+                if sections.isEmpty {
+                    emptyFavorites
+                } else {
+                    favoriteList(sections, width: width)
                 }
             }
+            .overlay(alignment: .top) {
+                // 远离列表顶部时也提供按键反馈。短请求沿用现有圆环的最短显示时间。
+                TVFavoriteRefreshIndicator(
+                    isRefreshing: isManualRefreshRunning || favorites.isFavoriteStatusRefreshing,
+                    refreshCycle: refreshCycle
+                )
+            }
+            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.top, max(0, TVFullUILayout.rootContentTopInset - geometry.safeAreaInsets.top))
         }
-        .overlay(alignment: .top) {
-            TVFavoriteRefreshIndicator(
-                isRefreshing: isManualRefreshRunning || appViewModel.favoriteViewModel.isFavoriteStatusRefreshing,
-                refreshCycle: refreshCycle
-            )
-        }
-        .onChange(of: appViewModel.favoriteViewModel.listVersion) { _, _ in
+        .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+        .background { TVFullUICanvasBackground() }
+        .tvRoomCardFeedback(liveViewModel)
+        .onChange(of: favorites.listVersion) { _, _ in
             // 慢请求在前台预算结束后仍会回写，播放列表也要跟随这些增量结果。
-            liveViewModel.roomList = appViewModel.favoriteViewModel.roomList
+            liveViewModel.roomList = favorites.roomList
             TopShelfManager.notifyContentChanged()
         }
-        // ContentView owns the remote command; this view consumes it once.
         .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.favoriteRefresh)) { _ in
-            guard appViewModel.selection == 0 else { return }
+            // currentRoom 在卡片聚焦时就已赋值，不能用来判断播放器是否覆盖了列表。
+            guard canRefresh else { return }
             getViewStateAndFavoriteList(manual: true)
         }
-        .onChange(of: scenePhase) { oldValue, newValue in
-            switch newValue {
-                case .active:
-                    self.timer?.invalidate()
-                    self.timer = nil
-                    // 只有当前在收藏页面时才触发刷新
-                    if second > 300 && appViewModel.selection == 0 {
-                        getViewStateAndFavoriteList()
-                    }
-                case .background:
-                    Logger.debug("background。。。。", category: .app)
-                case .inactive:
-                    Logger.debug("inactive。。。。", category: .app)
-                    startTimer()
-                @unknown default:
-                    break
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .inactive && isVisible && coveredRooms == nil {
+                startTimer()
+            } else if phase == .active {
+                stopTimer()
+                if second > 300 && canRefresh { getViewStateAndFavoriteList() }
             }
         }
         .onAppear {
+            isVisible = true
+            liveViewModel.roomList = favorites.roomList
             if firstLoad {
                 getViewStateAndFavoriteList()
                 firstLoad = false
             }
-            appViewModel.favoriteViewModel.refreshView()
-            if appViewModel.favoriteViewModel.roomList.count > 0 {
-                liveViewModel.roomList = appViewModel.favoriteViewModel.roomList
+        }
+        .onDisappear {
+            isVisible = false
+            stopTimer()
+        }
+    }
+
+    private func favoriteList(_ sections: [FavoriteSection], width: CGFloat) -> some View {
+        let spacing = TVFullUILayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: TVFullUILayout.gridColumns)
+        return ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                if !favorites.roomList.isEmpty {
+                    syncStatusBar(cardWidth: width)
+                }
+                LazyVStack(alignment: .leading, spacing: spacing) {
+                    ForEach(sections) { section in
+                        VStack(alignment: .leading, spacing: 24) {
+                            FavoriteSectionHeader(
+                                title: section.title,
+                                count: section.items.count,
+                                showsRefreshHint: section.id == sections.first?.id
+                            )
+                            if section.usesGrid {
+                                LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
+                                    cards(in: section, width: width)
+                                }
+                            } else {
+                                ScrollView(.horizontal) {
+                                    LazyHStack(alignment: .top, spacing: spacing) {
+                                        cards(in: section, width: width)
+                                    }
+                                }
+                                .scrollClipDisabled()
+                            }
+                        }
+                        .focusSection()
+                    }
+                }
+            }
+            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+        }
+        .scrollClipDisabled()
+    }
+
+    private func cards(in section: FavoriteSection, width: CGFloat) -> some View {
+        let coverHeight = TVFullUILayout.roomCoverHeight(for: width)
+        return ForEach(section.items) { item in
+            LiveCardView(
+                index: item.index,
+                currentLiveModel: item.room,
+                contentRevision: favorites.listVersion,
+                cardWidth: width,
+                coverHeight: coverHeight,
+                showsPinAction: true,
+                onCoverPresentationChange: { presented in
+                    coveredRooms = presented ? favorites.roomList : nil
+                },
+                showsPlatformBadge: !groupsByPlatform
+            )
+            .frame(width: width)
+            .frame(minHeight: TVFullUILayout.roomCardHeight(for: width), alignment: .top)
+            .accessibilityElement(children: .combine)
+            .accessibilityActions {
+                FavoritePinButton(favorites: favorites, room: item.room)
             }
         }
     }
-    // Keep real controls mounted while an empty collection refreshes. The system
-    // sidebar can then reclaim focus on Menu instead of exiting a focusless tab.
-    private var emptyFavorites: some View {
-        let favorites = appViewModel.favoriteViewModel
-        return FullUIEmptyStateView(
-            icon: favorites.cloudReturnError ? .cloud : .star,
-            tone: favorites.cloudReturnError ? .warning : .accent,
-            surface: .page,
-            title: favorites.cloudReturnError ? "收藏同步失败" : "暂无收藏",
-            message: favorites.cloudReturnError ? "\(favorites.cloudKitStateString)" : "观看直播时添加收藏，即可在这里快速找到。"
-        ) {
-            if favorites.isLoading {
-                ProgressView("正在读取收藏…")
+
+    private var canRefresh: Bool {
+        isVisible && appViewModel.selection == 0 && coveredRooms == nil && !appViewModel.showDeepLinkPlayer
+    }
+
+    private var syncMessage: String? {
+        if isManualRefreshRunning { return "正在刷新收藏…" }
+        if favorites.cloudReturnError {
+            return favorites.roomList.isEmpty ? "收藏同步失败" : "收藏同步失败，仍可浏览本机收藏"
+        }
+        if favorites.isLoading { return "正在读取收藏…" }
+        if favorites.isFavoriteStatusRefreshing { return "正在刷新直播状态…" }
+        if favorites.favoriteICloudSyncEnabled && favorites.isCloudSyncing { return "正在同步收藏…" }
+        return nil
+    }
+
+    private func syncStatusBar(cardWidth: CGFloat) -> some View {
+        let message = syncMessage
+        let hasError = favorites.cloudReturnError && !isManualRefreshRunning
+        return VStack(spacing: 0) {
+            if let message {
+                HStack(spacing: 16) {
+                    Label(message, systemImage: hasError ? "exclamationmark.icloud" : "arrow.triangle.2.circlepath")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if hasError {
+                        Button("重试") {
+                            getViewStateAndFavoriteList(manual: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .fixedSize()
+                        .accessibilityIdentifier("favorites.retry")
+                    }
+                }
+                .font(TVFullUIType.cardMeta)
+                // 为列表中间的悬浮刷新圆环留出位置，长文案优先保留重试按钮。
+                .frame(maxWidth: cardWidth * 2, minHeight: TVFullUILayout.minControlSize, alignment: .leading)
+                .focusSection()
+                .padding(.bottom, 24)
+                .transition(.opacity)
             }
-            HStack(spacing: 30) {
+        }
+        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: message)
+    }
+
+    // 空列表加载时仍保留两个焦点目标，遥控器可随时返回侧栏。
+    private var emptyFavorites: some View {
+        let hasError = favorites.shouldShowBlockingCloudError
+        let message = hasError ? cloudErrorExplanation : (syncMessage ?? "观看直播时添加收藏，就能在这里快速找到喜欢的主播。")
+        return FullUIEmptyStateView(
+            icon: hasError ? .cloud : .star,
+            tone: hasError ? .warning : .accent,
+            surface: .page,
+            title: hasError ? "云端收藏暂不可用" : "暂无收藏"
+        ) {
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .tvReadableCopy(maxWidth: 720, textAlignment: .center, frameAlignment: .center)
+            HStack(spacing: 24) {
                 Button {
                     appViewModel.selection = 1
                 } label: {
-                    Label {
-                        Text("去观看")
-                    } icon: {
-                        Image(systemName: "play.fill")
-                    }
-                    .frame(height: emptyActionContentHeight)
-                    .fixedSize(horizontal: true, vertical: false)
+                    Label("去观看", systemImage: "play.fill")
                 }
+                .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(hasError ? 0.08 : 0.18)))
+                .focusEffectDisabled()
                 .accessibilityIdentifier("favorites.browse")
 
                 Button {
                     getViewStateAndFavoriteList(manual: true)
                 } label: {
-                    Label {
-                        Text("刷新")
-                    } icon: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .frame(height: emptyActionContentHeight)
+                    Label(hasError ? "重试同步" : "刷新", systemImage: "arrow.clockwise")
                 }
+                .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(hasError ? 0.18 : 0.08)))
+                .focusEffectDisabled()
                 .accessibilityIdentifier("favorites.refresh")
             }
             .focusSection()
         }
     }
-}
 
+    private var cloudErrorExplanation: String {
+        if favorites.lastSyncError?.kind == .notSignedIn || favorites.cloudKitStateString.hasPrefix("未登录") {
+            return "请先在系统设置中登录 iCloud，再重试同步收藏。"
+        }
+        return favorites.lastSyncError?.displayText ?? favorites.cloudKitStateString.replacingOccurrences(
+            of: "系统设置-用户和账户", with: "系统设置中的「用户和账户」"
+        )
+    }
 
-//MARK: Events
-extension FavoriteMainView {
     private func getViewStateAndFavoriteList(manual: Bool = false) {
         if manual {
             // 仅合并连续手动按键；自动刷新不能拦截用户发起的新一轮刷新。
@@ -242,65 +280,116 @@ extension FavoriteMainView {
         }
         Task { @MainActor in
             if manual {
-                await appViewModel.favoriteViewModel.pullToRefresh()
+                await favorites.pullToRefresh()
                 isManualRefreshRunning = false
             } else {
-                await appViewModel.favoriteViewModel.syncWithActor()
+                await favorites.syncWithActor()
             }
-            liveViewModel.roomList = appViewModel.favoriteViewModel.roomList
-            self.second = 0
+            liveViewModel.roomList = favorites.roomList
+            second = 0
             TopShelfManager.notifyContentChanged()
         }
     }
-    
-    func startTimer() {
+
+    private func startTimer() {
+        timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            // 线程前提:scheduledTimer 挂在当前(主)RunLoop,回调必在主线程,判断错误会 trap。
-            MainActor.assumeIsolated {
-                second += 1
-            }
+            // scheduledTimer 在当前主 RunLoop 注册，回调始终在主线程。
+            MainActor.assumeIsolated { second += 1 }
         }
-        timer?.fire()
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
     }
 }
 
-// MARK: - Section Header
-struct FavoriteSectionHeader: View {
+/// 长按菜单和辅助功能操作共用相同的收藏目标，不读取可能已移走的焦点。
+struct FavoritePinButton: View {
+    let favorites: AppFavoriteModel
+    let room: LiveModel
+
+    var body: some View {
+        let pinned = room.pinnedAt != nil
+        Button {
+            Task { @MainActor in
+                guard favorites.isPinned(room) == pinned else { return }
+                await favorites.setFavoritePinned(!pinned, for: room)
+            }
+        } label: {
+            Label(pinned ? "取消置顶" : "置顶主播", systemImage: pinned ? "pin.slash" : "pin")
+        }
+    }
+}
+
+private struct FavoriteItem: Identifiable {
+    struct ID: Hashable {
+        let source: LiveType
+        let key: String
+    }
+
+    let id: ID
+    let index: Int
+    let room: LiveModel
+}
+
+private struct FavoriteSection: Identifiable {
+    enum ID: Hashable {
+        case platform(LiveType)
+        case state(String)
+    }
+
+    let id: ID
+    let title: String
+    let items: [FavoriteItem]
+
+    init(id: ID, items: [FavoriteItem]) {
+        self.id = id
+        self.items = items
+        switch id {
+        case .platform(let source): title = LiveParseTools.getLivePlatformName(source)
+        case .state(let name): title = name
+        }
+    }
+
+    var usesGrid: Bool {
+        switch id {
+        case .platform: true
+        case .state(let name): name == LiveStateDisplayName.live
+        }
+    }
+}
+
+private struct FavoriteSectionHeader: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
     let count: Int
-    let isLive: Bool
-    var showsRefreshHint = false
+    let showsRefreshHint: Bool
 
     var body: some View {
         HStack(spacing: 12) {
-            // 颜色指示条
-            RoundedRectangle(cornerRadius: 3)
-                .fill(isLive ? Color.green : Color.gray)
-                .frame(width: 6, height: 28)
-
-            // 标题
             Text(title)
-                .font(.title2.bold())
+                .font(dynamicTypeSize.isAccessibilitySize ? .title2.bold() : TVFullUIType.sectionTitle)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .accessibilityAddTraits(.isHeader)
 
-            // 数量标签
             Text("\(count)")
-                .font(.system(size: 22, weight: .medium).monospacedDigit())
+                .font(TVFullUIType.cardMeta.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
-                .background(
-                    Capsule()
-                        .fill(Color.gray.opacity(0.3))
-                )
+                .background(.gray.opacity(0.3), in: Capsule())
+                .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 0)
 
             if showsRefreshHint {
                 Label("刷新", systemImage: "playpause")
-                    .font(.caption2)
+                    .font(TVFullUIType.cardMeta)
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                     .accessibilityLabel("按遥控器播放或暂停键刷新收藏")
-                    .padding(.trailing, 50)
             }
         }
     }

@@ -40,11 +40,13 @@ struct TVShortDramaPlayerView: View {
     @State private var lastBottomControl: Control = .playPause
     @State private var panel: TVShortDramaPanelKind?
     @State private var panelSourceControl: Control = .settings
-    @State private var showsEpisodeGroups = false
+    @State private var panelPage: TVEpisodePanelPage = .main
     @State private var panelGeneration = UUID()
-    @State private var isClosingPanel = false
     @State private var showsControls = true
     @State private var playbackRate: Float = 1
+    @State private var pictureMode: TVPlayerAspectMode = .fit
+    @State private var sleepTimer: TVPlaybackSleepTimer?
+    @State private var isPlaying = false
     @State private var didLoadInitialCatalog = false
     @State private var isPreparing = true
     @State private var wantsPreparedPlayback = true
@@ -57,7 +59,6 @@ struct TVShortDramaPlayerView: View {
     @State private var seekTask: Task<Void, Never>?
     @State private var showsFeedback = false
     @State private var feedbackMessage = ""
-    @State private var resumeAfterPanel = false
     @State private var resumeAfterBackground = false
     @State private var isSuspended = false
     @State private var didCleanup = false
@@ -78,12 +79,24 @@ struct TVShortDramaPlayerView: View {
     var body: some View {
         playbackContent
             .onChange(of: scenePhase) { _, phase in updateScenePhase(phase) }
+            .tvNowPlaying(nowPlaying)
             .tvFullUIBackCommand(perform: handleBackCommand)
             .onPlayPauseCommand {
-                guard panel == nil, !isClosingPanel else { return }
+                guard panel == nil, !didCleanup else { return }
                 togglePlayback()
             }
+            .tvSleepTimer($sleepTimer, allowsReminder: !didCleanup && panel == nil && !showsStatus
+                          && !isPreparing && !isSeeking && scenePhase == .active, onExpire: exit)
             .onDisappear { cleanup() }
+    }
+
+    private var nowPlaying: TVNowPlayingManager.Item? {
+        guard !didCleanup, let playback = model.playback, controller.playbackID == playback.id else { return nil }
+        let playing = isPlaying && controller.wantsPlayback && !isSeeking && !model.hasFinished && scenePhase == .active
+        return .episode(id: playback.id, title: room.roomTitle.isEmpty ? room.userName : room.roomTitle,
+                        episode: model.selectedEpisode?.title ?? "", liveType: room.liveType,
+                        artworkURL: URL(string: room.roomCover), duration: duration, elapsed: currentTime,
+                        rate: playing ? Double(playbackRate) : 0)
     }
 
     private var playbackLayout: some View {
@@ -92,12 +105,14 @@ struct TVShortDramaPlayerView: View {
                 Color.black
                 if let playback = model.playback {
                     TVShortDramaPlayerSurface(
-                        playback: playback, rate: playbackRate, desiredPlayback: shouldPlayPreparedMedia, model: model,
+                        playback: playback, rate: playbackRate, pictureMode: pictureMode,
+                        desiredPlayback: shouldPlayPreparedMedia, model: model,
                         controller: controller, playbackSession: playbackSession,
                         onReady: playbackReady,
                         onCompleted: { wantsPreparedPlayback = true }
                     )
                     .id(playback.id)
+                    .tvPlayerFrame(in: geometry.size, pictureMode: pictureMode)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
@@ -113,12 +128,13 @@ struct TVShortDramaPlayerView: View {
                     .allowsHitTesting(false)
                 }
 
-                if panel == nil, !isClosingPanel {
+                if panel == nil {
                     if let message = model.errorMessage {
                         statusView(title: "播放失败", message: message)
                     } else if showsStatus {
                         statusView(title: "暂无可播放剧集", message: "插件尚未提供分集内容")
                     } else if showsControls {
+                        TVPlayerScrim()
                         controls
                         if let scrubTarget {
                             TVPlayerSeekReadout(time: scrubTarget, duration: duration, preview: seekPreview)
@@ -141,12 +157,12 @@ struct TVShortDramaPlayerView: View {
                         Spacer()
                         TVShortDramaSelectionPanel(
                             kind: panel, model: model, rate: $playbackRate,
-                            showsEpisodeGroups: $showsEpisodeGroups,
-                            onSelect: selectEpisode, onClose: closePanel
+                            pictureMode: $pictureMode, sleepTimer: $sleepTimer, page: $panelPage,
+                            onSelect: selectEpisode, onClose: handleBackCommand
                         )
                         .tvPlayerPanelFrame(in: geometry.size)
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
                     }
+                    .transition(.tvRightDrawerTransition(reduceMotion: reduceMotion))
                     .zIndex(2)
                 }
             }
@@ -176,11 +192,12 @@ struct TVShortDramaPlayerView: View {
                 seekPreview.cancel()
                 currentTime = 0
                 duration = 0
+                isPlaying = false
                 isPreparing = true
                 if model.playback != nil {
                     controller.setDesiredPlayback(shouldPlayPreparedMedia,
                                                   applyImmediately: controller.playbackID == model.playback?.id)
-                    if panel == nil, !isClosingPanel, showsControls {
+                    if panel == nil, showsControls {
                         focusedControl = .playPause
                     }
                     scheduleHide()
@@ -218,7 +235,7 @@ struct TVShortDramaPlayerView: View {
             }
             .onChange(of: showsStatus) { _, visible in
                 if visible { revealControls() }
-                else if panel == nil, !isClosingPanel, showsControls { focusedControl = defaultControl }
+                else if panel == nil, showsControls { focusedControl = defaultControl }
             }
             .onChange(of: playbackRate) { _, rate in controller.setRate(rate) }
             .onChange(of: focusedControl) { previous, control in
@@ -236,7 +253,7 @@ struct TVShortDramaPlayerView: View {
         if phase != .active {
             persistCurrentProgress()
             if !isSuspended {
-                resumeAfterBackground = isSeeking ? resumeAfterSeek : (panel == nil ? controller.wantsPlayback : resumeAfterPanel)
+                resumeAfterBackground = isSeeking ? resumeAfterSeek : controller.wantsPlayback
                 isSuspended = true
             }
             controller.setDesiredPlayback(false)
@@ -245,7 +262,7 @@ struct TVShortDramaPlayerView: View {
             hideTask?.cancel()
         } else {
             isSuspended = false
-            if panel == nil, !isClosingPanel, !isSeeking, !model.hasFinished {
+            if !isSeeking, !model.hasFinished {
                 controller.setDesiredPlayback(resumeAfterBackground)
             }
             scheduleHide()
@@ -254,7 +271,7 @@ struct TVShortDramaPlayerView: View {
 
     private var controls: some View {
         GeometryReader { geometry in
-            let inset = TVFullUIPlayerControlMetrics.screenInset
+            let inset = TVFullUILayout.horizontalSafeArea
             let titleWidth = (geometry.size.width - 2 * inset) * 0.46
             ZStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -272,7 +289,7 @@ struct TVShortDramaPlayerView: View {
                     Spacer(minLength: 0)
                     bottomControls
                 }
-                .padding(.vertical, inset)
+                .padding(.vertical, TVFullUILayout.verticalSafeArea)
                 .opacity(scrubTarget == nil ? 1 : 0)
                 .disabled(scrubTarget != nil)
                 .accessibilityHidden(scrubTarget != nil)
@@ -280,7 +297,7 @@ struct TVShortDramaPlayerView: View {
 
                 if duration > 0 {
                     progressControl
-                        .padding(.bottom, timelineBottomPadding)
+                        .padding(.bottom, TVPlayerTimeline.bottomInset)
                 }
             }
             .padding(.horizontal, inset)
@@ -288,10 +305,6 @@ struct TVShortDramaPlayerView: View {
         .foregroundStyle(.white)
         .defaultFocus($focusedControl, defaultControl)
         .transition(.opacity)
-    }
-
-    private var timelineBottomPadding: CGFloat {
-        TVFullUIPlayerControlMetrics.bottomControlBand + TVPlayerTimeline.buttonGap
     }
 
     private var bottomControls: some View {
@@ -323,14 +336,14 @@ struct TVShortDramaPlayerView: View {
                 .disabled(model.episodes.isEmpty)
             }
             TVFullUIPlayerControlGroup {
-                Button { presentPanel(.settings, from: .rate) } label: {
-                    Text(rateLabel(playbackRate))
-                        .font(.system(size: 26, weight: .semibold))
+                Button { presentPanel(.rate, from: .rate) } label: {
+                    Text(tvPlayerRateLabel(playbackRate))
+                        .font(.system(size: 26, weight: .semibold)).monospacedDigit()
                 }
                 .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focusedControl == .rate, shape: .capsule))
                 .focused($focusedControl, equals: .rate)
                 .accessibilityLabel("倍速")
-                .accessibilityValue(rateLabel(playbackRate))
+                .accessibilityValue(tvPlayerRateLabel(playbackRate))
                 controlButton("设置", symbol: "gearshape", control: .settings) { presentPanel(.settings, from: .settings) }
             }
         }
@@ -382,8 +395,8 @@ struct TVShortDramaPlayerView: View {
             Image(systemName: symbol).font(.system(size: 30, weight: .bold))
                 .frame(width: 40, height: 40)
         }
-        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true,
-                                                     isFocused: focusedControl == control, shape: .circle))
+        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focusedControl == control,
+                                                     shape: .circle, isPrimary: control == .playPause))
         .focused($focusedControl, equals: control)
         .accessibilityLabel(title)
     }
@@ -393,7 +406,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private var shouldPlayPreparedMedia: Bool {
-        wantsPreparedPlayback && scenePhase == .active && panel == nil && !isClosingPanel
+        wantsPreparedPlayback && scenePhase == .active
     }
 
     private var defaultControl: Control {
@@ -414,7 +427,8 @@ struct TVShortDramaPlayerView: View {
                     .focused($focusedControl, equals: .exit)
             }
         }
-        .padding(80)
+        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.vertical, TVFullUILayout.verticalSafeArea)
     }
 
     private var canSeek: Bool {
@@ -496,7 +510,7 @@ struct TVShortDramaPlayerView: View {
     private func selectEpisode(_ id: String) {
         // The model deliberately keeps the existing request for the loading target.
         // Do not cancel its parent task before taking that same-target no-op path.
-        guard !didCleanup, !isClosingPanel,
+        guard !didCleanup,
               !(model.isLoading && model.selectedEpisodeID == id) else { return }
         persistCurrentProgress()
         let changesPlayback = id != model.selectedEpisodeID || model.hasFinished || model.playback == nil
@@ -507,13 +521,12 @@ struct TVShortDramaPlayerView: View {
             guard !Task.isCancelled, !didCleanup else { return }
             if changesPlayback {
                 wantsPreparedPlayback = true
-                controller.setDesiredPlayback(scenePhase == .active && panel == nil, applyImmediately: false)
+                controller.setDesiredPlayback(scenePhase == .active, applyImmediately: false)
                 await model.selectEpisode(id: id)
             }
             guard !Task.isCancelled, !didCleanup else { return }
             if selectedPanel != nil, presentationToken == panelGeneration {
-                await dismissPanel(resuming: changesPlayback ? scenePhase == .active : resumeAfterPanel,
-                                   generation: presentationToken)
+                closePanel()
             }
         }
     }
@@ -542,59 +555,45 @@ struct TVShortDramaPlayerView: View {
     }
 
     private func presentPanel(_ kind: TVShortDramaPanelKind, from source: Control) {
-        guard !didCleanup, panel == nil, !isClosingPanel, !isSeeking else { return }
-        showsEpisodeGroups = false
+        guard !didCleanup, panel == nil, !isSeeking else { return }
+        panelPage = .main
         hideTask?.cancel()
         panelOperation?.cancel()
         panelGeneration = UUID()
-        let token = panelGeneration
+        panelSourceControl = source
+        focusedControl = nil
+        withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) { panel = kind }
         panelOperation = Task { @MainActor in
+            guard !Task.isCancelled, !didCleanup else { return }
+            // Hold autoplay at EOF without touching the current play/pause intent.
             await model.setEpisodesPresented(true)
-            guard !Task.isCancelled, !didCleanup, token == panelGeneration else { return }
-            resumeAfterPanel = controller.wantsPlayback
-            controller.setDesiredPlayback(false)
-            focusedControl = nil
-            panelSourceControl = source
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) { panel = kind }
         }
     }
 
     private func closePanel() {
-        guard panel != nil, !isClosingPanel else { return }
+        guard panel != nil, !didCleanup else { return }
         panelOperation?.cancel()
-        panelGeneration = UUID()
         let token = panelGeneration
-        panelOperation = Task { @MainActor in
-            await dismissPanel(resuming: resumeAfterPanel, generation: token)
-        }
-    }
-
-    private func dismissPanel(resuming: Bool, generation: UUID) async {
-        guard !Task.isCancelled, !didCleanup, generation == panelGeneration else { return }
-        let closedPanel = panel
-        isClosingPanel = true
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
+        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion), completionCriteria: .removed) {
             panel = nil
             showsControls = true
+        } completion: {
+            // A new drawer owns its own EOF hold, even if it opened mid-transition.
+            guard !didCleanup, token == panelGeneration, panel == nil else { return }
+            panelOperation = Task { @MainActor in
+                guard !Task.isCancelled, !didCleanup, token == panelGeneration else { return }
+                // Releasing a held EOF can start a new episode. Let the model own that request.
+                panelOperation = nil
+                await model.setEpisodesPresented(false)
+            }
         }
-        // Keep the EOF hold until the outgoing panel is no longer covering the controls.
-        if closedPanel != nil, !reduceMotion {
-            try? await Task.sleep(for: .milliseconds(280))
-        }
-        guard !Task.isCancelled, !didCleanup, generation == panelGeneration, panel == nil else { return }
-        controller.setDesiredPlayback(resuming && scenePhase == .active && !model.hasFinished)
-        isClosingPanel = false
         focusedControl = showsStatus ? .retry : panelSourceControl
         scheduleHide()
-        // Releasing a held EOF may await the next episode's network request. Restore
-        // controls first, and don't let a later panel opening cancel that request.
-        panelOperation = nil
-        await model.setEpisodesPresented(false)
     }
 
     private func handleBackCommand() {
-        guard !isClosingPanel, !didCleanup else { return }
-        if panel == .episodes, showsEpisodeGroups { showsEpisodeGroups = false }
+        guard !didCleanup else { return }
+        if panel != nil, panelPage != .main { panelPage = .main }
         else if panel != nil { closePanel() }
         else if scrubTarget != nil { finishSeek(at: nil) }
         else if showsControls, !showsStatus, model.playback != nil { hideControls() }
@@ -602,7 +601,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private func revealControls() {
-        guard panel == nil, !isClosingPanel, !didCleanup else { return }
+        guard panel == nil, !didCleanup else { return }
         withAnimation(visibilityAnimation) { showsControls = true }
         if focusedControl == nil || focusedControl == .reveal || showsStatus {
             focusedControl = defaultControl
@@ -610,8 +609,8 @@ struct TVShortDramaPlayerView: View {
         scheduleHide()
     }
 
-    private var visibilityAnimation: Animation {
-        TVFullUIPlayerControlMetrics.visibilityAnimation(reduceMotion: reduceMotion)
+    private var visibilityAnimation: Animation? {
+        TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
     }
 
     private func hideControls() {
@@ -621,8 +620,8 @@ struct TVShortDramaPlayerView: View {
     }
 
     private var canAutoHide: Bool {
-        showsControls && panel == nil && !isClosingPanel && !isPreparing && !isSeeking
-            && focusedControl != .progress && controller.wantsPlayback && !model.hasFinished
+        showsControls && panel == nil && !isPreparing && !isSeeking
+            && focusedControl != nil && focusedControl != .progress && controller.wantsPlayback && !model.hasFinished
             && model.errorMessage == nil && model.playback != nil && scenePhase == .active && !voiceOverEnabled
     }
 
@@ -640,6 +639,8 @@ struct TVShortDramaPlayerView: View {
         let id = model.playback?.id
         while !Task.isCancelled, !didCleanup, id == model.playback?.id {
             controller.restoreIfPossible(model: model, onReady: playbackReady)
+            let status = controller.playbackStatus(for: id)
+            isPlaying = status.isPlaying && !status.isPreparing
             if let sample = controller.timeSample(for: id) {
                 currentTime = sample.current.isFinite ? max(0, sample.current) : 0
                 duration = sample.duration.isFinite ? max(0, sample.duration) : 0
@@ -686,39 +687,32 @@ struct TVShortDramaPlayerView: View {
         playbackSession.invalidate(releasingResources: false)
     }
 
-    private func exit() { cleanup(); onExit() }
+    private func exit() {
+        guard !didCleanup else { return }
+        cleanup()
+        onExit()
+    }
 }
 
-private enum TVShortDramaPanelKind { case episodes, settings }
+private enum TVShortDramaPanelKind { case episodes, rate, settings }
 
-private struct TVShortDramaSelectionPanel: View {
+private struct TVShortDramaSelectionPanel: View, TVEpisodePanelRows {
     let kind: TVShortDramaPanelKind
     let model: ShortDramaPlaybackModel
     @Binding var rate: Float
-    @Binding var showsEpisodeGroups: Bool
+    @Binding var pictureMode: TVPlayerAspectMode
+    @Binding var sleepTimer: TVPlaybackSleepTimer?
+    @Binding var page: TVEpisodePanelPage
     let onSelect: (String) -> Void
     let onClose: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @FocusState private var focus: Item?
+    var panelFocus: FocusState<Item?>.Binding { $focus }
     @State private var browseGroupID: String?
     @State private var didChooseGroup = false
     @State private var requestedFocus: Item?
-    @State private var focusRequest = UUID()
-    private enum Item: Hashable { case close, groupPicker, group(String), episode(String), rate(Float), autoplay }
-    private let rates: [Float] = [0.75, 1, 1.25, 1.5, 2, 3]
-
-    init(kind: TVShortDramaPanelKind, model: ShortDramaPlaybackModel, rate: Binding<Float>,
-         showsEpisodeGroups: Binding<Bool>, onSelect: @escaping (String) -> Void, onClose: @escaping () -> Void) {
-        self.kind = kind
-        self.model = model
-        _rate = rate
-        _showsEpisodeGroups = showsEpisodeGroups
-        self.onSelect = onSelect
-        self.onClose = onClose
-        let groups = ShortDramaEpisodeGroup.make(from: model.episodes)
-        _browseGroupID = State(initialValue: groups.first { $0.contains(episodeID: model.selectedEpisodeID) }?.id
-            ?? groups.first?.id)
-    }
+    private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2, 3]
 
     private var groups: [ShortDramaEpisodeGroup] { ShortDramaEpisodeGroup.make(from: model.episodes) }
     private var selectedGroup: ShortDramaEpisodeGroup? {
@@ -726,150 +720,112 @@ private struct TVShortDramaSelectionPanel: View {
             ?? groups.first { $0.contains(episodeID: model.selectedEpisodeID) }
             ?? groups.first
     }
-    private var visibleEpisodes: [ShortDramaEpisode] { selectedGroup?.episodes ?? [] }
+
     private var initialFocus: Item {
-        guard kind == .episodes else { return .rate(rate) }
-        if selectedGroup?.contains(episodeID: model.selectedEpisodeID) == true,
-           let id = model.selectedEpisodeID { return .episode(id) }
-        return visibleEpisodes.first.map { .episode($0.id) } ?? .close
-    }
-
-    private func requestFocus(_ item: Item) {
-        requestedFocus = item
-        focusRequest = UUID()
-    }
-
-    private func chooseGroup(_ group: ShortDramaEpisodeGroup) {
-        browseGroupID = group.id
-        didChooseGroup = true
-        showsEpisodeGroups = false
+        switch kind {
+        case .episodes:
+            if selectedGroup?.contains(episodeID: model.selectedEpisodeID) == true,
+               let id = model.selectedEpisodeID { return .episode(id) }
+            return selectedGroup?.episodes.first.map { .episode($0.id) } ?? .close
+        case .rate: return .rate(rate)
+        case .settings: return .autoplay
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            TVPlayerPanelHeader(title: Text(kind == .episodes ? "选集" : "播放设置"), subtitle: Text(subtitle)) {
-                TVPlayerPanelCloseButton(isFocused: focus == .close, action: onClose)
-                    .focused($focus, equals: .close)
-                    .accessibilityLabel("关闭\(kind == .episodes ? "选集" : "播放设置")")
-            }
-            if kind == .episodes, groups.count > 1, !showsEpisodeGroups, let group = selectedGroup {
-                option("区间：\(group.title)", item: .groupPicker, selected: false) {
-                    didChooseGroup = false
-                    showsEpisodeGroups = true
-                }
-                .padding(.horizontal, 10)
-                .accessibilityLabel("选择剧集区间")
-                .accessibilityValue("当前浏览\(group.title)")
-            }
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 4) {
-                        if kind == .episodes {
-                            if showsEpisodeGroups {
-                                ForEach(groups) { group in
-                                    let selected = group.id == selectedGroup?.id
-                                    option(group.title, item: .group(group.id), selected: selected) {
-                                        chooseGroup(group)
-                                    }
-                                    .id("group:\(group.id)")
-                                    .accessibilityValue(selected ? "当前浏览区间" : group.title)
-                                }
-                            } else {
-                                ForEach(visibleEpisodes) { episode in
-                                    let selected = model.selectedEpisodeID == episode.id
-                                    let item = Item.episode(episode.id)
-                                    option(episode.title, item: item, selected: selected,
-                                           lockTitle: RoomPlaybackResolver.lockBadgeTitle(for: episode.quality)) {
-                                        onSelect(episode.id)
-                                    }
-                                    .id(episode.id)
-                                    .accessibilityValue(selected ? "当前集" : "第\(episode.number)集")
-                                }
-                            }
-                        } else {
-                            ForEach(rates, id: \.self) { value in
-                                option(rateLabel(value), item: .rate(value), selected: rate == value) { rate = value }
-                            }
-                            option("自动连播", item: .autoplay, selected: model.autoplay) { model.autoplay.toggle() }
-                                .accessibilityValue(model.autoplay ? "已开启" : "已关闭")
-                        }
-                    }
+        @Bindable var model = model
+        return panelContent(title: title, subtitle: subtitle, page: page, target: requestedFocus ?? initialFocus,
+                            onBack: onClose) {
+            if kind == .episodes, groups.count > 1, let group = selectedGroup {
+                option("区间：\(group.title)", item: .rangePicker, opensPage: true) { page = .ranges }
+                    .accessibilityLabel("选择剧集区间")
+                    .accessibilityValue("当前浏览\(group.title)")
                     .padding(10)
-                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
-                .task(id: focusRequest) {
-                    let target = requestedFocus ?? initialFocus
-                    switch target {
-                    case .episode(let id): proxy.scrollTo(id, anchor: .center)
-                    case .group(let id): proxy.scrollTo("group:\(id)", anchor: .center)
-                    default: break
-                    }
-                    // Preserve the existing scroll -> layout yield -> focus ordering.
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    focus = target
-                }
+                    .tvInnerGroupSurface(cornerRadius: 16)
             }
-            Spacer(minLength: 0)
+        } rows: {
+            switch kind {
+            case .episodes: episodeChoices
+            case .rate: rateChoices(Self.rates, rate: $rate)
+            case .settings:
+                playbackChoices(autoplay: $model.autoplay, pictureMode: $pictureMode,
+                                sleepTimer: $sleepTimer, page: $page)
+            }
         }
-        .tvPlayerPanelSurface()
-        .onChange(of: showsEpisodeGroups) { _, presented in
-            if presented, let id = selectedGroup?.id { requestFocus(.group(id)) }
-            else {
-                requestFocus(didChooseGroup || groups.count <= 1 ? initialFocus : .groupPicker)
+        .onChange(of: page) { previous, current in
+            switch current {
+            case .ranges:
+                if let group = selectedGroup { requestedFocus = .group(group.id) }
+            case .sleepTimer:
+                requestedFocus = .minutes(sleepTimer?.minutes ?? 0)
+            case .main:
+                if previous == .sleepTimer { requestedFocus = .sleepTimer }
+                else if didChooseGroup, let episode = selectedGroup?.episodes.first {
+                    requestedFocus = .episode(episode.id)
+                } else { requestedFocus = groups.count > 1 ? .rangePicker : initialFocus }
                 didChooseGroup = false
+            case .seasons: break
             }
         }
-        .onChange(of: model.episodes.map(\.id)) { _, _ in
+        .onChange(of: model.episodes.map(\.id)) {
+            guard kind == .episodes else { return }
             if !groups.contains(where: { $0.id == browseGroupID }) {
-                browseGroupID = groups.first { $0.contains(episodeID: model.selectedEpisodeID) }?.id
-                    ?? groups.first?.id
-                if showsEpisodeGroups, let id = selectedGroup?.id { requestFocus(.group(id)) }
-                else { requestFocus(initialFocus) }
+                browseGroupID = selectedGroup?.id
+                if page == .ranges, let group = selectedGroup { requestedFocus = .group(group.id) }
+                else { requestedFocus = initialFocus }
             }
-            if groups.count <= 1 { showsEpisodeGroups = false }
+            if groups.count <= 1 { page = .main }
         }
     }
 
-    private var subtitle: String {
-        guard kind == .episodes else { return "当前：\(rateLabel(rate))" }
+    @ViewBuilder
+    private var episodeChoices: some View {
+        if page == .ranges {
+            ForEach(groups) { group in
+                let selected = group.id == selectedGroup?.id
+                option(group.title, item: .group(group.id), selected: selected) {
+                    browseGroupID = group.id
+                    didChooseGroup = true
+                    page = .main
+                }
+                .accessibilityValue(selected ? "当前浏览区间" : group.title)
+            }
+        } else if let group = selectedGroup {
+            ForEach(group.episodes) { episode in
+                let selected = model.selectedEpisodeID == episode.id
+                option(episode.title, item: .episode(episode.id), selected: selected,
+                       lockTitle: RoomPlaybackResolver.lockBadgeTitle(for: episode.quality)) {
+                    onSelect(episode.id)
+                }
+                .accessibilityValue(selected ? "当前集" : "第\(episode.number)集")
+            }
+        }
+    }
+
+    private var title: String {
+        switch kind {
+        case .episodes: page == .ranges ? "选择剧集区间" : "选集"
+        case .rate: "倍速"
+        case .settings: page == .sleepTimer ? "定时关闭" : "播放设置"
+        }
+    }
+
+    private var subtitle: String? {
+        if kind == .settings { return nil }
+        if kind == .rate { return "当前：\(tvPlayerRateLabel(rate))" }
         var parts = ["\(model.episodes.count) 集", model.selectedEpisode?.title ?? "尚未选择"]
         if let episode = model.selectedEpisode {
             parts.append(PlaybackDisplay.lineTitle(for: episode.cdn, index: 0))
         }
-        if let note = model.selectionNote {
-            parts.append(note)
-        }
+        if let note = model.selectionNote { parts.append(note) }
         return parts.joined(separator: " · ")
-    }
-
-    private func option(_ title: String, item: Item, selected: Bool, lockTitle: String? = nil, action: @escaping () -> Void) -> some View {
-        let focused = focus == item
-        return Button(action: action) {
-            HStack(spacing: 14) {
-                Text(title).font(.system(size: 28, weight: selected || focused ? .semibold : .regular))
-                    .foregroundStyle(selected ? .white : .white.opacity(focused ? 0.95 : 0.8))
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                if let lockTitle { TVPlayerLockBadge(title: lockTitle) }
-                if selected {
-                    Image(systemName: "checkmark").font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            .padding(.horizontal, 20).padding(.vertical, 16)
-            .contentShape(Rectangle())
-            .background(selected ? Color.accentColor.opacity(0.2) : focused ? .white.opacity(0.25) : .clear,
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(TVQualityItemButtonStyle(isFocused: focused, reduceMotion: reduceMotion))
-        .focused($focus, equals: item)
     }
 }
 
 private struct TVShortDramaPlayerSurface: View {
     let playback: ShortDramaPlayback
     let rate: Float
+    let pictureMode: TVPlayerAspectMode
     let desiredPlayback: Bool
     let model: ShortDramaPlaybackModel
     let controller: KSShortDramaPlayerController
@@ -879,11 +835,13 @@ private struct TVShortDramaPlayerSurface: View {
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
     @State private var options: KSOptions
 
-    init(playback: ShortDramaPlayback, rate: Float, desiredPlayback: Bool, model: ShortDramaPlaybackModel,
+    init(playback: ShortDramaPlayback, rate: Float, pictureMode: TVPlayerAspectMode,
+         desiredPlayback: Bool, model: ShortDramaPlaybackModel,
          controller: KSShortDramaPlayerController, playbackSession: KSPlayerPlaybackSession,
          onReady: @escaping (UUID) -> Void, onCompleted: @escaping () -> Void) {
         self.playback = playback
         self.rate = rate
+        self.pictureMode = pictureMode
         self.desiredPlayback = desiredPlayback
         self.model = model
         self.controller = controller
@@ -906,7 +864,7 @@ private struct TVShortDramaPlayerSurface: View {
             .onStateChanged { layer, state in
                 guard model.playback?.id == playback.id, controller.playbackID == playback.id,
                       layer === coordinator.playerLayer else { return }
-                layer.player.contentMode = .scaleAspectFit
+                applyPictureMode()
                 playbackSession.attach(playerLayer: layer)
                 playbackSession.activate()
                 layer.player.playbackRate = rate
@@ -942,14 +900,20 @@ private struct TVShortDramaPlayerSurface: View {
                     coordinator, playbackID: playback.id, url: playback.url,
                     resumePosition: playback.resumePosition, desiredPlayback: desiredPlayback
                 )
+                applyPictureMode()
             }
             .onChange(of: rate) { _, rate in coordinator.playbackRate = rate }
+            .onChange(of: pictureMode) { applyPictureMode() }
             .onDisappear { controller.release(coordinator, playbackID: playback.id) }
     }
-}
 
-private func rateLabel(_ rate: Float) -> String {
-    "\(rate.formatted(.number.precision(.fractionLength(0...2))))×"
+    private func applyPictureMode() {
+        guard model.playback?.id == playback.id, controller.playbackID == playback.id,
+              let layer = coordinator.playerLayer else { return }
+        let mode = pictureMode.contentMode
+        if layer.player.contentMode != mode { layer.player.contentMode = mode }
+        if layer.subtitleView.contentMode != mode { layer.subtitleView.contentMode = mode }
+    }
 }
 
 #else

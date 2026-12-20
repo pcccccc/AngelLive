@@ -23,12 +23,14 @@ public struct LiveModel: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let userId: String
     public let roomId: String
     public let liveWatchedCount: String?
-    /// 收藏身份元数据(roomId/userId/昵称/头像/标题)的最后更新时间。仅用于收藏同步的
-    /// 多设备身份合并(远端新于本地→取远端身份),**不参与** `liveState` 同步,也不参与
+    /// 收藏身份元数据及置顶状态的最后更新时间。仅用于收藏同步的
+    /// 多设备合并(新者胜),**不参与** `liveState` 同步,也不参与
     /// `==`/`hash`(身份相等口径仍是 liveType+roomId)。旧 JSON / 非收藏来源缺该字段时解码为 nil。
     public var identityUpdatedAt: Date?
+    /// 置顶时间，取消置顶及旧版收藏为 nil。取消操作仍更新 identityUpdatedAt。
+    public var pinnedAt: Date? = nil
 
-    public init(userName: String, roomTitle: String, roomCover: String, userHeadImg: String, liveType: LiveType, liveState: String?, userId: String, roomId: String, liveWatchedCount: String?, identityUpdatedAt: Date? = nil) {
+    public init(userName: String, roomTitle: String, roomCover: String, userHeadImg: String, liveType: LiveType, liveState: String?, userId: String, roomId: String, liveWatchedCount: String?, identityUpdatedAt: Date? = nil, pinnedAt: Date? = nil) {
         self.userName = userName
         self.roomTitle = roomTitle
         self.roomCover = roomCover
@@ -39,6 +41,7 @@ public struct LiveModel: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.roomId = roomId
         self.liveWatchedCount = liveWatchedCount
         self.identityUpdatedAt = identityUpdatedAt
+        self.pinnedAt = pinnedAt
     }
 
     public var description: String {

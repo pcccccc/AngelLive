@@ -33,7 +33,17 @@ struct MacRoomPlaybackDestination: View {
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
     @State private var playerWindow: NSWindow?
     @State private var closeCoordinator = MacPlayerCloseCoordinator()
+    @State private var windowAspectController = MacPlayerWindowAspectController()
     @State private var routedRoom: LiveModel
+
+    private var isPlayerWindow: Bool {
+        if case .playerWindow = presentation { return true }
+        return false
+    }
+
+    private var activeWindowAspectController: MacPlayerWindowAspectController? {
+        usesFullUI && isPlayerWindow ? windowAspectController : nil
+    }
 
     init(
         room: LiveModel,
@@ -76,18 +86,27 @@ struct MacRoomPlaybackDestination: View {
             }
         }
         .fullUIArcLoadingStyle(isEnabled: usesFullUI)
+        .environment(\.macPlayerWindowAspectController, activeWindowAspectController)
         .onChange(of: playerWindow, initial: true) { _, window in
             closeCoordinator.bind(to: usesFullUI ? window : nil)
+            windowAspectController.bind(to: activeWindowAspectController != nil ? window : nil)
         }
         .onChange(of: usesFullUI) { _, enabled in
             closeCoordinator.bind(to: enabled ? playerWindow : nil)
+            windowAspectController.bind(to: enabled && isPlayerWindow ? playerWindow : nil)
         }
         .onChange(of: acceptsCommands, initial: true) { _, acceptsCommands in
             closeCoordinator.suppressesFullscreenToolbar = acceptsCommands
         }
-        .onChange(of: routedRoom.id) { _, _ in closeCoordinator.cancelPendingClose() }
+        .onChange(of: routedRoom.id) { _, _ in
+            closeCoordinator.cancelPendingClose()
+            windowAspectController.resetForMediaChange()
+        }
         .onChange(of: room) { _, newRoom in routedRoom = newRoom }
-        .onDisappear { closeCoordinator.invalidate() }
+        .onDisappear {
+            closeCoordinator.invalidate()
+            windowAspectController.invalidate()
+        }
     }
 
     /// Shell playback keeps its existing dismissal path.

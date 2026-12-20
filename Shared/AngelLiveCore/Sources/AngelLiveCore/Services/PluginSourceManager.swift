@@ -450,13 +450,17 @@ public final class PluginSourceManager: @unchecked Sendable {
         allowDirectInput: Bool,
         detectPlaylist: Bool
     ) async -> PluginSourceInputResult {
+        // FullUI cancels its input task on dismissal. A cancelled request is not an unreachable source.
+        var inputCancelled: Bool { detectPlaylist && Task.isCancelled }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .sources([]) }
+        guard !trimmed.isEmpty, !inputCancelled else { return .sources([]) }
 
         errorMessage = nil
         await PluginSourceKeyService.shared.fetchKeys()
+        guard !inputCancelled else { return .sources([]) }
 
         let resolvedCandidates = await PluginSourceKeyService.shared.resolveKey(trimmed)
+        guard !inputCancelled else { return .sources([]) }
         // 非 key 且不允许直接输入(用于区分订阅源 vs 视频书签):交回调用方按视频处理。
         if resolvedCandidates == nil, !allowDirectInput {
             return .sources([])
@@ -474,21 +478,24 @@ public final class PluginSourceManager: @unchecked Sendable {
 
         // 依次尝试候选(镜像),第一个成功的成为持久化的源。
         // 添加订阅源本身不下载 JS、不触发安装,无需 consent;
-        // 安装时结合索引与暂存的 manifest 一次确认所有登录插件。
+        // 安装时结合索引与暂存的 manifest 确认登录要求。
         var lastError: Error?
         for candidate in candidates {
             guard let url = URL(string: candidate) else { continue }
             do {
                 let index = try await fetchIndexWithTimeout(url: url)
+                guard !inputCancelled else { return .sources([]) }
                 persistSourceIfNeeded(candidate)
                 applyFetchedIndex(index, sourceURL: candidate)
                 return .sources([candidate])
             } catch LiveParsePluginIndexFetchError.nonJSONResponse(let diagnostics)
                         where detectPlaylist && diagnostics.isPlaylist {
+                guard !inputCancelled else { return .sources([]) }
                 // m3u 播放列表不是插件源：不持久化、不标记异常。
                 errorMessage = nil
                 return .playlist(url: candidate)
             } catch {
+                guard !inputCancelled else { return .sources([]) }
                 lastError = error
                 Logger.warning(
                     "Source validation failed for \(LiveParsePluginUpdater.redactedOrigin(for: url)): \(Self.friendlySourceErrorDescription(error))",
@@ -498,6 +505,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         }
 
         // 所有候选都拉取失败:乐观地把主候选存下来并标记异常,源不丢,用户可重试/删除。
+        guard !inputCancelled else { return .sources([]) }
         persistSourceIfNeeded(primary)
         if let lastError {
             sourceHealth[primary] = .failed(sourceErrorDescription(lastError))
@@ -667,7 +675,19 @@ public final class PluginSourceManager: @unchecked Sendable {
     }
 
     @MainActor
-    public func refreshCatalogFromLoadedSources() async {
+    private var healthySourceURLs: [String] {
+        sourceURLs.filter { if case .healthy = sourceHealth[$0] { true } else { false } }
+    }
+
+    /// After adding a source, management can restore the ordered union of healthy
+    /// snapshots without fetching every index a second time.
+    @MainActor
+    public func refreshCatalogFromLoadedSources(displaysAllSources: Bool = false) async {
+        if displaysAllSources {
+            displayedSources = healthySourceURLs
+            publishCatalogs()
+            return
+        }
         if sourceRemotePlugins.isEmpty && !sourceURLs.isEmpty {
             await refreshAvailableUpdates()
         } else {
@@ -762,7 +782,7 @@ public final class PluginSourceManager: @unchecked Sendable {
             sourceHealth = [:]
             displayedSources = []
         } else if refreshDisplaysAllSources {
-            displayedSources = sourceURLs.filter { if case .healthy = sourceHealth[$0] { true } else { false } }
+            displayedSources = healthySourceURLs
         }
         saveSourcePluginIds()
         publishCatalogs()
@@ -869,11 +889,13 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// The input order is retained after de-duplication; catalog entries not in
     /// the requested scope, already-installed entries, and in-flight entries
     /// are excluded before the first suspension.
+    /// Individual confirmation asks as each login plugin is reached and skips only declined entries.
     @MainActor
     @discardableResult
     public func installPlugins(
         pluginIds: [String],
-        sourceURLs: [String]? = nil
+        sourceURLs: [String]? = nil,
+        confirmLoginIndividually: Bool = false
     ) async -> Int {
         guard !isManagementBusy else { return 0 }
 
@@ -888,6 +910,8 @@ public final class PluginSourceManager: @unchecked Sendable {
         return await Self.runInstallBatch(
             installBatch, candidates: candidates, updater: updater,
             pluginManager: pluginManager, consentRequester: consentRequester,
+            consentDenialPolicy: confirmLoginIndividually ? .confirmIndividually : .cancelBatch,
+            individualInstall: confirmLoginIndividually,
             streamsInstalls: true, progress: installationProgressStore
         )
     }
@@ -965,7 +989,13 @@ public final class PluginSourceManager: @unchecked Sendable {
                     return .finished(outcome(for: error, item: displayItem))
                 }
             },
-            didFinishPlugin: { id in progress.clear(for: id) },
+            didFinishPlugin: { id in
+                // A staged plugin may be declined while later entries are still waiting for permission.
+                if consentDenialPolicy == .confirmIndividually, batch.outcomes[id] == .cancelled {
+                    candidatesById[id]?.installState = .notInstalled
+                }
+                progress.clear(for: id)
+            },
             install: { id in
                 guard let entry = staged[id], let item = candidatesById[id] else {
                     return .failed("插件已移除，请重新加载订阅源。")
@@ -1508,14 +1538,14 @@ public final class PluginSourceManager: @unchecked Sendable {
 
     @MainActor
     private var invalidSourceURLDescription: String {
-        PersistentSyncRetryCoordinator.shared.isFullUIEnabled
+        isFullUIEnabled()
             ? Self.friendlySourceErrorDescription(URLError(.badURL))
             : "无效的 URL"
     }
 
     @MainActor
     func sourceErrorDescription(_ error: Error) -> String {
-        PersistentSyncRetryCoordinator.shared.isFullUIEnabled
+        isFullUIEnabled()
             ? Self.friendlySourceErrorDescription(error)
             : Self.detailedErrorDescription(error)
     }

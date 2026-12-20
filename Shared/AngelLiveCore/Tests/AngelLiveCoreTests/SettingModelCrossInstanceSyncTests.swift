@@ -52,7 +52,8 @@ struct SettingModelCrossInstanceSyncTests {
         let make = Model.init(defaults:changes:)
         let paths: [PartialKeyPath<Model>] = [
             \.vodAutoplayEnabled, \.roomEntryAnimation, \.generalDisableMaterialBackground,
-            \.globalGeneralSettingFavoriteStyle, \.enablePlayerGesture, \.developerModeEnabled
+            \.globalGeneralSettingFavoriteStyle, \.enablePlayerGesture, \.developerModeEnabled,
+            \.tvStartupTab, \.tvLastVisitedTabRawValue
         ]
         try await check(make: make, paths: paths, \.vodAutoplayEnabled, key: Model.globalVodAutoplay,
                         initial: true, write: false, stored: false)
@@ -66,6 +67,29 @@ struct SettingModelCrossInstanceSyncTests {
                         initial: true, write: false, stored: false)
         try await check(make: make, paths: paths, \.developerModeEnabled, key: Model.globalDeveloperMode,
                         initial: false, write: true, stored: true)
+        try await check(make: make, paths: paths, \.tvStartupTab, key: "SimpleLive.Setting.tvStartupTab",
+                        initial: .recommended, write: .lastVisited, stored: "lastVisited")
+        try await check(make: make, paths: paths, \.tvLastVisitedTabRawValue, key: "SimpleLive.Setting.tvLastVisitedTab",
+                        initial: nil, write: "search", stored: "search")
+    }
+
+    @Test func startupChoiceAndLastVisitedPageAreIndependent() throws {
+        let suite = "SettingModelCrossInstanceSyncTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("unknown", forKey: GeneralSettingModel.tvStartupTabKey)
+        let model = GeneralSettingModel(defaults: defaults, changes: ObservationRegistrar())
+        #expect(model.tvStartupTab == .recommended)
+        #expect(TVStartupTab.allCases.map(\.displayTitle) == ["推荐", "收藏", "平台", "上次所在页"])
+
+        model.tvStartupTab = .favorites
+        model.tvLastVisitedTabRawValue = "settings"
+        let reopened = GeneralSettingModel(defaults: defaults, changes: ObservationRegistrar())
+        #expect(reopened.tvStartupTab == .favorites)
+        #expect(reopened.tvLastVisitedTabRawValue == "settings")
+        model.tvLastVisitedTabRawValue = nil
+        #expect(defaults.object(forKey: GeneralSettingModel.tvLastVisitedTabKey) == nil)
+        #expect(reopened.tvStartupTab == .favorites)
     }
 
     @Test func playerPreferencesNotifyAndPersist() async throws {

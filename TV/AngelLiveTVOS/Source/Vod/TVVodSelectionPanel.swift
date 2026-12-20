@@ -4,7 +4,177 @@ import AngelLiveDependencies
 import SharedAssets
 import SwiftUI
 
-struct TVVodSelectionPanel: View {
+enum TVEpisodePanelPage: Hashable { case main, seasons, ranges, sleepTimer }
+
+enum TVEpisodePanelItem: Hashable {
+    case close, seasonPicker, rangePicker, season(String), range(Int), group(String), episode(String)
+    case subtitle(String?), audio(Int32), delayDown, delayReset, delayUp, font(OnDemandSubtitleFontSizeTier)
+    case rate(Float), autoplay, picture(TVPlayerAspectMode), source(String), sleepTimer, minutes(Int)
+}
+
+/// Short drama and VOD keep their own catalog and playback policy. They share the
+/// drawer hierarchy, focus targets and presentation of transport settings.
+@MainActor
+protocol TVEpisodePanelRows {
+    var panelFocus: FocusState<TVEpisodePanelItem?>.Binding { get }
+    var reduceMotion: Bool { get }
+}
+
+extension TVEpisodePanelRows {
+    typealias Item = TVEpisodePanelItem
+
+    func panelContent<Rows: View>(
+        title: String, subtitle: String?, page: TVEpisodePanelPage, target: Item,
+        onBack: @escaping () -> Void, @ViewBuilder filters: () -> some View, @ViewBuilder rows: @escaping () -> Rows
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 28) {
+            TVPlayerPanelHeader(title: Text(title), subtitle: subtitle.map { Text(verbatim: $0) }) {
+                TVPlayerPanelCloseButton(isFocused: panelFocus.wrappedValue == .close, isBack: page != .main,
+                                         action: onBack)
+                    .focused(panelFocus, equals: .close)
+            }
+            VStack(spacing: 16) {
+                if page == .main { filters() }
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 4, content: rows)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .tvInnerGroupSurface(cornerRadius: 16)
+                    }
+                    .task(id: target) {
+                        proxy.scrollTo(target, anchor: .center)
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        panelFocus.wrappedValue = target
+                    }
+                }
+            }
+            .id(page)
+            .transition(.asymmetric(
+                insertion: .tvSubpagePushTransition(isForward: page != .main, reduceMotion: reduceMotion),
+                removal: .tvSubpagePushTransition(isForward: page == .main, reduceMotion: reduceMotion)
+            ))
+            Spacer(minLength: 0)
+        }
+        .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: page)
+        .tvPlayerPanelSurface()
+    }
+
+    func rateChoices(_ rates: [Float], rate: Binding<Float>) -> some View {
+        ForEach(rates, id: \.self) { value in
+            option(tvPlayerRateLabel(value), item: .rate(value), selected: rate.wrappedValue == value) {
+                rate.wrappedValue = value
+            }
+        }
+    }
+
+    @ViewBuilder
+    func playbackChoices(
+        autoplay: Binding<Bool>?, pictureMode: Binding<TVPlayerAspectMode>,
+        sleepTimer: Binding<TVPlaybackSleepTimer?>, page: Binding<TVEpisodePanelPage>
+    ) -> some View {
+        if page.wrappedValue == .sleepTimer {
+            ForEach(TVPlaybackSleepTimer.options, id: \.self) { minutes in
+                option(minutes == 0 ? "关闭" : "\(minutes) 分钟", item: .minutes(minutes),
+                       selected: (sleepTimer.wrappedValue?.minutes ?? 0) == minutes) {
+                    sleepTimer.wrappedValue = TVPlaybackSleepTimer.scheduled(minutes: minutes)
+                    page.wrappedValue = .main
+                }
+            }
+        } else {
+            if let autoplay {
+                Toggle("自动连播", isOn: autoplay)
+                    .toggleStyle(TVEpisodeAutoplayStyle(panelFocus: panelFocus, reduceMotion: reduceMotion))
+            }
+            row(.sleepTimer, action: { page.wrappedValue = .sleepTimer }) {
+                HStack(spacing: 14) {
+                    Text("定时关闭")
+                    Spacer(minLength: 8)
+                    if let timer = sleepTimer.wrappedValue {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Text(timer.remainingTime).font(TVFullUIType.cardMeta).monospacedDigit()
+                        }
+                    }
+                    Image(systemName: "chevron.forward").font(TVFullUIType.badge).accessibilityHidden(true)
+                }
+            }
+            TVPlayerAudioRouteRow()
+            heading("画面比例")
+            ForEach(TVPlayerAspectMode.allCases, id: \.self) { mode in
+                option(mode.rawValue, item: .picture(mode), selected: pictureMode.wrappedValue == mode) {
+                    pictureMode.wrappedValue = mode
+                }
+            }
+        }
+    }
+
+    func heading(_ title: String) -> some View {
+        Text(title).font(TVFullUIType.badge)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 20).padding(.top, 16)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    func option(_ title: String, item: Item, selected: Bool = false, opensPage: Bool = false,
+                lockTitle: String? = nil, action: @escaping () -> Void) -> some View {
+        row(item, selected: selected, action: action) {
+            HStack(spacing: 14) {
+                Text(verbatim: title).monospacedDigit().lineLimit(2)
+                Spacer(minLength: 0)
+                if let lockTitle { TVPlayerLockBadge(title: lockTitle) }
+                if opensPage {
+                    Image(systemName: "chevron.forward").font(TVFullUIType.badge).accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    func row<Label: View>(_ item: Item, selected: Bool = false, action: @escaping () -> Void,
+                          @ViewBuilder label: () -> Label) -> some View {
+        let focused = panelFocus.wrappedValue == item
+        return Button(action: action) {
+            HStack(spacing: 14) {
+                label()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(TVFullUIType.badge)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.system(size: 28, weight: focused || selected ? .semibold : .regular))
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, minHeight: TVFullUILayout.defaultControlHeight, alignment: .leading)
+            .contentShape(Rectangle())
+            .tvPanelRowHighlight(focused, isSelected: selected)
+        }
+        .buttonStyle(TVQualityItemButtonStyle(isFocused: focused, reduceMotion: reduceMotion))
+        .focused(panelFocus, equals: item)
+        .focusEffectDisabled()
+        .id(item)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct TVEpisodeAutoplayStyle: ToggleStyle, TVEpisodePanelRows {
+    let panelFocus: FocusState<Item?>.Binding
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        row(.autoplay, action: { configuration.isOn.toggle() }) {
+            HStack {
+                configuration.label
+                Spacer(minLength: 8)
+                Text(configuration.isOn ? "已开启" : "已关闭").font(TVFullUIType.cardMeta)
+            }
+        }
+        .accessibilityAddTraits(.isToggle)
+    }
+}
+
+struct TVVodSelectionPanel: View, TVEpisodePanelRows {
     enum Kind: Equatable {
         case episodes, tracks, rate, settings
 
@@ -12,35 +182,31 @@ struct TVVodSelectionPanel: View {
             switch self {
             case .episodes: "选集"
             case .tracks: "字幕与音轨"
-            case .rate, .settings: "播放设置"
+            case .rate: "倍速"
+            case .settings: "播放设置"
             }
         }
-    }
-
-    enum Page: Equatable { case main, seasons, ranges }
-
-    private enum Item: Hashable {
-        case close, seasonPicker, rangePicker, season(String), range(Int), episode(String)
-        case subtitle(String?), audio(Int32), delayDown, delayReset, delayUp, font(OnDemandSubtitleFontSizeTier)
-        case rate(Float), autoplay, picture(TVVodPictureMode), source(String)
     }
 
     let kind: Kind
     let model: VodPlaybackModel
     let controller: KSOnDemandPlayerController
     let settings: GeneralSettingModel
-    @Binding var page: Page
+    @Binding var page: TVEpisodePanelPage
     @Binding var rate: Float
-    @Binding var pictureMode: TVVodPictureMode
+    @Binding var pictureMode: TVPlayerAspectMode
+    @Binding var sleepTimer: TVPlaybackSleepTimer?
     let onSelect: (String) -> Void
     let onSource: (String) -> Void
     let onClose: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @FocusState private var focus: Item?
+    var panelFocus: FocusState<Item?>.Binding { $focus }
     @State private var seasonID: String?
     @State private var groupIndex = 0
     @State private var requestedFocus: Item = .close
+    @State private var didSelectFilter = false
 
     private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
     private var seasons: [VodSeason] { model.detail?.seasons ?? [] }
@@ -54,49 +220,32 @@ struct TVVodSelectionPanel: View {
     private var hasSeasonPicker: Bool { model.detail?.hasExplicitSeasons == true && seasons.count > 1 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            header
-            if kind == .episodes, page == .main { episodeFilters }
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        switch kind {
-                        case .episodes: episodeChoices
-                        case .tracks: trackChoices
-                        case .rate, .settings: settingChoices
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentMargins(.vertical, 10, for: .scrollContent)
-                .task(id: requestedFocus) {
-                    let target = requestedFocus
-                    proxy.scrollTo(target, anchor: .center)
-                    await Task.yield()
-                    guard !Task.isCancelled, requestedFocus == target else { return }
-                    focus = target
-                }
+        panelContent(title: title, subtitle: subtitle, page: page, target: requestedFocus, onBack: onClose) {
+            if kind == .episodes { episodeFilters }
+        } rows: {
+            switch kind {
+            case .episodes: episodeChoices
+            case .tracks: trackChoices
+            case .rate: rateChoices(Self.rates, rate: $rate)
+            case .settings: settingChoices
             }
-            Spacer(minLength: 0)
         }
-        .tvPlayerPanelSurface()
         .onAppear(perform: prepare)
         .onChange(of: page) { previous, current in
             switch current {
             case .seasons: requestedFocus = seasonID.map(Item.season) ?? .close
             case .ranges: requestedFocus = .range(groupIndex)
+            case .sleepTimer: requestedFocus = .minutes(sleepTimer?.minutes ?? 0)
             case .main:
-                requestedFocus = previous == .seasons ? .seasonPicker : .rangePicker
+                if previous == .sleepTimer {
+                    requestedFocus = .sleepTimer
+                } else if didSelectFilter, let first = group?.episodes.first {
+                    requestedFocus = .episode(first.id)
+                } else {
+                    requestedFocus = previous == .seasons ? .seasonPicker : .rangePicker
+                }
+                didSelectFilter = false
             }
-        }
-    }
-
-    private var header: some View {
-        TVPlayerPanelHeader(title: Text(title), subtitle: subtitle.map { Text(verbatim: $0) }) {
-            TVPlayerPanelCloseButton(isFocused: focus == .close, action: onClose)
-                .focused($focus, equals: .close)
-                .accessibilityLabel("关闭\(kind.title)")
         }
     }
 
@@ -105,14 +254,15 @@ struct TVVodSelectionPanel: View {
         case .main: kind.title
         case .seasons: "选择季"
         case .ranges: "选择剧集区间"
+        case .sleepTimer: "定时关闭"
         }
     }
 
     private var subtitle: String? {
         switch kind {
         case .episodes: model.selectedEpisode?.tvVodTitle
-        case .tracks: nil
-        case .rate, .settings: "当前：\(tvVodRateLabel(rate))"
+        case .tracks, .settings: nil
+        case .rate: "当前：\(tvPlayerRateLabel(rate))"
         }
     }
 
@@ -129,7 +279,8 @@ struct TVVodSelectionPanel: View {
                     option("区间：\(group.title)", item: .rangePicker, opensPage: true) { page = .ranges }
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(10)
+            .tvInnerGroupSurface(cornerRadius: 16)
         }
     }
 
@@ -139,10 +290,9 @@ struct TVVodSelectionPanel: View {
         case .seasons:
             ForEach(seasons) { season in
                 option(season.title, item: .season(season.id), selected: seasonID == season.id) {
-                    if seasonID != season.id {
-                        seasonID = season.id
-                        groupIndex = 0
-                    }
+                    seasonID = season.id
+                    groupIndex = 0
+                    didSelectFilter = true
                     page = .main
                 }
             }
@@ -150,9 +300,11 @@ struct TVVodSelectionPanel: View {
             ForEach(groups.indices, id: \.self) { index in
                 option(groups[index].title, item: .range(index), selected: groupIndex == index) {
                     groupIndex = index
+                    didSelectFilter = true
                     page = .main
                 }
             }
+        case .sleepTimer: EmptyView()
         case .main:
             if let group {
                 ForEach(group.episodes) { episode in
@@ -178,7 +330,7 @@ struct TVVodSelectionPanel: View {
             subtitleGroup("外挂字幕", tracks: controller.subtitleTracks.filter(\.isExternal))
             if controller.subtitleTracks.contains(where: { $0.format == .ass }) {
                 Text("ASS 字幕的部分定位和样式可能因播放内核而异。")
-                    .font(.system(size: 21)).foregroundStyle(.secondary)
+                    .font(TVFullUIType.cardMeta).foregroundStyle(.secondary)
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
             if !controller.subtitleTracks.isEmpty {
@@ -229,22 +381,9 @@ struct TVVodSelectionPanel: View {
     private var settingChoices: some View {
         @Bindable var settings = settings
         return Group {
-            if model.detail?.kind == .series {
-                Toggle("剧集自动连播", isOn: $settings.vodAutoplayEnabled)
-                    .padding(.horizontal, 20)
-                    .frame(minHeight: TVFullUIPlayerControlMetrics.height)
-                    .focused($focus, equals: .autoplay)
-                    .id(Item.autoplay)
-            }
-            heading("画面比例")
-            ForEach(TVVodPictureMode.allCases, id: \.self) { mode in
-                option(mode.rawValue, item: .picture(mode), selected: pictureMode == mode) { pictureMode = mode }
-            }
-            heading("倍速")
-            ForEach(Self.rates, id: \.self) { value in
-                option(tvVodRateLabel(value), item: .rate(value), selected: rate == value) { rate = value }
-            }
-            if let playback = model.playback, playback.sources.count > 1 {
+            playbackChoices(autoplay: model.detail?.kind == .series ? $settings.vodAutoplayEnabled : nil,
+                            pictureMode: $pictureMode, sleepTimer: $sleepTimer, page: $page)
+            if page == .main, let playback = model.playback, playback.sources.count > 1 {
                 heading("播放线路")
                 ForEach(playback.sources) { source in
                     option(source.title, item: .source(source.id), selected: source.id == playback.sourceID) {
@@ -253,38 +392,6 @@ struct TVVodSelectionPanel: View {
                 }
             }
         }
-    }
-
-    private func heading(_ title: String) -> some View {
-        Text(title).font(.system(size: 22, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.65))
-            .padding(.horizontal, 20).padding(.top, 16)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private func option(_ title: String, item: Item, selected: Bool = false, opensPage: Bool = false,
-                        action: @escaping () -> Void) -> some View {
-        row(item, selected: selected, action: action) {
-            HStack(spacing: 14) {
-                Text(title).font(.system(size: 28, weight: focus == item || selected ? .semibold : .regular))
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                } else if opensPage {
-                    Image(systemName: "chevron.forward").foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func row<Label: View>(_ item: Item, selected: Bool, action: @escaping () -> Void,
-                                  @ViewBuilder label: () -> Label) -> some View {
-        Button(action: action, label: label)
-            .buttonStyle(TVVodOptionStyle(focused: focus == item, selected: selected))
-            .focused($focus, equals: item)
-            .id(item)
-            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func prepare() {
@@ -298,7 +405,7 @@ struct TVVodSelectionPanel: View {
                 .map { .episode($0.id) } ?? group?.episodes.first.map { .episode($0.id) } ?? .close
         case .tracks: requestedFocus = .subtitle(controller.selectedSubtitleID)
         case .rate: requestedFocus = .rate(rate)
-        case .settings: requestedFocus = model.detail?.kind == .series ? .autoplay : .picture(pictureMode)
+        case .settings: requestedFocus = model.detail?.kind == .series ? .autoplay : .sleepTimer
         }
     }
 
@@ -311,7 +418,4 @@ struct TVVodSelectionPanel: View {
     }
 }
 
-func tvVodRateLabel(_ rate: Float) -> String {
-    "\(rate.formatted(.number.precision(.fractionLength(0...2))))×"
-}
 #endif

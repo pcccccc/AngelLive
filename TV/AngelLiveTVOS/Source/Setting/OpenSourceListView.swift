@@ -11,12 +11,13 @@ import AngelLiveDependencies
 import SharedAssets
 
 struct OpenSourceListView: View {
+    // 应用包内的清单在运行期间不变，FullUI 摘要和许可列表共用这次解析。
+    static let fullUIPackages = AcknowParser.defaultPackages()
     var usesFullUI = false
 
     var body: some View {
         if usesFullUI {
             TVFullUILicenseList()
-                .navigationTitle("开源许可")
         } else {
             LegacyLicenseList()
         }
@@ -24,22 +25,39 @@ struct OpenSourceListView: View {
 }
 
 private struct TVFullUILicenseList: View {
-    @State private var packages = AcknowParser.defaultPackages()
+    @State private var path: [Int] = []
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        if let packages {
+        NavigationStack(path: $path) {
+            listContent
+                .navigationTitle("开源许可")
+        }
+        .tvFullUIBackCommand {
+            if path.isEmpty {
+                dismiss()
+            } else {
+                path.removeLast()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var listContent: some View {
+        if let packages = OpenSourceListView.fullUIPackages {
             if packages.acknowledgements.isEmpty {
                 FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "暂无开源许可") {
                     Button("返回") { dismiss() }
                 }
             } else {
-                List(packages.acknowledgements) { acknowledgement in
-                    NavigationLink {
-                        TVLicenseDetail(acknowledgement: acknowledgement)
-                    } label: {
-                        Text(verbatim: acknowledgement.title)
+                // 许可清单在本次展示期间不变。按条目路由，避免同名组件共用焦点。
+                List(packages.acknowledgements.indices, id: \.self) { index in
+                    NavigationLink(value: index) {
+                        Text(verbatim: packages.acknowledgements[index].title)
                     }
+                }
+                .navigationDestination(for: Int.self) { index in
+                    TVLicenseDetail(acknowledgement: packages.acknowledgements[index])
                 }
             }
         } else {
@@ -100,7 +118,6 @@ private struct TVLicenseDetail: View {
             request?.cancel()
             request = nil
         }
-        .tvFullUIBackCommand { dismiss() }
     }
 
     private func loadLicense() {

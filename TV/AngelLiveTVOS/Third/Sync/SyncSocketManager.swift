@@ -69,7 +69,7 @@ class SyncManager {
             .childChannelOption(ChannelOptions.recvAllocator, value: AdaptiveRecvByteBufferAllocator())
 
         do {
-            serverChannel = try bootstrap.bind(host: Common.getWiFiIPAddress() ?? "localhost", port: httpPort).wait()
+            serverChannel = try bootstrap.bind(host: Common.getWiFiIPAddress(includeLANFallback: false) ?? "localhost", port: httpPort).wait()
             Logger.debug("Server is running on \(serverChannel?.localAddress?.ipAddress ?? "")", category: .sync)
         } catch {
             self.delegate?.syncManagerDidConnectError(error: error)
@@ -187,7 +187,7 @@ nonisolated private final class HTTPHandler: ChannelInboundHandler {
                     "type": "tv",
                     "name": Common.hostName() ?? "Apple TV",
                     "version": "1.2.0",
-                    "address": Common.getWiFiIPAddress() ?? "127.0.0.1",
+                    "address": Common.getWiFiIPAddress(includeLANFallback: false) ?? "127.0.0.1",
                     "port": httpPort
                 ]
                 let resp = (try? JSONSerialization.data(withJSONObject: infoDict)).flatMap { String(data: $0, encoding: .utf8) }

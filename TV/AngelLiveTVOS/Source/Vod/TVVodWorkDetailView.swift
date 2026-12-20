@@ -7,7 +7,7 @@ import UIKit
 struct TVVodWorkDetailView: View {
     let room: LiveModel
     let model: VodPlaybackModel
-    let returnEpisodeID: String?
+    let isActive: Bool
     let onExit: () -> Void
     let onPlay: (VodEpisode, String?) -> Void
 
@@ -17,7 +17,10 @@ struct TVVodWorkDetailView: View {
     @State private var selectedGroup = 0
     @State private var reload = 0
     @State private var loadedRevision: Int?
-    @State private var restoredEpisodeID: String?
+    @State private var returnFocus: Item?
+    @State private var returnSeasonID: String?
+    @State private var requestedEpisodeID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum SectionID: Hashable { case episodes }
     private enum Item: Hashable { case play, retry, exit, episode(String) }
@@ -25,7 +28,7 @@ struct TVVodWorkDetailView: View {
     private var isPrepared: Bool { loadedRevision == reload && !model.isLoadingDetail }
 
     private var sourceQuery: VodEpisodeSourceOptions.Query? {
-        guard isPrepared, let episodeID = model.preferredEpisode?.id else { return nil }
+        guard isActive, isPrepared, let episodeID = model.preferredEpisode?.id else { return nil }
         return .init(episodeID: episodeID, reload: reload)
     }
 
@@ -40,7 +43,7 @@ struct TVVodWorkDetailView: View {
         let revision = reload
         let sourceQuery = sourceQuery
         GeometryReader { geometry in
-            let inset = TVFullUIPlayerControlMetrics.screenInset
+            let inset = TVFullUILayout.horizontalSafeArea
             Group {
                 if !supported {
                     status("点播协议不兼容", message: "当前插件版本未提供受支持的点播能力。", canRetry: false)
@@ -49,7 +52,7 @@ struct TVVodWorkDetailView: View {
                         ProgressView().fullUIArcLoadingStyle(size: 64, lineWidth: 2.5).tint(.white)
                         Text("正在加载作品").font(.title3)
                     }
-                } else if let error = model.errorMessage {
+                } else if let error = model.errorMessage, model.detail == nil {
                     status("无法加载作品", message: error, canRetry: true)
                 } else if let detail = model.detail, !detail.episodes.isEmpty {
                     ScrollViewReader { page in
@@ -58,7 +61,7 @@ struct TVVodWorkDetailView: View {
                                 overview(detail, size: geometry.size, inset: inset)
                                     .focusSection()
                                 if let warning = model.progressWarning {
-                                    Text(verbatim: warning).font(.footnote).padding(.horizontal, inset)
+                                    Text(verbatim: warning).font(TVFullUIType.cardMeta).padding(.horizontal, inset)
                                 }
                                 if detail.kind == .series {
                                     episodeBrowser(detail, page: page)
@@ -69,7 +72,7 @@ struct TVVodWorkDetailView: View {
                             }
                             .padding(.bottom, detail.kind == .series ? inset : 0)
                         }
-                        .defaultFocus($focus, restoredEpisodeID.map(Item.episode) ?? .play)
+                        .defaultFocus($focus, returnFocus ?? .play)
                     }
                 } else {
                     status("暂无可播放内容", message: "当前作品没有可用的播放信息。", canRetry: true)
@@ -80,19 +83,23 @@ struct TVVodWorkDetailView: View {
         .background(Color.black)
         .ignoresSafeArea(.container)
         .environment(\.colorScheme, .dark)
-        .task(id: revision) {
-            guard !Task.isCancelled, revision == reload, supported else { return }
-            loadedRevision = nil
+        .task(id: isActive ? revision : nil) {
+            guard !Task.isCancelled, isActive, revision == reload, supported else { return }
+            // The player cancels its model on exit. Reopen the cached detail and progress
+            // without replacing the mounted browser, even when the episode failed to load.
+            let returning = loadedRevision == revision
             await model.showDetail()
-            guard !Task.isCancelled, revision == reload else { return }
-            if let detail = model.detail, detail.kind == .series {
-                let returningEpisode = detail.episodes.first { $0.id == returnEpisodeID }
-                if let returningEpisode { model.selectSeason(id: returningEpisode.seasonID) }
-                groups = TVVodEpisodeRange.make(from: model.seasonEpisodes)
-                if let returningEpisode {
-                    selectedGroup = groups.firstIndex { $0.episodes.contains(returningEpisode) } ?? 0
-                    restoredEpisodeID = returningEpisode.id
+            guard !Task.isCancelled, isActive, revision == reload else { return }
+            if returning {
+                if let returnSeasonID { model.selectSeason(id: returnSeasonID) }
+                if case .episode(let id) = returnFocus {
+                    requestedEpisodeID = id
+                } else {
+                    focus = .play
                 }
+            } else if model.detail?.kind == .series {
+                groups = TVVodEpisodeRange.make(from: model.seasonEpisodes)
+                selectedGroup = 0
             }
             loadedRevision = revision
         }
@@ -116,22 +123,28 @@ struct TVVodWorkDetailView: View {
         let artwork = detail.heroArtwork(portrait: false, preferredEpisode: model.preferredEpisode)
         let sourceOptions = currentSourceOptions
         return MediaHeroStage(title: detail.title, metadata: detail.displayMetadata(formatTime: tvPlayerTimeLabel),
-                              tags: detail.displayTags(sourceCount: sourceOptions?.sources.count ?? 0), synopsis: detail.synopsis,
+                              tags: detail.displayTags(sourceCount: sourceOptions?.sources.count ?? 0), synopsis: nil,
                               titleFont: .system(size: 50, weight: .bold),
                               height: detail.kind == .series ? min(530, size.height * 0.49) : size.height,
-                              inset: inset, topClearance: inset, landscape: true, fitsPoster: artwork.fitsPoster) {
+                              inset: inset, topClearance: TVFullUILayout.verticalSafeArea, landscape: true, fitsPoster: artwork.fitsPoster) {
             TVVodArtwork(path: artwork.url, contentMode: artwork.fitsPoster ? .fit : .fill)
         } actions: {
+            if let synopsis = detail.synopsis, !synopsis.isEmpty {
+                Text(verbatim: synopsis)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.86))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .tvReadableCopy()
+            }
             HStack(spacing: 12) {
                 if let episode = model.preferredEpisode {
-                    Button { open(episode) } label: {
+                    Button { open(episode, from: .play) } label: {
                         Label(detail.playTitle(for: episode, snapshot: model.progressSnapshot, formatTime: tvPlayerTimeLabel),
                               systemImage: "play.fill")
-                            .foregroundStyle(.black)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .tint(.white)
+                    .buttonStyle(TVVodPillStyle(selected: true))
+                    .focusEffectDisabled()
                     .focused($focus, equals: .play)
                     #if !canImport(KSPlayer)
                     .disabled(true)
@@ -173,10 +186,9 @@ struct TVVodWorkDetailView: View {
                         if hasSeasons {
                             ForEach(detail.seasons) { season in
                                 picker(season.title, selected: model.selectedSeasonID == season.id) {
-                                    restoredEpisodeID = nil
                                     model.selectSeason(id: season.id)
                                     groups = TVVodEpisodeRange.make(from: model.seasonEpisodes)
-                                    selectedGroup = 0
+                                    selectGroup(0)
                                 }
                             }
                         }
@@ -186,8 +198,7 @@ struct TVVodWorkDetailView: View {
                         if hasRanges {
                             ForEach(groups.indices, id: \.self) { index in
                                 picker(groups[index].title, selected: selectedGroup == index) {
-                                    restoredEpisodeID = nil
-                                    selectedGroup = index
+                                    selectGroup(index)
                                 }
                             }
                         }
@@ -204,7 +215,7 @@ struct TVVodWorkDetailView: View {
                         ForEach(episodes) { episode in
                             let item = Item.episode(episode.id)
                             let lastWatched = model.progressSnapshot?.lastEpisodeID == episode.id
-                            Button { open(episode) } label: {
+                            Button { open(episode, from: item) } label: {
                                 let progress = model.progressSnapshot?.episodes[episode.id]
                                 MediaCardLabel(title: episode.title, episodeNumber: episode.number, synopsis: episode.synopsis,
                                                duration: (progress?.duration ?? episode.durationHint).map(tvPlayerTimeLabel),
@@ -218,6 +229,15 @@ struct TVVodWorkDetailView: View {
                             .focusEffectDisabled()
                             .focused($focus, equals: item)
                             .id(episode.id)
+                            .task(id: requestedEpisodeID) {
+                                // A distant card in the lazy shelf can take another layout pass
+                                // to mount after scrolling. Only the actual destination may claim focus.
+                                guard isActive, requestedEpisodeID == episode.id else { return }
+                                await Task.yield()
+                                guard !Task.isCancelled, requestedEpisodeID == episode.id else { return }
+                                focus = item
+                                requestedEpisodeID = nil
+                            }
                             #if !canImport(KSPlayer)
                             .disabled(true)
                             #endif
@@ -226,13 +246,12 @@ struct TVVodWorkDetailView: View {
                     .padding(.vertical, 10)
                 }
                 .scrollClipDisabled()
-                .task(id: restoredEpisodeID) {
-                    guard let id = restoredEpisodeID, episodes.contains(where: { $0.id == id }) else { return }
-                    page.scrollTo(SectionID.episodes, anchor: .top)
-                    proxy.scrollTo(id, anchor: .center)
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    focus = .episode(id)
+                .onChange(of: requestedEpisodeID) { _, id in
+                    guard isActive, let id, episodes.contains(where: { $0.id == id }) else { return }
+                    withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                        page.scrollTo(SectionID.episodes)
+                        proxy.scrollTo(id)
+                    }
                 }
             }
         }
@@ -247,13 +266,22 @@ struct TVVodWorkDetailView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func open(_ episode: VodEpisode) {
-        guard isPrepared else { return }
+    private func selectGroup(_ index: Int) {
+        selectedGroup = index
+        returnFocus = nil
+        requestedEpisodeID = groups.indices.contains(index) ? groups[index].episodes.first?.id : nil
+    }
+
+    private func open(_ episode: VodEpisode, from item: Item) {
+        guard isActive, isPrepared else { return }
+        returnFocus = item
+        returnSeasonID = model.selectedSeasonID
+        requestedEpisodeID = nil
         onPlay(episode, currentSourceOptions?.sourceID(for: episode.id))
     }
 
     private func discoverSources(for query: VodEpisodeSourceOptions.Query?) async {
-        guard !Task.isCancelled, let query, query == sourceQuery,
+        guard !Task.isCancelled, let query, query == sourceQuery, currentSourceOptions == nil,
               let episode = model.preferredEpisode else { return }
         let offered = (try? await model.sources(for: episode)) ?? []
         guard !Task.isCancelled, query == sourceQuery else { return }
@@ -345,11 +373,12 @@ struct TVVodEpisodeLabel: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(episode.tvVodTitle).font(.system(size: 28, weight: .semibold)).lineLimit(1)
                 if let synopsis = episode.synopsis, !synopsis.isEmpty {
-                    Text(verbatim: synopsis).font(.system(size: 21)).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
+                    Text(verbatim: synopsis).font(.system(size: 23)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Text(verbatim: metadata).monospacedDigit()
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white.opacity(0.7))
+                    .font(TVFullUIType.cardMeta)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             Spacer(minLength: 0)
         }
@@ -361,17 +390,22 @@ struct TVVodPillStyle: ButtonStyle {
     var selected = false
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     func makeBody(configuration: Configuration) -> some View {
-        let bright = selected || focused
+        let fill = selected ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.08)
+        let border = selected ? Color.accentColor : Color.white.opacity(0.24)
         configuration.label
-            .foregroundStyle(bright ? Color.black : .white)
+            .foregroundStyle(TVPlayerPanelAppearance.foreground(isFocused: focused))
             .padding(.horizontal, 20).padding(.vertical, 9)
-            .background(.white.opacity(bright ? 1 : 0.08), in: Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(bright ? 0 : 0.24), lineWidth: 1) }
+            .frame(minHeight: TVFullUILayout.minControlSize)
+            .background(focused ? .white : fill, in: Capsule())
+            .overlay { Capsule().strokeBorder(focused ? .clear : border, lineWidth: 1 / displayScale) }
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
             .scaleEffect(focused && !reduceMotion ? 1.06 : 1)
             .shadow(color: .black.opacity(focused ? 0.4 : 0), radius: 8, y: 3)
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: focused)
+            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
     }
 }
 
@@ -380,27 +414,6 @@ private struct TVEpisodeStillButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.35)
-    }
-}
-
-struct TVVodOptionStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isEnabled) private var isEnabled
-    let focused: Bool
-    let selected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.white)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
-            .frame(maxWidth: .infinity, minHeight: TVFullUIPlayerControlMetrics.height, alignment: .leading)
-            .contentShape(Rectangle())
-            .background(focused ? .white.opacity(0.22) : selected ? .white.opacity(0.08) : .clear,
-                        in: .rect(cornerRadius: 14))
-            .opacity(isEnabled ? 1 : 0.35)
-            .scaleEffect(!reduceMotion && focused ? 1.03 : 1)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: focused)
     }
 }
 

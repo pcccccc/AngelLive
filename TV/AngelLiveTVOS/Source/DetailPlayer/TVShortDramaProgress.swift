@@ -1,10 +1,23 @@
 import SwiftUI
 #if canImport(KSPlayer)
 import AngelLiveDependencies
+#endif
 
+extension View {
+    /// Keep the KSPlayer surface in place while resizing its viewport.
+    func tvPlayerFrame(in size: CGSize, pictureMode: TVPlayerAspectMode) -> some View {
+        let constrain = pictureMode == .sixteenNine
+        let width = constrain ? min(size.width, size.height * 16 / 9) : size.width
+        let height = constrain ? width * 9 / 16 : size.height
+        return frame(width: width, height: height).clipped()
+    }
+}
+
+#if canImport(KSPlayer)
 struct TVPlayerTimeline: View {
-    static let height: CGFloat = 70
+    static let height = TVFullUILayout.minControlSize
     static let buttonGap: CGFloat = 13
+    static let bottomInset = TVFullUIPlayerControlMetrics.bottomControlBand
 
     static func trackHeight(isScrubbing: Bool) -> CGFloat { isScrubbing ? 6 : 4 }
 
@@ -52,7 +65,7 @@ struct TVPlayerTimeline: View {
 
     private func time(_ value: Double) -> some View {
         Text(tvPlayerTimeLabel(value))
-            .font(.system(size: 20, weight: .semibold).monospacedDigit())
+            .font(TVFullUIType.badge.monospacedDigit())
             .foregroundStyle(.white)
             .lineLimit(1)
             .fixedSize()
@@ -63,7 +76,6 @@ struct TVPlayerTimeline: View {
 }
 
 struct TVPlayerSeekReadout: View {
-    // Use the same television scale as the 70 pt controls versus 44 pt on iOS.
     private static let timeFontSize: CGFloat = 45
     private static let previewLongEdge: CGFloat = 204
     private static let previewSpacing: CGFloat = 8
@@ -102,6 +114,9 @@ struct TVPlayerSeekReadout: View {
     }
 }
 
+func tvPlayerRateLabel(_ rate: Float) -> String {
+    "\(rate.formatted(.number.precision(.fractionLength(0...2))))×"
+}
 #endif
 
 func tvPlayerTimeLabel(_ seconds: Double) -> String {

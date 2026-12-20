@@ -16,9 +16,11 @@ struct SidebarView: View {
     @Environment(LiveViewModel.self) var liveViewModel
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState.Binding var focusState: FocusableField?
     let onSelectCategory: (Int, Int) -> Void
     let onExitSidebar: () -> Void
+    @State private var pendingMenuFocus: FocusableField?
 
     // 亮色预设（适合 dark mode）
     private static let brightPresets: [ColorfulPreset] = [.sunrise, .barbie, .watermelon, .neon, .appleIntelligence]
@@ -31,6 +33,188 @@ struct SidebarView: View {
     private let sidebarTip = SidebarTip()
 
     var body: some View {
+        if usesFullUI {
+            fullUISidebar
+        } else {
+            legacySidebar
+        }
+    }
+
+    private var fullUISidebar: some View {
+        let expanded = liveViewModel.isSidebarExpanded
+        return ScrollViewReader { reader in
+            ZStack(alignment: .leading) {
+                if expanded {
+                    categoryPanel
+                        .frame(width: 420)
+                        .padding(.leading, TVFullUILayout.drawerSideInset)
+                        .padding(.vertical, TVFullUILayout.drawerVerticalInset)
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                } else {
+                    glassEdgeIndicator
+                        .padding(.leading, 18)
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .ignoresSafeArea(.container)
+            .animation(expanded ? TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)
+                       : TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion), value: expanded)
+            // 任务必须留在持续挂载的容器上，快速左右左时也要重新请求焦点。
+            .task(id: expanded) {
+                guard !Task.isCancelled else { return }
+                guard liveViewModel.isSidebarExpanded, liveViewModel.selectedCategory != nil else {
+                    pendingMenuFocus = nil
+                    return
+                }
+                let parent = liveViewModel.selectedMainListIndex
+                let child = liveViewModel.expandedCategoryIndices.contains(parent)
+                    ? liveViewModel.selectedSubListIndex + 1 : 0
+                let target = FocusableField.leftMenu(parent, child)
+                Logger.debug(
+                    "RoomListNavigation sidebarFocusRequest model=\(ObjectIdentifier(liveViewModel)) target=\(target)",
+                    category: .ui
+                )
+                pendingMenuFocus = target
+                reader.scrollTo(target, anchor: .center)
+            }
+        }
+    }
+
+    private var categoryPanel: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("分类")
+                    .font(TVFullUIType.panelTitle)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(liveViewModel.categories.indices, id: \.self) { index in
+                    categoryGroup(liveViewModel.categories[index], index: index)
+                }
+            }
+            .padding([.horizontal, .top], 20)
+            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+        }
+        .mask {
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: TVFullUILayout.verticalSafeArea)
+            }
+        }
+        .tvStaticPanelSurface(cornerRadius: 28)
+        .focusSection()
+        .tvFullUIBackCommand(perform: onExitSidebar)
+    }
+
+    private func categoryGroup(_ category: LiveMainListModel, index: Int) -> some View {
+        let expanded = liveViewModel.expandedCategoryIndices.contains(index)
+        let selected = liveViewModel.selectedMainListIndex == index
+        return VStack(alignment: .leading, spacing: 0) {
+            categoryButton(
+                category.title, icon: category.icon, target: .leftMenu(index, 0),
+                selected: selected && !expanded, expanded: expanded
+            ) {
+                if expanded {
+                    liveViewModel.expandedCategoryIndices.remove(index)
+                } else {
+                    liveViewModel.expandedCategoryIndices.insert(index)
+                }
+            }
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .disabled(category.subList.isEmpty)
+
+            if expanded {
+                // 懒加载列表需要在子项挂载前就能按相同的 ID 定位。
+                let targets = category.subList.indices.map { (index: $0, id: FocusableField.leftMenu(index, $0 + 1)) }
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(targets, id: \.id) { target in
+                        let child = category.subList[target.index]
+                        categoryButton(
+                            child.title, icon: child.icon, target: target.id,
+                            selected: selected && liveViewModel.selectedSubListIndex == target.index
+                        ) {
+                            onSelectCategory(index, target.index)
+                        }
+                    }
+                }
+                .padding(.top, 10)
+                .padding(.leading, 16)
+                .transition(.opacity)
+            }
+        }
+        .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: expanded)
+    }
+
+    private func categoryButton(
+        _ title: String, icon: String = "", target: FocusableField, selected: Bool,
+        expanded: Bool? = nil, action: @escaping () -> Void
+    ) -> some View {
+        let isParent = expanded != nil
+        let hasRemoteIcon = icon.hasPrefix("http")
+        let focused = focusState == target
+        return Button(action: action) {
+            HStack(spacing: 12) {
+                if hasRemoteIcon {
+                    let size: CGFloat = isParent ? 36 : 34
+                    let shape = RoundedRectangle(cornerRadius: isParent ? 8 : 7, style: .continuous)
+                    SidebarRemoteIcon(icon: icon, size: size) {
+                        shape.fill(focused ? Color.black.opacity(0.08) : Color.white.opacity(0.10))
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .font(.system(size: size / 2, weight: .medium))
+                                    .opacity(0.55)
+                            }
+                    }
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(shape)
+                    .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(isParent ? TVFullUIType.panelSection : TVFullUIType.cardMeta)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: isParent ? "chevron.right" : "checkmark")
+                    .font(isParent ? .system(size: 20, weight: .semibold) : TVFullUIType.badge)
+                    .rotationEffect(.degrees(expanded == true ? 90 : 0))
+                    .frame(width: 22, height: 22)
+                    .opacity(isParent || selected ? 1 : 0)
+            }
+            .padding(.leading, hasRemoteIcon ? (isParent ? 15 : 12) : (isParent ? 18 : 16))
+            .padding(.trailing, isParent ? 15 : 14)
+            .padding(.vertical, hasRemoteIcon ? (isParent ? 15 : 12) : (isParent ? 16 : 13))
+            .frame(maxWidth: .infinity, minHeight: isParent ? 66 : (hasRemoteIcon ? 58 : 56), alignment: .leading)
+            .tvFullUIRowSurface(isFocused: focused, isSelected: selected, cornerRadius: 18)
+        }
+        .buttonStyle(TVSettingButtonStyle())
+        .focusEffectDisabled()
+        .scaleEffect(focused && !reduceMotion ? 1.01 : 1)
+        .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+        .focused($focusState, equals: target)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(target)
+        .task(id: pendingMenuFocus == target) {
+            // 深处的子项要等滚动后实际挂载，不能按固定延迟猜测焦点时机。
+            guard !Task.isCancelled, liveViewModel.isSidebarExpanded, pendingMenuFocus == target else { return }
+            pendingMenuFocus = nil
+            focusState = target
+        }
+    }
+
+    private var glassEdgeIndicator: some View {
+        Image(systemName: "sidebar.left")
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 112)
+            .tvStaticPanelSurface(cornerRadius: 14)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var legacySidebar: some View {
         HStack(spacing: 0) {
             if liveViewModel.isSidebarExpanded {
                 mainSidebarContent
@@ -165,10 +349,8 @@ struct SidebarView: View {
     }
 
     private var currentSelectedIcon: String {
-        if liveViewModel.selectedSubCategory.count > 0,
-           liveViewModel.selectedSubListIndex >= 0,
-           liveViewModel.selectedSubListIndex < liveViewModel.selectedSubCategory.count {
-            return liveViewModel.selectedSubCategory[liveViewModel.selectedSubListIndex].icon
+        if let selected = liveViewModel.selectedCategory {
+            return selected.icon
         } else if let firstCategory = liveViewModel.categories.first,
                   let firstSubCategory = firstCategory.subList.first {
             return firstSubCategory.icon
