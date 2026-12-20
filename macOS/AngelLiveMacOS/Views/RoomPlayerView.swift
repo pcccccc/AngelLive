@@ -36,7 +36,6 @@ struct RoomPlayerView: View {
     @State private var volume: Float = 1.0
     @State private var isMuted = false
     @State private var didCleanup = false
-    @State private var translationService = RoomTitleTranslationService.shared
     @State private var visibleRecoveryNotice: PlaybackRecoveryNotice?
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     @State private var lockedQualityToast: ToastMessage?
@@ -143,11 +142,7 @@ struct RoomPlayerView: View {
                 }
             }
         }
-        .navigationTitle(
-            usesFullUI
-                ? translationService.displayTitle(for: viewModel.currentRoom.roomTitle)
-                : viewModel.currentRoom.roomTitle
-        )
+        .modifier(MacRoomNavigationTitle(title: viewModel.currentRoom.roomTitle, usesFullUI: usesFullUI))
         .toolbar(.hidden, for: .windowToolbar)
         .ignoresSafeArea()
         .focusable()
@@ -657,7 +652,7 @@ private extension RoomPlayerView {
                         MacDanmakuAvoidanceOverlay(
                             overlay: overlay,
                             coordinator: coordinator,
-                            settings: settings,
+                            viewModel: viewModel,
                             roomID: viewModel.currentRoom.id,
                             playbackURL: viewModel.currentPlayURL,
                             showsVideo: viewModel.displayState == .playing,
@@ -709,10 +704,19 @@ private extension RoomPlayerView {
     }
 }
 
+private struct MacRoomNavigationTitle: ViewModifier {
+    let title: String
+    let usesFullUI: Bool
+
+    func body(content: Content) -> some View {
+        content.navigationTitle(usesFullUI ? RoomTitleTranslationService.shared.displayTitle(for: title) : title)
+    }
+}
+
 private struct MacDanmakuAvoidanceOverlay: View {
     var overlay: DanmuView
     @ObservedObject var coordinator: KSVideoPlayer.Coordinator
-    let settings: DanmuSettingModel
+    let viewModel: RoomInfoViewModel
     let roomID: String
     let playbackURL: URL?
     let showsVideo: Bool
@@ -720,7 +724,7 @@ private struct MacDanmakuAvoidanceOverlay: View {
     let containerSize: CGSize
     let overlayRect: CGRect
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
-    private var avoidanceMode: DanmakuAvoidanceMode { settings.avoidanceMode }
+    private var avoidanceMode: DanmakuAvoidanceMode { viewModel.danmuSettings.avoidanceMode }
     @State private var avoidance = DanmakuSmartAvoidanceController()
     @State private var windowIsOnScreen = false
     @State private var windowIsKey = false
@@ -758,7 +762,7 @@ private struct MacDanmakuAvoidanceOverlay: View {
             showDanmu: true,
             isActivelyLocallyVisible: true,
             mediaID: playbackURL.map { "\(roomID)/\($0.absoluteString)" },
-            videoSize: player.naturalSize,
+            videoSize: viewModel.videoNaturalSize ?? player.naturalSize,
             containerSize: containerSize,
             displayMode: displayMode
         )
@@ -780,25 +784,17 @@ private struct MacDanmakuAvoidanceOverlay: View {
                 if let eventWindow = notification.object as? NSWindow, eventWindow !== window { return }
                 updateWindowActivity(for: notification.name)
             }
+            // The input includes the decoded natural size, video mode and container geometry.
             .onChange(of: configuration, initial: true) { syncAvoidance() }
             .onChange(of: configuration == nil ? nil : playerLayer.map(ObjectIdentifier.init)) {
                 syncAvoidance()
             }
-            #if canImport(KSPlayer)
-            .onReceive(playbackProgress) { _ in
-                // KSPlayer may change the decoded dimensions without changing its playback state.
+            .onChange(of: coordinator.state) {
+                guard avoidanceMode != .off, windowIsOnScreen else { return }
                 syncAvoidance()
             }
-            #endif
             .onDisappear { stopAvoidance() }
     }
-
-    #if canImport(KSPlayer)
-    private var playbackProgress: AnyPublisher<Int, Never> {
-        guard avoidanceMode != .off, windowIsOnScreen else { return Empty().eraseToAnyPublisher() }
-        return coordinator.timemodel.$currentTime.dropFirst().eraseToAnyPublisher()
-    }
-    #endif
 
     private var windowActivityNotifications: Publishers.MergeMany<NotificationCenter.Publisher> {
         guard avoidanceMode != .off, let window else { return Publishers.MergeMany([]) }

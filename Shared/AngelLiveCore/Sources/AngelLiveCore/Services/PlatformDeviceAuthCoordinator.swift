@@ -188,7 +188,7 @@ actor PlatformDeviceAuthCoordinator {
         guard let record = snapshot.record, var credential = record.deviceCredential else { return snapshot }
         guard credential.isWellFormed, let userId = credential.userId, !userId.isEmpty else { throw APITokenError.invalid }
         guard record.status.state != "invalid" else { throw reauthError() }
-        let lease = try manager.runtimeLease(pluginId: pluginId)
+        let lease = try await manager.makeRuntimeLease(pluginId: pluginId)
         guard lease.credentialKinds.contains("oauth_device_code") else { throw APITokenError.invalid }
         try await manager.registerDeviceRuntime(lease, generation: snapshot.generation)
         var needsValidation = forceValidation

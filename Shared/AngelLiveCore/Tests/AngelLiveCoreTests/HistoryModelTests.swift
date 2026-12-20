@@ -1,9 +1,39 @@
 import Foundation
 import Testing
-import AngelLiveCore
+import os
+@testable import AngelLiveCore
 
 @Suite("Watch history identity and persistence")
 struct HistoryModelTests {
+    @Test("a short-lived window flushes its final watch list once after a burst of changes")
+    @MainActor
+    func pendingHistorySurvivesClosingTheWindow() async throws {
+        let suite = "HistoryModelTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let commits = OSAllocatedUnfairLock(initialState: [Data]())
+        let writes = WatchHistoryWrites { data in
+            #expect(!Thread.isMainThread)
+            commits.withLock { $0.append(data) }
+        }
+        let newest = room("newest")
+        do {
+            let history = HistoryModel(defaults: defaults, writes: writes)
+            history.replaceHistories((0..<100).map { room("old-\($0)") })
+            history.clearAll()
+            history.addHistory(room: newest)
+            #expect(history.watchList == [newest])
+        }
+        let reopened = HistoryModel(defaults: defaults, writes: writes)
+        #expect(reopened.watchList == [newest])
+        await reopened.flush()
+        let data = commits.withLock { $0 }
+        #expect(data.count == 1)
+        let bytes = try #require(data.first)
+        #expect(try JSONDecoder().decode([LiveModel].self, from: bytes) == [newest])
+        #expect(writes.pending == nil)
+    }
+
     @Test("Rewatching and deleting only affect the same source and room")
     func singleRoomMutations() throws {
         try withHistory { history, defaults in

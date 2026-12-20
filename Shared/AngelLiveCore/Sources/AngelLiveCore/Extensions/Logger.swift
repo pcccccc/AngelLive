@@ -132,34 +132,35 @@ public enum Logger {
     // MARK: - 便捷方法
 
     /// 调试日志
-    public static func debug(_ message: String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
+    public static func debug(_ message: @autoclosure () -> String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
         log(message, level: .debug, category: category, file: file, line: line)
     }
 
     /// 信息日志
-    public static func info(_ message: String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
+    public static func info(_ message: @autoclosure () -> String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
         log(message, level: .info, category: category, file: file, line: line)
     }
 
     /// 警告日志
-    public static func warning(_ message: String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
+    public static func warning(_ message: @autoclosure () -> String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
         log(message, level: .warning, category: category, file: file, line: line)
     }
 
     /// 错误日志
-    public static func error(_ message: String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
+    public static func error(_ message: @autoclosure () -> String, category: LogCategory = .general, file: String = #file, line: Int = #line) {
         log(message, level: .error, category: category, file: file, line: line)
     }
 
     /// 错误日志（带 Error 对象）
-    public static func error(_ error: Error, message: String? = nil, category: LogCategory = .general, file: String = #file, line: Int = #line) {
-        let errorMessage = message.map { "\($0): \(error.localizedDescription)" } ?? error.localizedDescription
-        log(errorMessage, level: .error, category: category, file: file, line: line)
+    public static func error(_ error: Error, message: @autoclosure () -> String? = nil, category: LogCategory = .general, file: String = #file, line: Int = #line) {
+        log({
+            message().map { "\($0): \(error.localizedDescription)" } ?? error.localizedDescription
+        }, level: .error, category: category, file: file, line: line)
     }
 
     // MARK: - 核心日志方法
 
-    private static func log(_ message: String, level: LogLevel, category: LogCategory, file: String, line: Int) {
+    private static func log(_ message: () -> String, level: LogLevel, category: LogCategory, file: String, line: Int) {
         guard isEnabled else { return }
 
         // 取该分类的有效阈值 + 静音判定(加锁读,避免与配置写并发崩溃)。
@@ -168,16 +169,14 @@ public enum Logger {
         }
         guard !muted, level >= threshold else { return }
 
-        let fileName = (file as NSString).lastPathComponent
-        let logMessage = "\(level.emoji) [\(category.rawValue)] \(message)"
-
         #if DEBUG
         // Debug 模式下输出到控制台，包含文件和行号
-        print("\(logMessage) (\(fileName):\(line))")
+        let fileName = (file as NSString).lastPathComponent
+        print("\(level.emoji) [\(category.rawValue)] \(message()) (\(fileName):\(line))")
         #else
         // Release 模式下使用 os_log
         let osLog = OSLog(subsystem: Bundle.main.bundleIdentifier ?? "com.angellive", category: category.rawValue)
-        os_log("%{public}@", log: osLog, type: level.osLogType, message)
+        os_log("%{public}@", log: osLog, type: level.osLogType, message())
         #endif
     }
 }

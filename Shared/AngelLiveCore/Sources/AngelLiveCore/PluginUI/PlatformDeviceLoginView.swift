@@ -1,6 +1,21 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 
+private actor DeviceLoginQRCodeRenderer {
+    static let shared = DeviceLoginQRCodeRenderer()
+    private lazy var context = CIContext()
+
+    func render(_ url: URL) throws -> CGImage {
+        try Task.checkCancellation()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(url.absoluteString.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage,
+              let image = context.createCGImage(output, from: output.extent) else { throw APITokenError.invalid }
+        return image
+    }
+}
+
 /// FullUI-only presentation. The view receives challenge/status data, never tokens.
 public struct PlatformDeviceLoginView: View {
     private let entry: LoginPlatformEntry
@@ -168,13 +183,11 @@ public struct PlatformDeviceLoginView: View {
         do {
             let created = try await manager.deviceAuth.start(pluginId: entry.pluginId, loginId: id, manager: manager)
             try Task.checkCancellation()
-            guard loginId == id else { return }
+            guard loginId == id else { throw CancellationError() }
+            let image = try await DeviceLoginQRCodeRenderer.shared.render(created.verificationUri)
+            try Task.checkCancellation()
+            guard loginId == id, !finished else { throw CancellationError() }
             challenge = created
-            let filter = CIFilter.qrCodeGenerator()
-            filter.message = Data(created.verificationUri.absoluteString.utf8)
-            filter.correctionLevel = "M"
-            guard let output = filter.outputImage,
-                  let image = CIContext().createCGImage(output, from: output.extent) else { throw APITokenError.invalid }
             qrImage = image
             message = "等待你在授权页面确认…"
             var delay = created.retryAfter

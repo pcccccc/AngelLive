@@ -83,7 +83,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.tvStartupTab) {
-                defaults.set(newValue.rawValue, forKey: Self.tvStartupTabKey, synchronize: true)
+                defaults.set(newValue.rawValue, forKey: Self.tvStartupTabKey)
             }
         }
     }
@@ -97,7 +97,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.tvLastVisitedTabRawValue) {
-                defaults.set(newValue, forKey: Self.tvLastVisitedTabKey, synchronize: true)
+                defaults.set(newValue, forKey: Self.tvLastVisitedTabKey)
             }
         }
     }
@@ -110,7 +110,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.vodAutoplayEnabled) {
-                defaults.set(newValue, forKey: Self.globalVodAutoplay, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalVodAutoplay)
             }
         }
     }
@@ -124,7 +124,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.roomEntryAnimation) {
-                defaults.set(newValue.rawValue, forKey: Self.roomEntryAnimationKey, synchronize: true)
+                defaults.set(newValue.rawValue, forKey: Self.roomEntryAnimationKey)
             }
         }
     }
@@ -137,7 +137,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.generalDisableMaterialBackground) {
-                defaults.set(newValue, forKey: Self.globalGeneralDisableMaterialBackground, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalGeneralDisableMaterialBackground)
             }
         }
     }
@@ -150,7 +150,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.globalGeneralSettingFavoriteStyle) {
-                defaults.set(newValue, forKey: Self.globalGeneralSettingFavoriteStyle, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalGeneralSettingFavoriteStyle)
             }
         }
     }
@@ -163,7 +163,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.enablePlayerGesture) {
-                defaults.set(newValue, forKey: Self.globalEnablePlayerGesture, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalEnablePlayerGesture)
             }
         }
     }
@@ -176,7 +176,7 @@ public final class GeneralSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.developerModeEnabled) {
-                defaults.set(newValue, forKey: Self.globalDeveloperMode, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalDeveloperMode)
             }
         }
     }

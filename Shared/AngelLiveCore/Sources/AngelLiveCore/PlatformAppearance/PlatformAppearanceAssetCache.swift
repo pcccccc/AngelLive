@@ -26,6 +26,12 @@ public actor PlatformAppearanceAssetCache {
     private let directory: URL
     private let previewAssets: [String: Data]
     private let decodedImages = NSCache<NSString, CGImage>()
+    private struct VerifiedFile: Equatable {
+        let modified: Date
+        let size: Int
+        let fileNumber: UInt64?
+    }
+    private var verifiedFiles: [String: VerifiedFile] = [:]
 
     public init(directory: URL) {
         self.init(directory: directory, previewAssets: [:])
@@ -34,7 +40,11 @@ public actor PlatformAppearanceAssetCache {
     init(directory: URL, previewAssets: [String: Data]) {
         self.directory = directory
         self.previewAssets = previewAssets
+        #if os(macOS)
+        decodedImages.totalCostLimit = 64 * 1024 * 1024
+        #else
         decodedImages.totalCostLimit = 24 * 1024 * 1024
+        #endif
     }
 
     public func importImage(_ data: Data, kind: Kind) throws -> String {
@@ -78,18 +88,32 @@ public actor PlatformAppearanceAssetCache {
     }
 
     func data(for assetID: String) throws -> Data? {
+        // Sync and theme export always verify the bytes they will send.
+        try readAsset(assetID, forDisplay: false)
+    }
+
+    private func readAsset(_ assetID: String, forDisplay: Bool) throws -> Data? {
         guard let url = fileURL(for: assetID) else { throw AssetError.invalidIdentifier }
         if let data = previewAssets[assetID] { return data }
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let data = try Self.readBoundedFile(url)
-        guard Self.assetID(for: data) == assetID else { throw AssetError.integrityMismatch }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let data = try Self.readBoundedFile(url, size: attributes[.size] as? Int)
+        let stamp = (attributes[.modificationDate] as? Date).map {
+            VerifiedFile(modified: $0, size: data.count, fileNumber: attributes[.systemFileNumber] as? UInt64)
+        }
+        if forDisplay, let stamp, verifiedFiles[assetID] == stamp { return data }
+        guard Self.assetID(for: data) == assetID else {
+            verifiedFiles[assetID] = nil
+            throw AssetError.integrityMismatch
+        }
+        verifiedFiles[assetID] = stamp
         return data
     }
 
     public func image(for assetID: String) -> CGImage? {
         let key = assetID as NSString
         if let image = decodedImages.object(forKey: key) { return image }
-        guard let data = try? data(for: assetID), let image = Self.displayImage(data) else { return nil }
+        guard let data = try? readAsset(assetID, forDisplay: true), let image = Self.displayImage(data) else { return nil }
         decodedImages.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
@@ -102,6 +126,7 @@ public actor PlatformAppearanceAssetCache {
             let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
             if let modified = values.contentModificationDate, modified < cutoff {
                 try FileManager.default.removeItem(at: url)
+                verifiedFiles.removeValue(forKey: url.lastPathComponent)
                 decodedImages.removeObject(forKey: url.lastPathComponent as NSString)
             }
         }
@@ -201,6 +226,7 @@ public actor PlatformAppearanceAssetCache {
         guard let url = fileURL(for: id) else { throw AssetError.invalidIdentifier }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+        verifiedFiles.removeValue(forKey: id)
     }
 
     private func fileURL(for assetID: String) -> URL? {
@@ -222,7 +248,11 @@ public actor PlatformAppearanceAssetCache {
 
     static func readBoundedFile(_ url: URL) throws -> Data {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
-        guard let size = values.fileSize, size <= maximumBytes else { throw AssetError.exceedsSizeLimit }
+        return try readBoundedFile(url, size: values.fileSize)
+    }
+
+    private static func readBoundedFile(_ url: URL, size: Int?) throws -> Data {
+        guard let size, size <= maximumBytes else { throw AssetError.exceedsSizeLimit }
         let data = try Data(contentsOf: url)
         guard data.count <= maximumBytes else { throw AssetError.exceedsSizeLimit }
         return data

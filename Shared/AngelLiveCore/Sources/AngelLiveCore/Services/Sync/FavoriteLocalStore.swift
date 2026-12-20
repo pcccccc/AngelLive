@@ -99,10 +99,19 @@ public actor FavoriteLocalStore {
     /// 原子写入本地收藏快照。
     @discardableResult
     public func save(_ rooms: [LiveModel]) -> Bool {
+        write(rooms, session: nil)
+    }
+
+    private func write(_ rooms: [LiveModel], session: FavoriteSyncSession?) -> Bool {
         let url = storeURL()
         do {
             let data = try encoder.encode(rooms)
-            try data.write(to: url, options: [.atomic])
+            if let session {
+                let saved = try session.commit(to: url) { try data.write(to: url, options: .atomic) }
+                guard saved else { return false }
+            } else {
+                try data.write(to: url, options: .atomic)
+            }
             revision &+= 1
             return true
         } catch {
@@ -113,9 +122,10 @@ public actor FavoriteLocalStore {
 
     /// Writes only when no other local mutation has happened since `loadVersioned()`.
     @discardableResult
-    func save(_ rooms: [LiveModel], ifRevisionMatches expectedRevision: UInt64) -> Bool {
-        guard revision == expectedRevision else { return false }
-        return save(rooms)
+    func save(_ rooms: [LiveModel], ifRevisionMatches expectedRevision: UInt64,
+              session: FavoriteSyncSession? = nil) -> Bool {
+        guard revision == expectedRevision, session?.isActive != false else { return false }
+        return write(rooms, session: session)
     }
 
     /// 清空本地收藏。

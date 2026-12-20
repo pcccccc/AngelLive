@@ -27,21 +27,13 @@ struct MacPluginManagementView: View {
     @State private var pendingPreparationIDs: [String] = []
     @State private var recentSuccessIDs: Set<String> = []
     @State private var undoRegistration = MacPluginUndoRegistration()
+    @State private var isCommittingUninstall = false
 
     private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var installedIDs: [String] {
         availability.installedPluginIds.filter { $0 != manager.pendingUninstallPluginId }
     }
-    private var installedItems: [MacManagedPlugin] {
-        installedIDs.map { makeItem($0) }.filter(matches)
-    }
-    private var allDiscoveredItems: [MacManagedPlugin] {
-        manager.remotePlugins.filter {
-            manager.installedVersion(for: $0.id) == nil && $0.id != manager.pendingUninstallPluginId
-        }.map { makeItem($0.id, remote: $0) }
-    }
-    private var discoveredItems: [MacManagedPlugin] { allDiscoveredItems.filter(matches) }
-    private var discoverySourceLabels: [String: String] {
+    private func discoverySourceLabels(for allDiscoveredItems: [MacManagedPlugin]) -> [String: String] {
         let sources = Set(allDiscoveredItems.compactMap(\.sourceURL))
         guard sources.count > 1 else { return [:] }
         let byHost = Dictionary(grouping: sources) { URL(string: $0)?.host() ?? "" }
@@ -57,10 +49,9 @@ struct MacPluginManagementView: View {
             return (item.id, label)
         })
     }
-    private var visibleItems: [MacManagedPlugin] { installedItems + discoveredItems }
-    private var selectedItem: MacManagedPlugin? { visibleItems.first { $0.id == selection } }
-    private var updates: [String] { installedIDs.filter { manager.hasUpdate(for: $0) } }
-    private var canOperate: Bool { operationTask == nil && !manager.isManagementBusy && !consent.isPresenting }
+    private var canOperate: Bool {
+        operationTask == nil && !isCommittingUninstall && !manager.isManagementBusy && !consent.isPresenting
+    }
     private var retryUpdateIDs: [String] {
         guard pendingPreparationIDs.isEmpty, manager.installBatch.failedPluginIds.isEmpty else { return [] }
         return manager.updateBatch.failedPluginIds
@@ -70,8 +61,37 @@ struct MacPluginManagementView: View {
             .union(manager.installBatch.outcomes.compactMap { $0.value == .installed ? $0.key : nil })
     }
 
+    // Prime Core's revision-checked caches from the settings row. Only read the
+    // thread-safe local inventory here. Catalog and action state stay on MainActor.
+    @concurrent
+    nonisolated static func prepareLocalMetadata(pluginIDs: [String], manager: PluginSourceManager) async {
+        for id in Set(pluginIDs) {
+            guard !Task.isCancelled else { return }
+            _ = manager.installedVersion(for: id)
+        }
+        guard !Task.isCancelled else { return }
+        _ = LiveParseJSPlatformManager.availablePlatforms
+    }
+
     var body: some View {
-        let updates = self.updates
+        let query = self.query
+        let installedIDs = self.installedIDs
+        let installedSet = Set(installedIDs)
+        let sources = sourceByPluginID()
+        let installedItems = installedIDs.map { makeItem($0, sources: sources) }.filter { matches($0, query: query) }
+        let allDiscoveredItems = manager.remotePlugins.compactMap { remote -> MacManagedPlugin? in
+            guard remote.id != manager.pendingUninstallPluginId, !installedSet.contains(remote.id),
+                  manager.installedVersion(for: remote.id) == nil else {
+                return nil
+            }
+            return makeItem(remote.id, remote: remote, sources: sources)
+        }
+        let discoveredItems = allDiscoveredItems.filter { matches($0, query: query) }
+        let visibleItems = installedItems + discoveredItems
+        let visibleIDs = visibleItems.map(\.id)
+        let selectedItem = visibleItems.first { $0.id == selection }
+        let updates = installedIDs.filter { manager.hasUpdate(for: $0) }
+        let canOperate = self.canOperate
         let retryUpdateIDs = self.retryUpdateIDs
         let sourceFailures = manager.sourceURLs.filter { manager.health(for: $0).isFailed }
         let isChecking = manager.isFetchingIndex || manager.isCheckingUpdates
@@ -101,14 +121,14 @@ struct MacPluginManagementView: View {
                 MacPluginSidebar(
                     selection: $selection, installed: installedItems, discovered: discoveredItems,
                     installedCount: installedIDs.count, query: query,
-                    discoverySourceLabels: discoverySourceLabels,
+                    discoverySourceLabels: discoverySourceLabels(for: allDiscoveredItems),
                     canOperate: canOperate,
                     hasSourceFailures: !sourceFailures.isEmpty,
                     updateCount: updates.count, updateAll: showsHeaderUpdateAll ? { update(updates) } : nil,
                     recentSuccessIDs: recentSuccessIDs,
                     clearSearch: { searchText = "" }, addSource: { showAddSource = true },
                     retrySources: check,
-                    action: perform, uninstall: stageUninstall,
+                    action: perform, uninstall: { stageUninstall($0, order: visibleIDs) },
                     login: { loginPluginID = $0 }
                 )
                 .frame(
@@ -122,7 +142,7 @@ struct MacPluginManagementView: View {
                         item: selectedItem, canOperate: canOperate,
                         isSuccessful: recentSuccessIDs.contains(selectedItem.id),
                         action: { perform(selectedItem, $0) },
-                        uninstall: { stageUninstall(selectedItem.id) },
+                        uninstall: { stageUninstall(selectedItem.id, order: visibleIDs) },
                         login: { loginPluginID = selectedItem.id }
                     )
                     .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
@@ -166,7 +186,7 @@ struct MacPluginManagementView: View {
             addSource: { showSources = false; showAddSource = true },
             showSources: { showAddSource = false; showSources = true },
             search: { searchFocusRequest += 1 },
-            uninstall: { if let selectedItem { stageUninstall(selectedItem.id) } }
+            uninstall: { if let selectedItem { stageUninstall(selectedItem.id, order: visibleIDs) } }
         ))
         .onExitCommand(perform: escape)
         .sheet(isPresented: Binding(
@@ -177,8 +197,10 @@ struct MacPluginManagementView: View {
                 .frame(minWidth: 600, minHeight: 480)
         }
         .onAppear { consent.presentationDidAppear(consentHostID) }
-        .task { await reloadCatalog(); reconcileSelection() }
-        .onChange(of: visibleItems.map(\.id)) { _, _ in reconcileSelection() }
+        .task { await reloadCatalog() }
+        .onChange(of: visibleIDs, initial: true) { _, ids in
+            if !ids.contains(where: { $0 == selection }) { selection = ids.first }
+        }
         .onChange(of: consent.isPresenting) { _, presenting in
             if presenting {
                 showSources = false
@@ -194,53 +216,69 @@ struct MacPluginManagementView: View {
             recentSuccessIDs = []
         }
         .onChange(of: manager.pendingUninstallPluginId) { previous, pending in
-            if previous != nil && pending == nil {
-                undoManager?.removeAllActions(withTarget: undoRegistration)
-                undoRegistration.action = nil
+            // The timer commits independently. Explicit commits refresh their own result.
+            if previous != nil, pending == nil, undoRegistration.action != nil {
+                clearUndo()
                 Task { await availability.refresh() }
             }
         }
         .onDisappear {
-            _ = commitPending()
-            undoManager?.removeAllActions(withTarget: undoRegistration)
+            let pending = manager.pendingUninstallPluginId
+            let needsRefresh = undoRegistration.action != nil
+            clearUndo()
+            if !isCommittingUninstall, pending != nil || needsRefresh {
+                Task { [manager, availability] in
+                    if let pending, manager.pendingUninstallPluginId == pending {
+                        await manager.commitPendingUninstallAsync()
+                    }
+                    await availability.refresh()
+                }
+            }
             consent.presentationDidDisappear(consentHostID)
             operationTask?.cancel()
             refreshTask?.cancel()
         }
     }
 
-    private func makeItem(_ id: String, remote: RemotePluginDisplayItem? = nil) -> MacManagedPlugin {
-        let isInstalled = manager.installedVersion(for: id) != nil
-        let resolvedRemote = remote ?? (isInstalled ? manager.latestDisplayItem(for: id) : nil) ?? manager.remotePlugins.first { $0.id == id }
-        let source = (isInstalled ? manager.latestSourceURL(for: id) : nil) ?? manager.sourceURLs.first { url in
-            manager.catalogPlugins(forSourceURLs: [url]).contains { $0.id == id }
+    private func sourceByPluginID() -> [String: String] {
+        var result: [String: String] = [:]
+        for source in manager.sourceURLs {
+            for item in manager.catalogPlugins(forSourceURLs: [source]) where result[item.id] == nil {
+                result[item.id] = source
+            }
         }
+        return result
+    }
+
+    private func makeItem(
+        _ id: String, remote: RemotePluginDisplayItem? = nil, sources: [String: String]
+    ) -> MacManagedPlugin {
+        let isInstalled = remote == nil && manager.installedVersion(for: id) != nil
+        let resolvedRemote = remote ?? (isInstalled ? manager.latestDisplayItem(for: id) : nil) ?? manager.remotePlugins.first { $0.id == id }
+        let source = (isInstalled ? manager.latestSourceURL(for: id) : nil) ?? sources[id]
         return MacManagedPlugin(
             id: id, name: manager.managementDisplayName(for: id), sourceURL: source,
             remote: resolvedRemote, installed: isInstalled
         )
     }
 
-    private func matches(_ item: MacManagedPlugin) -> Bool {
+    private func matches(_ item: MacManagedPlugin, query: String) -> Bool {
         query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
             || item.id.localizedCaseInsensitiveContains(query)
     }
 
-    private func reconcileSelection() {
-        if !visibleItems.contains(where: { $0.id == selection }) { selection = visibleItems.first?.id }
-    }
-
     private func perform(_ item: MacManagedPlugin, _ buttonID: UUID?) {
         if item.installed { update([item.id]); return }
-        guard canOperate, commitPending() else { return }
-        consentOrigin = buttonID.map { MacPluginConsentOrigin(buttonID: $0, pluginID: item.id) }
-        preparationError = nil
-        pendingPreparationIDs = []
+        guard canOperate else { return }
         operationTask = Task {
             defer {
                 consentOrigin = nil
                 operationTask = nil
             }
+            guard await commitPending(), !Task.isCancelled else { return }
+            consentOrigin = buttonID.map { MacPluginConsentOrigin(buttonID: $0, pluginID: item.id) }
+            preparationError = nil
+            pendingPreparationIDs = []
             if item.remote == nil {
                 await reloadCatalog()
                 guard !Task.isCancelled else { return }
@@ -258,12 +296,14 @@ struct MacPluginManagementView: View {
     }
 
     private func update(_ ids: [String]) {
-        let ids = ids.filter { installedIDs.contains($0) && manager.hasUpdate(for: $0) }
-        guard canOperate, !ids.isEmpty, commitPending() else { return }
-        preparationError = nil
-        pendingPreparationIDs = []
+        let installed = Set(installedIDs)
+        let ids = ids.filter { installed.contains($0) && manager.hasUpdate(for: $0) }
+        guard canOperate, !ids.isEmpty else { return }
         operationTask = Task {
             defer { operationTask = nil }
+            guard await commitPending(), !Task.isCancelled else { return }
+            preparationError = nil
+            pendingPreparationIDs = []
             _ = await manager.updateAllPlugins(pluginIds: ids)
             await availability.refresh()
             guard !Task.isCancelled else { return }
@@ -274,10 +314,11 @@ struct MacPluginManagementView: View {
     private func retry(_ updateIDs: [String]) {
         if !pendingPreparationIDs.isEmpty || !manager.installBatch.failedPluginIds.isEmpty {
             let ids = pendingPreparationIDs.isEmpty ? manager.installBatch.failedPluginIds : pendingPreparationIDs
-            guard canOperate, commitPending() else { return }
-            preparationError = nil
+            guard canOperate else { return }
             operationTask = Task {
                 defer { operationTask = nil }
+                guard await commitPending(), !Task.isCancelled else { return }
+                preparationError = nil
                 await manager.fetchAllSourceIndexes()
                 guard !Task.isCancelled else { return }
                 guard ids.allSatisfy({ id in manager.remotePlugins.contains { $0.id == id } }) else {
@@ -317,11 +358,23 @@ struct MacPluginManagementView: View {
         lastChecked = Date()
     }
 
-    private func stageUninstall(_ id: String) {
+    private func stageUninstall(_ id: String, order: [String]) {
         guard canOperate else { return }
-        let order = visibleItems.map(\.id)
+        if manager.pendingUninstallPluginId != nil {
+            // Core's synchronous staging API would otherwise commit the previous intent inline.
+            operationTask = Task {
+                defer { operationTask = nil }
+                guard await commitPending(), !Task.isCancelled else { return }
+                registerUninstall(id, order: order)
+            }
+        } else {
+            registerUninstall(id, order: order)
+        }
+    }
+
+    private func registerUninstall(_ id: String, order: [String]) {
         let index = order.firstIndex(of: id)
-        guard manager.stageUninstall(pluginId: id) else { return }
+        guard manager.pendingUninstallPluginId == nil, manager.stageUninstall(pluginId: id) else { return }
         if selection == id, let index {
             selection = order.dropFirst(index + 1).first ?? order.prefix(index).last
         }
@@ -333,25 +386,37 @@ struct MacPluginManagementView: View {
     }
 
     private func undoUninstall() {
-        guard let id = manager.pendingUninstallPluginId else { return }
+        guard manager.pendingUninstallDeadline != nil, let id = manager.pendingUninstallPluginId else { return }
         withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.3)) {
             manager.undoPendingUninstall()
             selection = id
         }
+        clearUndo()
+    }
+
+    private func clearUndo() {
         undoManager?.removeAllActions(withTarget: undoRegistration)
         undoRegistration.action = nil
     }
 
-    @discardableResult private func commitPending() -> Bool {
-        let success = manager.commitPendingUninstall()
-        undoManager?.removeAllActions(withTarget: undoRegistration)
-        undoRegistration.action = nil
+    private func commitPending() async -> Bool {
+        guard !isCommittingUninstall else { return false }
+        guard manager.pendingUninstallPluginId != nil else { return true }
+        isCommittingUninstall = true
+        defer { isCommittingUninstall = false }
+        clearUndo()
+        let success = await manager.commitPendingUninstallAsync()
+        await availability.refresh()
         return success
     }
 
     private func close() {
-        guard !consent.isPresenting, commitPending() else { return }
-        dismiss()
+        guard !consent.isPresenting, !isCommittingUninstall else { return }
+        guard manager.pendingUninstallPluginId != nil else { dismiss(); return }
+        Task {
+            guard await commitPending(), !consent.isPresenting else { return }
+            dismiss()
+        }
     }
 
     private func escape() {
@@ -433,13 +498,6 @@ struct MacPlaylistEditorView: View {
             && (!sourceChanged || preview != nil)
     }
 
-    private var iconFileURL: URL? {
-        guard !trimmedIcon.isEmpty, iconState == .loaded else { return nil }
-        return PlaylistIconCache.cachedFileURL(
-            for: PlaylistInstance(name: trimmedName, iconURL: trimmedIcon, sourceURL: trimmedSource)
-        )
-    }
-
     var body: some View {
         Form {
             Section {
@@ -448,7 +506,7 @@ struct MacPlaylistEditorView: View {
                         MacPlaylistIcon(
                             instance: nil,
                             name: trimmedName.isEmpty ? (preview?.title ?? "播") : trimmedName,
-                            iconFileURL: iconFileURL,
+                            previewIconURL: iconState == .loaded ? trimmedIcon : nil,
                             size: 20
                         )
                     }
@@ -548,45 +606,58 @@ struct MacPlaylistEditorView: View {
     }
 
     private func loadIcon() async {
-        guard !trimmedIcon.isEmpty else {
+        let requestedIcon = trimmedIcon
+        guard !requestedIcon.isEmpty else {
             iconState = .none
             return
         }
         iconState = .loading
         try? await Task.sleep(for: .milliseconds(500))
         guard !Task.isCancelled else { return }
-        iconState = await PlaylistIconCache.fetch(iconURL: trimmedIcon) ? .loaded : .failed
+        let loaded = await Self.fetchIcon(requestedIcon)
+        guard !Task.isCancelled, requestedIcon == trimmedIcon else { return }
+        iconState = loaded ? .loaded : .failed
+    }
+
+    @concurrent
+    nonisolated private static func fetchIcon(_ url: String) async -> Bool {
+        await PlaylistIconCache.fetch(iconURL: url)
+    }
+
+    @concurrent
+    nonisolated private static func reservedPlatformNames() async -> Set<String> {
+        Set(LiveParseJSPlatformManager.availablePlatforms
+            .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
+            .map(\.displayName))
     }
 
     private func save() {
         guard canSave else { return }
+        let name = trimmedName
+        let iconURL = trimmedIcon
+        let sourceURL = trimmedSource
+        let seed = sourceChanged ? preview : nil
         saveError = nil
         isSaving = true
         Task {
             defer { isSaving = false }
-            if sourceChanged, preview == nil {
-                await loadPreview()
-                guard preview != nil else { return }
-            }
             do {
                 let store = PlaylistInstanceStore.shared
-                let reserved = Set(LiveParseJSPlatformManager.availablePlatforms
-                    .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
-                    .map(\.displayName))
+                let reserved = await Self.reservedPlatformNames()
                 let instance: PlaylistInstance
                 if let editingInstance {
-                    instance = try store.update(
-                        id: editingInstance.id, name: trimmedName, iconURL: trimmedIcon,
-                        sourceURL: trimmedSource, reservedNames: reserved
+                    instance = try await store.updateAsync(
+                        id: editingInstance.id, name: name, iconURL: iconURL,
+                        sourceURL: sourceURL, reservedNames: reserved
                     )
                 } else {
-                    instance = try store.add(
-                        name: trimmedName, iconURL: trimmedIcon,
-                        sourceURL: trimmedSource, reservedNames: reserved
+                    instance = try await store.addAsync(
+                        name: name, iconURL: iconURL,
+                        sourceURL: sourceURL, reservedNames: reserved
                     )
                 }
-                if sourceChanged, let preview {
-                    await PlaylistPlatformService.shared.seed(preview, for: instance)
+                if let seed {
+                    await PlaylistPlatformService.shared.seed(seed, for: instance)
                 }
                 await pluginAvailability.checkAvailability()
                 dismiss()

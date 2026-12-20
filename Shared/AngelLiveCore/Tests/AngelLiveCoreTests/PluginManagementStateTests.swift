@@ -37,6 +37,34 @@ private final class ControlledSleep {
 @MainActor
 @Suite("Deferred plugin uninstall")
 struct PluginDeferredUninstallTests {
+    @Test("timer awaits the asynchronous uninstall before clearing the pending ID", .timeLimit(.minutes(1)))
+    func asynchronousDelayedCommit() async {
+        let clock = ControlledSleep()
+        let disk = ControlledSleep()
+        var removed: [String] = []
+        let state = PluginDeferredUninstall(
+            canUninstall: { _ in true },
+            uninstall: { _ in Issue.record("Unexpected synchronous removal"); return false },
+            uninstallAsync: { id in
+                await disk.sleep(.zero)
+                removed.append(id)
+                return true
+            },
+            sleep: { await clock.sleep($0) }
+        )
+        #expect(state.stageUninstall(pluginId: "source-a"))
+        await clock.waitForCount(1)
+        await clock.releaseFirst()
+        await disk.waitForCount(1)
+        #expect(state.pendingUninstallPluginId == "source-a")
+        #expect(!state.stageUninstall(pluginId: "source-b"))
+        #expect(!state.commitPendingUninstall())
+        await disk.releaseFirst()
+        #expect(await state.commitPendingUninstallAsync())
+        #expect(state.pendingUninstallPluginId == nil)
+        #expect(removed == ["source-a"])
+    }
+
     @Test("commits only when the delay completes")
     func delayedCommit() async {
         let clock = ControlledSleep()

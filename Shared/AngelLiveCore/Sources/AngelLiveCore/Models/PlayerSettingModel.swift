@@ -98,7 +98,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.defaultPlaybackQuality) {
-                defaults.set(newValue.rawValue, forKey: Self.globalDefaultPlaybackQuality, synchronize: true)
+                defaults.set(newValue.rawValue, forKey: Self.globalDefaultPlaybackQuality)
             }
         }
     }
@@ -114,7 +114,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.videoScaleMode) {
-                defaults.set(newValue.rawValue, forKey: Self.globalVideoScaleMode, synchronize: true)
+                defaults.set(newValue.rawValue, forKey: Self.globalVideoScaleMode)
             }
         }
     }
@@ -134,7 +134,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.openExitPlayerViewWhenLiveEnd) {
-                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEnd, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEnd)
             }
         }
     }
@@ -146,7 +146,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.openExitPlayerViewWhenLiveEndSecond) {
-                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecond, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecond)
             }
         }
     }
@@ -158,7 +158,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.openExitPlayerViewWhenLiveEndSecondIndex) {
-                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecondIndex, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalOpenExitPlayerViewWhenLiveEndSecondIndex)
             }
         }
     }
@@ -171,7 +171,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.enableBackgroundAudio) {
-                defaults.set(newValue, forKey: Self.globalEnableBackgroundAudio, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalEnableBackgroundAudio)
             }
         }
     }
@@ -184,7 +184,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.enableAutoPiPOnBackground) {
-                defaults.set(newValue, forKey: Self.globalEnableAutoPiPOnBackground, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalEnableAutoPiPOnBackground)
             }
         }
     }
@@ -198,7 +198,7 @@ public final class PlayerSettingModel {
         set {
             let previous = defaults.object(forKey: Self.globalMixWithOtherAudio) as? Bool ?? false
             changes.withMutation(of: self, keyPath: \.mixWithOtherAudio) {
-                defaults.set(newValue, forKey: Self.globalMixWithOtherAudio, synchronize: true)
+                defaults.set(newValue, forKey: Self.globalMixWithOtherAudio)
             }
             if previous != newValue {
                 NotificationCenter.default.post(
@@ -219,7 +219,7 @@ public final class PlayerSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.playerKernel) {
-                defaults.set(newValue.rawValue, forKey: Self.globalPlayerKernel, synchronize: true)
+                defaults.set(newValue.rawValue, forKey: Self.globalPlayerKernel)
             }
         }
     }

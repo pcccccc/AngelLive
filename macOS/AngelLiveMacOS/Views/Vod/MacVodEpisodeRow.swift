@@ -8,11 +8,31 @@ import SwiftUI
 struct MacVodArtwork: View {
     let path: String?
     var contentMode: SwiftUI.ContentMode = .fill
+    @Environment(\.displayScale) private var displayScale
     @State private var failed = false
+    @State private var localImage: (url: URL, bitmap: CGImage)?
+    @State private var decodeSize: CGSize = .zero
+
+    private struct LocalRequest: Equatable {
+        let url: URL
+        let pixels: CGSize
+        let fillsSlot: Bool
+    }
 
     var body: some View {
         Rectangle().fill(.quaternary)
             .overlay { artwork }
+            .onGeometryChange(for: CGSize.self) { [displayScale] geometry in
+                CGSize(width: geometry.size.width * displayScale, height: geometry.size.height * displayScale)
+            } action: { pixels in
+                // Match the remote artwork's headroom while the window is resizing.
+                guard pixels.width > 0, pixels.height > 0 else { return }
+                let desired = CGSize(width: ceil(pixels.width * 1.25), height: ceil(pixels.height * 1.25))
+                if pixels.width > decodeSize.width || pixels.height > decodeSize.height ||
+                    desired.width * 1.25 < decodeSize.width || desired.height * 1.25 < decodeSize.height {
+                    decodeSize = desired
+                }
+            }
             .clipped()
             .accessibilityHidden(true)
     }
@@ -21,13 +41,28 @@ struct MacVodArtwork: View {
     private var artwork: some View {
         if let path, !path.isEmpty, let url = URL(string: path) {
             if url.isFileURL {
-                if let image = NSImage(contentsOf: url) {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: contentMode)
-                } else { placeholder }
+                let request = LocalRequest(url: url, pixels: decodeSize, fillsSlot: contentMode == .fill)
+                Group {
+                    if let localImage, localImage.url == url {
+                        Image(decorative: localImage.bitmap, scale: displayScale)
+                            .resizable().aspectRatio(contentMode: contentMode)
+                    } else { placeholder }
+                }
+                .task(id: request) {
+                    guard request.pixels != .zero else { return }
+                    let bitmap = await RemoteAvatarDataLoader.shared.localArtwork(
+                        at: url, pixels: request.pixels, fillsSlot: request.fillsSlot
+                    )
+                    guard !Task.isCancelled else { return }
+                    localImage = bitmap.map { (url, $0) }
+                }
             } else if failed {
                 placeholder
             } else {
                 KFImage(url)
+                    .loadDiskFileSynchronously(false)
+                    .backgroundDecode()
+                    .cancelOnDisappear(true)
                     .placeholder { placeholder }
                     .onFailure { _ in failed = true }
                     .resizable()

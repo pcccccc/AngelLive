@@ -128,6 +128,8 @@ public final class LiveParsePluginManager: @unchecked Sendable {
     private var state: LiveParsePluginState
     private var stateRevision: UInt = 0
 
+    var currentStateRevision: UInt { lock.withLock { stateRevision } }
+
     public convenience init(bundle: Bundle? = nil, session: URLSession = .shared, logHandler: LogHandler? = nil) throws {
         try self.init(storage: LiveParsePluginStorage(), bundle: bundle, session: session, logHandler: logHandler)
     }
@@ -152,17 +154,26 @@ public final class LiveParsePluginManager: @unchecked Sendable {
 
     public func reload() throws {
         try storage.ensureDirectories()
-        lock.lock()
-        // 与 pin/unpin 的 state 写入使用同一临界区；否则锁外旧快照可能
-        // 在一次 pin 完成后反向覆盖内存中的新选择。
-        state = storage.loadState()
-        stateRevision &+= 1
-        let retired = Array(loadedPlugins.values)
-        loadedPlugins.removeAll()
-        resolvedManifests.removeAll()
-        LiveParsePluginStorage.bumpMutationRevision()
-        lock.unlock()
-        retired.forEach { $0.runtime.invalidateOwnedResources() }
+        while true {
+            let revision = currentStateRevision
+            let storageRevision = LiveParsePluginStorage.currentMutationRevision
+            let snapshot = storage.loadState()
+            // Never publish a read that raced another reload, pin, or storage write.
+            let retired = lock.withLock { () -> [LiveParseLoadedPlugin]? in
+                guard revision == stateRevision,
+                      storageRevision == LiveParsePluginStorage.currentMutationRevision else { return nil }
+                state = snapshot
+                stateRevision &+= 1
+                let retired = Array(loadedPlugins.values)
+                loadedPlugins.removeAll()
+                resolvedManifests.removeAll()
+                LiveParsePluginStorage.bumpMutationRevision()
+                return retired
+            }
+            guard let retired else { continue }
+            retired.forEach { $0.runtime.invalidateOwnedResources() }
+            return
+        }
     }
 
     public func pin(pluginId: String, version: String) throws {
@@ -331,6 +342,14 @@ public final class LiveParsePluginManager: @unchecked Sendable {
     public func load(pluginId: String) async throws {
         let plugin = try resolve(pluginId: pluginId)
         try await plugin.load()
+    }
+
+    @concurrent
+    func makeRuntimeLease(
+        pluginId: String, loginTransactionStore: LoginTransactionStore = .shared
+    ) async throws -> LiveParsePluginRuntimeLease {
+        try Task.checkCancellation()
+        return try runtimeLease(pluginId: pluginId, loginTransactionStore: loginTransactionStore)
     }
 
     func runtimeLease(
@@ -607,7 +626,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                     && consoleInvocationContext?.diagnosticSessionID != nil
                 ? Self.highFrequencyRequestSummary(function: function, payload: payload)
                 : payloadStr
-            await console.updateRequest(id: entryId, body: recordedPayload)
+            await console.updateRequestAsync(id: entryId, body: recordedPayload)
         } else {
             consoleEntryId = nil
             consoleInvocationContext = nil
@@ -736,7 +755,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                             ? serialized.map { String($0.prefix(2_000)) }
                             : serialized
                     }
-                    await console.updateStatus(
+                    await console.updateStatusAsync(
                         id: consoleEntryId,
                         status: .success,
                         duration: elapsed,
@@ -798,7 +817,7 @@ public final class LiveParsePluginManager: @unchecked Sendable {
                             error: error
                         )
                         : error.localizedDescription
-                await console.updateStatus(
+                await console.updateStatusAsync(
                     id: consoleEntryId,
                     status: .error,
                     duration: elapsed,
@@ -1412,58 +1431,12 @@ private extension LiveParsePluginManager {
     }
 
     func discoverBuiltInCandidates(pluginId: String) throws -> [Candidate] {
-        guard let resourceURL = bundle.resourceURL else {
-            return []
+        try BuiltInPluginIndex.entries(in: bundle).compactMap { entry in
+            let manifest = try entry.manifest.get()
+            guard manifest.pluginId == pluginId else { return nil }
+            return Candidate(manifest: manifest, manifestURL: entry.url,
+                             rootDirectory: entry.url.deletingLastPathComponent(), location: .builtIn)
         }
-
-        // 兼容两种内置资源布局：
-        // 1) 目录结构：Plugins/<pluginId>/manifest.json (理想情况)
-        // 2) 资源被“扁平化”拷贝到 bundle 根目录：lp_plugin_<id>_<ver>_manifest.json（当前 SwiftPM 构建常见）
-
-        let pluginsRoot = resourceURL.appendingPathComponent("Plugins", isDirectory: true)
-        if FileManager.default.fileExists(atPath: pluginsRoot.path) {
-            return try discoverBuiltInCandidatesFolderMode(pluginId: pluginId, pluginsRoot: pluginsRoot)
-        }
-        return try discoverBuiltInCandidatesFlatMode(pluginId: pluginId, resourceURL: resourceURL)
-    }
-
-    func discoverBuiltInCandidatesFolderMode(pluginId: String, pluginsRoot: URL) throws -> [Candidate] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: pluginsRoot,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var results: [Candidate] = []
-        for case let url as URL in enumerator {
-            guard url.lastPathComponent == "manifest.json" else { continue }
-            let manifest = try LiveParsePluginManifest.load(from: url)
-            guard manifest.pluginId == pluginId else { continue }
-            results.append(Candidate(manifest: manifest, manifestURL: url, rootDirectory: url.deletingLastPathComponent(), location: .builtIn))
-        }
-        return results
-    }
-
-    func discoverBuiltInCandidatesFlatMode(pluginId: String, resourceURL: URL) throws -> [Candidate] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: resourceURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var results: [Candidate] = []
-        for case let url as URL in enumerator {
-            let name = url.lastPathComponent
-            guard name.hasPrefix("lp_plugin_") && name.hasSuffix("_manifest.json") else { continue }
-            let manifest = try LiveParsePluginManifest.load(from: url)
-            guard manifest.pluginId == pluginId else { continue }
-            results.append(Candidate(manifest: manifest, manifestURL: url, rootDirectory: url.deletingLastPathComponent(), location: .builtIn))
-        }
-        return results
     }
 
     func semverCompare(_ lhs: String, _ rhs: String) -> Int {

@@ -34,6 +34,7 @@ struct PersistentSyncRetryCoordinatorTests {
             )
         )
 
+        try await fixture.coordinator.flush()
         let encoded = String(decoding: try Data(contentsOf: fixture.stateURL), as: UTF8.self)
         #expect(!encoded.contains("private-index"))
         #expect(!encoded.contains("cookie"))
@@ -80,6 +81,7 @@ struct PersistentSyncRetryCoordinatorTests {
         try first.enqueuePluginSources(revision: 1, digest: "digest")
         #expect(first.pendingMetadataForTesting().first?.accountScope == nil)
         first.setFullUIEnabled(false)
+        try await first.flush()
 
         let online = MockPersistentSyncExecutor(mode: .scope("account-b"), execution: .complete)
         let restored = PersistentSyncRetryCoordinator(executor: online, stateURL: stateURL, now: Date.init)
@@ -87,6 +89,34 @@ struct PersistentSyncRetryCoordinatorTests {
         await restored.resumePendingOperations()
         #expect(restored.pendingMetadataForTesting().first?.accountScope == nil)
         #expect(await online.executionCount() == 0)
+    }
+
+    @Test("Mutations during the initial read retain unrelated pending operations and persist the newest revision")
+    func changesDuringRestore() async throws {
+        let fixture = try Fixture(mode: .unavailable)
+        let first = fixture.coordinator
+        first.setFullUIEnabled(true)
+        try first.enqueuePluginSources(revision: 1, digest: "old")
+        let credential = try first.enqueueCredentialUpload(
+            pluginID: "fixture.plugin",
+            version: .init(metadataRevision: "one", updatedAt: nil, state: nil, isPresent: false)
+        )
+        first.setFullUIEnabled(false)
+        try await first.flush()
+
+        let offline = MockPersistentSyncExecutor(mode: .unavailable, execution: .paused)
+        let next = PersistentSyncRetryCoordinator(executor: offline, stateURL: fixture.stateURL, now: Date.init)
+        next.setFullUIEnabled(true)
+        try next.enqueuePluginSources(revision: 2, digest: "new")
+        next.setFullUIEnabled(false)
+        try await next.flush()
+        let restored = PersistentSyncRetryCoordinator(executor: offline, stateURL: fixture.stateURL, now: Date.init)
+        await restored.prepare()
+        let pending = restored.pendingMetadataForTesting()
+        #expect(pending.count == 2)
+        #expect(pending.contains { $0.revision == credential })
+        #expect(pending.contains { $0.operation == .pluginSources(revision: 2, digest: "new") })
+        #expect(pending.allSatisfy { $0.accountScope == nil })
     }
 
     @Test("Favorite deletion needs both cloud paths and explicit re-add cancels it")
@@ -100,7 +130,7 @@ struct PersistentSyncRetryCoordinatorTests {
         fixture.coordinator.setFullUIEnabled(true)
         await fixture.coordinator.resumePendingOperations()
         let room = Self.room(namespace: "source-a", roomID: "room-1")
-        let recordedRevision = try fixture.coordinator.recordFavoriteRemoval(room)
+        let recordedRevision = try await fixture.coordinator.recordFavoriteRemoval(room)
         let removalRevision = try #require(recordedRevision)
         fixture.coordinator.markFavoriteZoneDeleteComplete(
             stableKey: AppFavoriteModel.favoriteUniqueKey(for: room),
@@ -108,11 +138,34 @@ struct PersistentSyncRetryCoordinatorTests {
         )
         #expect(fixture.coordinator.favoriteRemovalsForTesting().count == 1)
 
-        try fixture.coordinator.recordFavoriteAddition(room)
+        try await fixture.coordinator.recordFavoriteAddition(room)
         #expect(fixture.coordinator.favoriteRemovalsForTesting().isEmpty)
         #expect(fixture.coordinator.pendingMetadataForTesting().allSatisfy {
             $0.domain != .favoriteLegacyDelete
         })
+    }
+
+    @Test("A failed durable removal cannot reappear with a later successful retry write")
+    func failedRemovalDoesNotReachNextSnapshot() async throws {
+        let fixture = try Fixture(mode: .unavailable)
+        let coordinator = fixture.coordinator
+        coordinator.setFullUIEnabled(true)
+        await coordinator.resumePendingOperations()
+        let room = Self.room(namespace: "source-a", roomID: "room-a")
+        // A directory in place of the file makes the atomic replacement fail deterministically.
+        try FileManager.default.createDirectory(at: fixture.stateURL, withIntermediateDirectories: false)
+        await #expect(throws: SyncError.self) { try await coordinator.recordFavoriteRemoval(room) }
+        #expect(coordinator.favoriteRemovalsForTesting().isEmpty)
+        #expect(coordinator.pendingMetadataForTesting().isEmpty)
+        try FileManager.default.removeItem(at: fixture.stateURL)
+        try coordinator.enqueuePluginSources(revision: 3, digest: "new")
+        try await coordinator.flush()
+        coordinator.setFullUIEnabled(false)
+        let executor = MockPersistentSyncExecutor(mode: .unavailable, execution: .paused)
+        let restored = PersistentSyncRetryCoordinator(executor: executor, stateURL: fixture.stateURL, now: Date.init)
+        await restored.prepare()
+        #expect(restored.favoriteRemovalsForTesting().isEmpty)
+        #expect(restored.pendingMetadataForTesting().map(\.domain) == [.pluginSources])
     }
 
     @Test("Favorite identity keeps source namespace for equal room IDs")
@@ -133,7 +186,7 @@ struct PersistentSyncRetryCoordinatorTests {
         )
         coordinator.setFullUIEnabled(true)
         await coordinator.resumePendingOperations()
-        _ = try coordinator.recordFavoriteRemoval(Self.room(namespace: "source-a", roomID: "room-1"))
+        _ = try await coordinator.recordFavoriteRemoval(Self.room(namespace: "source-a", roomID: "room-1"))
         #expect(coordinator.pendingFavoriteZoneDeleteIntents().count == 1)
 
         coordinator.setFullUIEnabled(false)
@@ -149,10 +202,10 @@ struct PersistentSyncRetryCoordinatorTests {
         fixture.coordinator.setFullUIEnabled(true)
         await fixture.coordinator.resumePendingOperations()
         let room = Self.room(namespace: "source-a", roomID: "room-1")
-        let firstRecorded = try fixture.coordinator.recordFavoriteRemoval(room)
+        let firstRecorded = try await fixture.coordinator.recordFavoriteRemoval(room)
         let first = try #require(firstRecorded)
-        try fixture.coordinator.recordFavoriteAddition(room)
-        let secondRecorded = try fixture.coordinator.recordFavoriteRemoval(room)
+        try await fixture.coordinator.recordFavoriteAddition(room)
+        let secondRecorded = try await fixture.coordinator.recordFavoriteRemoval(room)
         let second = try #require(secondRecorded)
 
         fixture.coordinator.markFavoriteZoneDeleteComplete(
@@ -205,6 +258,7 @@ struct PersistentSyncRetryCoordinatorTests {
         )
 
         _ = await fixture.coordinator.runNowAndCollectFailures(revisions: [revision])
+        try await fixture.coordinator.flush()
         let encoded = String(decoding: try Data(contentsOf: fixture.stateURL), as: UTF8.self)
         #expect(!encoded.contains(marker))
         #expect(fixture.coordinator.pendingMetadataForTesting().first?.lastError?.rawDescription == "persisted-sync-error")

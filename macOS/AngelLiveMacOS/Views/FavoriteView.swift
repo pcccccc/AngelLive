@@ -14,8 +14,6 @@ struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.usesFullUI) private var usesFullUI
-    @State private var isRefreshing = false
-    @State private var rotationAngle: Double = 0
     @State private var searchText = ""
     @State private var isSearching = false
     @State private var contentWidth: CGFloat = 900
@@ -94,18 +92,7 @@ struct FavoriteView: View {
                     MacLiveRoomDensityMenu()
                 }
 
-                // 刷新按钮
-                Button(action: {
-                    refreshContent()
-                }) {
-                    Image(systemName: "arrow.trianglehead.2.counterclockwise")
-                        .font(.body)
-                        .frame(width: 16, height: 16)
-                }
-                .rotationEffect(.degrees(rotationAngle))
-                .disabled(isRefreshing || viewModel.isLoading)
-                .buttonStyle(.plain)
-                .frame(width: 36, height: 36)
+                FavoriteRefreshButton(viewModel: viewModel)
             }
 
             if #available(macOS 26.0, *) {
@@ -212,22 +199,6 @@ struct FavoriteView: View {
             return false
         }
         return Date().timeIntervalSince(lastLeave) > 300
-    }
-
-    private func refreshContent() {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-
-        Task {
-            withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
-                rotationAngle = 360
-            }
-            await viewModel.pullToRefresh()
-            withAnimation {
-                rotationAngle = 0
-            }
-            isRefreshing = false
-        }
     }
 
     /// 顶部 loading 只跟随收藏状态刷新的前台阶段，完成后自动隐藏。
@@ -484,6 +455,40 @@ private enum FavoriteGridElement: Identifiable {
             return "header::\(title)"
         case let .roomRow(sectionID, rowIndex, _, _):
             return "row::\(sectionID)::\(rowIndex)"
+        }
+    }
+}
+
+private struct FavoriteRefreshButton: View {
+    let viewModel: AppFavoriteModel
+    @State private var isRefreshing = false
+    @State private var rotationAngle: Double = 0
+
+    var body: some View {
+        Button(action: refreshContent) {
+            Image(systemName: "arrow.trianglehead.2.counterclockwise")
+                .font(.body)
+                .frame(width: 16, height: 16)
+        }
+        .rotationEffect(.degrees(rotationAngle))
+        .disabled(isRefreshing || viewModel.isLoading)
+        .buttonStyle(.plain)
+        .frame(width: 36, height: 36)
+    }
+
+    private func refreshContent() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+
+        Task {
+            withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
+                rotationAngle = 360
+            }
+            await viewModel.pullToRefresh()
+            withAnimation {
+                rotationAngle = 0
+            }
+            isRefreshing = false
         }
     }
 }

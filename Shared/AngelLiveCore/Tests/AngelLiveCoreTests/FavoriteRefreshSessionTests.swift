@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @testable import AngelLiveCore
@@ -300,6 +301,35 @@ struct FavoriteRefreshSessionTests {
                 && model.pendingPluginIds.isEmpty
         }
         #expect(model.pendingPluginIds.isEmpty)
+    }
+
+    @Test("A status change updates the room without invalidating favorite membership")
+    @MainActor
+    func statusPatchPreservesMembershipObservation() async throws {
+        let harness = FavoriteSessionOperationHarness(["member": [.success("1")]])
+        let fixture = try FavoriteModelFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.makeModel(refreshSession: makeSession(harness: harness))
+        let member = sessionRoom(plugin: "source-a", id: "member", state: "0")
+        model.roomList = [member]
+        let initial = model.favoriteKeys
+        #expect(initial == [model.favoriteKey(for: member)])
+        try await confirmation(expectedCount: 0) { changed in
+            let favorite = withObservationTracking {
+                model.isFavorited(room: member)
+            } onChange: { changed() }
+            #expect(favorite)
+            await model.refreshStatesAndApply(members: [member], trigger: .manual)
+            try await waitUntil { model.lastFavoriteRefreshSummary != nil }
+            #expect(model.roomList.first?.liveState == "1")
+            #expect(model.favoriteKeys == initial)
+        }
+        try await confirmation { changed in
+            _ = withObservationTracking { model.isFavorited(room: member) } onChange: { changed() }
+            try await model.removeFavoriteRoom(room: member)
+            #expect(!model.isFavorited(room: member))
+            #expect(model.favoriteKeys.isEmpty)
+        }
     }
 
     @Test("AppFavoriteModel coalesces concurrent automatic refresh callers")

@@ -508,7 +508,7 @@ extension PlatformLoginChallengeDependencies {
         let runtimeLeases = LoginChallengePluginRuntimeLeaseStore()
         return Self(
             beginTransaction: { pluginId, expectedVersion in
-                let lease = try LiveParsePlugins.shared.runtimeLease(pluginId: pluginId)
+                let lease = try await LiveParsePlugins.shared.makeRuntimeLease(pluginId: pluginId)
                 guard lease.version == expectedVersion else {
                     throw LiveParsePluginError.pluginNotFound(
                         "插件版本已更新，请重新打开登录页面"

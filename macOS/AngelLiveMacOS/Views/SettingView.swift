@@ -17,6 +17,7 @@ struct SettingView: View {
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
     #endif
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(PluginSourceManager.self) private var pluginSourceManager: PluginSourceManager?
     @AppStorage(MacDockIconPreference.storageKey)
     private var dockIconPreference = MacDockIconPreference.classic
     @AppStorage(MacPlaybackPresentationPreference.singlePageModeKey)
@@ -29,11 +30,13 @@ struct SettingView: View {
     @State private var showOpenSourceList = false
     @State private var showSponsorAcknowledgements = false
     @State private var showPluginManagement = false
+    @State private var pluginManagementIntent: UUID?
     @State private var showDanmuSetting = false
     @State private var showAccountManagement = false
     @State private var showSyncManagement = false
     @State private var showTranslationSetting = false
     @State private var showPlatformAppearance = false
+    @State private var appearanceGridMeasurement = MacAppearanceGridMeasurement()
     @State private var platformAppearanceWidth: CGFloat = 0
     @State private var showSupportDiagnostics = false
     @State private var cacheSizeText: String = "计算中..."
@@ -42,7 +45,13 @@ struct SettingView: View {
     @State private var supportDiagnosticsService = SupportDiagnosticsService.shared
     @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
 
+    private nonisolated struct SettingsMeasurement: Equatable, Sendable {
+        let width: CGFloat
+        let usesFullUI: Bool
+    }
+
     var body: some View {
+        let usesFullUI = pluginAvailability.hasAvailablePlugins
         Form {
             if pluginAvailability.hasAvailablePlugins,
                !pluginAvailability.loginRequiredInstalledPluginIds.isEmpty {
@@ -76,7 +85,10 @@ struct SettingView: View {
                     homeRecommendationRow
                     MacSettingsAppearanceLinks(
                         appearanceDisabled: isVodDemo,
-                        showAppearance: { showPlatformAppearance = true },
+                        showAppearance: {
+                            platformAppearanceWidth = appearanceGridMeasurement.width
+                            showPlatformAppearance = true
+                        },
                         showTranslation: { showTranslationSetting = true }
                     )
                 }
@@ -116,7 +128,15 @@ struct SettingView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { platformAppearanceWidth = $0 }
+        .onGeometryChange(for: SettingsMeasurement.self) {
+            SettingsMeasurement(width: $0.size.width, usesFullUI: usesFullUI)
+        } action: { measurement in
+            if measurement.usesFullUI {
+                appearanceGridMeasurement.width = measurement.width
+            } else {
+                platformAppearanceWidth = measurement.width
+            }
+        }
         .environment(\.usesFullUISettingsIconColumn, pluginAvailability.hasAvailablePlugins)
         .formStyle(.grouped)
         .navigationTitle("设置")
@@ -298,7 +318,8 @@ struct SettingView: View {
             subtitle: "选择应用运行期间显示的 Dock 图标",
             showsChevron: false
         ) {
-            Image(nsImage: dockIconPreference.previewImage)
+            Image(nsImage: pluginAvailability.hasAvailablePlugins
+                  ? dockIconPreference.fullUIPreviewImage : dockIconPreference.previewImage)
                 .resizable()
                 .scaledToFill()
                 .frame(width: 28, height: 28)
@@ -317,7 +338,11 @@ struct SettingView: View {
             )
             .onChange(of: dockIconPreference) { _, preference in
                 guard !isVodDemo else { return }
-                preference.apply()
+                if pluginAvailability.hasAvailablePlugins {
+                    preference.applyFullUI()
+                } else {
+                    preference.apply()
+                }
             }
             .help("macOS 仅在应用运行期间更换 Dock 图标。")
         }
@@ -389,9 +414,31 @@ struct SettingView: View {
         .buttonStyle(.plain)
     }
 
+    private nonisolated struct PluginManagementRequest: Equatable, Sendable {
+        let intent: UUID
+        let revision: UInt
+        let pluginIDs: [String]
+    }
+
+    private var pluginManagementRequest: PluginManagementRequest? {
+        guard let pluginManagementIntent, !isVodDemo, pluginAvailability.hasAvailablePlugins,
+              let pluginSourceManager, !hasOtherSettingsPresentation else { return nil }
+        return PluginManagementRequest(
+            intent: pluginManagementIntent, revision: pluginAvailability.catalogRevision,
+            pluginIDs: pluginAvailability.installedPluginIds + pluginSourceManager.remotePlugins.map(\.id)
+        )
+    }
+
+    private var hasOtherSettingsPresentation: Bool {
+        showAccountManagement || showSyncManagement || showTranslationSetting || showPlatformAppearance ||
+        showOpenSourceList || showSponsorAcknowledgements || showDanmuSetting || showSupportDiagnostics ||
+        showClearCacheConfirm
+    }
+
     private var pluginManagementRow: some View {
-        Button {
-            showPluginManagement = true
+        let request = pluginManagementRequest
+        return Button {
+            pluginManagementIntent = UUID()
         } label: {
             PanelNavigationRow(
                 title: "插件管理",
@@ -403,6 +450,19 @@ struct SettingView: View {
             }
         }
         .buttonStyle(.plain)
+        .task(id: request) {
+            guard let request, let pluginSourceManager, !Task.isCancelled else { return }
+            await MacPluginManagementView.prepareLocalMetadata(
+                pluginIDs: request.pluginIDs, manager: pluginSourceManager
+            )
+            guard !Task.isCancelled, request == pluginManagementRequest else { return }
+            pluginManagementIntent = nil
+            showPluginManagement = true
+        }
+        .onChange(of: pluginManagementIntent != nil && hasOtherSettingsPresentation) { _, interrupted in
+            if interrupted { pluginManagementIntent = nil }
+        }
+        .onDisappear { pluginManagementIntent = nil }
     }
 
     private var homeRecommendationRow: some View {

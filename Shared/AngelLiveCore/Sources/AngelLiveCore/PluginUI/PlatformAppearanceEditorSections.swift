@@ -71,7 +71,7 @@ public struct PlatformAppearanceBackgroundControls: View {
                     set: {
                         store.updateGlobal(
                             \.globalBackground,
-                            to: .customImage(assetID: id, focalY: $0 / 100)
+                            to: .customImage(assetID: id, focalY: $0.rounded() / 100)
                         )
                     }
                 ),
@@ -389,7 +389,7 @@ public struct PlatformAppearanceCardSections: View {
                         get: { focalY * 100 },
                         set: { value in
                             store.updateCard(platform.pluginId) {
-                                $0.backgroundOverride = .customImage(assetID: id, focalY: value / 100)
+                                $0.backgroundOverride = .customImage(assetID: id, focalY: value.rounded() / 100)
                             }
                         }
                     ),

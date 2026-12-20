@@ -17,8 +17,10 @@ import AppKit
 @MainActor
 public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtocol, MediaPlayerDelegate {
     typealias PlayerFactory = @MainActor (URL, KSOptions) -> any MediaPlayerProtocol
+    typealias ManifestWriter = @Sendable (SeparateAudioManifest) async throws -> Void
     private let primaryFactory: PlayerFactory
     private let audioFactory: PlayerFactory
+    private let writeManifest: ManifestWriter
     private let container = UIView(frame: .zero)
     private let renderClock: DualStreamRenderClock
     private var primary: any MediaPlayerProtocol
@@ -38,7 +40,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     private var isPreparing = false
     private var acceptingCallbacks = true
     private var isSeeking = false
-    private var wantsPlayback = false
+    private var requestedState: MediaPlaybackState = .idle
     private var hasFinished = false
     private var aligning = false
     private var aligned = false
@@ -54,10 +56,14 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     /// The video URL of the current item; kept to fall back from the combined manifest.
     private var videoURL: URL?
     /// One inner player opens video and audio through a local manifest (single clock).
-    private(set) var usesCombinedInput = false
+    private var manifest: SeparateAudioManifest?
+    private(set) var manifestTask: Task<Void, Never>?
+    var usesCombinedInput: Bool { manifest != nil }
+    private var awaitingManifest: Bool { usesCombinedInput && (!isPreparing || manifestTask != nil) }
     private var combinedReady = false
     private static let logger = Logger(subsystem: "AngelLiveDependencies", category: "DualStream")
     public weak var delegate: MediaPlayerDelegate?
+    var onAudioTracksChanged: (@MainActor () -> Void)?
     private lazy var coordinator = AVDelegatingPlaybackCoordinator(playbackControlDelegate: self)
 
     // Internal, read-only observations for deterministic regression tests and local probes.
@@ -89,9 +95,11 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         }
     }
 
-    init(url: URL, options: KSOptions, primaryFactory: @escaping PlayerFactory, audioFactory: @escaping PlayerFactory) {
+    init(url: URL, options: KSOptions, primaryFactory: @escaping PlayerFactory, audioFactory: @escaping PlayerFactory,
+         writeManifest: @escaping ManifestWriter = { try await $0.write() }) {
         self.primaryFactory = primaryFactory
         self.audioFactory = audioFactory
+        self.writeManifest = writeManifest
         let snapshot = (options as? PlayerOptions)?.dualStreamVideoSessionSnapshot()
         let clock = DualStreamRenderClock()
         renderClock = clock
@@ -100,22 +108,19 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         rate = options.startPlayRate
         videoURL = url
         let combined = Self.combinedInput(videoURL: url, options: snapshot)
-        usesCombinedInput = combined != nil
-        primary = combined.map { primaryFactory($0.url, $0.options) } ?? primaryFactory(url, snapshot ?? options)
+        manifest = combined?.manifest
+        primary = combined.map { primaryFactory($0.manifest.fileURL, $0.options) } ?? primaryFactory(url, snapshot ?? options)
         super.init()
-        installPrimaryView()
-        primary.delegate = self
-        primary.isMuted = usesCombinedInput ? muted : true
         if snapshot?.dualStreamAudio == nil { inputError = .missingAudioOptions }
-        if !usesCombinedInput { installAudio() }
+        installPrimary()
     }
 
-    /// Builds the combined-manifest input when the audio shares the video request and
-    /// no media transform is active. Any failure keeps the two-player path.
-    private static func combinedInput(videoURL: URL, options: PlayerOptions?) -> (url: URL, options: PlayerOptions)? {
+    /// The pinned KSMEPlayer stores its URL at init and opens it only in prepareToPlay.
+    /// Reserve the path now so the host gets the same view and backend immediately.
+    private static func combinedInput(videoURL: URL, options: PlayerOptions?)
+        -> (manifest: SeparateAudioManifest, options: PlayerOptions)? {
         guard let options, let audio = options.dualStreamAudio, audio.sharesVideoRequest,
-              options.mediaTransform == nil, videoURL.scheme?.hasPrefix("http") == true,
-              let manifest = try? SeparateAudioManifest.write(videoURL: videoURL, audioURL: audio.url) else {
+              options.mediaTransform == nil, videoURL.scheme?.hasPrefix("http") == true else {
             return nil
         }
         let combined = options.mediaTransformSessionSnapshot()
@@ -125,31 +130,70 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         combined.formatContextOptions[SeparateAudioManifest.decryptionKeyOption] =
             combined.formatContextOptions["decryption_key"]
         combined.formatContextOptions["decryption_key"] = nil
-        return (manifest, combined)
+        return (SeparateAudioManifest(videoURL: videoURL, audioURL: audio.url), combined)
+    }
+
+    private func prepareManifest(_ manifest: SeparateAudioManifest) {
+        let token = generation
+        manifestTask = Task { [weak self, writeManifest] in
+            guard !Task.isCancelled else { return }
+            let written: Bool
+            do {
+                try await writeManifest(manifest)
+                written = true
+            } catch {
+                written = false
+            }
+            guard let self, !Task.isCancelled, self.generation == token else {
+                manifest.remove()
+                return
+            }
+            self.manifestTask = nil
+            guard written else {
+                self.fallBackToSeparateInputs()
+                return
+            }
+            let player = self.primary
+            player.delegate = self
+            player.prepareToPlay()
+            guard self.generation == token, self.primary === player else { return }
+            self.applyPlaybackIntent()
+        }
+    }
+
+    private func releaseManifest() {
+        if let manifestTask {
+            // A write already running can finish after cancellation. Its task owns
+            // removal until it returns, even when the player has been deallocated.
+            manifestTask.cancel()
+            self.manifestTask = nil
+        } else if isPreparing {
+            manifest?.remove()
+        }
+    }
+
+    private func applyPlaybackIntent() {
+        if requestedState == .playing, primary.playbackState != .playing { play() }
+        else if requestedState == .paused, primary.playbackState != .paused { pause() }
     }
 
     /// Opening the manifest failed before playback: rebuild this item with two players.
     private func fallBackToSeparateInputs() {
         guard usesCombinedInput, let videoURL else { return }
         let resumePreparing = isPreparing
-        let resumePlaying = wantsPlayback
         primary.delegate = nil
         if primaryNeedsStop { primary.stop() }
         primary.view.removeFromSuperview()
-        usesCombinedInput = false
+        releaseManifest()
+        manifest = nil
         combinedReady = false
         isPreparing = false
         primary = primaryFactory(videoURL, options ?? PlayerOptions())
-        primaryNeedsStop = true
-        primary.delegate = self
-        primary.isMuted = true
-        primary.playbackRate = rate
-        primary.contentMode = mode
-        installPrimaryView()
-        installAudio()
+        installPrimary()
         diagnose("combinedFallback")
+        let replacement = primary
         if resumePreparing { prepareToPlay() }
-        if resumePlaying { play() }
+        if primary === replacement, acceptingCallbacks { applyPlaybackIntent() }
     }
 
     // The layer must stop players before release, matching MediaPlayerProtocol's contract.
@@ -161,6 +205,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         audio?.isMuted = true
         audio?.stop()
         if primaryNeedsStop { primary.stop() }
+        releaseManifest()
         cancelledSeek?.completion(false)
     }
 
@@ -179,7 +224,14 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         follower.playbackRate = rate
     }
 
-    private func installPrimaryView() {
+    private func installPrimary() {
+        primaryNeedsStop = true
+        acceptingCallbacks = true
+        primary.delegate = usesCombinedInput ? nil : self
+        primary.isMuted = usesCombinedInput ? muted : true
+        if usesCombinedInput { primary.playbackVolume = volume }
+        primary.playbackRate = rate
+        primary.contentMode = mode
         let surface = primary.view
         surface.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(surface)
@@ -189,6 +241,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
             surface.topAnchor.constraint(equalTo: container.topAnchor),
             surface.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
+        if !usesCombinedInput { installAudio() }
     }
 
     private func diagnose(_ event: String) {
@@ -206,11 +259,11 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     public var dynamicInfo: DynamicInfo { primary.dynamicInfo }
     public var ioContext: AbstractAVIOContext? { primary.ioContext }
     public var playableTime: TimeInterval { primary.playableTime }
-    public var isReadyToPlay: Bool { primary.isReadyToPlay }
-    public var playbackState: MediaPlaybackState { primary.playbackState }
-    public var loadState: MediaLoadState { primary.loadState }
-    public var isPlaying: Bool { primary.isPlaying }
-    public var seekable: Bool { primary.seekable }
+    public var isReadyToPlay: Bool { !awaitingManifest && primary.isReadyToPlay }
+    public var playbackState: MediaPlaybackState { awaitingManifest ? requestedState : primary.playbackState }
+    public var loadState: MediaLoadState { manifestTask != nil ? .loading : primary.loadState }
+    public var isPlaying: Bool { !awaitingManifest && primary.isPlaying }
+    public var seekable: Bool { !awaitingManifest && primary.seekable }
     public var subtitleDataSource: (any ConstantSubtitleDataSource)? { primary.subtitleDataSource }
     public var playbackCoordinator: AVPlaybackCoordinator { coordinator }
     public var contentMode: UIViewContentMode {
@@ -255,10 +308,24 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         guard !isPreparing else { return }
         guard let inputError else {
             guard primaryNeedsStop else { return }
+            if !acceptingCallbacks, usesCombinedInput, let videoURL, let options {
+                // A reset can be followed by prepare on the same logical item. The
+                // previous writer may still own its URL, so reserve a fresh one.
+                primary.delegate = nil
+                primary.stop()
+                primary.view.removeFromSuperview()
+                replacePrimary(url: videoURL, options: options)
+            }
             isPreparing = true
             acceptingCallbacks = true
             hasFinished = false
+            if let manifest {
+                prepareManifest(manifest)
+                return
+            }
+            let token = generation
             primary.prepareToPlay()
+            guard generation == token else { return }
             audio?.prepareToPlay()
             return
         }
@@ -269,14 +336,16 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
 
     public func play() {
         guard primaryNeedsStop else { return }
-        wantsPlayback = true
+        requestedState = .playing
         hasFinished = false
+        guard !awaitingManifest else { return }
         primary.play()
         synchronizeAudio()
     }
 
     public func pause() {
-        wantsPlayback = false
+        requestedState = .paused
+        guard !awaitingManifest else { return }
         suspendAudio()
         primary.pause()
     }
@@ -292,7 +361,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
 
     private func synchronizeAudio() {
         guard let audio, !audioFailed, !audioHasEnded, !hasFinished else { return }
-        guard wantsPlayback, !isSeeking, primary.isPlaying,
+        guard requestedState == .playing, !isSeeking, primary.isPlaying,
               primary.isReadyToPlay, primary.loadState == .playable else {
             if aligned || aligning || audio.playbackState == .playing { suspendAudio() }
             return
@@ -346,6 +415,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         renderClock.follower = nil
         previous?.delegate = nil
         previous?.stop()
+        onAudioTracksChanged?()
     }
 
     public nonisolated func seek(time: TimeInterval, completion: @MainActor @escaping @Sendable (Bool) -> Void) {
@@ -366,7 +436,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     }
 
     private func seekPrimary(time: TimeInterval, completion: @MainActor @escaping @Sendable (Bool) -> Void) {
-        guard time.isFinite, acceptingCallbacks, primaryNeedsStop else { completion(false); return }
+        guard time.isFinite, acceptingCallbacks, primaryNeedsStop, !awaitingManifest else { completion(false); return }
         let cancelledSeek = pendingSeek
         suspendAudio()
         isSeeking = true
@@ -395,16 +465,17 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         }
     }
 
-    private func clear(stopped: Bool) {
+    @discardableResult
+    private func clear(stopped: Bool) -> UInt64 {
         let cancelledSeek = pendingSeek
         pendingSeek = nil
         let notifyClear = acceptingCallbacks
         acceptingCallbacks = false
         generation &+= 1
+        let token = generation
         seekGeneration &+= 1
         suspendAudio()
-        wantsPlayback = false
-        isPreparing = false
+        requestedState = stopped ? .stopped : .idle
         isSeeking = false
         hasFinished = false
         let previous = audio
@@ -415,8 +486,12 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         if stopped {
             if primaryNeedsStop { primary.stop(); primaryNeedsStop = false }
         } else { primary.reset() }
+        releaseManifest()
+        if stopped { manifest = nil }
+        isPreparing = false
         if notifyClear { delegate?.playerDidClear(player: self) }
         cancelledSeek?.completion(false)
+        return token
     }
     public func reset() { clear(stopped: false) }
     public func stop() { clear(stopped: true) }
@@ -425,7 +500,13 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     @MainActor public func replace(playerItem _: PlayerItem, options _: KSOptions) {}
     public func replace(io: Either<URL, AbstractAVIOContext>, options: KSOptions) {
         primary.delegate = nil
-        clear(stopped: true)
+        let token = clear(stopped: true)
+        // Clear and cancelled-seek callbacks can synchronously request another
+        // replacement. Only the latest request may install its reserved URL.
+        guard generation == token else {
+            if case let .right(context) = io { context.close() }
+            return
+        }
         primary.view.removeFromSuperview()
         self.options = (options as? PlayerOptions)?.dualStreamVideoSessionSnapshot()
         optionsSnapshotClock()
@@ -442,24 +523,21 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         switch io {
         case let .left(url):
             videoURL = url
-            combinedReady = false
-            let combined = Self.combinedInput(videoURL: url, options: self.options)
-            usesCombinedInput = combined != nil
-            primary = combined.map { primaryFactory($0.url, $0.options) } ?? primaryFactory(url, self.options ?? options)
-            primaryNeedsStop = true
-            acceptingCallbacks = true
-            primary.delegate = self
-            primary.isMuted = usesCombinedInput ? muted : true
-            primary.playbackRate = rate
-            primary.contentMode = mode
-            installPrimaryView()
-            if !usesCombinedInput { installAudio() }
+            replacePrimary(url: url, options: options)
         case let .right(context):
             context.close()
             inputError = .unsupportedInput
         @unknown default:
             inputError = .unsupportedInput
         }
+    }
+
+    private func replacePrimary(url: URL, options: KSOptions) {
+        combinedReady = false
+        let combined = Self.combinedInput(videoURL: url, options: self.options)
+        manifest = combined?.manifest
+        primary = combined.map { primaryFactory($0.manifest.fileURL, $0.options) } ?? primaryFactory(url, self.options ?? options)
+        installPrimary()
     }
 
     private func optionsSnapshotClock() {
@@ -508,6 +586,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         else if !reportedAudioReady {
             reportedAudioReady = true
             diagnose("ready")
+            onAudioTracksChanged?()
         }
         synchronizeAudio()
     }
@@ -544,7 +623,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         }
         if primary === player {
             hasFinished = true
-            wantsPlayback = false
+            requestedState = .finished
             suspendAudio()
             delegate?.finish(player: self, error: error)
         } else if audio === player { stopAudio(reason: error == nil ? .ended : .inputFailure) }

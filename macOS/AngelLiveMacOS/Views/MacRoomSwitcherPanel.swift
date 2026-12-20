@@ -35,6 +35,9 @@ struct MacRoomSwitcherPanel: View {
     }
 
     var body: some View {
+        let historyRequest = activeSource == .history
+            ? MacHistoryLoadRequest(rooms: history, catalogRevision: pluginAvailability.catalogRevision)
+            : nil
         MacPlayerDrawer(title: "快速换台", onClose: onClose) {
             Text(sourceTitle)
         } content: {
@@ -56,16 +59,24 @@ struct MacRoomSwitcherPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("快速换台")
+        .task(id: historyRequest) {
+            guard !Task.isCancelled else { return }
+            historyClassification = nil
+            guard let historyRequest else { return }
+            liveHistory = historyRequest.retainedLiveRooms(from: liveHistory)
+            guard let classification = await historyRequest.load(using: .shared),
+                  activeSource == .history,
+                  pluginAvailability.catalogRevision == historyRequest.catalogRevision else { return }
+            historyClassification = classification
+            updateFilteredHistory()
+        }
         .onChange(of: activeSource) { _, newSource in
-            if newSource == .history { refreshLiveHistory() }
             if newSource != .category { loadMoreTask?.cancel() }
         }
         .onChange(of: category.map(ObjectIdentifier.init)) { _, identity in
             loadMoreTask?.cancel()
             if identity == nil, source == .category { source = .favorite }
         }
-        .onChange(of: history) { if activeSource == .history { refreshLiveHistory() } }
-        .onChange(of: pluginAvailability.catalogRevision) { if activeSource == .history { refreshLiveHistory() } }
         .onChange(of: ShortDramaProgressStore.shared.historyRevision) { updateFilteredHistory() }
         .onDisappear { loadMoreTask?.cancel() }
     }
@@ -163,14 +174,6 @@ struct MacRoomSwitcherPanel: View {
                 loadMoreTask = Task { await category.loadMore() }
             }
         }
-    }
-
-    private func refreshLiveHistory() {
-        let store = ShortDramaProgressStore.shared
-        let classification = store.historyClassification(for: history)
-        historyClassification = classification
-        store.loadHistory(legacyRooms: history, classification: classification)
-        updateFilteredHistory()
     }
 
     private func updateFilteredHistory() {

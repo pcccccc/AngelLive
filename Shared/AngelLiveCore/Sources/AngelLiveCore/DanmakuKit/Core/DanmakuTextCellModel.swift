@@ -72,6 +72,7 @@ public class DanmakuTextCellModel: DanmakuCellModel, Equatable {
 #if canImport(AppKit) && !canImport(UIKit)
         // macOS: 使用 CoreText 计算，和渲染时完全一致
         let ctFont = font as CTFont
+        DanmakuTextDrawing.baselineOffset(for: font)
         let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
         let attributes: [NSAttributedString.Key: Any] = [fontKey: ctFont]
 
@@ -86,9 +87,6 @@ public class DanmakuTextCellModel: DanmakuCellModel, Equatable {
             width: bounds.width + horizontalPadding,
             height: bounds.height + verticalPadding
         )
-
-        // 调试输出(尺寸计算)
-        Logger.debug("弹幕尺寸: 文本=\(text) 字号=\(font.pointSize) CTLine=\(bounds.width)x\(bounds.height) 最终=\(size.width)x\(size.height)", category: .danmu)
 #else
         // iOS/tvOS: 使用 NSString.size
         let attributes: [NSAttributedString.Key: Any] = [.font: font]

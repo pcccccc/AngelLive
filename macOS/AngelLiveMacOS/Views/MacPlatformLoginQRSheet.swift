@@ -8,6 +8,7 @@
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import ImageIO
 import SwiftUI
 import AngelLiveCore
 import SharedAssets
@@ -51,6 +52,7 @@ private struct MacPlatformLoginQRSheet: View {
     @State private var backgroundTimeoutTask: Task<Void, Never>?
     @State private var backgroundedAt: Date?
     @State private var verificationCode = ""
+    @State private var renderedQRCode: (input: LoginQRCodeInput, image: NSImage)?
     @FocusState private var verificationFieldFocused: Bool
 
     var body: some View {
@@ -75,6 +77,12 @@ private struct MacPlatformLoginQRSheet: View {
             handleScenePhase(newPhase)
         }
         .onChange(of: service.state) { _, newState in
+            if usesFullUI {
+                switch newState {
+                case .presenting, .scanned: break
+                default: renderedQRCode = nil
+                }
+            }
             guard case .awaitingVerification = newState else {
                 verificationCode = ""
                 return
@@ -83,6 +91,7 @@ private struct MacPlatformLoginQRSheet: View {
         .onDisappear {
             cancelBackgroundTimeout()
             verificationCode = ""
+            if usesFullUI { renderedQRCode = nil }
             service.cancel()
         }
     }
@@ -189,10 +198,7 @@ private struct MacPlatformLoginQRSheet: View {
     private func challengeContent(_ presentation: LoginChallengePresentation, scanned: Bool) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Image(nsImage: qrCodeImage(presentation))
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
+                qrCode(presentation)
                     .frame(width: 280, height: 280)
                     .padding(18)
                     .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -213,6 +219,37 @@ private struct MacPlatformLoginQRSheet: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
+        }
+    }
+
+    @ViewBuilder
+    private func qrCode(_ presentation: LoginChallengePresentation) -> some View {
+        if usesFullUI {
+            let input = LoginQRCodeInput(content: presentation.qrContent, data: presentation.qrImageData)
+            Group {
+                if let renderedQRCode, renderedQRCode.input == input {
+                    Image(nsImage: renderedQRCode.image)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    ProgressView()
+                }
+            }
+            .task(id: input) {
+                guard renderedQRCode?.input != input else { return }
+                let result = await FullUILoginQRCodeRenderer.shared.render(input)
+                guard !Task.isCancelled else { return }
+                let image = result.map { NSImage(cgImage: $0, size: .zero) }
+                    ?? NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: "二维码生成失败")
+                    ?? NSImage()
+                renderedQRCode = (input, image)
+            }
+        } else {
+            Image(nsImage: qrCodeImage(presentation))
+                .interpolation(.none)
+                .resizable()
+                .scaledToFit()
         }
     }
 
@@ -314,6 +351,38 @@ private struct MacPlatformLoginQRSheet: View {
             return image
         }
         return MacLoginQRCodeGenerator.generate(from: presentation.qrContent)
+    }
+}
+
+private nonisolated struct LoginQRCodeInput: Equatable, Sendable {
+    let content: String
+    let data: Data?
+}
+
+private actor FullUILoginQRCodeRenderer {
+    static let shared = FullUILoginQRCodeRenderer()
+    private lazy var context = CIContext()
+
+    func render(_ input: LoginQRCodeInput) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        if let data = input.data, let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            // 不设缩略图尺寸上限，让 ImageIO 按原始像素解码并应用图片方向。
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return image
+            }
+        }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(input.content.utf8)
+        filter.correctionLevel = "M"
+        guard let image = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)) else {
+            return nil
+        }
+        return context.createCGImage(image, from: image.extent)
     }
 }
 

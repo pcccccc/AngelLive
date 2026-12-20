@@ -1,6 +1,7 @@
 #if canImport(KSPlayer)
 import AngelLiveCore
 import AVFoundation
+import Combine
 import Foundation
 import KSPlayer
 import KSPlayerUI
@@ -27,6 +28,59 @@ public enum OnDemandSubtitleFontSizeTier: Double, CaseIterable, Sendable {
     case large = 20
 }
 
+/// KSPlayer publishes embedded captions as the decoder discovers them. AVPlayer
+/// can also finish changing the selected audio option after select(track:) returns.
+@MainActor
+final class OnDemandTrackObservation {
+    private weak var model: SubtitleModel?
+    private weak var player: (any MediaPlayerProtocol)?
+    private let item: AVPlayerItem?
+    private var subscriptions = Set<AnyCancellable>()
+    private var knownSubtitles: [any SubtitleInfo]
+    private let onChange: @MainActor () -> Void
+
+    init(model: SubtitleModel, player: any MediaPlayerProtocol, onChange: @escaping @MainActor () -> Void) {
+        self.model = model
+        self.player = player
+        item = (player as? KSAVPlayer)?.player.currentItem
+        self.onChange = onChange
+        knownSubtitles = model.subtitleInfos
+        // @Published fires in willSet. Read the final list after a batch of inserts,
+        // ignoring the controller's own additions and callbacks from a retired binding.
+        model.$subtitleInfos.dropFirst()
+            .map { _ in () }
+            .receive(on: DispatchQueue.main)
+            .sink { @Sendable [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let subtitles = self.model?.subtitleInfos,
+                          !self.knownSubtitles.elementsEqual(subtitles, by: { $0 === $1 }) else { return }
+                    self.knownSubtitles = subtitles
+                    self.onChange()
+                }
+            }
+            .store(in: &subscriptions)
+        if let item {
+            NotificationCenter.default.publisher(for: AVPlayerItem.mediaSelectionDidChangeNotification, object: item)
+                .receive(on: DispatchQueue.main)
+                .sink { @Sendable [weak self] _ in
+                    MainActor.assumeIsolated { self?.onChange() }
+                }
+                .store(in: &subscriptions)
+        }
+        if let dual = player as? DualStreamPlayer {
+            dual.onAudioTracksChanged = { [weak self] in self?.onChange() }
+        }
+    }
+
+    func matches(model: SubtitleModel, player: any MediaPlayerProtocol) -> Bool {
+        self.model === model && self.player === player && item === (player as? KSAVPlayer)?.player.currentItem
+    }
+
+    func recordSubtitles() {
+        knownSubtitles = model?.subtitleInfos ?? []
+    }
+}
+
 /// Point-in-time track snapshots belong to the same surface and UUID as playback controls.
 @MainActor
 @Observable
@@ -46,11 +100,13 @@ public final class KSOnDemandPlayerController {
     public var wantsPlayback: Bool { transport.wantsPlayback }
 
     @ObservationIgnored private let transport = KSShortDramaPlayerController()
+    @ObservationIgnored private var trackObservation: OnDemandTrackObservation?
     @ObservationIgnored private var externalTracks: [VodExternalSubtitle] = []
     @ObservationIgnored private var externalInfoByID: [String: URLSubtitleInfo] = [:]
     @ObservationIgnored private var subtitleInfoByID: [String: any SubtitleInfo] = [:]
     @ObservationIgnored private var subtitleSelectionWasSet = false
     @ObservationIgnored private let fontSizeOwner = UUID()
+    private static let trackLocale = Locale(identifier: "zh-Hans")
 
     // KSPlayer exposes one process-wide base size. A departing surface can only release its own override.
     private static var originalFontSize: Double?
@@ -63,26 +119,76 @@ public final class KSOnDemandPlayerController {
         subtitles: [VodExternalSubtitle] = [], userAgent: String? = nil,
         resumePosition: Double?, desiredPlayback: Bool
     ) {
-        if self.coordinator !== coordinator || self.playbackID != playbackID {
+        let changesOwner = self.coordinator !== coordinator || self.playbackID != playbackID
+        if changesOwner {
+            resetTrackState()
             if self.coordinator === coordinator, let model = coordinator.playerLayer?.subtitleModel {
                 model.subtitleDelay = 0
                 model.url = url
             }
-            resetTrackState()
-            externalTracks = subtitles
-            for subtitle in subtitles where externalInfoByID[subtitle.id] == nil {
+        }
+        if externalTracks != subtitles {
+            trackObservation = nil
+            updateExternalTracks(subtitles, userAgent: userAgent, url: url, model: coordinator.playerLayer?.subtitleModel)
+        }
+        transport.attach(coordinator, playbackID: playbackID, url: url,
+                         resumePosition: resumePosition, desiredPlayback: desiredPlayback)
+        if let layer = coordinator.playerLayer {
+            if !desiredPlayback || transport.isRestoring(for: playbackID) { layer.pause() }
+            observeReadyTracks(in: layer, playbackID: playbackID)
+        }
+    }
+
+    private func updateExternalTracks(
+        _ subtitles: [VodExternalSubtitle], userAgent: String?, url: URL, model: SubtitleModel?
+    ) {
+        let previous = externalInfoByID
+        externalTracks = subtitles
+        externalInfoByID = [:]
+        for subtitle in subtitles where externalInfoByID[subtitle.id] == nil {
+            if let old = previous[subtitle.id], old.downloadURL == subtitle.url,
+               old.name == subtitle.name, old.languageCode == subtitle.language {
+                externalInfoByID[subtitle.id] = old
+            } else {
                 externalInfoByID[subtitle.id] = URLSubtitleInfo(
                     subtitleID: subtitle.id, name: subtitle.name, url: subtitle.url,
                     userAgent: userAgent, languageCode: subtitle.language
                 )
             }
         }
-        transport.attach(coordinator, playbackID: playbackID, url: url,
-                         resumePosition: resumePosition, desiredPlayback: desiredPlayback)
-        if let layer = coordinator.playerLayer {
-            if !desiredPlayback || transport.isRestoring(for: playbackID) { layer.pause() }
-            if layer.player.isReadyToPlay { refreshTracks() }
+        // The host can also select a subtitle directly through KSPlayer's menu.
+        if let selected = model?.selectedSubtitleInfo, subtitleSelectionWasSet,
+           selectedSubtitleID.flatMap({ subtitleInfoByID[$0] }) !== selected {
+            subtitleSelectionWasSet = false
         }
+        if let selectedSubtitleID, previous[selectedSubtitleID] != nil, externalInfoByID[selectedSubtitleID] == nil {
+            self.selectedSubtitleID = nil
+        }
+        guard let model, !previous.isEmpty else { return }
+        Self.reconcileExternalSubtitles(in: model, url: url, previous: previous, current: externalInfoByID)
+    }
+
+    static func reconcileExternalSubtitles(
+        in model: SubtitleModel, url: URL, previous: [String: URLSubtitleInfo], current: [String: URLSubtitleInfo]
+    ) {
+        func updated(_ info: (any SubtitleInfo)?) -> (any SubtitleInfo)? {
+            guard let info, previous[info.subtitleID] === info else { return info }
+            return current[info.subtitleID]
+        }
+
+        // KSPlayer deduplicates by ID. Resetting the URL is its only removal API
+        // and clears the primary selection while leaving the secondary one intact.
+        let infos = model.subtitleInfos
+        let secondary = updated(model.secondarySubtitleInfo)
+        if infos.contains(where: { updated($0) !== $0 }) {
+            let primary = updated(model.selectedSubtitleInfo)
+            model.url = url
+            for info in infos {
+                if let next = updated(info) { model.addSubtitle(info: next) }
+            }
+            if let primary { model.selectedSubtitleInfo = primary }
+        }
+        if model.secondarySubtitleInfo !== secondary { model.secondarySubtitleInfo = secondary }
     }
 
     public func release(_ coordinator: KSVideoPlayer.Coordinator, playbackID: UUID) {
@@ -137,7 +243,14 @@ public final class KSOnDemandPlayerController {
     public func synchronize(layer: KSPlayerLayer, state: KSPlayerState, playbackID: UUID? = nil) {
         guard let current = self.playbackID, playbackID == nil || playbackID == current,
               coordinator?.playerLayer === layer else { return }
-        if layer.player.isReadyToPlay { refreshTracks() }
+        switch state {
+        case .initialized, .preparing:
+            trackObservation = nil
+        case .readyToPlay, .buffering, .bufferFinished, .paused:
+            observeReadyTracks(in: layer, playbackID: current)
+        default:
+            break
+        }
         transport.synchronize(layer: layer, state: state, playbackID: current)
     }
 
@@ -148,9 +261,19 @@ public final class KSOnDemandPlayerController {
     }
 
     public func timeSample(for playbackID: UUID?) -> (current: Double, duration: Double)? {
-        guard let playbackID, playbackID == self.playbackID else { return nil }
-        if coordinator?.playerLayer?.player.isReadyToPlay == true { refreshTracks() }
-        return transport.timeSample(for: playbackID)
+        transport.timeSample(for: playbackID)
+    }
+
+    private func observeReadyTracks(in layer: KSPlayerLayer, playbackID: UUID) {
+        guard layer.player.isReadyToPlay,
+              trackObservation?.matches(model: layer.subtitleModel, player: layer.player) != true else { return }
+        trackObservation = OnDemandTrackObservation(model: layer.subtitleModel, player: layer.player) { [weak self, weak layer] in
+            guard let self, let layer, self.playbackID == playbackID,
+                  self.coordinator?.playerLayer === layer,
+                  self.trackObservation?.matches(model: layer.subtitleModel, player: layer.player) == true else { return }
+            self.refreshTracks()
+        }
+        refreshTracks()
     }
 
     static func trackDisplayName(_ name: String, language: String?) -> String {
@@ -166,7 +289,7 @@ public final class KSOnDemandPlayerController {
         }
         guard !unspecified.contains(code) else { return "未指定语言" }
         let canonical = ["zho": "zh", "chi": "zh", "eng": "en", "jpn": "ja"][code] ?? code
-        return Locale(identifier: "zh-Hans").localizedString(forLanguageCode: canonical) ?? code
+        return trackLocale.localizedString(forLanguageCode: canonical) ?? code
     }
 
     public func refreshTracks() {
@@ -185,9 +308,10 @@ public final class KSOnDemandPlayerController {
                                                     name: Self.trackDisplayName(info.name, language: info.languageCode),
                                                     language: info.languageCode, isExternal: false, format: nil))
         }
+        var attachedIDs = Set(model.subtitleInfos.map(\.subtitleID))
         for subtitle in externalTracks {
             guard infos[subtitle.id] == nil, let info = externalInfoByID[subtitle.id] else { continue }
-            model.addSubtitle(info: info)
+            if attachedIDs.insert(info.subtitleID).inserted { model.addSubtitle(info: info) }
             infos[subtitle.id] = info
             subtitles.append(OnDemandSubtitleTrack(id: subtitle.id, subtitleID: info.subtitleID,
                                                     name: Self.trackDisplayName(subtitle.name, language: subtitle.language),
@@ -214,6 +338,7 @@ public final class KSOnDemandPlayerController {
         if audioTracks != audio { audioTracks = audio }
         let audioID = tracks.first { $0.isEnabled }?.trackID
         if selectedAudioTrackID != audioID { selectedAudioTrackID = audioID }
+        trackObservation?.recordSubtitles()
     }
 
     public func selectSubtitle(id: String?) {
@@ -227,6 +352,7 @@ public final class KSOnDemandPlayerController {
         selectedSubtitleID = trackID
         layer.select(subtitleInfo: info)
         if id == nil { layer.select(subtitleInfo: nil, isSecondary: true) }
+        refreshTracks()
         redrawSubtitles(in: layer)
     }
 
@@ -266,6 +392,11 @@ public final class KSOnDemandPlayerController {
     }
 
     private func resetTrackState() {
+        trackObservation = nil
+        if let model = coordinator?.playerLayer?.subtitleModel, let secondary = model.secondarySubtitleInfo,
+           externalInfoByID[secondary.subtitleID] === secondary {
+            model.secondarySubtitleInfo = nil
+        }
         Self.fontSizeOverrides.removeAll { $0.owner == fontSizeOwner }
         if let size = Self.fontSizeOverrides.last?.size {
             KSOptions.subtitleFontSize = size

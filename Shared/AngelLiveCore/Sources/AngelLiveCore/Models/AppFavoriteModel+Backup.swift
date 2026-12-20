@@ -3,7 +3,7 @@
 //  AngelLiveCore
 //
 //  收藏备份导入入口。把 FavoriteBackupService.decode 的结果合并进当前收藏列表:
-//  按 favoriteUniqueKey 去重(已存在跳过,不覆盖、不删除),新条目逐个 addFavorite。
+//  按主键与有效身份去重，合并为一次本地编辑。
 //
 
 import Foundation
@@ -11,47 +11,36 @@ import Foundation
 @MainActor
 public extension AppFavoriteModel {
 
-    /// 从备份文件原始字节导入收藏。返回详细的 added/skipped/failed 列表给 UI 展示。
-    /// 抛错仅限"文件格式完全无法识别"等致命情况,单条加入失败会落到 report.failed,不抛出。
+    /// 完全无法识别的文件抛错，单条解码失败及批量写入失败保留在报告中。
     func importBackup(_ data: Data) async throws -> FavoriteImportReport {
-        let decoded = try FavoriteBackupService.decode(data)
+        let decoded = try await Task.detached(priority: .userInitiated) {
+            try FavoriteBackupService.decode(data)
+        }.value
         return await merge(rooms: decoded.rooms, decodeFailures: decoded.itemFailures)
     }
 
-    /// 把一批已解析的 LiveModel 合并进当前收藏。重复的 (按 favoriteUniqueKey) 进 skipped,
-    /// addFavorite 抛错的进 failed。同一备份内部的重复也会被去重。
+    func addFavoritesBatch(_ rooms: [LiveModel]) async -> FavoriteImportReport {
+        await merge(rooms: rooms, decodeFailures: [])
+    }
+
     internal func merge(
         rooms: [LiveModel],
         decodeFailures: [FavoriteImportReport.Failure]
     ) async -> FavoriteImportReport {
-        var added: [LiveModel] = []
-        var skipped: [LiveModel] = []
-        var failed: [FavoriteImportReport.Failure] = decodeFailures
-
-        // 用现有收藏的 unique key 集合做基底,同时累加新导入的 key,
-        // 这样同一备份里如果有重复条目,只第一条会被加入,其余进 skipped。
-        var existingKeys = Set(roomList.map(AppFavoriteModel.favoriteUniqueKey(for:)))
-
-        for room in rooms {
-            let key = AppFavoriteModel.favoriteUniqueKey(for: room)
-            if existingKeys.contains(key) {
-                skipped.append(room)
-                continue
-            }
-
-            do {
-                try await addFavorite(room: room)
-                existingKeys.insert(key)
-                added.append(room)
-            } catch {
-                failed.append(FavoriteImportReport.Failure(
+        do {
+            let result = try await insertFavorites(rooms)
+            return FavoriteImportReport(added: result.added, skipped: result.skipped, failed: decodeFailures)
+        } catch {
+            let (added, skipped, _) = classifyFavorites(rooms)
+            var failures = decodeFailures
+            for room in added {
+                failures.append(.init(
                     userName: room.userName.isEmpty ? "(未知主播)" : room.userName,
                     siteId: room.liveType.rawValue,
-                    reason: "添加失败:\(error.localizedDescription)"
+                    reason: "添加失败：\(error.localizedDescription)"
                 ))
             }
+            return FavoriteImportReport(added: [], skipped: skipped, failed: failures)
         }
-
-        return FavoriteImportReport(added: added, skipped: skipped, failed: failed)
     }
 }

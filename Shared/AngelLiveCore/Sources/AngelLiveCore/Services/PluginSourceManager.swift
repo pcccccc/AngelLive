@@ -245,6 +245,9 @@ public final class PluginSourceManager: @unchecked Sendable {
         },
         uninstall: { [weak self] pluginId in
             self?.uninstallPlugin(pluginId: pluginId) ?? false
+        },
+        uninstallAsync: { [weak self] pluginId in
+            await self?.uninstallPluginAsync(pluginId: pluginId) ?? false
         }
     )
 
@@ -271,10 +274,17 @@ public final class PluginSourceManager: @unchecked Sendable {
         deferredUninstall.commitPendingUninstall()
     }
 
+    @MainActor @discardableResult
+    public func commitPendingUninstallAsync() async -> Bool {
+        await deferredUninstall.commitPendingUninstallAsync()
+    }
+
     @MainActor public var isManagementBusy: Bool {
         installBatch.isRunning || updateBatch.isRunning || isFetchingIndex || isCheckingUpdates || isInstalling ||
-        installTotalCount > 0 || !updatingPluginIds.isEmpty
+        installTotalCount > 0 || !updatingPluginIds.isEmpty || activeUninstalls > 0
     }
+
+    @MainActor private var activeUninstalls = 0
 
     /// Legacy ShellUI automatic installation count. FullUI uses activeInstallationCount.
     @MainActor public var installCompletedCount: Int {
@@ -381,6 +391,13 @@ public final class PluginSourceManager: @unchecked Sendable {
                     revision: revision,
                     digest: PersistentSyncRetryCoordinator.pluginSourceDigest(urls)
                 )
+                Task { @MainActor [weak self] in
+                    do {
+                        try await PersistentSyncRetryCoordinator.shared.flush()
+                    } catch {
+                        self?.errorMessage = SyncError.from(error).displayText
+                    }
+                }
             } catch {
                 errorMessage = SyncError.from(error).displayText
             }
@@ -570,6 +587,12 @@ public final class PluginSourceManager: @unchecked Sendable {
     @MainActor
     public func removeSource(_ urlString: String) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        detachSource(trimmed)
+        publishCatalogs()
+    }
+
+    @MainActor
+    private func detachSource(_ trimmed: String) {
         sourceURLs.removeAll { $0 == trimmed }
         sourcePluginIds.removeValue(forKey: trimmed)
         sourceRemotePlugins.removeValue(forKey: trimmed)
@@ -577,7 +600,6 @@ public final class PluginSourceManager: @unchecked Sendable {
         sourceRefreshTokens.removeValue(forKey: trimmed)
         sourceRefreshURLs.remove(trimmed)
         displayedSources.removeAll { $0 == trimmed }
-        publishCatalogs()
         saveSourceURLs()
         saveSourcePluginIds()
     }
@@ -588,27 +610,56 @@ public final class PluginSourceManager: @unchecked Sendable {
             removeSource(urlString)
             return
         }
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard sourceURLs.contains(trimmed) else { return }
-        let removedSource = LiveParsePluginStorage.normalizedSourceURL(trimmed)
-        let declared = sourcePluginIds[trimmed] ?? []
-        let hadCatalog = hasCachedCatalog(for: trimmed)
-        removeSource(trimmed)
+        guard let removed = detachAssociatedSource(urlString) else { return }
+        let inventory = removalInventory()
+        let ids = associatedPluginIDs(removed, inventory: inventory)
+        let log = beginUninstall(ids)
+        let result = Self.performUninstall(ids, manager: pluginManager, expected: inventory.state)
+        finishUninstall(result, log: log)
+    }
 
-        guard !sourceURLs.contains(where: { LiveParsePluginStorage.normalizedSourceURL($0) == removedSource }) else { return }
-        let approvals = storedPluginState().plugins
+    private struct RemovedSource {
+        let normalized: String
+        let declared: Set<String>
+        let hadCatalog: Bool
+    }
+
+    @MainActor
+    private func detachAssociatedSource(_ urlString: String) -> RemovedSource? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard sourceURLs.contains(trimmed) else { return nil }
+        let removed = RemovedSource(normalized: LiveParsePluginStorage.normalizedSourceURL(trimmed),
+                                    declared: sourcePluginIds[trimmed] ?? [], hadCatalog: hasCachedCatalog(for: trimmed))
+        detachSource(trimmed)
+        return removed
+    }
+
+    private struct RemovalInventory: Sendable {
+        let ids: Set<String>
+        let state: LiveParsePluginState
+        let revision: UInt64
+    }
+
+    private func removalInventory() -> RemovalInventory {
+        let revision = LiveParsePluginStorage.currentMutationRevision
+        return RemovalInventory(ids: installedSandboxPluginIds(), state: storedPluginState(), revision: revision)
+    }
+
+    @concurrent
+    private func removalInventoryAsync() async -> RemovalInventory { removalInventory() }
+
+    @MainActor
+    private func associatedPluginIDs(_ removed: RemovedSource, inventory: RemovalInventory) -> [String] {
+        guard !sourceURLs.contains(where: { LiveParsePluginStorage.normalizedSourceURL($0) == removed.normalized }) else { return [] }
         let coverageKnown = sourceURLs.allSatisfy(hasCachedCatalog)
         let covered = Set(sourceURLs.flatMap { sourcePluginIds[$0] ?? [] })
-        for pluginId in installedSandboxPluginIds() {
-            if let owner = approvals[pluginId]?.sourceURL {
-                guard LiveParsePluginStorage.normalizedSourceURL(owner) == removedSource,
-                      !covered.contains(pluginId) else { continue }
-            } else {
-                guard coverageKnown, !covered.contains(pluginId),
-                      declared.contains(pluginId) || !hadCatalog else { continue }
+        return inventory.ids.filter { pluginId in
+            guard !covered.contains(pluginId) else { return false }
+            if let owner = inventory.state.plugins[pluginId]?.sourceURL {
+                return LiveParsePluginStorage.normalizedSourceURL(owner) == removed.normalized
             }
-            _ = uninstallPlugin(pluginId: pluginId)
-        }
+            return coverageKnown && (removed.declared.contains(pluginId) || !removed.hadCatalog)
+        }.sorted()
     }
 
     /// 删除订阅源并移除该源对应的已安装插件。
@@ -618,7 +669,15 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// 不会再被 30s 的索引拉取超时卡住(这正是之前"删不掉"的根因)。
     @MainActor
     public func removeSourceAndAssociatedPlugins(_ urlString: String) async {
-        removeSource(urlString, includesAssociatedPlugins: true)
+        guard let removed = detachAssociatedSource(urlString) else { return }
+        activeUninstalls += 1
+        defer { activeUninstalls -= 1 }
+        var inventory: RemovalInventory
+        repeat {
+            inventory = await removalInventoryAsync()
+        } while inventory.revision != LiveParsePluginStorage.currentMutationRevision
+        let ids = associatedPluginIDs(removed, inventory: inventory)
+        _ = await uninstallAsync(ids, expected: inventory.state)
     }
 
     private func hasCachedCatalog(for source: String) -> Bool {
@@ -1393,7 +1452,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         return approved && updateAuthorization(manifest, candidate: candidate, source: source) == decision
     }
 
-    private func publishCatalogs() {
+    private func publishCatalogs(state: LiveParsePluginState? = nil) {
         // The first displayed source owns a duplicate ID. Use its same observable
         // item for scoped installs, progress and the verified manifest declaration.
         var seen = Set<String>()
@@ -1403,7 +1462,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         // Start from the current snapshots so same-version republishes replace
         // old metadata without changing source priority between equal versions.
         var latest: [String: RemotePluginDisplayItem] = [:]
-        let approvals = storedPluginState().plugins
+        let approvals = (state ?? storedPluginState()).plugins
         let subscribedPublishers = Set(sourceURLs.map(LiveParsePluginStorage.publisherIdentity))
         let sources = sourceURLs + displayedSources.filter { !sourceURLs.contains($0) }
         for source in sources {
@@ -1436,102 +1495,162 @@ public final class PluginSourceManager: @unchecked Sendable {
     @MainActor
     @discardableResult
     public func uninstallPlugin(pluginId: String) -> Bool {
-        let storage = pluginManager.storage
-        guard let pluginDirectory = try? storage.validatedPluginDirectory(pluginId: pluginId) else { return false }
-        let reservation: String
-        do {
-            reservation = try LiveParsePluginInstaller.reserve(pluginId: pluginId, storage: storage)
-        } catch {
-            errorMessage = "插件正在安装或更新，请稍后重试。"
-            return false
-        }
-        defer { LiveParsePluginInstaller.release(reservation) }
-        let start = Date()
-        let consoleRequest = """
-        pluginId: \(pluginId)
-        directory: \(pluginDirectory.path)
-        """
-        let consoleIdBox = ConsoleEntryIdBox()
-        Task { @MainActor in
-            let id = PluginConsoleService.shared.log(tag: "Plugin", method: "uninstall", status: .loading)
-            PluginConsoleService.shared.updateRequest(id: id, body: consoleRequest)
-            consoleIdBox.id = id
-        }
-
-        // 1. 先从内存中驱逐插件，防止卸载过程中被调用
-        pluginManager.evict(pluginId: pluginId)
-
-        // 2. 先更新持久化状态（标记移除），确保即使后续步骤崩溃，
-        //    重启后也不会再加载该插件
-        do {
-            try storage.removePluginRecord(pluginId: pluginId)
-        } catch {
-            errorMessage = "删除插件状态失败: \(error.localizedDescription)"
-            Logger.error(error, message: "Failed to update state for plugin uninstall: \(pluginId)", category: .plugin)
-            let errMsg = "saveState 失败: \(error.localizedDescription)"
-            let duration = Date().timeIntervalSince(start)
-            Task { @MainActor in
-                if let id = consoleIdBox.id {
-                    PluginConsoleService.shared.updateStatus(
-                        id: id,
-                        status: .error,
-                        duration: duration,
-                        errorMessage: errMsg
-                    )
-                }
-            }
-            return false
-        }
-
-        // 3. 删除文件（状态已安全，文件删除失败不影响一致性）
-        var fileRemovalError: Error?
-        do {
-            if FileManager.default.fileExists(atPath: pluginDirectory.path) {
-                try FileManager.default.removeItem(at: pluginDirectory)
-                LiveParsePluginStorage.bumpMutationRevision()
-            }
-        } catch {
-            Logger.warning("Failed to delete plugin files for \(pluginId): \(error.localizedDescription)", category: .plugin)
-            fileRemovalError = error
-            // 文件删除失败不视为致命错误，状态已正确更新
-        }
-
-        // 4. 刷新运行时
-        try? pluginManager.reload()
-        PlatformCapability.invalidateCache()
-
-        if let item = remotePlugins.first(where: { $0.id == pluginId }) {
-            item.installState = .notInstalled
-        }
-        for item in sourceRemotePlugins.values.flatMap({ $0 }) where item.id == pluginId {
-            item.installState = .notInstalled
-        }
-        publishCatalogs()
-        var responseLines = ["已驱逐插件: \(pluginId)", "状态文件已更新"]
-        if let fileRemovalError {
-            responseLines.append("⚠ 文件未能完全删除: \(fileRemovalError.localizedDescription)")
-        } else {
-            responseLines.append("文件已删除")
-        }
-        let responseBody = responseLines.joined(separator: "\n")
-        let duration = Date().timeIntervalSince(start)
-        Task { @MainActor in
-            if let id = consoleIdBox.id {
-                PluginConsoleService.shared.updateStatus(
-                    id: id,
-                    status: .success,
-                    duration: duration,
-                    responseBody: responseBody
-                )
-            }
-        }
-        return true
+        let ids = [pluginId]
+        let log = beginUninstall(ids)
+        let result = Self.performUninstall(ids, manager: pluginManager, expected: nil)
+        finishUninstall(result, log: log)
+        return result.removed.contains(pluginId)
     }
 
-    /// 在 sync 上下文里跟 main-actor Task 之间传递 console entry id 的小盒子。
-    /// 所有 Task 都 hop 到 MainActor 后才读写 id,顺序由 MainActor 串行性保证。
-    private final class ConsoleEntryIdBox: @unchecked Sendable {
-        var id: UUID?
+    @MainActor
+    @discardableResult
+    public func uninstallPluginAsync(pluginId: String) async -> Bool {
+        await uninstallPluginsAsync(pluginIds: [pluginId]).contains(pluginId)
+    }
+
+    /// Returns only IDs whose persistent record was removed. Reload once for the batch.
+    @MainActor
+    @discardableResult
+    public func uninstallPluginsAsync(pluginIds: [String]) async -> Set<String> {
+        guard !pluginIds.isEmpty else { return [] }
+        activeUninstalls += 1
+        defer { activeUninstalls -= 1 }
+        var seen = Set<String>()
+        return await uninstallAsync(pluginIds.filter { seen.insert($0).inserted }, expected: nil)
+    }
+
+    @MainActor
+    private func uninstallAsync(_ ids: [String], expected: LiveParsePluginState?) async -> Set<String> {
+        let log = beginUninstall(ids)
+        let result = await Self.performUninstallAsync(ids, manager: pluginManager, expected: expected)
+        var inventory: RemovalInventory
+        repeat {
+            inventory = await remainingInstallations(after: result.removed)
+        } while inventory.revision != LiveParsePluginStorage.currentMutationRevision
+        finishUninstall(result, log: log, inventory: inventory)
+        return result.removed
+    }
+
+    // Only immutable manager/storage and the revision-protected snapshot are used
+    // by these background reads. Observable catalogs stay on the main actor.
+    @concurrent
+    private func remainingInstallations(after ids: Set<String>) async -> RemovalInventory {
+        let revision = LiveParsePluginStorage.currentMutationRevision
+        let remaining = ids.filter { installedVersion(for: $0) != nil }
+        return RemovalInventory(ids: remaining, state: storedPluginState(), revision: revision)
+    }
+
+    private struct UninstallResult: Sendable {
+        var removed: Set<String> = []
+        var failed: [String: String] = [:]
+        var fileWarnings: Set<String> = []
+        var reloadError: String?
+    }
+
+    @concurrent
+    private static func performUninstallAsync(
+        _ ids: [String], manager: LiveParsePluginManager, expected: LiveParsePluginState?
+    ) async -> UninstallResult {
+        performUninstall(ids, manager: manager, expected: expected)
+    }
+
+    private static func performUninstall(
+        _ ids: [String], manager: LiveParsePluginManager, expected: LiveParsePluginState?
+    ) -> UninstallResult {
+        let storage = manager.storage
+        var result = UninstallResult()
+        var reservations: [(id: String, directory: URL, key: String)] = []
+        defer { reservations.forEach { LiveParsePluginInstaller.release($0.key) } }
+        for id in ids {
+            guard let directory = try? storage.validatedPluginDirectory(pluginId: id) else {
+                result.failed[id] = "插件目录无效。"
+                continue
+            }
+            do {
+                let key = try LiveParsePluginInstaller.reserve(pluginId: id, storage: storage)
+                reservations.append((id, directory, key))
+            } catch {
+                result.failed[id] = "插件正在安装或更新，请稍后重试。"
+            }
+        }
+
+        // A source removal must not uninstall a plugin that changed owners
+        // between enumeration and acquiring its installation reservation.
+        let current = expected == nil ? nil : storage.loadState()
+        for (id, directory, _) in reservations {
+            guard expected?.plugins[id] == current?.plugins[id] else {
+                result.failed[id] = "插件状态已改变，请重新检查后再卸载。"
+                continue
+            }
+            manager.evict(pluginId: id)
+            do {
+                try storage.removePluginRecord(pluginId: id)
+            } catch {
+                result.failed[id] = "删除插件状态失败，请稍后重试。"
+                Logger.warning("Failed to update plugin state for uninstall", category: .plugin)
+                continue
+            }
+            result.removed.insert(id)
+            do {
+                if FileManager.default.fileExists(atPath: directory.path) {
+                    try FileManager.default.removeItem(at: directory)
+                    LiveParsePluginStorage.bumpMutationRevision()
+                }
+            } catch {
+                // The persistent removal already committed. Preserve that result.
+                result.fileWarnings.insert(id)
+                Logger.warning("Failed to delete all uninstalled plugin files", category: .plugin)
+            }
+        }
+        if !result.removed.isEmpty {
+            do { try manager.reload() }
+            catch { result.reloadError = "刷新插件失败: \(error.localizedDescription)" }
+            PlatformCapability.invalidateCache()
+        }
+        return result
+    }
+
+    private struct UninstallLog {
+        let start: Date
+        let ids: [String]
+        var entries: [String: UUID] = [:]
+    }
+
+    @MainActor
+    private func beginUninstall(_ ids: [String]) -> UninstallLog {
+        var log = UninstallLog(start: Date(), ids: ids)
+        let console = PluginConsoleService.shared
+        guard console.isEnabled else { return log }
+        for id in ids where (try? LiveParsePluginStorage.validatePathComponent(id)) != nil {
+            let entryID = console.log(tag: "Plugin", method: "uninstall", status: .loading)
+            console.updateRequest(id: entryID, body: "pluginId: \(id)")
+            log.entries[id] = entryID
+        }
+        return log
+    }
+
+    @MainActor
+    private func finishUninstall(_ result: UninstallResult, log: UninstallLog, inventory: RemovalInventory? = nil) {
+        for id in log.ids {
+            if let failure = result.failed[id] { errorMessage = failure }
+            guard let entryID = log.entries[id] else { continue }
+            let response = result.fileWarnings.contains(id)
+                ? "状态文件已更新，文件未能完全删除。" : "状态文件已更新，文件已删除。"
+            PluginConsoleService.shared.updateStatus(
+                id: entryID, status: result.removed.contains(id) ? .success : .error,
+                duration: Date().timeIntervalSince(log.start),
+                responseBody: result.removed.contains(id) ? response : nil,
+                errorMessage: result.failed[id]
+            )
+        }
+        if let failure = result.reloadError { errorMessage = failure }
+        for item in sourceRemotePlugins.values.joined() where result.removed.contains(item.id) {
+            let installed = inventory?.ids.contains(item.id) ?? (installedVersion(for: item.id) != nil)
+            if result.fileWarnings.contains(item.id) || !installed {
+                item.installState = .notInstalled
+            }
+        }
+        publishCatalogs(state: inventory?.state)
     }
 
     // MARK: - Error Description Helper

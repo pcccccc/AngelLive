@@ -15,6 +15,7 @@ import Pow
 
 struct PlatformDetailView: View {
     @Environment(PlatformDetailViewModel.self) private var viewModel
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.openWindow) private var openWindow
     @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.displayScale) private var displayScale
@@ -40,7 +41,11 @@ struct PlatformDetailView: View {
 
     /// 平台默认图标
     private var platformIcon: NSImage? {
-        MacPlatformIconProvider.tabImage(for: viewModel.platform.liveType)
+        MacPlatformIconProvider.tabImage(
+            for: viewModel.platform.liveType,
+            catalogRevision: usesFullUI ? pluginAvailability.catalogRevision : nil,
+            pixelSize: max(1, Int(ceil(16 * displayScale)))
+        )
     }
 
     var body: some View {
@@ -477,10 +482,7 @@ struct LiveRoomCard: View {
     private var isFavorited: Bool {
         if let isFavoritedOverride { return isFavoritedOverride }
         if usesFullUI {
-            let key = favoriteModel.favoriteKey(for: room)
-            return favoriteModel.roomList.contains {
-                $0.liveType == room.liveType && favoriteModel.favoriteKey(for: $0) == key
-            }
+            return favoriteModel.isFavorited(room: room)
         }
         return favoriteModel.roomList.contains { $0.roomId == room.roomId }
     }
@@ -496,6 +498,15 @@ struct LiveRoomCard: View {
     private var coverURL: URL? {
         guard !room.roomCover.isEmpty, let url = URL(string: room.roomCover) else { return nil }
         return url
+    }
+
+    private func cardImage(_ url: URL) -> KFImage {
+        let image = KFImage(url)
+        guard usesFullUI else { return image }
+        return image
+            .loadDiskFileSynchronously(false)
+            .backgroundDecode()
+            .cancelOnDisappear(true)
     }
 
 //    private var liveStatusText: String {
@@ -528,7 +539,7 @@ struct LiveRoomCard: View {
                     ZStack {
                         Circle().fill(Color(nsColor: .quaternarySystemFill))
                         if let url = URL(string: room.userHeadImg), !room.userHeadImg.isEmpty {
-                            KFImage(url)
+                            cardImage(url)
                                 .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
                                 .placeholder { logoMonogram(size: 13) }
                                 .resizable()
@@ -647,7 +658,7 @@ struct LiveRoomCard: View {
                 Rectangle()
                     .fill(Color(nsColor: .quaternarySystemFill))
                 if let coverURL {
-                    KFImage(coverURL)
+                    cardImage(coverURL)
                         .setProcessor(DownsamplingImageProcessor(size: coverDownsampleSize))
                         .scaleFactor(displayScale)
                         .placeholder { logoMonogram(size: geometry.size.height * 0.4) }
@@ -683,7 +694,7 @@ struct LiveRoomCard: View {
             if let coverURL {
                 // 使用稳定的处理器尺寸，避免 LazyVGrid 滚动时 GeometryReader 的细微尺寸变化
                 // 生成新缓存键并让图片在占位图与结果之间反复切换。
-                KFImage(coverURL)
+                cardImage(coverURL)
                     .setProcessor(
                         DownsamplingImageProcessor(size: CGSize(width: 80, height: 45))
                         |> BlurImageProcessor(blurRadius: 8)
@@ -695,7 +706,7 @@ struct LiveRoomCard: View {
                     .resizable()
                     .overlay(
                         // 按网格允许的最大卡片尺寸解码，兼顾清晰度和稳定内存占用。
-                        KFImage(coverURL)
+                        cardImage(coverURL)
                             .setProcessor(DownsamplingImageProcessor(size: coverDownsampleSize))
                             .scaleFactor(displayScale)
                             .placeholder {

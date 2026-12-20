@@ -550,38 +550,11 @@ private final class PluginZipDownloadDelegate: NSObject, URLSessionDownloadDeleg
 
 private extension LiveParsePluginUpdater {
     @MainActor
-    private static func makeConsoleEntry(method: String) -> UUID {
-        PluginConsoleService.shared.log(tag: "Plugin", method: method, status: .loading)
-    }
-
-    @MainActor
-    private static func attachRequest(id: UUID, body: String) {
-        PluginConsoleService.shared.updateRequest(id: id, body: body)
-    }
-
-    @MainActor
-    private static func finishEntry(
-        id: UUID,
-        duration: TimeInterval,
-        status: PluginConsoleEntryStatus,
-        responseBody: String?,
-        errorMessage: String?
-    ) {
-        PluginConsoleService.shared.updateStatus(
-            id: id,
-            status: status,
-            duration: duration,
-            responseBody: responseBody,
-            errorMessage: errorMessage
-        )
-    }
-
     static func consoleBegin(method: String, request: String) async -> UUID {
-        await MainActor.run {
-            let id = makeConsoleEntry(method: method)
-            attachRequest(id: id, body: request)
-            return id
-        }
+        let console = PluginConsoleService.shared
+        let id = console.log(tag: "Plugin", method: method, status: .loading)
+        await console.updateRequestAsync(id: id, body: request)
+        return id
     }
 
     static func consoleFinish(
@@ -591,16 +564,13 @@ private extension LiveParsePluginUpdater {
         responseBody: String? = nil,
         errorMessage: String? = nil
     ) async {
-        let duration = Date().timeIntervalSince(start)
-        await MainActor.run {
-            finishEntry(
-                id: id,
-                duration: duration,
-                status: status,
-                responseBody: responseBody,
-                errorMessage: errorMessage
-            )
-        }
+        await PluginConsoleService.shared.updateStatusAsync(
+            id: id,
+            status: status,
+            duration: Date().timeIntervalSince(start),
+            responseBody: responseBody,
+            errorMessage: errorMessage
+        )
     }
 
     static func consoleRequestBody(for item: LiveParseRemotePluginItem) -> String {

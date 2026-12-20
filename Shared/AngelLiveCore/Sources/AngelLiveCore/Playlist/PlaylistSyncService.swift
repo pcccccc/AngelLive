@@ -389,7 +389,10 @@ public actor PlaylistSyncService {
     }
 
     private func performSync(runID: UUID) async -> Outcome {
+        // 首次解锁后可重试本地读取，关闭云同步也能恢复本地目录。
+        await store.warmUp()
         guard isEnabled() else { return .disabled }
+        guard canContinue(runID) else { return .skipped }
         var changedLocally = false
         do {
             let session = try await currentSession()

@@ -1,9 +1,29 @@
 import Foundation
+import Observation
 import Testing
 @testable import AngelLiveCore
 
 @MainActor
 struct VodPlaybackModelTests {
+    @Test func subsecondTicksDoNotInvalidateStablePromptsOrProgress() async throws {
+        let fixture = try Fixture(markers: true)
+        let model = await fixture.open()
+        let id = try #require(model.playback?.id)
+        model.playbackReady(id: id, duration: 100)
+        model.recordProgress(id: id, position: 5, duration: 100)
+        await confirmation(expectedCount: 0) { invalidated in
+            _ = withObservationTracking {
+                (model.activeIntroSkipTarget, model.creditsOffer, model.progressSnapshot)
+            } onChange: { invalidated() }
+            for position in [5.25, 5.5, 5.75] {
+                model.recordProgress(id: id, position: position, duration: 100)
+            }
+            #expect(model.activeIntroSkipTarget == 10)
+            #expect(model.progressSnapshot?.episodes[fixture.episodes[0].id]?.position == 5)
+        }
+        try await fixture.progress.flushPendingWrites()
+    }
+
     @Test func eofWithoutMarkersDoesNotAdvanceWhenAutoplayIsDisabled() async throws {
         let fixture = try Fixture(autoplay: false)
         let model = await fixture.open()
@@ -26,6 +46,7 @@ struct VodPlaybackModelTests {
         model.recordProgress(id: playback.id, position: 89, duration: 100)
         #expect(model.creditsOffer == nil)
         model.recordProgress(id: playback.id, position: 91, duration: 100)
+        try await fixture.progress.flushPendingWrites()
         let snapshot = try VodProgressStore(directory: fixture.directory).load(for: fixture.key)
         #expect(snapshot.episodes[playback.episodeID]?.completed == true)
         #expect(snapshot.episodes[playback.episodeID]?.position == 91)
@@ -116,6 +137,7 @@ struct VodPlaybackModelTests {
         #expect(model.beginScrubbing(playbackID: id))
         await model.completeScrubbing(playbackID: id, targetTime: 5, duration: 100,
                                       seekSucceeded: true, resumePlayback: false)
+        try await fixture.progress.flushPendingWrites()
         let saved = try VodProgressStore(directory: fixture.directory).load(for: fixture.key)
         #expect(saved.episodes[playback.episodeID]?.completed == false)
         #expect(saved.episodes[playback.episodeID]?.position == 5)
@@ -182,6 +204,7 @@ private final class Fixture {
     }
 
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    lazy var progress = VodProgressStore(directory: directory)
     let key = VodProgressKey(pluginID: "fixture.plugin", workID: "work-a")
     let detail: VodWorkDetail
     let markers: Bool
@@ -223,7 +246,7 @@ private final class Fixture {
                 return try VodCatalog.playback(from: Data(json.utf8), workID: detail.workID, episode: episode,
                                                liveType: "fixture.plugin", sourceID: source)
             }),
-            progressStore: VodProgressStore(directory: directory),
+            progressStore: progress,
             autoplayEnabled: { self.autoplay }
         )
     }

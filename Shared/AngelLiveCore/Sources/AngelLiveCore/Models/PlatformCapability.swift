@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 
 // MARK: - 平台功能枚举
 
@@ -106,68 +107,73 @@ public struct FeatureAuthRequirement: Sendable, Equatable {
 // MARK: - 平台功能可用性配置
 
 public enum PlatformCapability {
-    private struct PluginEntryCandidate {
-        let version: String
-        let entryURL: URL
+    private struct Revision: Equatable, Sendable {
+        let state = LiveParsePlugins.shared.currentStateRevision
+        let storage = LiveParsePluginStorage.currentMutationRevision
     }
 
-    private struct PluginCapabilityCandidate {
-        let version: String
-        let capabilities: [PlatformFeature: FeatureStatus]
-        let authRequirements: [PlatformFeature: FeatureAuthRequirement]
-    }
-
-    // MARK: - Cache
-
-    private final class Cache: @unchecked Sendable {
-        private var storage: [String: [(PlatformFeature, FeatureStatus)]] = [:]
-        private let lock = NSLock()
-
-        func get(_ key: String) -> [(PlatformFeature, FeatureStatus)]? {
-            lock.lock()
-            defer { lock.unlock() }
-            return storage[key]
+    private struct Cache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
+        private struct Snapshot: Sendable {
+            var revision: Revision?
+            var generation: UInt64 = 0
+            var values: [Key: Value] = [:]
         }
 
-        func set(_ key: String, value: [(PlatformFeature, FeatureStatus)]) {
-            lock.lock()
-            defer { lock.unlock() }
-            storage[key] = value
+        // Only in-memory values are locked. Disk reads and parsing happen outside
+        // the critical section and a stale read cannot repopulate a cleared cache.
+        private let storage = OSAllocatedUnfairLock(initialState: Snapshot())
+
+        func value(for key: Key, load: () -> Value) -> Value {
+            while true {
+                let revision = Revision()
+                let (cached, generation, previousRevision) = storage.withLock {
+                    ($0.revision == revision ? $0.values[key] : nil, $0.generation, $0.revision)
+                }
+                if let cached { return cached }
+                let value = load()
+                guard revision == Revision() else { continue }
+                let current = storage.withLock {
+                    guard generation == $0.generation,
+                          $0.revision == previousRevision || $0.revision == revision else { return false }
+                    if $0.revision != revision {
+                        $0.values.removeAll(keepingCapacity: true)
+                        $0.revision = revision
+                    }
+                    $0.values[key] = .some(value)
+                    return true
+                }
+                if current, revision == Revision() { return value }
+            }
         }
 
         func clear() {
-            lock.lock()
-            defer { lock.unlock() }
-            storage.removeAll()
+            storage.withLock {
+                $0.generation &+= 1
+                $0.values.removeAll()
+            }
         }
     }
 
-    private static let cache = Cache()
-
-    private final class AuthCache: @unchecked Sendable {
-        private var storage: [String: [PlatformFeature: FeatureAuthRequirement]] = [:]
-        private let lock = NSLock()
-
-        func get(_ key: String) -> [PlatformFeature: FeatureAuthRequirement]? {
-            lock.lock()
-            defer { lock.unlock() }
-            return storage[key]
-        }
-
-        func set(_ key: String, value: [PlatformFeature: FeatureAuthRequirement]) {
-            lock.lock()
-            defer { lock.unlock() }
-            storage[key] = value
-        }
-
-        func clear() {
-            lock.lock()
-            defer { lock.unlock() }
-            storage.removeAll()
-        }
+    private struct ManifestData: Sendable {
+        let manifest: LiveParsePluginManifest?
+        let capabilities: [PlatformFeature: FeatureStatus]?
+        let auth: [PlatformFeature: FeatureAuthRequirement]
     }
 
-    private static let authCache = AuthCache()
+    private struct SelectedFeatures: Sendable {
+        let declarations: [PlatformFeature]?
+        let vod: FeatureStatus
+    }
+
+    private struct LegacyFeatures: Sendable {
+        let features: [(PlatformFeature, FeatureStatus)]
+        let auth: [PlatformFeature: FeatureAuthRequirement]
+    }
+
+    private static let manifestCache = Cache<URL, ManifestData?>()
+    private static let platformCache = Cache<LiveType, String?>()
+    private static let selectedCache = Cache<String, SelectedFeatures>()
+    private static let legacyCache = Cache<String, LegacyFeatures>()
 
     private static let featureFunctionNames: [(PlatformFeature, [String])] = [
         (.categories, ["getCategories", "getCategoryList"]),
@@ -198,42 +204,34 @@ public enum PlatformCapability {
         return legacyFeatures(for: liveType) + [(.vod, vodStatus(for: liveType))]
     }
 
+    private static func pluginID(for liveType: LiveType) -> String? {
+        platformCache.value(for: liveType) { SandboxPluginCatalog.platform(for: liveType)?.pluginId }
+    }
+
     private static func vodStatus(for liveType: LiveType) -> FeatureStatus {
-        SandboxPluginCatalog.platform(for: liveType)
-            .flatMap { try? LiveParsePlugins.shared.resolveManifest(pluginId: $0.pluginId) }
-            .map { VodPluginPolicy.status(manifest: $0.manifest, manifestURL: $0.manifestURL) }
-            ?? .unavailable
+        guard let id = pluginID(for: liveType) else { return .unavailable }
+        return selectedFeatures(pluginID: id).vod
+    }
+
+    private static func selectedFeatures(pluginID: String) -> SelectedFeatures {
+        selectedCache.value(for: pluginID) {
+            guard let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginID) else {
+                return SelectedFeatures(declarations: nil, vod: .unavailable)
+            }
+            let declarations = selectedCapabilities(manifestURL: plugin.manifestURL).map { capabilities in
+                PlatformFeature.allCases.filter { capabilities[$0]?.isSupported == true }
+            }
+            return SelectedFeatures(declarations: declarations, vod: VodPluginPolicy.status(
+                manifest: plugin.manifest, manifestURL: plugin.manifestURL
+            ))
+        }
     }
 
     private static func legacyFeatures(for liveType: LiveType) -> [(PlatformFeature, FeatureStatus)] {
-        let cacheKey = liveType.rawValue
-        if let cached = cache.get(cacheKey) {
-            return cached
+        guard let id = pluginID(for: liveType) else {
+            return featureFunctionNames.map { ($0.0, .unavailable) }
         }
-
-        guard let platform = SandboxPluginCatalog.platform(for: liveType) else {
-            let result = featureFunctionNames.map { ($0.0, FeatureStatus.unavailable) }
-            cache.set(cacheKey, value: result)
-            return result
-        }
-
-        let result: [(PlatformFeature, FeatureStatus)]
-
-        if let capabilities = loadPluginCapabilities(pluginId: platform.pluginId) {
-            result = PlatformFeature.allCases.filter { $0 != .vod }.map { feature in
-                (feature, capabilities[feature] ?? .unavailable)
-            }
-        } else if let entryScript = loadPluginEntryScript(pluginId: platform.pluginId) {
-            result = featureFunctionNames.map { feature, functionNames in
-                let isAvailable = functionNames.contains { containsFunction(named: $0, in: entryScript) }
-                return (feature, isAvailable ? .available : .unavailable)
-            }
-        } else {
-            result = featureFunctionNames.map { ($0.0, FeatureStatus.unavailable) }
-        }
-
-        cache.set(cacheKey, value: result)
-        return result
+        return sandboxFeatures(pluginID: id).features
     }
 
     public static func status(for feature: PlatformFeature, liveType: LiveType) -> FeatureStatus {
@@ -251,8 +249,7 @@ public enum PlatformCapability {
 
     /// Explicit capabilities of the same version used by the runtime.
     public static func selectedVersionSupports(_ feature: PlatformFeature, pluginId: String) -> Bool {
-        guard let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginId) else { return false }
-        return selectedStatus(feature, manifestURL: plugin.manifestURL).isSupported
+        selectedFeatures(pluginID: pluginId).declarations?.contains(feature) == true
     }
 
     static func selectedStatus(_ feature: PlatformFeature, manifestURL: URL?) -> FeatureStatus {
@@ -260,17 +257,14 @@ public enum PlatformCapability {
     }
 
     private static func selectedCapabilities(manifestURL: URL?) -> [PlatformFeature: FeatureStatus]? {
-        guard let manifestURL,
-              let data = try? Data(contentsOf: manifestURL) else { return nil }
-        return parseCapabilities(from: data)
+        guard let manifestURL else { return nil }
+        return manifestData(at: manifestURL)?.capabilities
     }
 
     /// Explicit manifest declarations only; older script-inferred capabilities
     /// are intentionally absent from descriptive management UI.
     public static func declaredFeatures(forPluginId pluginId: String) -> [PlatformFeature]? {
-        guard let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginId),
-              let capabilities = selectedCapabilities(manifestURL: plugin.manifestURL) else { return nil }
-        return PlatformFeature.allCases.filter { capabilities[$0]?.isSupported == true }
+        selectedFeatures(pluginID: pluginId).declarations
     }
 
     static func declaredFeatures(from manifestData: Data) -> [PlatformFeature]? {
@@ -288,96 +282,76 @@ public enum PlatformCapability {
     }
 
     private static func authRequirements(for liveType: LiveType) -> [PlatformFeature: FeatureAuthRequirement] {
-        let cacheKey = liveType.rawValue
-        if let cached = authCache.get(cacheKey) {
-            return cached
-        }
-
-        let result: [PlatformFeature: FeatureAuthRequirement]
-        if let platform = SandboxPluginCatalog.platform(for: liveType),
-           let candidate = loadSandboxPluginCapabilityCandidate(pluginId: platform.pluginId) {
-            result = candidate.authRequirements
-        } else {
-            result = [:]
-        }
-
-        authCache.set(cacheKey, value: result)
-        return result
+        guard let id = pluginID(for: liveType) else { return [:] }
+        return sandboxFeatures(pluginID: id).auth
     }
 
     /// 清除缓存，在插件 reload 后调用
     public static func invalidateCache() {
-        cache.clear()
-        authCache.clear()
+        manifestCache.clear()
+        platformCache.clear()
+        selectedCache.clear()
+        legacyCache.clear()
     }
 
-    private static func loadPluginCapabilities(pluginId: String) -> [PlatformFeature: FeatureStatus]? {
-        loadSandboxPluginCapabilities(pluginId: pluginId)
+    private static func manifestData(at url: URL) -> ManifestData? {
+        manifestCache.value(for: url) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            let raw = rawCapabilities(from: data)
+            return ManifestData(
+                manifest: try? JSONDecoder().decode(LiveParsePluginManifest.self, from: data),
+                capabilities: parseCapabilities(raw),
+                auth: parseAuthRequirements(raw)
+            )
+        }
     }
 
-    private static func loadPluginEntryScript(pluginId: String) -> String? {
-        loadSandboxPluginEntryScript(pluginId: pluginId)
-    }
-
-    private static func loadSandboxPluginEntryScript(pluginId: String) -> String? {
-        let versionDirectories = LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginId)
-        var candidates: [PluginEntryCandidate] = []
-
-        for versionDirectory in versionDirectories {
-            let manifestURL = versionDirectory.appendingPathComponent("manifest.json", isDirectory: false)
-            guard let manifest = loadManifest(from: manifestURL), manifest.pluginId == pluginId else {
-                continue
+    /// Keep the legacy sandbox-only lookup distinct from runtime version selection.
+    /// Prefer the newest explicit capabilities. Only older plugins require script scanning.
+    private static func sandboxFeatures(pluginID: String) -> LegacyFeatures {
+        legacyCache.value(for: pluginID) {
+            let directories = LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginID)
+            var best: (version: String, data: ManifestData)?
+            var scripts: [(version: String, url: URL)] = []
+            for directory in directories {
+                guard let data = manifestData(at: directory.appendingPathComponent("manifest.json")),
+                      let manifest = data.manifest, manifest.pluginId == pluginID else { continue }
+                if data.capabilities != nil {
+                    if best.map({ semverCompare($0.version, manifest.version) < 0 }) ?? true {
+                        best = (manifest.version, data)
+                    }
+                } else {
+                    scripts.append((manifest.version, directory.appendingPathComponent(manifest.entry)))
+                }
             }
-
-            let entryURL = versionDirectory.appendingPathComponent(manifest.entry, isDirectory: false)
-            guard FileManager.default.fileExists(atPath: entryURL.path) else { continue }
-            candidates.append(PluginEntryCandidate(version: manifest.version, entryURL: entryURL))
-        }
-
-        guard let candidate = candidates.max(by: { semverCompare($0.version, $1.version) < 0 }) else {
-            return nil
-        }
-        return try? String(contentsOf: candidate.entryURL, encoding: .utf8)
-    }
-
-    private static func loadSandboxPluginCapabilities(pluginId: String) -> [PlatformFeature: FeatureStatus]? {
-        loadSandboxPluginCapabilityCandidate(pluginId: pluginId)?.capabilities
-    }
-
-    private static func loadSandboxPluginCapabilityCandidate(pluginId: String) -> PluginCapabilityCandidate? {
-        let versionDirectories = LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginId)
-        var candidates: [PluginCapabilityCandidate] = []
-
-        for versionDirectory in versionDirectories {
-            let manifestURL = versionDirectory.appendingPathComponent("manifest.json", isDirectory: false)
-            guard let manifest = loadManifest(from: manifestURL),
-                  manifest.pluginId == pluginId,
-                  let data = try? Data(contentsOf: manifestURL),
-                  let capabilities = parseCapabilities(from: data) else {
-                continue
+            if let data = best?.data, let capabilities = data.capabilities {
+                let features = PlatformFeature.allCases.filter { $0 != .vod }.map { feature in
+                    (feature, capabilities[feature] ?? .unavailable)
+                }
+                return LegacyFeatures(features: features, auth: data.auth)
             }
-            candidates.append(PluginCapabilityCandidate(
-                version: manifest.version,
-                capabilities: capabilities,
-                authRequirements: parseAuthRequirements(from: data)
-            ))
+            let candidate = scripts.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+                .max { semverCompare($0.version, $1.version) < 0 }
+            let script = candidate.flatMap { try? String(contentsOf: $0.url, encoding: .utf8) }
+            let features = featureFunctionNames.map { feature, names -> (PlatformFeature, FeatureStatus) in
+                let supported = script.map { source in names.contains { containsFunction(named: $0, in: source) } }
+                return (feature, supported == true ? .available : .unavailable)
+            }
+            return LegacyFeatures(features: features, auth: [:])
         }
-
-        return candidates.max(by: { semverCompare($0.version, $1.version) < 0 })
     }
 
-    private static func loadManifest(from url: URL) -> LiveParsePluginManifest? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(LiveParsePluginManifest.self, from: data)
+    private static func rawCapabilities(from data: Data) -> [String: Any]? {
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return json?["capabilities"] as? [String: Any]
     }
 
     static func parseCapabilities(from data: Data) -> [PlatformFeature: FeatureStatus]? {
-        guard let jsonObject = try? JSONSerialization.jsonObject(with: data),
-              let json = jsonObject as? [String: Any],
-              let rawCapabilities = json["capabilities"] as? [String: Any] else {
-            return nil
-        }
+        parseCapabilities(rawCapabilities(from: data))
+    }
 
+    private static func parseCapabilities(_ rawCapabilities: [String: Any]?) -> [PlatformFeature: FeatureStatus]? {
+        guard let rawCapabilities else { return nil }
         var result: [PlatformFeature: FeatureStatus] = [:]
         for feature in PlatformFeature.allCases {
             guard let rawValue = rawCapabilities[feature.rawValue],
@@ -393,12 +367,11 @@ public enum PlatformCapability {
     /// 解析 `capabilities.<feature>.auth`（required / enhances / none，大小写不敏感）及其 `reason`。
     /// 未声明或取值无法识别的功能不出现在结果中，调用方按 `.none` 处理。
     static func parseAuthRequirements(from data: Data) -> [PlatformFeature: FeatureAuthRequirement] {
-        guard let jsonObject = try? JSONSerialization.jsonObject(with: data),
-              let json = jsonObject as? [String: Any],
-              let rawCapabilities = json["capabilities"] as? [String: Any] else {
-            return [:]
-        }
+        parseAuthRequirements(rawCapabilities(from: data))
+    }
 
+    private static func parseAuthRequirements(_ rawCapabilities: [String: Any]?) -> [PlatformFeature: FeatureAuthRequirement] {
+        guard let rawCapabilities else { return [:] }
         var result: [PlatformFeature: FeatureAuthRequirement] = [:]
         for feature in PlatformFeature.allCases {
             guard let dictionary = rawCapabilities[feature.rawValue] as? [String: Any],

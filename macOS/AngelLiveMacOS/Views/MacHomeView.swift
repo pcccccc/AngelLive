@@ -433,8 +433,18 @@ private struct MacHomeRoomTile: View {
         }
         .buttonStyle(MacRoomCardButtonStyle())
         .macRoomCardHoverEffect()
-        .accessibilityLabel("\(RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle))，\(room.userName)")
-        .accessibilityHint("打开直播间")
+        .modifier(MacHomeRoomAccessibility(title: room.roomTitle, userName: room.userName))
+    }
+}
+
+private struct MacHomeRoomAccessibility: ViewModifier {
+    let title: String
+    let userName: String
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityLabel("\(RoomTitleTranslationService.shared.displayTitle(for: title))，\(userName)")
+            .accessibilityHint("打开直播间")
     }
 }
 
@@ -662,6 +672,8 @@ private struct MacHomeHeroPageProgressCapsule: View {
 }
 
 private struct MacHomeHeroCard: View {
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(\.displayScale) private var displayScale
     let entry: HomeBannerEntry
     let width: CGFloat
     let height: CGFloat
@@ -929,7 +941,11 @@ private struct MacHomeHeroCard: View {
 
     private var platformSourceLabel: some View {
         HStack(spacing: 6) {
-            if let image = MacPlatformIconProvider.tabImage(for: entry.liveType) {
+            if let image = MacPlatformIconProvider.tabImage(
+                for: entry.liveType,
+                catalogRevision: pluginAvailability.catalogRevision,
+                pixelSize: max(1, Int(ceil(16 * displayScale)))
+            ) {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
@@ -985,6 +1001,9 @@ private struct MacHomeHeroRemoteImage: View {
     var body: some View {
         if let url {
             KFImage(url)
+                .loadDiskFileSynchronously(false)
+                .backgroundDecode()
+                .cancelOnDisappear(true)
                 .setProcessor(DownsamplingImageProcessor(size: downsamplingSize))
                 .scaleFactor(displayScale)
                 .cacheOriginalImage()
@@ -1084,8 +1103,7 @@ private struct MacHomeAllRoomsView: View {
                     }
                     .buttonStyle(MacRoomCardButtonStyle())
                     .macRoomCardHoverEffect()
-                    .accessibilityLabel("\(RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle))，\(room.userName)")
-                    .accessibilityHint("打开直播间")
+                    .modifier(MacHomeRoomAccessibility(title: room.roomTitle, userName: room.userName))
                 }
             }
             .padding(24)

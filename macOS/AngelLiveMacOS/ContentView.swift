@@ -124,7 +124,8 @@ struct ContentView: View {
     @State private var platformViewModel = PlatformViewModel()
     @State private var platformSidebarIcons = PlatformAppearanceSidebarIcons()
     @State private var themeFlow = PlatformAppearanceThemeFlow()
-    @State private var themeGridWidth: CGFloat = 0
+    @State private var themeGridMeasurement = MacAppearanceGridMeasurement()
+    @State private var presentedThemeGridWidth: CGFloat = 0
     @Environment(\.colorScheme) private var platformColorScheme
     @Environment(\.displayScale) private var platformDisplayScale
     @State private var searchViewModel = SearchViewModel()
@@ -195,7 +196,9 @@ struct ContentView: View {
                             if pluginAvailability.hasAvailablePlugins {
                                 Tab(value: TabSelection.allPlatforms) {
                                     PlatformView { selectedTab = .platform($0.pluginId) }
-                                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { themeGridWidth = $0 }
+                                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                                            themeGridMeasurement.width = $0
+                                        }
                                 } label: {
                                     Label("全部配置", systemImage: "square.grid.2x2.fill")
                                 }
@@ -295,7 +298,7 @@ struct ContentView: View {
         .platformAppearanceThemes(
             themeFlow, platforms: platformViewModel.platformInfo, idiom: .mac,
             defaultBackground: .shared("platform-bg"), catalogRevision: pluginAvailability.catalogRevision,
-            referenceGridWidth: themeGridWidth, gridSpacing: 16, gridPadding: 20,
+            referenceGridWidth: presentedThemeGridWidth, gridSpacing: 16, gridPadding: 20,
             isEnabled: pluginAvailability.hasAvailablePlugins
         )
         .onChange(of: selectedTab) { _, selection in
@@ -415,6 +418,7 @@ struct ContentView: View {
         .onOpenURL { url in
             if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension,
                pluginAvailability.hasAvailablePlugins {
+                presentedThemeGridWidth = themeGridMeasurement.width
                 themeFlow.open(url)
                 return
             }
@@ -609,13 +613,15 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
         view.min = min
         view.ideal = ideal
         view.max = max
+        view.usesFullUI = skipsUnchangedUpdates
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let probe = nsView as? ProbeView else { return }
         // viewDidMoveToWindow schedules the initial pass for every new window.
-        if skipsUnchangedUpdates, (probe.min, probe.ideal, probe.max) == (min, ideal, max) { return }
+        if skipsUnchangedUpdates, probe.usesFullUI, (probe.min, probe.ideal, probe.max) == (min, ideal, max) { return }
+        probe.usesFullUI = skipsUnchangedUpdates
         probe.min = min
         probe.ideal = ideal
         probe.max = max
@@ -626,9 +632,21 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
         var min: CGFloat = 180
         var ideal: CGFloat = 200
         var max: CGFloat = 260
+        var usesFullUI = false {
+            didSet {
+                guard oldValue != usesFullUI, let window else { return }
+                removeObservers()
+                installObservers(for: window)
+            }
+        }
         private var hasApplied = false
         private var observedWindow: NSWindow?
         private var observers: [NSObjectProtocol] = []
+        private weak var configuredController: NSSplitViewController?
+        private weak var configuredSplit: NSSplitView?
+        private weak var minimumConstraint: NSLayoutConstraint?
+        private weak var maximumConstraint: NSLayoutConstraint?
+        private var configuredWidths: (CGFloat, CGFloat, CGFloat)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -647,7 +665,7 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
         private func installObservers(for window: NSWindow) {
             observedWindow = window
             let nc = NotificationCenter.default
-            let names: [Notification.Name] = [
+            var names: [Notification.Name] = [
                 NSWindow.didBecomeKeyNotification,
                 NSWindow.didResignKeyNotification,
                 NSWindow.didChangeOcclusionStateNotification,
@@ -657,6 +675,7 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
                 NSWindow.didExitFullScreenNotification,
                 NSWindow.didResizeNotification
             ]
+            if usesFullUI { names.append(NSWindow.didEndLiveResizeNotification) }
             for name in names {
                 let token = nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     // 线程前提:queue: .main 保证回调在主线程,判断错误会 trap。
@@ -673,9 +692,15 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
             for token in observers { nc.removeObserver(token) }
             observers.removeAll()
             observedWindow = nil
+            configuredController = nil
+            configuredSplit = nil
+            minimumConstraint = nil
+            maximumConstraint = nil
+            configuredWidths = nil
         }
 
         func applySoon() {
+            if usesFullUI, window?.inLiveResize == true { return }
             // 多次重试,覆盖 SwiftUI 不同阶段的回写
             for delay in [0.0, 0.1, 0.3, 0.6, 1.0, 2.0, 4.0] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -686,6 +711,10 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
 
         private func apply() {
             guard let window = self.window ?? observedWindow else { return }
+            if usesFullUI {
+                guard !window.inLiveResize else { return }
+                if matchesConfiguration(in: window) { return }
+            }
             // 关掉 titlebar 下方分隔线(NSContainerConcentricGlassEffectView 的边缘高光治不了,接受它)
             window.titlebarSeparatorStyle = .none
 
@@ -698,6 +727,11 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
                 // 关闭每个 split item 自己的 toolbar 顶部分隔条
                 for item in svc.splitViewItems {
                     item.titlebarSeparatorStyle = .none
+                }
+                if usesFullUI {
+                    configuredController = svc
+                    configuredSplit = svc.splitView
+                    configuredWidths = (min, ideal, max)
                 }
                 if !hasApplied {
                     svc.splitView.setPosition(ideal, ofDividerAt: 0)
@@ -728,10 +762,35 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
             maxC.priority = .required
             maxC.isActive = true
 
+            if usesFullUI {
+                configuredController = nil
+                configuredSplit = split
+                minimumConstraint = minC
+                maximumConstraint = maxC
+                configuredWidths = (min, ideal, max)
+            }
+
             if !hasApplied {
                 split.setPosition(ideal, ofDividerAt: 0)
                 hasApplied = true
             }
+        }
+
+        private func matchesConfiguration(in window: NSWindow) -> Bool {
+            guard let configuredWidths, configuredWidths == (min, ideal, max),
+                  let split = configuredSplit, split.window === window,
+                  window.titlebarSeparatorStyle == .none else { return false }
+            if let controller = configuredController {
+                guard controller.splitView === split, let item = controller.splitViewItems.first else { return false }
+                return item.minimumThickness == min && item.maximumThickness == max && !item.canCollapse
+                    && controller.splitViewItems.allSatisfy { $0.titlebarSeparatorStyle == .none }
+            }
+            guard let sidebar = split.arrangedSubviews.first, let minimumConstraint, let maximumConstraint else {
+                return false
+            }
+            return minimumConstraint.firstItem === sidebar && maximumConstraint.firstItem === sidebar
+                && minimumConstraint.isActive && maximumConstraint.isActive
+                && minimumConstraint.constant == min && maximumConstraint.constant == max
         }
 
         private func findSplitVC(in window: NSWindow) -> NSSplitViewController? {

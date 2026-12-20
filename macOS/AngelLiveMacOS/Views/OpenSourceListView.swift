@@ -16,6 +16,7 @@ struct OpenSourceListView: View {
     @State private var acknowList: AcknowList? = nil
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var reloadID = 0
 
     var body: some View {
         Group {
@@ -32,7 +33,8 @@ struct OpenSourceListView: View {
                     message: errorMsg,
                     showRetry: true,
                     onRetry: {
-                        loadAcknowledgements()
+                        if usesFullUI { reloadID &+= 1 }
+                        else { loadAcknowledgements() }
                     }
                 )
             } else if let list = acknowList {
@@ -52,8 +54,12 @@ struct OpenSourceListView: View {
         }
         .navigationTitle("开源许可")
         .macSettingsPage("开源许可")
-        .task {
-            loadAcknowledgements()
+        .task(id: reloadID) {
+            if usesFullUI {
+                await loadFullUIAcknowledgements()
+            } else {
+                loadAcknowledgements()
+            }
         }
     }
 
@@ -86,6 +92,39 @@ struct OpenSourceListView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func loadFullUIAcknowledgements() async {
+        isLoading = true
+        errorMessage = nil
+
+        let worker = Task.detached(priority: .userInitiated) {
+            guard let url = Bundle.main.url(forResource: "Package", withExtension: "resolved") else {
+                await finishLoading(nil, error: "找不到 Package.resolved 文件")
+                return
+            }
+            do {
+                let data = try Data(contentsOf: url)
+                try Task.checkCancellation()
+                let list = try AcknowPackageDecoder().decode(from: data)
+                await finishLoading(list, error: nil)
+            } catch {
+                await finishLoading(nil, error: "解析失败: \(error.localizedDescription)")
+            }
+        }
+        await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    // AcknowList 没有 Sendable 声明。解析任务将新建的列表一次性交给主 actor。
+    private func finishLoading(_ list: sending AcknowList?, error: String?) {
+        guard !Task.isCancelled else { return }
+        acknowList = list
+        errorMessage = error
+        isLoading = false
     }
 
     private func loadAcknowledgements() {

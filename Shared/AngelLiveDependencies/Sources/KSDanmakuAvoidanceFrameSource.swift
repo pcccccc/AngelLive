@@ -2,7 +2,6 @@
 import AngelLiveCore
 import AVFoundation
 import AVKit
-import CoreImage
 import Foundation
 import KSPlayer
 import QuartzCore
@@ -24,7 +23,6 @@ final class KSDanmakuAvoidanceFrameSource: DanmakuAvoidanceFrameSource {
     private var videoTransform: CGAffineTransform?
     private var transformTask: Task<Void, Never>?
     private weak var unsupportedItem: AVPlayerItem?
-    private lazy var imageContext = CIContext(options: [.cacheIntermediates: false])
 
     init(layer: KSPlayerLayer) {
         self.layer = layer
@@ -86,12 +84,12 @@ final class KSDanmakuAvoidanceFrameSource: DanmakuAvoidanceFrameSource {
                       size: me.naturalSize, transform: orientation)
     }
 
-    func snapshot() -> CGImage? {
+    func snapshot() -> DanmakuAvoidanceFrame? {
         guard let root = layer?.player, let player = Self.videoBackend(root) else { return nil }
         let surface = Self.surfaceTransform(from: player.view, through: root.view)
         if let me = player as? KSMEPlayer, let buffer = me.videoOutput.pixelBuffer?.cvPixelBuffer {
             guard let orientation = DanmakuSurfaceMapping.imageOrientation(for: surface) else { return nil }
-            return Self.copySmallImage(buffer, applying: orientation, context: imageContext)
+            return .decoded(buffer, applying: orientation)
         }
         guard let av = player as? KSAVPlayer, av.player.currentItem === attachedItem,
               let output = videoOutput, let transform = videoTransform,
@@ -100,7 +98,7 @@ final class KSDanmakuAvoidanceFrameSource: DanmakuAvoidanceFrameSource {
         let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
         guard itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
               let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else { return nil }
-        return Self.copySmallImage(buffer, applying: orientation, context: imageContext)
+        return .decoded(buffer, applying: orientation)
     }
 
     func suspend() {
@@ -226,21 +224,6 @@ final class KSDanmakuAvoidanceFrameSource: DanmakuAvoidanceFrameSource {
         attachedItem = nil
         videoOutput = nil
         videoTransform = nil
-    }
-
-    static func copySmallImage(_ buffer: CVPixelBuffer, applying transform: CGAffineTransform, context: CIContext) -> CGImage? {
-        let upright = CIImage(cvPixelBuffer: buffer).transformed(by: transform)
-        let extent = upright.extent
-        guard !extent.isEmpty, extent.width.isFinite, extent.height.isFinite else { return nil }
-        let scale = min(1, 320 / max(extent.width, extent.height))
-        let size = CGSize(width: max(1, floor(extent.width * scale)), height: max(1, floor(extent.height * scale)))
-        let translated = upright.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-        let scaled = translated.transformed(by: CGAffineTransform(scaleX: size.width / extent.width,
-                                                                  y: size.height / extent.height))
-        // Render eagerly so the only value handed to Vision is a small, independent image.
-        return context.createCGImage(scaled, from: CGRect(origin: .zero, size: size),
-                                     format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB),
-                                     deferred: false)
     }
 }
 #endif

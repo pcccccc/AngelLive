@@ -20,8 +20,8 @@ import Foundation
 import CloudKit
 import os
 
-/// Each engine owns one session. Invalidation and a local-store CAS take the same
-/// lock, so a suspended delegate cannot commit after stop() returns. No lock spans an await.
+/// Each engine owns one session. The local store checks the session before committing
+/// a versioned write. Stopping a session never waits for encoding or disk access.
 final class FavoriteSyncSession: Sendable {
     private struct State {
         var active = true
@@ -48,8 +48,29 @@ final class FavoriteSyncSession: Sendable {
     }
 
     func save(_ rooms: [LiveModel], revision: UInt64, to store: isolated FavoriteLocalStore) -> Bool {
-        // This closure runs synchronously on the store actor while stop waits on the lock.
-        state.withLockUnchecked { $0.active && store.save(rooms, ifRevisionMatches: revision) }
+        store.save(rooms, ifRevisionMatches: revision, session: self)
+    }
+
+    /// 调用方在各自文件的唯一存储 actor 上串行读写。原子替换保留旧映射有效性。
+    /// stop 可以在磁盘忙时立即返回；若它先于提交完成，下一次读取前必须撤回旧会话的写入。
+    @discardableResult
+    func commit(to url: URL, replacingFile: () throws -> Void) throws -> Bool {
+        guard isActive else { return false }
+        let previous: Data?
+        do {
+            previous = try Data(contentsOf: url, options: .mappedIfSafe)
+        } catch CocoaError.fileReadNoSuchFile {
+            previous = nil
+        }
+        guard isActive else { return false }
+        try replacingFile()
+        if isActive { return true }
+        if let previous {
+            try previous.write(to: url, options: .atomic)
+        } else {
+            try FileManager.default.removeItem(at: url)
+        }
+        return false
     }
 
     func queueDelete(key: String, revision: UUID) {
@@ -88,6 +109,40 @@ final class FavoriteSyncSession: Sendable {
     }
 }
 
+/// 读写使用同一 actor。等候入队时若会话已被替换，不再推进旧检查点。
+private actor FavoriteSyncCheckpoint {
+    private var stateURL: URL {
+        #if os(tvOS)
+        // tvOS 的本地文件只作缓存；丢失后以 nil state 重新获取云端变更。
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        #else
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #endif
+        let dir = base.appendingPathComponent("AngelLive", isDirectory: true)
+        return dir.appendingPathComponent("favorites-sync-state.dat")
+    }
+
+    func loadState() -> CKSyncEngine.State.Serialization? {
+        guard let data = try? Data(contentsOf: stateURL) else { return nil }
+        return try? PropertyListDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
+    }
+
+    func saveState(_ state: CKSyncEngine.State.Serialization, session: FavoriteSyncSession) {
+        guard session.isActive else { return }
+        do {
+            let data = try PropertyListEncoder().encode(state)
+            let url = stateURL
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try session.commit(to: url) { try data.write(to: url, options: .atomic) }
+        } catch {
+            Logger.warning("保存 CKSyncEngine state 失败: \(error.localizedDescription)", category: .general)
+        }
+    }
+}
+
 public final class FavoriteSyncEngine: Sendable {
     public static let shared = FavoriteSyncEngine()
 
@@ -98,6 +153,7 @@ public final class FavoriteSyncEngine: Sendable {
     private static let recordType = "favorite_streamers"
     private let zoneID: CKRecordZone.ID
     private let localStore: FavoriteLocalStore
+    private let checkpoint = FavoriteSyncCheckpoint()
 
     private struct Run: Sendable {
         let engine: CKSyncEngine
@@ -112,7 +168,7 @@ public final class FavoriteSyncEngine: Sendable {
         var run: Run?
         var accountMismatch = false
     }
-    // Engine publication, account ownership, token persistence and stop are serialized.
+    // The lock protects the published run and its account, never checkpoint I/O.
     // A delegate must match its originating engine before using the run.
     private let lifecycle: OSAllocatedUnfairLock<Lifecycle>
     private var run: Run? { lifecycle.withLock { $0.run } }
@@ -140,38 +196,6 @@ public final class FavoriteSyncEngine: Sendable {
         zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
     }
 
-    // MARK: - State 持久化
-
-    private var stateURL: URL {
-        #if os(tvOS)
-        // tvOS 的本地文件只作缓存；丢失后以 nil state 重新获取云端变更。
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        #else
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        #endif
-        let dir = base.appendingPathComponent("AngelLive", isDirectory: true)
-        return dir.appendingPathComponent("favorites-sync-state.dat")
-    }
-
-    private func loadState() -> CKSyncEngine.State.Serialization? {
-        guard let data = try? Data(contentsOf: stateURL) else { return nil }
-        return try? PropertyListDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
-    }
-
-    private func saveState(_ state: CKSyncEngine.State.Serialization) {
-        do {
-            let data = try PropertyListEncoder().encode(state)
-            let url = stateURL
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try data.write(to: url, options: [.atomic])
-        } catch {
-            Logger.warning("保存 CKSyncEngine state 失败: \(error.localizedDescription)", category: .general)
-        }
-    }
-
     // MARK: - 启动
 
     /// Called off the main actor. A settings change during account lookup invalidates this start.
@@ -188,6 +212,9 @@ public final class FavoriteSyncEngine: Sendable {
             account = owner
         }
         let database = CKContainer(identifier: containerID).privateCloudDatabase
+        await PersistentSyncRetryCoordinator.shared.prepare()
+        let repair = !UserDefaults.standard.bool(forKey: Self.reKeyRepairKey)
+        let serialization = repair ? nil : await checkpoint.loadState()
         let started = lifecycle.withLock { state -> Run? in
             guard state.generation == expected, state.run == nil else { return nil }
             let owner = UserDefaults.standard.string(forKey: Self.ownerKey)
@@ -197,9 +224,8 @@ public final class FavoriteSyncEngine: Sendable {
             }
             state.accountMismatch = false
             UserDefaults.standard.set(account, forKey: Self.ownerKey)
-            let repair = !UserDefaults.standard.bool(forKey: Self.reKeyRepairKey)
             let config = CKSyncEngine.Configuration(
-                database: database, stateSerialization: repair ? nil : loadState(), delegate: self
+                database: database, stateSerialization: serialization, delegate: self
             )
             let run = Run(engine: CKSyncEngine(config), session: state.session, account: account,
                           firstAccountBinding: owner == nil, needsRepair: repair)
@@ -251,14 +277,18 @@ public final class FavoriteSyncEngine: Sendable {
     // MARK: - 本地变更入队(由 AppFavoriteModel 在加/删收藏后调用)
 
     @MainActor public func enqueueSave(_ room: LiveModel) {
-        guard let run else { return }
-        let engine = run.engine
-        let key = AppFavoriteModel.favoriteUniqueKey(for: room)
-        run.session.cancelDelete(key: key)
-        engine.state.remove(pendingRecordZoneChanges: [.deleteRecord(recordID(forKey: key))])
-        engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID(forKey: key))])
-        Logger.info("⏱️ enqueueSave key=\(key) → 催 sendChanges", category: .general)
-        run.session.requestSend(engine)
+        enqueueAdditions([room])
+    }
+
+    @MainActor func enqueueAdditions(_ rooms: [LiveModel]) {
+        guard let run, !rooms.isEmpty else { return }
+        let ids = AppFavoriteModel.stableKeys(for: rooms).map { key in
+            run.session.cancelDelete(key: key)
+            return recordID(forKey: key)
+        }
+        run.engine.state.remove(pendingRecordZoneChanges: ids.map { .deleteRecord($0) })
+        run.engine.state.add(pendingRecordZoneChanges: ids.map { .saveRecord($0) })
+        run.session.requestSend(run.engine)
     }
 
     @MainActor public func enqueueDelete(_ room: LiveModel, revision: UUID) {
@@ -586,9 +616,10 @@ extension FavoriteSyncEngine: CKSyncEngineDelegate {
         guard let run, run.engine === syncEngine else { return }
         switch event {
         case .stateUpdate(let update):
-            lifecycle.withLock { state in
-                if state.run?.engine === syncEngine { saveState(update.stateSerialization) }
+            let snapshot = lifecycle.withLock { state in
+                state.run?.engine === syncEngine ? update.stateSerialization : nil
             }
+            if let snapshot { await checkpoint.saveState(snapshot, session: run.session) }
 
         case .accountChange(let change):
             switch change.changeType {

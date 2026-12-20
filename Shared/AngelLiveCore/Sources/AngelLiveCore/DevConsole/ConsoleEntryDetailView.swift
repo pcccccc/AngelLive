@@ -11,7 +11,6 @@ import SwiftUI
 struct ConsoleEntryDetailView: View {
     let entry: PluginConsoleEntry
     @Environment(\.dismiss) private var dismiss
-    @State private var copiedIndex: Int? = nil
 
     var body: some View {
         NavigationStack {
@@ -33,18 +32,15 @@ struct ConsoleEntryDetailView: View {
 
                 if let body = entry.requestBody, !body.isEmpty, body != "{}" {
                     Section("调用参数") {
-                        Text(prettyJSON(body))
+                        ConsoleBodyText(id: entry.id, original: body)
                             .font(.system(.caption, design: .monospaced))
-                            .consoleSelectableText()
                     }
                 }
 
                 if let response = entry.responseBody {
                     Section("返回数据") {
-                        Text(prettyJSON(response))
+                        ConsoleBodyText(id: entry.id, original: response, lineLimit: 50)
                             .font(.system(.caption, design: .monospaced))
-                            .consoleSelectableText()
-                            .lineLimit(50)
                     }
                 }
 
@@ -75,8 +71,6 @@ struct ConsoleEntryDetailView: View {
 
     @ViewBuilder
     private func httpRecordSection(_ record: PluginConsoleHTTPRecord, index: Int) -> some View {
-        let isCopied = copiedIndex == index
-
         Section {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -128,9 +122,8 @@ struct ConsoleEntryDetailView: View {
 
             if let body = record.body, !body.isEmpty {
                 ConsoleDisclosure("请求体") {
-                    Text(prettyJSON(body))
+                    ConsoleBodyText(id: record.id, original: body)
                         .font(.system(.caption2, design: .monospaced))
-                        .consoleSelectableText()
                 }
             }
 
@@ -153,10 +146,8 @@ struct ConsoleEntryDetailView: View {
 
             if let respBody = record.responseBody {
                 ConsoleDisclosure("响应体") {
-                    Text(prettyJSON(respBody))
+                    ConsoleBodyText(id: record.id, original: respBody, lineLimit: 30)
                         .font(.system(.caption2, design: .monospaced))
-                        .consoleSelectableText()
-                        .lineLimit(30)
                 }
             }
 
@@ -167,21 +158,7 @@ struct ConsoleEntryDetailView: View {
             }
 
             if ConsolePasteboard.isAvailable {
-                Button {
-                    ConsolePasteboard.copy(buildCurl(for: record))
-                    copiedIndex = index
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        if copiedIndex == index { copiedIndex = nil }
-                    }
-                } label: {
-                    HStack {
-                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        Text(isCopied ? "已复制" : "复制 cURL")
-                    }
-                    .font(.system(.caption))
-                    .foregroundStyle(isCopied ? .green : .accentColor)
-                    .frame(maxWidth: .infinity)
-                }
+                ConsoleCurlButton(record: record)
             }
         } header: {
             Text("HTTP 请求 #\(index + 1)")
@@ -223,8 +200,23 @@ struct ConsoleEntryDetailView: View {
         default: .red
         }
     }
+}
 
-    private func prettyJSON(_ raw: String) -> String {
+struct ConsoleBodyPreview: Sendable {
+    static let byteLimit = 64 * 1_024
+    let text: String
+    let isTruncated: Bool
+
+    @concurrent
+    static func make(_ raw: String) async -> Self {
+        // Don't build an unbounded JSON tree just to show its first few lines.
+        let value = raw.utf8.count > byteLimit ? raw : prettyJSON(raw)
+        guard value.utf8.count > byteLimit else { return Self(text: value, isTruncated: false) }
+        let prefix = SupportDiagnosticSanitizer.characterPrefix(of: value, maxBytes: byteLimit)
+        return Self(text: String(prefix), isTruncated: true)
+    }
+
+    private static func prettyJSON(_ raw: String) -> String {
         guard let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
@@ -233,8 +225,98 @@ struct ConsoleEntryDetailView: View {
         }
         return str
     }
+}
 
-    private func buildCurl(for record: PluginConsoleHTTPRecord) -> String {
+private struct ConsoleBodyText: View {
+    // Retention may shorten an already-completed entry without changing its ID.
+    private struct PreviewID: Equatable {
+        let id: UUID
+        let byteCount: Int
+    }
+
+    let id: UUID
+    let original: String
+    var lineLimit: Int?
+    @State private var preview: ConsoleBodyPreview?
+
+    var body: some View {
+        Group {
+            if let preview {
+                let text = Text(verbatim: preview.text)
+                    .consoleSelectableText()
+                    .lineLimit(lineLimit)
+                if preview.isTruncated {
+                    VStack(alignment: .leading, spacing: 4) {
+                        text
+                        #if os(tvOS)
+                        Text("仅显示部分内容，预览已截断。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        #else
+                        Button("预览已截断，复制完整原文") { ConsolePasteboard.copy(original) }
+                            .font(.caption2)
+                            .buttonStyle(.borderless)
+                        #endif
+                    }
+                } else {
+                    text
+                        #if !os(tvOS)
+                        .contextMenu {
+                            Button("复制完整原文") { ConsolePasteboard.copy(original) }
+                        }
+                        #endif
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task(id: PreviewID(id: id, byteCount: original.utf8.count)) {
+            preview = nil
+            let result = await ConsoleBodyPreview.make(original)
+            guard !Task.isCancelled else { return }
+            preview = result
+        }
+    }
+}
+
+private struct ConsoleCurlButton: View {
+    let record: PluginConsoleHTTPRecord
+    @State private var copyRequest: UUID?
+    @State private var isCopied = false
+
+    var body: some View {
+        Button {
+            copyRequest = UUID()
+        } label: {
+            HStack {
+                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                Text(isCopied ? "已复制" : "复制 cURL")
+            }
+            .font(.system(.caption))
+            .foregroundStyle(isCopied ? .green : .accentColor)
+            .frame(maxWidth: .infinity)
+        }
+        .task(id: copyRequest) {
+            guard copyRequest != nil else { return }
+            let command = await ConsoleBodyPreview.buildCurl(for: record)
+            guard !Task.isCancelled else { return }
+            ConsolePasteboard.copy(command)
+            isCopied = true
+            try? await Task.sleep(for: .milliseconds(1_500))
+            guard !Task.isCancelled else { return }
+            isCopied = false
+            copyRequest = nil
+        }
+        .onDisappear {
+            copyRequest = nil
+            isCopied = false
+        }
+    }
+}
+
+extension ConsoleBodyPreview {
+    @concurrent
+    static func buildCurl(for record: PluginConsoleHTTPRecord) async -> String {
         let escaped = { (s: String) in s.replacingOccurrences(of: "'", with: "'\\''") }
         var parts = ["curl -X \(record.method) '\(escaped(record.url))'"]
 

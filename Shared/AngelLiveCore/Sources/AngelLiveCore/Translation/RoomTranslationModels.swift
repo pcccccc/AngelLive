@@ -218,15 +218,66 @@ protocol RoomTranslationLanguagePreparing: Sendable {
 }
 
 protocol RoomTitleLanguageDetecting: Sendable {
-    func sourceLanguage(for text: String) -> String?
+    func sourceLanguage(for text: String) async -> String?
 }
 
-struct NaturalRoomTitleLanguageDetector: RoomTitleLanguageDetecting {
-    func sourceLanguage(for text: String) -> String? {
-        let meaningfulScalars = text.unicodeScalars.filter { $0.properties.isAlphabetic }
-        guard meaningfulScalars.count >= 3 else { return nil }
+extension RoomTitleLanguageDetecting {
+    @concurrent func translationSource(for text: String, target: String) async -> String? {
+        guard !Task.isCancelled, let source = await sourceLanguage(for: text),
+              !roomTranslationLanguagesMatch(source, target) else { return nil }
+        return source
+    }
+}
 
-        let recognizer = NLLanguageRecognizer()
+actor NaturalRoomTitleLanguageDetector: RoomTitleLanguageDetecting {
+    static let shared = NaturalRoomTitleLanguageDetector()
+
+    private struct Entry {
+        let language: String?
+        var older: String?
+        var newer: String?
+    }
+
+    // Construct the recognizer on this actor, even when a view creates the detector.
+    private lazy var recognizer = NLLanguageRecognizer()
+    private var cache: [String: Entry] = [:]
+    private var oldest: String?
+    private var newest: String?
+    private let capacity: Int
+
+    init(capacity: Int = 256) {
+        self.capacity = max(1, capacity)
+    }
+
+    func sourceLanguage(for text: String) -> String? {
+        guard !Task.isCancelled else { return nil }
+        if newest == text { return cache[text]?.language }
+        let language: String?
+        if let hit = remove(text) {
+            language = hit.language
+        } else {
+            language = recognize(text)
+            if cache.count == capacity, let oldest { remove(oldest) }
+        }
+        cache[text] = Entry(language: language, older: newest)
+        if let newest { cache[newest]?.newer = text } else { oldest = text }
+        newest = text
+        return language
+    }
+
+    @discardableResult
+    private func remove(_ text: String) -> Entry? {
+        guard let entry = cache.removeValue(forKey: text) else { return nil }
+        if let older = entry.older { cache[older]?.newer = entry.newer } else { oldest = entry.newer }
+        if let newer = entry.newer { cache[newer]?.older = entry.older } else { newest = entry.older }
+        return entry
+    }
+
+    private func recognize(_ text: String) -> String? {
+        let letters = text.unicodeScalars.lazy.filter { $0.properties.isAlphabetic }
+        guard letters.prefix(3).count == 3 else { return nil }
+
+        recognizer.reset()
         recognizer.processString(text)
         let hypotheses = recognizer.languageHypotheses(withMaximum: 2)
             .sorted { $0.value > $1.value }

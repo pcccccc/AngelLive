@@ -94,10 +94,30 @@ public struct VodProgressSnapshot: Codable, Equatable, Sendable {
         episodes = [:]
     }
 
-    fileprivate var isValid: Bool {
+    var isValid: Bool {
         version == 1 && key.isValid && episodes.allSatisfy { !$0.key.isEmpty && $0.value.isValid }
             && (lastEpisodeID.map { episodes[$0] != nil } ?? true)
             && (historyMetadata?.isValid ?? true)
+    }
+}
+
+extension VodProgressKey: PlaybackProgressKey {}
+
+extension VodProgressSnapshot: PlaybackProgressRecord {
+    static var invalidSnapshot: any Error { VodProgressStore.StorageError.invalidSnapshot }
+    var lastEpisodeCompleted: Bool { lastEpisodeID.flatMap { episodes[$0]?.completed } ?? false }
+    var historyRow: VodHistoryEntry? {
+        guard historyHidden != true, let metadata = historyMetadata,
+              let id = lastEpisodeID, let progress = episodes[id] else { return nil }
+        return VodHistoryEntry(key: key, lastEpisodeID: id, metadata: metadata, progress: progress)
+    }
+
+    mutating func setHistoryHidden(_ hidden: Bool?) { historyHidden = hidden }
+
+    static func precedes(_ lhs: VodHistoryEntry, _ rhs: VodHistoryEntry) -> Bool {
+        if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+        if lhs.key.pluginID != rhs.key.pluginID { return lhs.key.pluginID < rhs.key.pluginID }
+        return lhs.key.workID < rhs.key.workID
     }
 }
 
@@ -107,52 +127,33 @@ public final class VodProgressStore {
     public static let shared = VodProgressStore()
     public enum StorageError: Error { case invalidSnapshot }
 
-    public private(set) var historyEntries: [VodHistoryEntry] = []
-    public private(set) var historyWarning: String?
-    @ObservationIgnored private let directory: URL
-    @ObservationIgnored private let write: (Data, URL) throws -> Void
-    @ObservationIgnored private var entries: [VodProgressKey: Entry] = [:]
-    @ObservationIgnored private var readFailures: [VodProgressKey: any Error] = [:]
-
-    private struct Entry {
-        var snapshot: VodProgressSnapshot
-        var dirty = false
-        var lastFlushAttempt: Date?
+    private let storage: PlaybackProgressStorage<VodProgressSnapshot>
+    public var historyEntries: [VodHistoryEntry] { storage.historyEntries }
+    public var historyRevision: UInt { storage.historyRevision }
+    public var historyWarning: String? {
+        if !storage.writeFailures.isEmpty { return "部分影视历史暂时无法保存" }
+        return storage.historyReadFailed ? "部分影视历史暂时无法读取" : nil
     }
 
-    public convenience init(directory: URL? = nil) {
+    public init(directory: URL? = nil) {
         #if os(tvOS)
         let base = URL.cachesDirectory
         #else
         let base = URL.applicationSupportDirectory
         #endif
-        self.init(directory: directory ?? base.appendingPathComponent("VodProgress", isDirectory: true),
-                  write: { try $0.write(to: $1, options: .atomic) })
+        storage = .init(directory: directory ?? base.appendingPathComponent("VodProgress", isDirectory: true))
     }
 
     init(directory: URL, write: @escaping (Data, URL) throws -> Void) {
-        self.directory = directory
-        self.write = write
+        storage = .init(directory: directory, write: write)
     }
 
     public func load(for key: VodProgressKey) throws -> VodProgressSnapshot {
-        guard key.isValid else { throw StorageError.invalidSnapshot }
-        if let error = readFailures[key] { throw error }
-        if let entry = entries[key] { return entry.snapshot }
-        let snapshot: VodProgressSnapshot
-        do {
-            let decoded = try read(directory.appendingPathComponent(key.filename))
-            guard decoded.key == key else { throw StorageError.invalidSnapshot }
-            snapshot = decoded
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            snapshot = VodProgressSnapshot(key: key)
-        } catch {
-            readFailures[key] = error
-            throw error
-        }
-        entries[key] = Entry(snapshot: snapshot)
-        refreshHistory()
-        return snapshot
+        try storage.load(key)
+    }
+
+    public func loadAsync(for key: VodProgressKey) async throws -> VodProgressSnapshot {
+        try await storage.loadAsync(key)
     }
 
     public func updateEpisode(_ progress: VodEpisodeProgress, episodeID: String, for key: VodProgressKey,
@@ -160,91 +161,46 @@ public final class VodProgressStore {
         guard progress.isValid, VodCatalog.hasIdentity(episodeID), historyMetadata?.isValid ?? true else {
             throw StorageError.invalidSnapshot
         }
-        _ = try load(for: key)
-        entries[key]?.snapshot.episodes[episodeID] = progress
-        entries[key]?.snapshot.lastEpisodeID = episodeID
-        if let historyMetadata { entries[key]?.snapshot.historyMetadata = historyMetadata }
-        if playbackStarted { entries[key]?.snapshot.historyHidden = nil }
-        entries[key]?.dirty = true
-        refreshHistory()
+        try storage.update(key, playbackStarted: playbackStarted) { snapshot in
+            snapshot.episodes[episodeID] = progress
+            snapshot.lastEpisodeID = episodeID
+            if let historyMetadata { snapshot.historyMetadata = historyMetadata }
+            if playbackStarted { snapshot.historyHidden = nil }
+        }
     }
 
+    /// For synchronous host callbacks. Observe historyEntries or await loadHistoryAsync for completion.
     public func loadHistory() {
-        var failed = false
-        do {
-            let files = try FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-            )
-            let knownFiles = Set(entries.keys.map(\.filename))
-            for file in files where file.pathExtension == "json" && !knownFiles.contains(file.lastPathComponent) {
-                do {
-                    let snapshot = try read(file)
-                    entries[snapshot.key] = Entry(snapshot: snapshot)
-                    readFailures.removeValue(forKey: snapshot.key)
-                } catch {
-                    failed = true
-                }
-            }
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            // No local history yet.
-        } catch {
-            failed = true
-        }
-        historyWarning = failed ? "部分影视历史暂时无法读取" : nil
-        refreshHistory()
+        Task { await loadHistoryAsync() }
+    }
+
+    public func loadHistoryAsync() async {
+        // Revisiting the catalog also discovers works added by another writer.
+        await storage.loadHistory(refresh: true)
     }
 
     public func removeHistory(for key: VodProgressKey) throws {
         _ = try load(for: key)
-        guard var entry = entries[key], entry.snapshot.historyHidden != true,
-              entry.snapshot.historyMetadata != nil else { return }
-        entry.snapshot.historyHidden = true
-        try persist(entry.snapshot)
-        entry.dirty = false
-        entry.lastFlushAttempt = .now
-        entries[key] = entry
-        refreshHistory()
+        try storage.hide([key])
+    }
+
+    public func clearHistory() throws {
+        try storage.clearHistory()
     }
 
     public func flush(for key: VodProgressKey) throws {
-        try flush(for: key, now: .now)
+        try storage.flush(key, now: .now)
     }
 
     public func flushIfNeeded(for key: VodProgressKey, now: Date = .now) throws {
-        guard entries[key]?.lastFlushAttempt.map({ now.timeIntervalSince($0) >= 5 }) ?? true else { return }
-        try flush(for: key, now: now)
+        try storage.flush(key, now: now, periodic: true)
     }
 
-    private func flush(for key: VodProgressKey, now: Date) throws {
-        _ = try load(for: key)
-        guard let entry = entries[key], entry.dirty else { return }
-        entries[key]?.lastFlushAttempt = now
-        try persist(entry.snapshot)
-        entries[key]?.dirty = false
+    public func flushPendingWrites() async throws {
+        try await storage.flushPendingWrites()
     }
 
-    private func persist(_ snapshot: VodProgressSnapshot) throws {
-        let data = try JSONEncoder().encode(snapshot)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try write(data, directory.appendingPathComponent(snapshot.key.filename))
-    }
-
-    private func read(_ file: URL) throws -> VodProgressSnapshot {
-        let snapshot = try JSONDecoder().decode(VodProgressSnapshot.self, from: Data(contentsOf: file))
-        guard snapshot.isValid, file.lastPathComponent == snapshot.key.filename else {
-            throw StorageError.invalidSnapshot
-        }
-        return snapshot
-    }
-
-    private func refreshHistory() {
-        historyEntries = entries.values.compactMap { entry -> VodHistoryEntry? in
-            let snapshot = entry.snapshot
-            guard snapshot.historyHidden != true, let metadata = snapshot.historyMetadata,
-                  let id = snapshot.lastEpisodeID, let progress = snapshot.episodes[id] else { return nil }
-            return VodHistoryEntry(key: snapshot.key, lastEpisodeID: id, metadata: metadata, progress: progress)
-        }.sorted { $0.updatedAt > $1.updatedAt }
-    }
+    func failedToSave(_ key: VodProgressKey) -> Bool { storage.writeFailures[key] != nil }
 }
 
 public struct VodProgressSession: Sendable {
@@ -300,6 +256,7 @@ public struct VodProgressSession: Sendable {
         guard playbackID == self.playbackID, readyDuration != nil, let episodeID, lastSample?.completed != true else {
             return false
         }
+        if let lastSample, abs(min(position, duration) - lastSample.position) < 1 { return false }
         return update(episodeID, position: position, duration: duration, completed: false, updatedAt: updatedAt)
     }
 

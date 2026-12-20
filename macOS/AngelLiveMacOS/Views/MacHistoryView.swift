@@ -9,6 +9,24 @@
 import SwiftUI
 import AngelLiveCore
 
+struct MacHistoryLoadRequest: Equatable {
+    let rooms: [LiveModel]
+    let catalogRevision: UInt
+
+    func retainedLiveRooms(from visible: [LiveModel]) -> [LiveModel] {
+        guard !visible.isEmpty, !rooms.isEmpty else { return [] }
+        let knownLiveRooms = Set(visible)
+        return rooms.filter { knownLiveRooms.contains($0) }
+    }
+
+    func load(using store: ShortDramaProgressStore) async -> ShortDramaHistoryClassification? {
+        // 先由 Core 异步读取目录、解析插件并迁移，再用同一批房间和已加载的目录过滤直播。
+        await store.loadHistoryAsync(legacyRooms: rooms)
+        guard !Task.isCancelled else { return nil }
+        return store.historyClassification(for: rooms)
+    }
+}
+
 struct MacHistoryView: View {
     @Environment(HistoryModel.self) private var historyModel
     private let catalogRevision: UInt
@@ -43,6 +61,9 @@ struct MacHistoryView: View {
     private var selectedTitle: String { selectedType == 0 ? "直播" : "短剧" }
 
     var body: some View {
+        let request = usesFullUI
+            ? MacHistoryLoadRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
+            : nil
         VStack(spacing: 0) {
             historyTypeNavigator
             GeometryReader { _ in
@@ -81,14 +102,26 @@ struct MacHistoryView: View {
         } message: {
             Text(selectedType == 0 ? "确定要清空直播观看记录吗？" : "确定要清空短剧观看记录吗？续播进度仍会保留。")
         }
-        .task {
-            refreshHistory()
-            if let warning = progressStore.historyWarning {
+        .task(id: request) {
+            let showWarning = !usesFullUI || classification == nil
+            if let request {
+                guard !Task.isCancelled else { return }
+                classification = nil
+                liveRooms = request.retainedLiveRooms(from: liveRooms)
+                guard let snapshot = await request.load(using: progressStore),
+                      historyModel.watchList == request.rooms else { return }
+                classification = snapshot
+                refreshLiveRooms()
+            } else {
+                refreshHistory()
+            }
+            if showWarning, let warning = progressStore.historyWarning {
                 toastManager.show(icon: "exclamationmark.triangle", message: warning)
             }
         }
-        .onChange(of: historyModel.watchList) { _, _ in refreshHistory() }
-        .onChange(of: catalogRevision) { _, _ in refreshHistory() }
+        .onDisappear { if usesFullUI { classification = nil } }
+        .onChange(of: historyModel.watchList) { _, _ in if !usesFullUI { refreshHistory() } }
+        .onChange(of: catalogRevision) { _, _ in if !usesFullUI { refreshHistory() } }
         .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
     }
 

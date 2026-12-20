@@ -158,11 +158,16 @@ public final class PluginAvailabilityService: @unchecked Sendable {
     @MainActor
     public func refresh() async {
         // 重新加载插件管理器
-        try? LiveParsePlugins.shared.reload()
+        await Self.reloadPlugins(pluginManager)
         PlatformCapability.invalidateCache()
         // 插件安装/更新后，立即把持久化会话同步进插件运行时。
         await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch()
         await checkAvailability()
+    }
+
+    @concurrent
+    nonisolated private static func reloadPlugins(_ manager: @Sendable () -> LiveParsePluginManager) async {
+        try? manager().reload()
     }
 
     @MainActor

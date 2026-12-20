@@ -4,12 +4,12 @@ import Foundation
 /// use Hangul. Keep the conservative title detector for other scripts and for
 /// mixed-language messages.
 struct NaturalDanmakuLanguageDetector: RoomTitleLanguageDetecting {
-    func sourceLanguage(for text: String) -> String? {
-        let letters = text.unicodeScalars.filter { $0.properties.isAlphabetic }
+    @concurrent func sourceLanguage(for text: String) async -> String? {
+        let letters = text.unicodeScalars.lazy.filter { $0.properties.isAlphabetic }
         if !letters.isEmpty, letters.allSatisfy(Self.isHangul) {
             return "ko"
         }
-        return NaturalRoomTitleLanguageDetector().sourceLanguage(for: text)
+        return await NaturalRoomTitleLanguageDetector.shared.sourceLanguage(for: text)
     }
 
     private static func isHangul(_ scalar: Unicode.Scalar) -> Bool {

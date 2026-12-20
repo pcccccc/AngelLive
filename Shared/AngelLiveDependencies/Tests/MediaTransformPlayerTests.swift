@@ -68,6 +68,29 @@ struct MediaTransformPlayerTests {
         player.stop()
     }
 
+    @Test("Off-main metadata access preserves identity and an uninstalled player rejects a seek")
+    func offMainReferencesAndSeek() async throws {
+        let url = try #require(URL(string: "https://media.example.invalid/fixture"))
+        let player = MediaTransformPlayer(url: url, options: PlayerOptions())
+        defer { player.stop() }
+        let viewID = ObjectIdentifier(player.view)
+        let info = player.dynamicInfo
+        let succeeded = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                #expect(!Thread.isMainThread)
+                #expect(ObjectIdentifier(player.view) == viewID)
+                #expect(player.dynamicInfo === info)
+                #expect(player.subtitleDataSource == nil)
+                #expect(!player.isExternalPlaybackActive)
+                player.seek(time: 1) { result in
+                    MainActor.assertIsolated()
+                    continuation.resume(returning: result)
+                }
+            }
+        }
+        #expect(!succeeded)
+    }
+
     @Test("An asynchronous open keeps the rate, seek position and headers from its own resource")
     func reusedOptionsCannotChangePendingResource() async throws {
         let options = PlayerOptions()
@@ -122,6 +145,8 @@ struct MediaTransformPlayerTests {
         let delegate = DelegateProbe()
         player.delegate = delegate
         let surface = player.view
+        let initialInfo = player.dynamicInfo
+        #expect(player.subtitleDataSource == nil)
         surface.frame = CGRect(x: 0, y: 0, width: 160, height: 96)
         player.prepareToPlay()
         player.play()
@@ -131,6 +156,11 @@ struct MediaTransformPlayerTests {
         #expect(delegate.readyPlayers.first === player)
         #expect(player.isReadyToPlay)
         #expect(player.duration > 0)
+        let backend = try #require(player.danmakuVideoBackend)
+        #expect(player.dynamicInfo === backend.dynamicInfo)
+        #expect(player.dynamicInfo !== initialInfo)
+        #expect(player.subtitleDataSource === backend)
+        #expect(player.isExternalPlaybackActive == backend.isExternalPlaybackActive)
         #expect(player.tracks(mediaType: .audio).isEmpty)
         #expect(player.tracks(mediaType: .video).contains { $0.isEnabled })
         #if os(macOS)
@@ -153,6 +183,8 @@ struct MediaTransformPlayerTests {
         #expect(!player.isReadyToPlay)
         #expect(player.playbackState == .stopped)
         #expect(player.loadState == .idle)
+        #expect(player.dynamicInfo === initialInfo)
+        #expect(player.subtitleDataSource == nil)
         #expect(surface.subviews.isEmpty)
     }
 

@@ -58,8 +58,8 @@ private final class MediaTransformContextHandoff: @unchecked Sendable {
 }
 
 /// Keeps the host's player identity and view stable while opening transformed input.
-/// All player/UI state is MainActor-owned. Nonisolated legacy protocol calls use a
-/// synchronous main-queue bridge; only the private open/handoff cross the IO queue.
+/// Mutable player/UI state belongs to MainActor. Nonisolated callers can obtain
+/// stable references from the ownership record without touching the renderer.
 public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPlayerDelegate, @unchecked Sendable {
     typealias ContextFactory = @Sendable (URL, KSOptions, LiveMediaTransform, IOInterruptContext) throws -> FormatContext
     private let ioQueue = DispatchQueue(label: "AngelLive.media-transform.open", qos: .userInitiated)
@@ -67,12 +67,13 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
     private struct Lifetime: Sendable {
         var resource: MediaTransformOpen?
         var player: KSMEPlayer?
+        var dynamicInfo: DynamicInfo?
     }
-    // An ownership record for nonisolated deinit only; normal access remains main-owned.
+    // Only copy references under this lock. Player calls and teardown run after unlocking.
     private let lifetime = OSAllocatedUnfairLock(initialState: Lifetime())
     @MainActor private var inner: KSMEPlayer?
     @MainActor var danmakuVideoBackend: KSMEPlayer? { inner }
-    @MainActor private var container: UIView
+    private let container: UIView
     @MainActor private weak var hostDelegate: MediaPlayerDelegate?
     @MainActor private var url: URL
     @MainActor private var options: KSOptions
@@ -123,6 +124,9 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
         }
     }
 
+    // KSPlayerLayer and the hosts call these synchronous requirements on main.
+    // Preserve ordering for legacy callers: the delegate, controls and live values
+    // (even duration and fileSize can change while loading) have no immutable snapshot.
     private func onMain<Value>(_ body: @MainActor @Sendable () -> Value) -> Value {
         if Thread.isMainThread {
             return MainActor.assumeIsolated { MediaTransformMainResult(value: body()) }.value
@@ -139,21 +143,24 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
             onMain { self.hostDelegate = result.value }
         }
     }
-    public var view: UIView { onMain { self.container } }
+    // Only the reference is immutable. Creating and updating the surface stays on main.
+    public var view: UIView { container }
     public var duration: TimeInterval { onMain { self.inner?.duration ?? 0 } }
     public var fileSize: Int64 { onMain { self.inner?.fileSize ?? 0 } }
     public var chapters: [Chapter] { onMain { self.inner?.chapters ?? [] } }
     public var currentPlaybackTime: TimeInterval { onMain { self.inner?.currentPlaybackTime ?? 0 } }
-    public var dynamicInfo: DynamicInfo { onMain { self.inner?.dynamicInfo ?? self.emptyInfo } }
+    public var dynamicInfo: DynamicInfo { lifetime.withLock { $0.dynamicInfo } ?? emptyInfo }
     public var ioContext: AbstractAVIOContext? { onMain { self.inner?.ioContext } }
     public var playableTime: TimeInterval { onMain { self.inner?.playableTime ?? 0 } }
     public var isReadyToPlay: Bool { onMain { self.inner?.isReadyToPlay ?? false } }
     public var playbackState: MediaPlaybackState { onMain { self.inner?.playbackState ?? self.requestedState } }
     public var loadState: MediaLoadState { onMain { self.inner?.loadState ?? self.openingLoadState } }
-    public var isPlaying: Bool { playbackState == .playing && loadState == .playable }
+    public var isPlaying: Bool { onMain { self.inner?.isPlaying ?? false } }
     public var seekable: Bool { onMain { self.inner?.seekable ?? false } }
-    public var isExternalPlaybackActive: Bool { onMain { self.inner?.isExternalPlaybackActive ?? false } }
-    public var subtitleDataSource: (any ConstantSubtitleDataSource)? { onMain { self.inner?.subtitleDataSource } }
+    // KSMEPlayer uses the protocol's fixed external-playback default and is its own
+    // subtitle data source. Track enumeration still belongs to the current player on main.
+    public var isExternalPlaybackActive: Bool { false }
+    public var subtitleDataSource: (any ConstantSubtitleDataSource)? { lifetime.withLock { $0.player } }
     @MainActor public var naturalSize: CGSize { inner?.naturalSize ?? .zero }
     @MainActor public var playbackCoordinator: AVPlaybackCoordinator { inner?.playbackCoordinator ?? fallbackCoordinatorPlayer.playbackCoordinator }
     @MainActor public var playbackRate: Float {
@@ -229,7 +236,10 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
         inputFailure = MediaTransformContextFactory.failureReader(for: context)
         let player = KSMEPlayer(url: open.url, options: open.options, formatContext: context)
         inner = player
-        lifetime.withLock { $0.resource = open; $0.player = player }
+        // Resolve KSPlayer's lazy object once on main before starting the decoder.
+        // Each replacement installs a new player and a new live DynamicInfo object.
+        let info = player.dynamicInfo
+        lifetime.withLock { $0 = Lifetime(resource: open, player: player, dynamicInfo: info) }
         // Lifetime keeps cancellation available after FFmpeg takes context ownership.
         opening = nil
         player.delegate = self
@@ -303,8 +313,18 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
     @MainActor public func play() { requestedState = .playing; inner?.play() }
     @MainActor public func pause() { requestedState = .paused; inner?.pause() }
     public func seek(time: TimeInterval, completion: @MainActor @escaping @Sendable (Bool) -> Void) {
-        onMain {
-            guard let player = self.inner else { completion(false); return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                guard let inner else { completion(false); return }
+                inner.seek(time: time, completion: completion)
+            }
+            return
+        }
+        // MediaPlayback.seek(time:) can enter off-main. Its completion allows an
+        // asynchronous hop, but a queued seek must never land on a replacement.
+        let player = lifetime.withLock { $0.player }
+        Task { @MainActor [weak self] in
+            guard let player, self?.inner === player else { completion(false); return }
             player.seek(time: time, completion: completion)
         }
     }

@@ -31,10 +31,21 @@ struct MacSyncManagementView: View {
     @State private var showImporter = false
     @State private var importReport: FavoriteImportReport?
     @State private var showImportResult = false
-    @State private var isImporting = false
+    @State private var backupRequest: BackupRequest?
     @State private var importErrorMessage: String?
     @State private var backupResult: String?
     @State private var backupResultSuccess = false
+
+    private enum BackupRequest: Equatable {
+        case export(FavoriteBackupFormat)
+        case importFile(URL)
+    }
+
+    private static let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
 
     var body: some View {
         Form {
@@ -194,10 +205,10 @@ struct MacSyncManagementView: View {
         }
         .confirmationDialog("选择导出格式", isPresented: $showExportFormatDialog, titleVisibility: .visible) {
             Button("Angel Live 完整格式（推荐）") {
-                prepareExport(format: .angelLive)
+                backupRequest = .export(.angelLive)
             }
             Button("兼容 Simple Live 精简格式") {
-                prepareExport(format: .simpleLive)
+                backupRequest = .export(.simpleLive)
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -225,11 +236,22 @@ struct MacSyncManagementView: View {
         ) { result in
             switch result {
             case .success(let url):
-                Task { await handleImportPickedFile(url) }
+                backupRequest = .importFile(url)
             case .failure(let error):
                 importErrorMessage = "无法打开文件：\(error.localizedDescription)"
             }
         }
+        .task(id: backupRequest, priority: .userInitiated) {
+            guard let request = backupRequest else { return }
+            switch request {
+            case .export(let format):
+                await prepareExport(format: format)
+            case .importFile(let url):
+                await handleImportPickedFile(url)
+            }
+            if !Task.isCancelled { backupRequest = nil }
+        }
+        .onDisappear { backupRequest = nil }
         .sheet(isPresented: $showImportResult) {
             if let report = importReport {
                 FavoriteImportResultView(report: report) {
@@ -272,7 +294,7 @@ struct MacSyncManagementView: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(favoriteModel.roomList.isEmpty)
+            .disabled(favoriteModel.roomList.isEmpty || backupRequest != nil)
 
             Button {
                 showImporter = true
@@ -281,7 +303,7 @@ struct MacSyncManagementView: View {
                     title: "从文件导入收藏",
                     subtitle: "支持 Angel Live / Simple Live 两种格式"
                 ) {
-                    if isImporting {
+                    if case .importFile = backupRequest {
                         ProgressView()
                             .controlSize(.small)
                     } else {
@@ -292,7 +314,7 @@ struct MacSyncManagementView: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(isImporting)
+            .disabled(backupRequest != nil)
 
             if let result = backupResult {
                 HStack(spacing: 6) {
@@ -312,27 +334,31 @@ struct MacSyncManagementView: View {
 
     // MARK: - 收藏备份
 
-    private func prepareExport(format: FavoriteBackupFormat) {
+    private func prepareExport(format: FavoriteBackupFormat) async {
         do {
-            let data = try FavoriteBackupService.export(
-                rooms: favoriteModel.roomList,
-                format: format,
-                deviceName: currentDeviceName()
-            )
+            let (data, deviceName) = try await Self.exportBackup(rooms: favoriteModel.roomList, format: format)
+            guard !Task.isCancelled else { return }
             pendingExportDocument = FavoriteBackupDocument(data: data)
-            pendingExportFilename = makeBackupFilename(format: format)
+            pendingExportFilename = makeBackupFilename(format: format, deviceName: deviceName)
             showExporter = true
         } catch {
+            guard !Task.isCancelled else { return }
             backupResult = "导出失败：\(error.localizedDescription)"
             backupResultSuccess = false
         }
     }
 
-    private func makeBackupFilename(format: FavoriteBackupFormat) -> String {
-        let timestampFormatter = DateFormatter()
-        timestampFormatter.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = timestampFormatter.string(from: Date())
-        let device = currentDeviceName().replacingOccurrences(of: "/", with: "-")
+    @concurrent
+    private static func exportBackup(rooms: [LiveModel], format: FavoriteBackupFormat) async throws -> (Data, String) {
+        try Task.checkCancellation()
+        let deviceName = Host.current().localizedName ?? "Mac"
+        let data = try FavoriteBackupService.export(rooms: rooms, format: format, deviceName: deviceName)
+        return (data, deviceName)
+    }
+
+    private func makeBackupFilename(format: FavoriteBackupFormat, deviceName: String) -> String {
+        let stamp = Self.timestampFormatter.string(from: Date())
+        let device = deviceName.replacingOccurrences(of: "/", with: "-")
         switch format {
         case .angelLive:
             return "\(format.fileNamePrefix)-\(device)-\(stamp)"
@@ -341,29 +367,34 @@ struct MacSyncManagementView: View {
         }
     }
 
-    @MainActor
-    private func handleImportPickedFile(_ url: URL) async {
-        isImporting = true
-        defer { isImporting = false }
-
+    @concurrent
+    private static func readBackup(at url: URL) async throws -> Data {
+        try Task.checkCancellation()
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
             if scoped { url.stopAccessingSecurityScopedResource() }
         }
+        return try Data(contentsOf: url)
+    }
 
+    private func handleImportPickedFile(_ url: URL) async {
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try await Self.readBackup(at: url)
         } catch {
+            guard !Task.isCancelled else { return }
             importErrorMessage = "读取文件失败：\(error.localizedDescription)"
             return
         }
 
         do {
+            guard !Task.isCancelled else { return }
             let report = try await favoriteModel.importBackup(data)
+            guard !Task.isCancelled else { return }
             importReport = report
             showImportResult = true
         } catch {
+            guard !Task.isCancelled else { return }
             importErrorMessage = error.localizedDescription
         }
     }

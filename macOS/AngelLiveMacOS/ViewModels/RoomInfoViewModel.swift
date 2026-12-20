@@ -73,22 +73,43 @@ final class RoomInfoViewModel {
     var currentCdnIndex = 0  // 当前选中的线路索引
     var currentQualityIndex = 0  // 当前选中的清晰度索引
     var isPlaying = false
+    private(set) var videoNaturalSize: CGSize?
     var isHLSStream = false  // 当前是否为 HLS 流
     private(set) var isOnDemand = false
-    private var dlnaPlaybackQuality: LiveQualityDetail?
+    private struct DLNASource {
+        let resource: DLNAMediaResource
+        let streamFormat: LivePlaybackStreamFormat
+    }
+
+    private var dlnaSource: DLNASource?
 
     var dlnaCastResource: DLNAMediaResource? {
+        // A same-URL reopen may temporarily clear the URL before the layer is ready.
+        guard usesFullUI, let source = dlnaSource, currentPlayURL == source.resource.url else { return nil }
+        return source.resource
+    }
+
+    // Compatibility also depends on time. Recheck expiring URLs at menu/picker entry.
+    func revalidateDLNACastResource() {
+        guard usesFullUI, let source = dlnaSource else { return }
+        if CastCompatibilityEvaluator.evaluate(
+            url: source.resource.url, streamFormat: source.streamFormat, allowsHeaderDependentSource: true
+        ) == .expiredURL {
+            dlnaSource = nil
+        }
+    }
+
+    private func makeDLNASource(url: URL, quality: LiveQualityDetail) -> DLNASource? {
         #if APPSTORE
         // The sandboxed target lacks incoming network permission for SSDP responses.
         return nil
         #else
-        guard usesFullUI, let url = currentPlayURL, let quality = dlnaPlaybackQuality,
-              quality.decryption == nil,
+        guard quality.decryption == nil,
               quality.playbackHints?.mediaTransform == nil,
               quality.playbackHints?.requiresCustomSegmentLoader != true else { return nil }
         let plan = RoomPlaybackResolver.resolvePlan(selectedQuality: quality)
         guard plan.audioURL == nil else { return nil }
-        return try? CastCompatibilityEvaluator.resource(
+        guard let resource = try? CastCompatibilityEvaluator.resource(
             url: url,
             title: currentRoom.roomTitle,
             streamFormat: plan.streamFormat,
@@ -96,7 +117,8 @@ final class RoomInfoViewModel {
             headers: quality.headers,
             userAgent: quality.userAgent,
             allowsHeaderDependentSource: true
-        ).get()
+        ).get() else { return nil }
+        return DLNASource(resource: resource, streamFormat: plan.streamFormat)
         #endif
     }
 
@@ -419,7 +441,7 @@ final class RoomInfoViewModel {
         subtitlePlayback.stop()
         currentRoom = room
         if usesFullUI, let playerCoordinator { setPlayerDelegate(playerCoordinator: playerCoordinator) }
-        dlnaPlaybackQuality = nil
+        dlnaSource = nil
         currentRoomPlayArgs = nil
         currentCdnIndex = 0
         currentQualityIndex = 0
@@ -821,7 +843,8 @@ final class RoomInfoViewModel {
         playErrorMessage = nil
         displayState = .playing
         // Prepared sources can differ from the quality still listed in the menu.
-        dlnaPlaybackQuality = usesFullUI ? quality : nil
+        dlnaSource = usesFullUI ? makeDLNASource(url: url, quality: quality) : nil
+        if usesFullUI { videoNaturalSize = nil }
         #if canImport(KSPlayer)
         if usesFullUI, let layer = playerCoordinator?.playerLayer, layer.url == url {
             recordAssignedSource()
@@ -1194,6 +1217,7 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
     func webSocketDidReceiveMessage(_ message: DanmakuDisplayMessage) {
         // 屏蔽词作用于 text:图片弹幕的 text 是降级文案,语义与纯文本弹幕一致
         let originalText = message.text
+        let blockVersion = usesFullUI ? danmuSettings.blockedKeywordsVersion : nil
         guard !danmuSettings.shouldBlockDanmu(originalText) else { return }
         if isDanmakuTranslationSuspended {
             deliverDanmakuMessage(message)
@@ -1203,9 +1227,10 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
             guard let self, self.usesFullUI else { return }
             self.addSystemMessage("原生翻译不可用，可在翻译与字幕设置中配置大模型。")
         }) { [weak self] translatedMessage in
-            guard let self,
-                  !self.danmuSettings.shouldBlockDanmu(originalText)
-            else { return }
+            guard let self else { return }
+            if !self.usesFullUI || blockVersion != self.danmuSettings.blockedKeywordsVersion {
+                guard !self.danmuSettings.shouldBlockDanmu(originalText) else { return }
+            }
             self.deliverDanmakuMessage(translatedMessage)
         }
     }
@@ -1229,6 +1254,12 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
 
 // MARK: - KSPlayerLayerDelegate
 extension RoomInfoViewModel: KSPlayerLayerDelegate {
+    // KSPlayer's naturalSize isn't observable and can change after readyToPlay.
+    private func updateVideoSize(from layer: KSPlayerLayer) {
+        let size = layer.player.naturalSize
+        if videoNaturalSize != size { videoNaturalSize = size }
+    }
+
     private func acceptsPlayerCallback(from layer: KSPlayerLayer) -> Bool {
         watchedPlayerLayer === layer
     }
@@ -1257,6 +1288,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
         }
         #endif
         guard acceptsPlayerCallback(from: layer) else { return }
+        if usesFullUI { updateVideoSize(from: layer) }
         playbackDiagnostics.engineStateChanged(mapKSPlayerEngineState(state), isPlaying: layer.player.isPlaying)
         #if canImport(KSPlayer)
         if usesFullUI { playbackDiagnostics.observeMediaState(state, on: layer) }
@@ -1274,6 +1306,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
     func player(layer: KSPlayer.KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
         #if canImport(KSPlayer)
         guard usesFullUI, acceptsPlayerCallback(from: layer) else { return }
+        updateVideoSize(from: layer)
         playbackDiagnostics.observeMediaTime(currentTime, on: layer)
         #endif
     }

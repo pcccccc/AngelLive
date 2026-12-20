@@ -80,7 +80,11 @@ public class DanmakuView: DanmakuBaseView {
     public weak var delegate: DanmakuViewDelegate?
     
     /// If this property is false, the danmaku will not be reused and danmakuView(_:dequeueReusable danmaku:) methods will not be called.
-    public var enableCellReusable = false
+    public var enableCellReusable = false {
+        didSet {
+            if !enableCellReusable { danmakuPool.removeAll() }
+        }
+    }
 
 #if os(macOS)
     /// Opt in to rendering each cell at its layer's contentsScale.
@@ -209,7 +213,8 @@ public class DanmakuView: DanmakuBaseView {
         }
     }
     
-    private var danmakuPool: [String: [DanmakuCell]] = [:]
+    private static let reuseLimit = 64
+    private var danmakuPool: [ObjectIdentifier: [DanmakuCell]] = [:]
     
     private var floatingTracks: [DanmakuTrack] = []
 
@@ -285,8 +290,6 @@ public extension DanmakuView {
             guard !bottomTracks.isEmpty else { return }
         }
         
-        guard let cell = obtainCell(with: danmaku) else { return }
-        
         let shootTrack: DanmakuTrack
         if !protectedZones.isEmpty {
             guard let track = findTrackAvoidingProtectedZones(for: danmaku) else {
@@ -304,6 +307,7 @@ public extension DanmakuView {
             shootTrack = t
         }
         
+        guard let cell = obtainCell(with: danmaku) else { return }
         if cell.superview == nil {
             addSubview(cell)
         }
@@ -441,8 +445,6 @@ public extension DanmakuView {
             guard enableBottomDanmaku else { return }
             guard !bottomTracks.isEmpty else { return }
         }
-        guard let cell = obtainCell(with: danmaku) else { return }
-        
         let syncTrack: DanmakuTrack
         if !protectedZones.isEmpty {
             guard let track = findTrackAvoidingProtectedZones(for: danmaku, syncProgress: progress) else {
@@ -460,6 +462,7 @@ public extension DanmakuView {
             syncTrack = t
         }
         
+        guard let cell = obtainCell(with: danmaku) else { return }
         if cell.superview == nil {
             addSubview(cell)
         }
@@ -725,34 +728,26 @@ private extension DanmakuView {
         }
     }
     
+}
+
+extension DanmakuView {
     func obtainCell(with danmaku: DanmakuCellModel) -> DanmakuCell? {
-        var cell: DanmakuCell?
-        if enableCellReusable {
-            var cells = danmakuPool[NSStringFromClass(danmaku.cellClass)]
-            if cells == nil {
-                cells = []
-            }
-            cell = (cells?.count ?? 0) > 0 ? cells?.removeFirst() : nil
-            danmakuPool[NSStringFromClass(danmaku.cellClass)] = cells
-        }
-        
+        let identifier = ObjectIdentifier(danmaku.cellClass)
         let frame = CGRect(x: bounds.width, y: 0, width: danmaku.size.width, height: danmaku.size.height)
-        if cell == nil {
-            guard let cls = NSClassFromString(NSStringFromClass(danmaku.cellClass)) as? DanmakuCell.Type else {
-                assert(false, "Launched Danmaku must inherit from DanmakuCell!")
-                return nil
-            }
-            cell = cls.init(frame: frame)
-            cell?.model = danmaku
-            let tap = DanmakuTapGestureRecognizer(target: self, action: #selector(danmakuDidTap(_:)))
-            cell?.addGestureRecognizer(tap)
+        let cell: DanmakuCell
+        if enableCellReusable, let reused = danmakuPool[identifier]?.popLast() {
+            cell = reused
+            cell.frame = frame
+            cell.model = danmaku
+            delegate?.danmakuView(self, dequeueReusable: cell)
         } else {
-            cell?.frame = frame
-            cell?.model = danmaku
-            delegate?.danmakuView(self, dequeueReusable: cell!)
+            cell = danmaku.cellClass.init(frame: frame)
+            cell.model = danmaku
+            let tap = DanmakuTapGestureRecognizer(target: self, action: #selector(danmakuDidTap(_:)))
+            cell.addGestureRecognizer(tap)
         }
         #if os(macOS)
-        (cell?.layer as? DanmakuAsyncLayer)?.usesBitmapRendering = usesBitmapRendering
+        (cell.layer as? DanmakuAsyncLayer)?.usesBitmapRendering = usesBitmapRendering
         #endif
         return cell
     }
@@ -760,20 +755,22 @@ private extension DanmakuView {
     func cellPlayingStop(_ cell: DanmakuCell) {
         guard let cs = cell.model?.cellClass else { return }
         delegate?.danmakuView(self, didEndDisplaying: cell)
-        if enableCellReusable {
-            var array = danmakuPool[NSStringFromClass(cs)]
-            if array == nil {
-                array = []
-            }
-            array?.append(cell)
-            danmakuPool[NSStringFromClass(cs)] = array
-        } else {
-            cell.removeFromSuperview()
-        }
+        cell.removeFromSuperview()
+        guard enableCellReusable else { return }
+        let identifier = ObjectIdentifier(cs)
+        guard (danmakuPool[identifier]?.count ?? 0) < Self.reuseLimit,
+              let layer = cell.danmakuLayer as? DanmakuAsyncLayer,
+              layer.cancelForReuse() else { return }
+        layer.removeAllAnimations()
+        layer.contents = nil
+        cell.danmakuBackgroundColor = .clear
+        prepare(danmaku: cell)
+        cell.model = nil
+        danmakuPool[identifier, default: []].append(cell)
     }
     
     @objc
-    func danmakuDidTap(_ tap: DanmakuTapGestureRecognizer) {
+    private func danmakuDidTap(_ tap: DanmakuTapGestureRecognizer) {
         guard let view = tap.view as? DanmakuCell else { return }
         delegate?.danmakuView(self, didTapped: view)
     }

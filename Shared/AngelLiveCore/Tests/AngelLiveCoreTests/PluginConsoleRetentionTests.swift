@@ -3,11 +3,70 @@ import Testing
 @testable import AngelLiveCore
 
 extension PluginRuntimeDiagnosticsTests {
+    @Test("bounded previews preserve Unicode, format small JSON and leave the entire request available for cURL")
+    func boundedPreviewAndCopy() async {
+        let original = String(repeating: "诊断🧪", count: 10_000) + "-tail"
+        let preview = await ConsoleBodyPreview.make(original)
+        #expect(preview.isTruncated)
+        #expect(preview.text.utf8.count <= ConsoleBodyPreview.byteLimit)
+        #expect(original.hasPrefix(preview.text))
+        #expect(!preview.text.contains("-tail"))
+        let small = await ConsoleBodyPreview.make(#"{"z":2,"a":1}"#)
+        #expect(!small.isTruncated)
+        #expect(small.text.contains("\n"))
+        let record = PluginConsoleHTTPRecord(url: "https://example.invalid", method: "POST", headers: [:], body: original)
+        let command = await ConsoleBodyPreview.buildCurl(for: record)
+        #expect(command.contains(original))
+    }
+
+    @Test("console filtering combines compact fields and bounded body search while preserving the newest tag order")
+    func consoleFilter() async {
+        var first = PluginConsoleEntry(tag: "source-b", method: "getRooms", status: .success)
+        first.responseBody = "Café " + String(repeating: "x", count: ConsoleBodyPreview.byteLimit) + "tail-only"
+        var second = PluginConsoleEntry(tag: "source-a", method: "getDetail", status: .error)
+        second.errorMessage = "CAFÉ"
+        let entries = [first, second, first]
+        #expect(await ConsoleEntryFilter.tags(in: entries) == ["source-b", "source-a"])
+        let filter = ConsoleEntryFilter(query: "café", status: .error, tag: "source-a")
+        #expect(await filter.apply(to: entries).map(\.id) == [second.id])
+        let body = ConsoleEntryFilter(query: "café", status: .success, tag: nil)
+        #expect(await body.apply(to: entries).map(\.id) == [first.id, first.id])
+        let tail = ConsoleEntryFilter(query: "tail-only", status: .all, tag: nil)
+        #expect(await tail.apply(to: entries).isEmpty)
+    }
+
+    @Test("asynchronous request and response updates redact both copies and never cross sessions")
+    @MainActor
+    func asyncBodyUpdatesRespectSession() async throws {
+        let service = PluginConsoleService()
+        let first = UUID()
+        service.setDiagnosticSessionID(first)
+        let id = service.log(tag: "fixture.plugin", method: "getRooms")
+        let revision = service.entriesRevision
+        let body = #"{"token":"private","query":"ordinary"}"#
+        await service.updateRequestAsync(id: id, body: body)
+        await service.updateStatusAsync(id: id, status: .error, responseBody: body, errorMessage: "Bearer private")
+        #expect(service.entriesRevision > revision)
+        for entry in service.entries + service.snapshot(sessionID: first) {
+            #expect(entry.status == .error)
+            #expect(entry.requestBody == SupportDiagnosticSanitizer.body(body))
+            #expect(entry.responseBody == entry.requestBody)
+            #expect(entry.errorMessage?.contains("private") == false)
+        }
+        let second = UUID()
+        service.setDiagnosticSessionID(second)
+        let newer = service.log(tag: "fixture.plugin", method: "getDetail")
+        await service.updateStatusAsync(id: id, status: .success, responseBody: "token=late")
+        #expect(service.entries.map(\.id) == [newer, id])
+        #expect(service.entries.last?.responseBody?.contains("late") == false)
+        #expect(service.snapshot(sessionID: second).map(\.id) == [newer])
+        #expect(service.snapshot(sessionID: second).first?.status == .loading)
+    }
+
     @Test("diagnostic partitions retain business evidence after log floods and freeze on stop")
     @MainActor
     func partitionsRetainBusinessEvidence() throws {
-        let service = PluginConsoleService.shared
-        service.clear()
+        let service = PluginConsoleService()
         let sessionID = UUID()
         service.setDiagnosticSessionID(sessionID)
         defer {
@@ -158,8 +217,7 @@ extension PluginRuntimeDiagnosticsTests {
     @Test("HTTP retention preserves beginning, ending, and failures")
     @MainActor
     func httpRetentionPreservesBoundariesAndFailures() throws {
-        let service = PluginConsoleService.shared
-        service.clear()
+        let service = PluginConsoleService()
         let sessionID = UUID()
         service.setDiagnosticSessionID(sessionID)
         defer {
@@ -202,8 +260,7 @@ extension PluginRuntimeDiagnosticsTests {
     @Test("invocation retention treats HTTP failures as failure evidence")
     @MainActor
     func invocationRetentionKeepsHTTPFailures() {
-        let service = PluginConsoleService.shared
-        service.clear()
+        let service = PluginConsoleService()
         let sessionID = UUID()
         service.setDiagnosticSessionID(sessionID)
         defer {
@@ -246,8 +303,7 @@ extension PluginRuntimeDiagnosticsTests {
     @Test("late bodies stay compact after an active diagnostic entry is evicted")
     @MainActor
     func lateBodiesDoNotReviveEvictedDiagnosticEntry() throws {
-        let service = PluginConsoleService.shared
-        service.clear()
+        let service = PluginConsoleService()
         let sessionID = UUID()
         service.setDiagnosticSessionID(sessionID)
         defer {
@@ -339,9 +395,8 @@ extension PluginRuntimeDiagnosticsTests {
 
     @Test("diagnostic body storage stays within its live memory budget")
     @MainActor
-    func liveBodyBudgetIsBounded() {
-        let service = PluginConsoleService.shared
-        service.clear()
+    func liveBodyBudgetIsBounded() async {
+        let service = PluginConsoleService()
         let sessionID = UUID()
         service.setDiagnosticSessionID(sessionID)
         defer {
@@ -351,7 +406,7 @@ extension PluginRuntimeDiagnosticsTests {
         let body = String(repeating: "x", count: SupportDiagnosticSanitizer.maximumBodyBytes)
         for index in 0..<34 {
             let id = service.log(tag: "fixture.plugin", method: "getRooms-\(index)")
-            service.updateStatus(id: id, status: .success, responseBody: body)
+            await service.updateStatusAsync(id: id, status: .success, responseBody: body)
         }
         let storedBytes = service.diagnosticEntries.reduce(0) {
             $0 + ($1.requestBody?.utf8.count ?? 0) + ($1.responseBody?.utf8.count ?? 0)
@@ -369,8 +424,7 @@ extension PluginRuntimeDiagnosticsTests {
     @Test("ordinary credential-bearing HTTP keeps useful response text without credential literals")
     @MainActor
     func credentialBearingHTTPRetainsRedactedResponse() async throws {
-        let service = PluginConsoleService.shared
-        service.clear()
+        let service = PluginConsoleService()
         let sessionID = UUID()
         service.setDiagnosticSessionID(sessionID)
         let configuration = URLSessionConfiguration.ephemeral
@@ -381,7 +435,10 @@ extension PluginRuntimeDiagnosticsTests {
             service.setDiagnosticSessionID(nil)
             service.clear()
         }
-        let runtime = JSRuntime(pluginId: "fixture.plugin", session: session)
+        let runtime = JSRuntime(
+            pluginId: "fixture.plugin", session: session, nativeStream: nil, loginTransactionStore: .shared,
+            credentialDomains: [], platformSessionOverride: nil, logHandler: nil, console: service
+        )
         try await runtime.evaluate(script: """
             globalThis.LiveParsePlugin = {
               apiVersion: 1,

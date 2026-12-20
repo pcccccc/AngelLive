@@ -8,126 +8,6 @@ import SharedAssets
 import KSPlayer
 #endif
 
-/// The sleeper checks the latest deadline on waking. Moving the pointer only updates the deadline.
-@MainActor
-private final class PlayerIdleWait {
-    private var deadline = ContinuousClock.now
-    private var task: Task<Void, Never>?
-
-    func extend(onIdle: @escaping @MainActor () -> Void) {
-        deadline = .now + .seconds(3)
-        guard task == nil else { return }
-        task = Task {
-            while deadline > .now {
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            task = nil
-            onIdle()
-        }
-    }
-
-    func cancel() {
-        task?.cancel()
-        task = nil
-    }
-}
-
-private struct FullUIPlayerCursor: NSViewRepresentable {
-    let keepsVisible: Bool
-
-    func makeNSView(context: Context) -> CursorView { CursorView() }
-    func updateNSView(_ view: CursorView, context: Context) { view.keepsVisible = keepsVisible }
-
-    final class CursorView: NSView {
-        var keepsVisible = false {
-            didSet { if oldValue != keepsVisible { activity() } }
-        }
-        private let idleWait = PlayerIdleWait()
-        private var monitor: Any?
-        private var pointerTrackingArea: NSTrackingArea?
-        private var didHide = false
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if window !== newWindow {
-                restoreCursor()
-                if let monitor { NSEvent.removeMonitor(monitor) }
-                monitor = nil
-                NotificationCenter.default.removeObserver(self)
-            }
-            super.viewWillMove(toWindow: newWindow)
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window, monitor == nil else { return }
-            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey(_:)),
-                                                   name: NSWindow.didResignKeyNotification, object: window)
-            NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey(_:)),
-                                                   name: NSWindow.didBecomeKeyNotification, object: window)
-            window.acceptsMouseMovedEvents = true
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [
-                .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown,
-                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
-            ]) { [weak self] event in
-                if let self, event.window === self.window { self.activity() }
-                return event
-            }
-            activity()
-        }
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let pointerTrackingArea { removeTrackingArea(pointerTrackingArea) }
-            let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect,
-                .mouseEnteredAndExited, .enabledDuringMouseDrag], owner: self, userInfo: nil)
-            addTrackingArea(area)
-            pointerTrackingArea = area
-        }
-
-        override func mouseEntered(with event: NSEvent) { activity() }
-        override func mouseExited(with event: NSEvent) { restoreCursor() }
-
-        private func activity() {
-            showCursor()
-            guard !keepsVisible, window?.isKeyWindow == true else {
-                idleWait.cancel()
-                return
-            }
-            idleWait.extend { [weak self] in
-                guard let self, !keepsVisible, let window, window.isKeyWindow, window.isVisible,
-                      bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)),
-                      NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
-                else { return }
-                NSCursor.hide()
-                didHide = true
-            }
-        }
-
-        @objc private func windowResignedKey(_ notification: Notification) { restoreCursor() }
-        @objc private func windowBecameKey(_ notification: Notification) { activity() }
-
-        private func restoreCursor() {
-            idleWait.cancel()
-            showCursor()
-        }
-
-        private func showCursor() {
-            if didHide {
-                NSCursor.unhide()
-                didHide = false
-            }
-        }
-
-        isolated deinit {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            restoreCursor()
-        }
-    }
-}
-
 private extension View {
     @ViewBuilder
     func playerPopoverBackground(for colorScheme: ColorScheme) -> some View {
@@ -136,35 +16,6 @@ private extension View {
         } else {
             presentationBackground(Color(.sRGB, red: 28 / 255, green: 28 / 255, blue: 30 / 255))
         }
-    }
-}
-
-@MainActor
-@Observable
-final class MacPlayerTimelineClock {
-    var currentTime = 0.0
-}
-
-struct MacSampledPlayerProgressRow: View {
-    let clock: MacPlayerTimelineClock
-    let duration: Double
-    let seekTarget: Double?
-    let isCommitting: Bool
-    let isScrubbing: Bool
-    let canSeek: Bool
-    let updatePosition: @MainActor @Sendable (Double) -> Void
-    let onEditingChanged: (Bool) -> Void
-    let onCancel: () -> Void
-    let seekBy: (Double) -> Void
-    var cues: [Double] = []
-
-    var body: some View {
-        MacPlayerProgressRow(
-            currentTime: isCommitting ? seekTarget ?? clock.currentTime : clock.currentTime,
-            duration: duration, position: Binding(get: { seekTarget ?? clock.currentTime }, set: updatePosition),
-            isScrubbing: isScrubbing, canSeek: canSeek, onEditingChanged: onEditingChanged,
-            onCancel: onCancel, seekBy: seekBy, cues: cues
-        )
     }
 }
 
@@ -184,7 +35,6 @@ struct MacFullUIRoomControls: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
-    @Environment(AppFavoriteModel.self) private var favorites
     @Environment(ToastManager.self) private var toastManager: ToastManager?
     @State private var controlsVisible = true
     @State private var controlsIdleWait = PlayerIdleWait()
@@ -198,15 +48,11 @@ struct MacFullUIRoomControls: View {
     @State private var menusTracking = 0
     @State private var isFullscreen = false
     @State private var isPinned = false
-    @State private var isFavoriteLoading = false
-    @State private var isFavoriteHovered = false
     @State private var refreshTrigger = 0
     @State private var closeDeadline: ContinuousClock.Instant?
     @State private var playerSettings = PlayerSettingModel()
     @State private var subtitleActivationID = UUID()
-    @State private var duration = 0.0
     @State private var timelineClock = MacPlayerTimelineClock()
-    @State private var targetTime = 0.0
     @State private var isScrubbing = false
     @State private var resumeAfterScrub = false
     @State private var seekRequestID: UUID?
@@ -222,7 +68,7 @@ struct MacFullUIRoomControls: View {
     }
 
     private var room: LiveModel { viewModel.currentRoom }
-    private var isFavorite: Bool { favorites.roomList.contains(room) }
+    private var duration: Double { timelineClock.duration }
     private var inset: CGFloat { MacPlayerChrome.inset }
     private var isOnDemand: Bool {
         #if canImport(KSPlayer)
@@ -319,9 +165,7 @@ struct MacFullUIRoomControls: View {
                 }
                 #if canImport(KSPlayer)
                 if isScrubbing {
-                    MacPlayerScrubPreview(position: targetTime, duration: duration, state: seekPreview.state)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    MacPlayerTimelinePreview(clock: timelineClock, seekPreview: seekPreview)
                 }
                 #endif
                 if showVideoInfo {
@@ -378,7 +222,9 @@ struct MacFullUIRoomControls: View {
             if panel == .languages { panel = nil }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
-            if window?.isKeyWindow == true { menusTracking += 1 }
+            guard window?.isKeyWindow == true else { return }
+            menusTracking += 1
+            viewModel.revalidateDLNACastResource()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
             menusTracking = max(0, menusTracking - 1)
@@ -459,7 +305,7 @@ struct MacFullUIRoomControls: View {
                     .accessibilityLabel(isPinned ? "取消置顶" : "置顶")
                     .help(isPinned ? "取消置顶" : "置顶")
                 if !isOnDemand {
-                    favoriteButton
+                    MacRoomFavoriteButton(viewModel: viewModel)
                     settingsMenu
                 }
             }
@@ -507,8 +353,7 @@ struct MacFullUIRoomControls: View {
         VStack(spacing: 0) {
             if duration > 0 {
                 MacSampledPlayerProgressRow(
-                    clock: timelineClock, duration: duration,
-                    seekTarget: isScrubbing || seekRequestID != nil ? targetTime : nil, isCommitting: seekRequestID != nil,
+                    clock: timelineClock, isCommitting: seekRequestID != nil,
                     isScrubbing: isScrubbing, canSeek: canSeek && seekRequestID == nil, updatePosition: updateScrub,
                     onEditingChanged: seekEditingChanged, onCancel: cancelScrubbing, seekBy: seekBy
                 )
@@ -555,25 +400,6 @@ struct MacFullUIRoomControls: View {
             macPlayerIcon(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
         }
         .accessibilityLabel(isFullscreen ? "退出全屏" : "进入全屏")
-    }
-
-    private var favoriteButton: some View {
-        Button { Task { await toggleFavorite() } } label: {
-            macPlayerLineIcon { size, strokeWidth in
-                KubaiLineIcon(.heart, isActive: isFavorite, size: size, strokeWidth: strokeWidth,
-                              variant: isFavorite ? .fill : .outline,
-                              color: isFavorite ? SharedAssets.Colors.appAccent : .white)
-                    .scaleEffect(isFavoriteHovered && !reduceMotion ? 1.1 : 1)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFavoriteHovered)
-                    // @2x 下心形的可见中心比同组符号低约 2 px，只校正字形。
-                    .offset(y: -1)
-            }
-            .opacity(isFavoriteLoading ? 0.4 : 1)
-        }
-        .onHover { isFavoriteHovered = $0 }
-        .disabled(isFavoriteLoading)
-        .accessibilityLabel(isFavorite ? "取消收藏" : "收藏")
-        .help(isFavorite ? "取消收藏" : "收藏")
     }
 
     private var danmakuButton: some View {
@@ -690,6 +516,8 @@ struct MacFullUIRoomControls: View {
                         }
                         if canOpenDLNA {
                             Button("DLNA 投屏…") {
+                                viewModel.revalidateDLNACastResource()
+                                guard canOpenDLNA else { return }
                                 if dlnaSession == nil { dlnaSession = DLNACastingSession() }
                                 panel = .dlna
                             }
@@ -759,7 +587,7 @@ struct MacFullUIRoomControls: View {
             if !isScrubbing, seekRequestID == nil, let player = coordinator.playerLayer?.player {
                 let total = player.duration
                 let position = player.currentPlaybackTime
-                duration = total.isFinite ? max(0, total) : 0
+                timelineClock.duration = total.isFinite ? max(0, total) : 0
                 timelineClock.currentTime = position.isFinite ? min(duration, max(0, position)) : 0
             }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
@@ -771,9 +599,7 @@ struct MacFullUIRoomControls: View {
         playbackID = UUID()
         seekRequestID = nil
         isScrubbing = false
-        duration = 0
-        timelineClock.currentTime = 0
-        targetTime = 0
+        timelineClock.reset()
         #if canImport(KSPlayer)
         seekPreview.cancel()
         #endif
@@ -781,7 +607,7 @@ struct MacFullUIRoomControls: View {
 
     private func updateScrub(_ value: Double) {
         guard isScrubbing else { return }
-        targetTime = value
+        timelineClock.seekValue = value
         #if canImport(KSPlayer)
         if let url = viewModel.currentPlayURL,
            let selection = RoomPlaybackResolver.selection(
@@ -800,14 +626,14 @@ struct MacFullUIRoomControls: View {
         if editing {
             guard canSeek, seekRequestID == nil, !isScrubbing else { return }
             isScrubbing = true
-            targetTime = timelineClock.currentTime
+            timelineClock.seekValue = timelineClock.currentTime
             resumeAfterScrub = layer.player.isPlaying
             if resumeAfterScrub { layer.pause() }
         } else {
             guard isScrubbing else { return }
             isScrubbing = false
             seekPreview.endScrubbing()
-            commitSeek(targetTime, layer: layer, resume: resumeAfterScrub)
+            commitSeek(timelineClock.seekValue, layer: layer, resume: resumeAfterScrub)
         }
         #endif
     }
@@ -815,7 +641,8 @@ struct MacFullUIRoomControls: View {
     private func seekBy(_ offset: Double) {
         #if canImport(KSPlayer)
         guard canSeek, seekRequestID == nil, !isScrubbing, let layer = coordinator.playerLayer else { return }
-        let currentTime = timelineClock.currentTime
+        let sampledTime = layer.player.currentPlaybackTime
+        let currentTime = !controlsVisible && sampledTime.isFinite ? max(0, sampledTime) : timelineClock.currentTime
         let target = min(duration, max(0, currentTime + offset))
         guard target != currentTime else { return }
         commitSeek(target, layer: layer, resume: layer.player.isPlaying)
@@ -835,7 +662,7 @@ struct MacFullUIRoomControls: View {
     #if canImport(KSPlayer)
     private func commitSeek(_ target: Double, layer: KSPlayerLayer, resume: Bool) {
         let requestID = UUID()
-        targetTime = target
+        timelineClock.seekValue = target
         revealControls()
         seekRequestID = requestID
         layer.player.seek(time: target) { [weak layer] didSeek in
@@ -906,11 +733,40 @@ struct MacFullUIRoomControls: View {
     private func closePlayer() {
         if let onClose { onClose() } else { dismiss() }
     }
+}
+
+private struct MacRoomFavoriteButton: View {
+    let viewModel: RoomInfoViewModel
+    @Environment(AppFavoriteModel.self) private var favorites
+    @Environment(ToastManager.self) private var toastManager: ToastManager?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isFavoriteLoading = false
+    @State private var isFavoriteHovered = false
+
+    var body: some View {
+        let isFavorite = favorites.isFavorited(room: viewModel.currentRoom)
+        Button { Task { await toggleFavorite() } } label: {
+            macPlayerLineIcon { size, strokeWidth in
+                KubaiLineIcon(.heart, isActive: isFavorite, size: size, strokeWidth: strokeWidth,
+                              variant: isFavorite ? .fill : .outline,
+                              color: isFavorite ? SharedAssets.Colors.appAccent : .white)
+                    .scaleEffect(isFavoriteHovered && !reduceMotion ? 1.1 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFavoriteHovered)
+                    // @2x 下心形的可见中心比同组符号低约 2 px，只校正字形。
+                    .offset(y: -1)
+            }
+            .opacity(isFavoriteLoading ? 0.4 : 1)
+        }
+        .onHover { isFavoriteHovered = $0 }
+        .disabled(isFavoriteLoading)
+        .accessibilityLabel(isFavorite ? "取消收藏" : "收藏")
+        .help(isFavorite ? "取消收藏" : "收藏")
+    }
 
     private func toggleFavorite() async {
         guard !isFavoriteLoading else { return }
-        let target = room
-        let wasFavorite = isFavorite
+        let target = viewModel.currentRoom
+        let wasFavorite = favorites.isFavorited(room: target)
         isFavoriteLoading = true
         defer { isFavoriteLoading = false }
         do {

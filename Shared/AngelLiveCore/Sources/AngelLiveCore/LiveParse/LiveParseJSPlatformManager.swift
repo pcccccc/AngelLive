@@ -72,7 +72,6 @@ public enum LiveParseJSPlatformManager {
     }
 
     // Locks own only in-memory snapshots. Manifest enumeration runs outside them.
-    private static let builtInCandidates = OSAllocatedUnfairLock(initialState: [String: [ManifestCandidate]]())
     private static let registryCache = OSAllocatedUnfairLock(initialState: Optional<(RegistryKey, PlatformRegistry)>.none)
 
     /// 按产品展示顺序返回可用平台（由插件 manifest 动态发现，不再写死平台枚举列表）。
@@ -589,12 +588,15 @@ public enum LiveParseJSPlatformManager {
     private static func buildRegistry(pluginsRoot: URL, bundle: Bundle, playlists: [PlaylistInstance]) -> PlatformRegistry {
         var candidatesByPluginId: [String: ManifestCandidate] = [:]
 
-        for candidate in cachedBuiltInCandidates(bundle: bundle) {
+        for entry in BuiltInPluginIndex.entries(in: bundle) {
+            guard let manifest = try? entry.manifest.get(),
+                  let candidate = makeCandidate(from: manifest, sourcePriority: 1) else { continue }
             mergeCandidate(candidate, into: &candidatesByPluginId)
         }
 
         for manifestURL in discoverSandboxManifestURLs(pluginsRoot: pluginsRoot) {
-            guard let candidate = makeCandidate(from: manifestURL, sourcePriority: 2) else { continue }
+            guard let manifest = try? LiveParsePluginManifest.load(from: manifestURL),
+                  let candidate = makeCandidate(from: manifest, sourcePriority: 2) else { continue }
             mergeCandidate(candidate, into: &candidatesByPluginId)
         }
 
@@ -617,21 +619,7 @@ public enum LiveParseJSPlatformManager {
         return PlatformRegistry(platforms: platforms, byLiveType: byLiveType, byPluginId: byPluginId)
     }
 
-    private static func cachedBuiltInCandidates(bundle: Bundle) -> [ManifestCandidate] {
-        let path = bundle.bundlePath
-        if let cached = builtInCandidates.withLock({ $0[path] }) { return cached }
-        let candidates = discoverBuiltInManifestURLs(bundle: bundle).compactMap {
-            makeCandidate(from: $0, sourcePriority: 1)
-        }
-        return builtInCandidates.withLock {
-            if let cached = $0[path] { return cached }
-            $0[path] = candidates
-            return candidates
-        }
-    }
-
-    private static func makeCandidate(from manifestURL: URL, sourcePriority: Int) -> ManifestCandidate? {
-        guard let manifest = try? LiveParsePluginManifest.load(from: manifestURL) else { return nil }
+    private static func makeCandidate(from manifest: LiveParsePluginManifest, sourcePriority: Int) -> ManifestCandidate? {
         // `playlist:` 是宿主播放列表平台的保留命名空间，插件不得占用。
         let liveTypes = manifest.liveTypes
             .compactMap { LiveType(rawValue: $0) }
@@ -735,53 +723,6 @@ public enum LiveParseJSPlatformManager {
             }
         }
 
-        return result
-    }
-
-    private static func discoverBuiltInManifestURLs(bundle: Bundle) -> [URL] {
-        guard let resourceURL = bundle.resourceURL else {
-            return []
-        }
-
-        let pluginsRoot = resourceURL.appendingPathComponent("Plugins", isDirectory: true)
-        if FileManager.default.fileExists(atPath: pluginsRoot.path) {
-            return discoverManifestURLsInFolderMode(pluginsRoot: pluginsRoot)
-        }
-        return discoverManifestURLsInFlatMode(resourceURL: resourceURL)
-    }
-
-    private static func discoverManifestURLsInFolderMode(pluginsRoot: URL) -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: pluginsRoot,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var result: [URL] = []
-        for case let url as URL in enumerator where url.lastPathComponent == "manifest.json" {
-            result.append(url)
-        }
-        return result
-    }
-
-    private static func discoverManifestURLsInFlatMode(resourceURL: URL) -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: resourceURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var result: [URL] = []
-        for case let url as URL in enumerator {
-            let name = url.lastPathComponent
-            if name.hasPrefix("lp_plugin_") && name.hasSuffix("_manifest.json") {
-                result.append(url)
-            }
-        }
         return result
     }
 

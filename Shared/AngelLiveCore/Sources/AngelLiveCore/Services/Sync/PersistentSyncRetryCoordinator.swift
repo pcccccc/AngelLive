@@ -26,12 +26,13 @@ public struct LegacyFavoriteIdentity: Codable, Sendable, Equatable {
     init(room: LiveModel) {
         let userID = room.userId.trimmingCharacters(in: .whitespacesAndNewlines)
         let roomID = room.roomId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let usesUserID = PlatformHostBehavior.favoriteIdentityKey(for: room.liveType) == .userId
+        let identity = PlatformHostBehavior.favoriteIdentityKey(for: room.liveType)
+        let usesUserID = identity == .userId
             && !userID.isEmpty
             && userID != "0"
         self.init(
             namespace: room.liveType.rawValue,
-            stableKey: AppFavoriteModel.favoriteUniqueKey(for: room),
+            stableKey: AppFavoriteModel.favoriteUniqueKey(for: room, identityKey: identity),
             field: usesUserID ? .userID : .roomID,
             value: usesUserID ? userID : roomID
         )
@@ -157,15 +158,52 @@ struct LivePersistentSyncRetryExecutor: PersistentSyncRetryExecuting {
     }
 }
 
+private actor PersistentSyncRetryDisk {
+    private let stateURL: URL
+
+    init(url: URL) { stateURL = url }
+
+    func load() -> PersistentSyncRetryState {
+        guard let data = try? Data(contentsOf: stateURL),
+              let state = try? PropertyListDecoder().decode(PersistentSyncRetryState.self, from: data) else {
+            return .init()
+        }
+        return state
+    }
+
+    func save(_ state: PersistentSyncRetryState) throws {
+        do {
+            let data = try PropertyListEncoder().encode(state)
+            try FileManager.default.createDirectory(
+                at: stateURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: stateURL, options: .atomic)
+        } catch {
+            throw SyncError(
+                code: (error as NSError).code,
+                kind: .configuration,
+                title: "无法保存同步重试",
+                advice: "请检查设备存储空间后重试。",
+                rawDescription: error.localizedDescription
+            )
+        }
+    }
+}
+
 @MainActor
 public final class PersistentSyncRetryCoordinator {
     public static let shared = PersistentSyncRetryCoordinator()
 
     private let executor: any PersistentSyncRetryExecuting
-    private let stateURL: URL
+    private let disk: PersistentSyncRetryDisk
+    private var pendingWrite: Task<Void, Error>?
     private let now: @Sendable () -> Date
     private let resumeFavoriteDeletes: @MainActor @Sendable ([(stableKey: String, revision: UUID)]) async -> Void
-    private var state: PersistentSyncRetryState
+    private var state = PersistentSyncRetryState()
+    private var initialRead: Task<PersistentSyncRetryState, Never>?
+    private var needsWriteAfterRead = false
+    private var credentialPolicySet = false
     private var fullUIEnabled = false
     private var favoriteRetriesEnabled: Bool
     private var credentialBackgroundRetriesEnabled = true
@@ -212,11 +250,12 @@ public final class PersistentSyncRetryCoordinator {
         ) async -> Void = { _ in }
     ) {
         self.executor = executor
-        self.stateURL = stateURL
+        self.disk = PersistentSyncRetryDisk(url: stateURL)
         self.now = now
         self.favoriteRetriesEnabled = favoriteRetriesEnabled
         self.resumeFavoriteDeletes = resumeFavoriteDeletes
-        self.state = Self.loadState(from: stateURL)
+        initialRead = Task { [disk] in await disk.load() }
+        Task { [weak self] in await self?.prepare() }
         self.accountObserver = NotificationCenter.default.addObserver(
             forName: .CKAccountChanged,
             object: nil,
@@ -231,6 +270,25 @@ public final class PersistentSyncRetryCoordinator {
     isolated deinit {
         if let accountObserver {
             NotificationCenter.default.removeObserver(accountObserver)
+        }
+    }
+
+    /// 首次磁盘读取期间可以登记凭证或订阅源操作。合并时以新操作为准，但不把
+    /// 尚未核验账号时产生的操作重新指派给后续账号。收藏增删在读取完成后才处理墓碑。
+    func prepare() async {
+        guard let initialRead else { return }
+        let restored = await initialRead.value
+        guard self.initialRead != nil else { return }
+        self.initialRead = nil
+        let pending = state.operations
+        state = restored
+        if credentialPolicySet {
+            applyCredentialPolicy()
+        }
+        for operation in pending { upsertOperation(operation) }
+        if needsWriteAfterRead {
+            needsWriteAfterRead = false
+            persist()
         }
     }
 
@@ -274,13 +332,18 @@ public final class PersistentSyncRetryCoordinator {
         domain != .favoriteLegacyDelete || favoriteRetriesEnabled
     }
 
-    func setCredentialBackgroundRetriesEnabled(_ enabled: Bool) {
-        credentialBackgroundRetriesEnabled = enabled
+    private func applyCredentialPolicy() {
         for index in state.operations.indices
         where state.operations[index].domain == .credentialUpload
             || state.operations[index].domain == .credentialDownload {
-            state.operations[index].paused = !enabled
+            state.operations[index].paused = !credentialBackgroundRetriesEnabled
         }
+    }
+
+    func setCredentialBackgroundRetriesEnabled(_ enabled: Bool) {
+        credentialBackgroundRetriesEnabled = enabled
+        credentialPolicySet = true
+        applyCredentialPolicy()
         if !enabled {
             let keys = runningTasks.keys.filter {
                 $0.hasPrefix("credentialUpload|") || $0.hasPrefix("credentialDownload|")
@@ -289,7 +352,7 @@ public final class PersistentSyncRetryCoordinator {
                 runningTasks.removeValue(forKey: key)?.task.cancel()
             }
         }
-        try? persist()
+        persist()
         if enabled { scheduleEligibleOperations(epoch: accountEpoch) }
         scheduleNextWake()
     }
@@ -297,6 +360,8 @@ public final class PersistentSyncRetryCoordinator {
     public func resumePendingOperations() async {
         guard fullUIEnabled else { return }
         let epoch = accountEpoch
+        await prepare()
+        guard fullUIEnabled, epoch == accountEpoch else { return }
         do {
             let scope = try await executor.currentAccountScope()
             guard fullUIEnabled, epoch == accountEpoch else { return }
@@ -309,13 +374,16 @@ public final class PersistentSyncRetryCoordinator {
                     state.operations[index].paused = false
                 }
             }
-            try persist()
+            persist()
+            try await flush()
+            guard fullUIEnabled, epoch == accountEpoch, scope == verifiedAccountScope else { return }
             scheduleEligibleOperations(epoch: epoch)
             let deletes = pendingFavoriteZoneDeleteIntents()
             if !deletes.isEmpty {
                 await resumeFavoriteDeletes(deletes)
             }
         } catch {
+            guard epoch == accountEpoch else { return }
             verifiedAccountScope = nil
             let syncError = SyncError.from(error)
             guard fullUIEnabled, epoch == accountEpoch, syncError.isRetryable else { return }
@@ -337,10 +405,13 @@ public final class PersistentSyncRetryCoordinator {
     var isFullUIEnabled: Bool { fullUIEnabled }
 
     @discardableResult
-    func recordFavoriteRemoval(_ room: LiveModel) throws -> UUID? {
+    func recordFavoriteRemoval(_ room: LiveModel) async throws -> UUID? {
+        await prepare()
         guard fullUIEnabled, favoriteRetriesEnabled else { return nil }
         let identity = LegacyFavoriteIdentity(room: room)
         let revision = UUID()
+        let previous = state.favoriteRemovals.first { $0.identity.stableKey == identity.stableKey }
+        let previousOperation = previous.flatMap { operation(revision: $0.revision) }
         state.membershipRevision &+= 1
         state.favoriteRemovals.removeAll { $0.identity.stableKey == identity.stableKey }
         state.favoriteRemovals.append(.init(
@@ -362,20 +433,52 @@ public final class PersistentSyncRetryCoordinator {
             lastError: nil,
             paused: false
         ))
-        try persist()
+        persist()
+        do {
+            try await flush()
+        } catch {
+            // 未落盘的删除不能在下次成功保存其他操作时复活。只撤回自己的版本。
+            if let index = state.favoriteRemovals.firstIndex(where: { $0.revision == revision }) {
+                state.favoriteRemovals.remove(at: index)
+                state.operations.removeAll { $0.revision == revision }
+                if let previous { state.favoriteRemovals.append(previous) }
+                if let previousOperation { upsertOperation(previousOperation) }
+                state.membershipRevision &+= 1
+            }
+            throw error
+        }
         scheduleEligibleOperations(epoch: accountEpoch)
         return revision
     }
 
-    func recordFavoriteAddition(_ room: LiveModel) throws {
-        guard fullUIEnabled else { return }
-        let identity = LegacyFavoriteIdentity(room: room)
+    func recordFavoriteAddition(_ room: LiveModel) async throws {
+        try await recordFavoriteAdditions([room])
+    }
+
+    func recordFavoriteAdditions(_ rooms: [LiveModel], pendingOnly: Bool = false) async throws {
+        await prepare()
+        guard fullUIEnabled, !rooms.isEmpty else { return }
+        if pendingOnly && state.favoriteRemovals.isEmpty { return }
+        let keys = Set(AppFavoriteModel.stableKeys(for: rooms))
+        let cancelled = state.favoriteRemovals.filter { keys.contains($0.identity.stableKey) }
+        guard !pendingOnly || !cancelled.isEmpty else { return }
+        let revisions = Set(cancelled.map(\.revision))
+        let operations = state.operations.filter { revisions.contains($0.revision) }
         state.membershipRevision &+= 1
-        state.favoriteRemovals.removeAll { $0.identity.stableKey == identity.stableKey }
-        state.operations.removeAll {
-            $0.domain == .favoriteLegacyDelete && $0.itemID == favoriteItemID(identity)
+        state.favoriteRemovals.removeAll { revisions.contains($0.revision) }
+        state.operations.removeAll { revisions.contains($0.revision) }
+        persist()
+        do {
+            try await flush()
+        } catch {
+            let current = Set(state.favoriteRemovals.map(\.identity.stableKey))
+            let restore = cancelled.filter { !current.contains($0.identity.stableKey) }
+            let restoredIDs = Set(restore.map(\.revision))
+            state.favoriteRemovals.append(contentsOf: restore)
+            state.operations.append(contentsOf: operations.filter { restoredIDs.contains($0.revision) })
+            state.membershipRevision &+= 1
+            throw error
         }
-        try persist()
     }
 
     @discardableResult
@@ -394,7 +497,7 @@ public final class PersistentSyncRetryCoordinator {
             lastError: nil,
             paused: false
         ))
-        try persist()
+        persist()
         return revision
     }
 
@@ -414,7 +517,7 @@ public final class PersistentSyncRetryCoordinator {
             lastError: nil,
             paused: false
         ))
-        try persist()
+        persist()
         return revision
     }
 
@@ -428,7 +531,7 @@ public final class PersistentSyncRetryCoordinator {
                 snapshot.lastError = Self.unboundAccountError()
                 snapshot.paused = true
                 replaceOperation(snapshot)
-                try? persist()
+                persist()
                 continue
             }
             let key = operationKey(snapshot)
@@ -466,7 +569,7 @@ public final class PersistentSyncRetryCoordinator {
             lastError: nil,
             paused: false
         ))
-        try persist()
+        persist()
         scheduleEligibleOperations(epoch: accountEpoch)
     }
 
@@ -506,7 +609,7 @@ public final class PersistentSyncRetryCoordinator {
         }
         state.favoriteRemovals[index].zoneDeleteComplete = true
         finishFavoriteRemovalIfComplete(at: index)
-        try? persist()
+        persist()
     }
 
     func favoriteRemovalIsCurrent(stableKey: String, revision: UUID) -> Bool {
@@ -564,10 +667,11 @@ public final class PersistentSyncRetryCoordinator {
             }
             scheduleEligibleOperations(epoch: accountEpoch)
         }
-        guard fullUIEnabled, canRun(snapshot.domain), !Task.isCancelled, epoch == accountEpoch,
-              let scope = verifiedAccountScope,
-              operation(revision: snapshot.revision)?.accountScope == scope else { return }
         do {
+            try await flush()
+            guard fullUIEnabled, canRun(snapshot.domain), !Task.isCancelled, epoch == accountEpoch,
+                  let scope = verifiedAccountScope,
+                  operation(revision: snapshot.revision)?.accountScope == scope else { return }
             let result: PersistentSyncExecutionResult
             if case .favoriteLegacyDelete(let identity) = snapshot.operation {
                 try await executor.deleteLegacyFavorite(identity: identity) { [weak self] in
@@ -593,12 +697,13 @@ public final class PersistentSyncRetryCoordinator {
                     replaceOperation(current)
                 }
             }
-            try persist()
+            persist()
+            try await flush()
         } catch is CancellationError {
             return
         } catch {
             guard canApplyResult(), var current = operation(revision: snapshot.revision) else { return }
-            let syncError = SyncError.from(error)
+            let syncError = (error as? SyncError) ?? SyncError.from(error)
             current.attempt += 1
             current.lastError = Self.persistableError(syncError)
             if syncError.isRetryable {
@@ -606,7 +711,8 @@ public final class PersistentSyncRetryCoordinator {
                 current.notBefore = now().addingTimeInterval(max(exponential, syncError.serverRetryAfter ?? 0))
             }
             replaceOperation(current)
-            try? persist()
+            persist()
+            try? await flush()
         }
     }
 
@@ -686,23 +792,23 @@ public final class PersistentSyncRetryCoordinator {
         )
     }
 
-    private func persist() throws {
-        do {
-            let data = try PropertyListEncoder().encode(state)
-            try FileManager.default.createDirectory(
-                at: stateURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try data.write(to: stateURL, options: .atomic)
-        } catch {
-            throw SyncError(
-                code: (error as NSError).code,
-                kind: .configuration,
-                title: "无法保存同步重试",
-                advice: "请检查设备存储空间后重试。",
-                rawDescription: error.localizedDescription
-            )
+    /// 主 actor 按修改顺序串联写入。每一项都是完整快照，前一项失败也允许下一项恢复。
+    private func persist() {
+        guard initialRead == nil else {
+            needsWriteAfterRead = true
+            return
         }
+        let previous = pendingWrite
+        pendingWrite = Task { [disk, state] in
+            _ = await previous?.result
+            try await disk.save(state)
+        }
+    }
+
+    /// 需要持久化保证的调用方（本地成员变更、远端执行、重新启动）在边界上等待。
+    func flush() async throws {
+        await prepare()
+        try await pendingWrite?.value
     }
 
     private func disabledError() -> SyncError {
@@ -713,14 +819,6 @@ public final class PersistentSyncRetryCoordinator {
             advice: nil,
             rawDescription: "PersistentSyncRetryCoordinator.fullUIEnabled=false"
         )
-    }
-
-    private static func loadState(from url: URL) -> PersistentSyncRetryState {
-        guard let data = try? Data(contentsOf: url),
-              let state = try? PropertyListDecoder().decode(PersistentSyncRetryState.self, from: data) else {
-            return .init()
-        }
-        return state
     }
 
     nonisolated static func pluginSourceDigest(_ sourceURLs: [String]) -> String {

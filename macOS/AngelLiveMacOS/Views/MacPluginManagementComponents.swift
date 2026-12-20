@@ -1,5 +1,4 @@
 import AppKit
-import ImageIO
 import SharedAssets
 import SwiftUI
 import AngelLiveCore
@@ -82,7 +81,7 @@ struct MacPluginManagementHeader: View {
     let check: () -> Void
     let stop: () -> Void
     let reloadCatalog: () async -> Void
-    let commitPending: () -> Bool
+    let commitPending: () async -> Bool
 
     var body: some View {
         MacPluginHeaderLayout(layoutDirection: layoutDirection) {
@@ -796,7 +795,16 @@ struct MacPluginDetail: View {
             .padding(MacPluginLayout.pageInset)
             .frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
         }
-        .task(id: availability.catalogRevision) { features = PlatformCapability.declaredFeatures(forPluginId: item.id) ?? [] }
+        .task(id: availability.catalogRevision) {
+            let declarations = await Self.declaredFeatures(for: item.id)
+            guard !Task.isCancelled else { return }
+            features = declarations
+        }
+    }
+
+    @concurrent
+    private static func declaredFeatures(for id: String) async -> [PlatformFeature] {
+        PlatformCapability.declaredFeatures(forPluginId: id) ?? []
     }
 }
 
@@ -1057,10 +1065,11 @@ struct MacPluginIcon: View {
 
     private func loadImage() async {
         guard !Task.isCancelled else { return }
+        let revision = availability.catalogRevision
         image = nil
         isLoading = true
         let local = await MacPlatformIconProvider.pluginManagementBitmap(
-            pluginID: pluginID, targetSide: size, displayScale: displayScale
+            pluginID: pluginID, targetSide: size, displayScale: displayScale, catalogRevision: revision
         )
         guard !Task.isCancelled else { return }
         if let bitmap = local {
@@ -1072,21 +1081,12 @@ struct MacPluginIcon: View {
             isLoading = false
             return
         }
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard !Task.isCancelled else { return }
-            if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
-                isLoading = false
-                return
-            }
-            if let source = CGImageSourceCreateWithData(data as CFData, nil) {
-                image = CGImageSourceCreateImageAtIndex(source, 0, nil)
-            }
-            isLoading = false
-        } catch {
-            guard !Task.isCancelled else { return }
-            isLoading = false
-        }
+        let thumbnail = try? await RemoteAvatarDataLoader.shared.remoteIcon(
+            for: url, pixelSize: max(1, Int(ceil(size * displayScale))), revision: revision
+        )
+        guard !Task.isCancelled else { return }
+        image = thumbnail
+        isLoading = false
     }
 }
 

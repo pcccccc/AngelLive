@@ -250,7 +250,7 @@ public enum SupportDiagnosticSanitizer {
         return String(base[..<authorityStart]) + String(base[base.index(after: at)...])
     }
 
-    private static func truncate(_ value: String, limit: Int) -> String {
+    static func truncate(_ value: String, limit: Int) -> String {
         let byteLimit = max(0, limit)
         let bytes = value.utf8.count
         guard bytes > byteLimit else { return value }
@@ -260,7 +260,7 @@ public enum SupportDiagnosticSanitizer {
         return String(characterPrefix(of: value, maxBytes: prefixLimit)) + marker
     }
 
-    fileprivate static func characterPrefix(of value: String, maxBytes: Int) -> Substring {
+    static func characterPrefix(of value: String, maxBytes: Int) -> Substring {
         let utf8 = value.utf8
         var cut = utf8.index(utf8.startIndex, offsetBy: min(utf8.count, max(0, maxBytes)))
         while cut > utf8.startIndex, cut.samePosition(in: value) == nil {
@@ -291,6 +291,9 @@ public final class SupportDiagnosticsService {
     @ObservationIgnored private var cachedReportText: (revision: UInt64, text: String)?
     @ObservationIgnored private var mutationGeneration: UInt64 = 0
     @ObservationIgnored private var pendingSave: Task<PreparedSave?, Never>?
+    @ObservationIgnored private(set) var restoreTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var errorSnapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var exportedRevision: UInt64?
 
     nonisolated private static let maximumActions = 200
     nonisolated private static let maximumEntries = 280
@@ -306,7 +309,7 @@ public final class SupportDiagnosticsService {
     private var actions: [SupportDiagnosticActionRecord] = []
     private var droppedActionCount = 0
     private var pendingFailure: SupportDiagnosticFailureSummary?
-    private var automaticStopTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var automaticStopTask: Task<Void, Never>?
     private var recordingEnvironment: [String: String]?
 
     init(
@@ -314,14 +317,27 @@ public final class SupportDiagnosticsService {
         entriesProvider: @escaping @MainActor @Sendable () -> [PluginConsoleEntry] = { PluginConsoleService.shared.diagnosticEntries },
         sessionSetter: @escaping @MainActor @Sendable (UUID?) -> Void = { PluginConsoleService.shared.setDiagnosticSessionID($0) },
         omissionSummaryProvider: @escaping @MainActor @Sendable (UUID) -> PluginConsoleOmissionSummary = { PluginConsoleService.shared.omissionSummary(sessionID: $0) },
-        automaticStopDelayNanoseconds: UInt64 = 300_000_000_000
+        automaticStopDelayNanoseconds: UInt64 = 300_000_000_000,
+        restoreAsynchronously: Bool = false
     ) {
         self.storageDirectory = storageDirectory ?? Self.defaultStorageDirectory()
         self.entriesProvider = entriesProvider
         self.sessionSetter = sessionSetter
         self.omissionSummaryProvider = omissionSummaryProvider
         self.automaticStopDelayNanoseconds = automaticStopDelayNanoseconds
-        restoreLastReport()
+        // Injected stores can still restore synchronously for deterministic callers.
+        let fileURL = reportFileURL
+        if storageDirectory != nil && !restoreAsynchronously {
+            applyRestore(Self.readReport(at: fileURL))
+        } else {
+            let generation = mutationGeneration
+            let read = Task.detached(priority: .utility) { Self.readReport(at: fileURL) }
+            restoreTask = Task { [weak self] in
+                let restored = await read.value
+                guard let self, generation == self.mutationGeneration else { return }
+                self.applyRestore(restored)
+            }
+        }
     }
 
     public func startRecording() {
@@ -348,8 +364,10 @@ public final class SupportDiagnosticsService {
         let delay = automaticStopDelayNanoseconds
         automaticStopTask = Task { @MainActor [weak self, delay] in
             try? await Task.sleep(nanoseconds: delay)
-            guard !Task.isCancelled else { return }
-            self?.stopRecording(sessionID: sessionID)
+            guard !Task.isCancelled, let self, self.activeSessionID == sessionID else { return }
+            // finishRecording cancels a pending timer. It must not cancel its own save.
+            self.automaticStopTask = nil
+            await self.stopRecordingAsync()
         }
     }
 
@@ -369,6 +387,14 @@ public final class SupportDiagnosticsService {
               let snapshot = finishRecording(sessionID: sessionID, processing: true) else { return }
         await saveAsync(generation: snapshot.generation, errorPrefix: "无法保存诊断报告：") {
             Self.makeRecordingReport(from: snapshot)
+        }
+    }
+
+    func stopRecordingIfNeeded() {
+        guard let sessionID = activeSessionID else { return }
+        Task { [weak self] in
+            guard let self, self.activeSessionID == sessionID else { return }
+            await self.stopRecordingAsync()
         }
     }
 
@@ -478,7 +504,7 @@ public final class SupportDiagnosticsService {
     }
 
     public func makeReportForError(title: String, message: String, detail: String?) {
-        beginMutation()
+        let generation = beginMutation()
         guard !isRecording else {
             pendingFailure = SupportDiagnosticFailureSummary(
                 title: SupportDiagnosticSanitizer.text(title),
@@ -511,7 +537,13 @@ public final class SupportDiagnosticsService {
             limitations: Self.cacheLimitations(prefix: "此为当前错误快照；未启动录制，因此未采集插件调用、HTTP 请求或平台返回。"),
             environment: SupportDiagnosticEnvironment.snapshot()
         )
-        save(report, errorPrefix: "无法保存错误快照：")
+        lastReport = report
+        errorMessage = nil
+        errorSnapshotTask = Task { [weak self] in
+            guard let self else { return }
+            await self.saveAsync(generation: generation, errorPrefix: "无法保存错误快照：",
+                                 alreadyPublished: true) { report }
+        }
     }
 
     /// Writes a readable, sanitized text copy locally. The caller chooses whether to share the URL.
@@ -522,6 +554,7 @@ public final class SupportDiagnosticsService {
         try Self.prepareStorage(in: storageDirectory)
         let outputURL = exportFileURL
         try Data(reportText.utf8).write(to: outputURL, options: [.atomic])
+        exportedRevision = reportRevision
         return outputURL
     }
 
@@ -556,6 +589,7 @@ public final class SupportDiagnosticsService {
 
         cachedReportText = (revision, text)
         let failure = file?.publish(to: exportFileURL)
+        if includeFile, failure == nil { exportedRevision = revision }
         return SupportDiagnosticPreparedExport(
             reportRevision: revision,
             fullText: text,
@@ -763,14 +797,18 @@ public final class SupportDiagnosticsService {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    private func restoreLastReport() {
-        let fileURL = reportFileURL
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+    nonisolated private static func readReport(at fileURL: URL) -> (report: SupportDiagnosticReport?, error: String?) {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return (nil, nil) }
         do {
-            lastReport = try JSONDecoder().decode(SupportDiagnosticReport.self, from: Data(contentsOf: fileURL))
+            return (try JSONDecoder().decode(SupportDiagnosticReport.self, from: Data(contentsOf: fileURL)), nil)
         } catch {
-            errorMessage = "无法恢复上次诊断报告：\(SupportDiagnosticSanitizer.text(error.localizedDescription))"
+            return (nil, "无法恢复上次诊断报告：\(SupportDiagnosticSanitizer.text(error.localizedDescription))")
         }
+    }
+
+    private func applyRestore(_ result: (report: SupportDiagnosticReport?, error: String?)) {
+        if let report = result.report { lastReport = report }
+        if let error = result.error { errorMessage = error }
     }
 
     @discardableResult
@@ -839,6 +877,7 @@ public final class SupportDiagnosticsService {
     private func saveAsync(
         generation: UInt64,
         errorPrefix: String,
+        alreadyPublished: Bool = false,
         makeReport: @escaping @Sendable () -> SupportDiagnosticReport
     ) async {
         guard generation == mutationGeneration else { return }
@@ -861,7 +900,7 @@ public final class SupportDiagnosticsService {
             result?.file.discard()
             return
         }
-        publish(result, errorPrefix: errorPrefix)
+        publish(result, errorPrefix: errorPrefix, alreadyPublished: alreadyPublished)
     }
 
     nonisolated private static func waitForResult<Value: Sendable>(of task: Task<Value, Never>) async -> Value {
@@ -872,14 +911,15 @@ public final class SupportDiagnosticsService {
         }
     }
 
-    private func publish(_ prepared: PreparedSave, errorPrefix: String) {
+    private func publish(_ prepared: PreparedSave, errorPrefix: String, alreadyPublished: Bool = false) {
         var failure = prepared.file.publish(to: reportFileURL)
         do {
-            try invalidateExport()
+            // The user can export an error snapshot while its cache write is in flight.
+            if !alreadyPublished || exportedRevision != reportRevision { try invalidateExport() }
         } catch {
             failure = failure ?? SupportDiagnosticSanitizer.text(error.localizedDescription)
         }
-        lastReport = prepared.report
+        if !alreadyPublished { lastReport = prepared.report }
         errorMessage = failure.map { errorPrefix + $0 }
     }
 

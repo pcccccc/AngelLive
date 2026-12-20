@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Synchronization
 import Testing
 @testable import AngelLiveCore
@@ -133,7 +134,7 @@ struct RoomTitleTranslationTests {
     }
 
     @Test @MainActor
-    func cloudAvailabilitySeparatesConfigurationCredentialsAndSecureStorage() throws {
+    func cloudAvailabilitySeparatesConfigurationCredentialsAndSecureStorage() async throws {
         let fixture = SettingsFixture()
         fixture.settings.engine = .llm
         #expect(fixture.settings.availabilityError == .cloudConfigurationRequired)
@@ -145,6 +146,8 @@ struct RoomTitleTranslationTests {
         )
         #expect(fixture.settings.availabilityError == nil)
         fixture.secrets.readError = true
+        #expect(fixture.settings.availabilityError == nil)
+        await fixture.settings.reloadAPIKey()
         #expect(fixture.settings.availabilityError == .secureStorage)
         fixture.secrets.readError = false
         try fixture.settings.deleteAPIKey()
@@ -184,7 +187,7 @@ struct RoomTitleTranslationTests {
     }
 
     @Test @MainActor
-    func mismatchedKeychainEndpointIsNeverReused() throws {
+    func mismatchedKeychainEndpointIsNeverReused() async throws {
         let fixture = SettingsFixture()
         try fixture.settings.saveCloudConfiguration(
             baseURL: "https://first.example.invalid/v1",
@@ -200,9 +203,120 @@ struct RoomTitleTranslationTests {
             defaults: fixture.defaults,
             secretStorage: fixture.secrets
         )
+        await #expect(throws: RoomTranslationError.apiKeyRequired) {
+            _ = try await restored.cloudConfigurationAsync()
+        }
         #expect(!restored.hasAPIKey)
         #expect(throws: RoomTranslationError.apiKeyRequired) {
             _ = try restored.cloudConfiguration()
+        }
+    }
+
+    @Test @MainActor
+    func coldCloudConfigurationSharesOneBackgroundReadUntilExplicitMutation() async throws {
+        let fixture = SettingsFixture()
+        let endpoint = "https://translation.example.invalid/v1"
+        fixture.settings.engine = .llm
+        fixture.settings.isEnabled = true
+        fixture.settings.isDanmakuEnabled = true
+        try fixture.settings.saveCloudConfiguration(baseURL: endpoint, model: "first", apiKey: "fixture-secret")
+        let restored = RoomTranslationSettings(defaults: fixture.defaults, secretStorage: fixture.secrets)
+        #expect(fixture.secrets.readCount == 0)
+        #expect(!restored.hasAPIKey)
+        #expect(restored.availabilityError == nil)
+
+        async let first = restored.cloudConfigurationAsync()
+        async let second = restored.cloudConfigurationAsync()
+        let credentials = try await (first, second)
+        #expect(credentials.0.apiKey == "fixture-secret")
+        #expect(credentials.1.model == "first")
+        #expect(restored.hasAPIKey)
+
+        let provider = RecordingTranslationProvider(result: "translated")
+        let detector = BackgroundLanguageDetector()
+        let titles = RoomTitleTranslationService(
+            settings: restored, languageDetector: detector, appleProvider: provider, llmProvider: provider
+        )
+        let messages = DanmakuTranslationPipeline(
+            settings: restored, languageDetector: detector, appleProvider: provider, llmProvider: provider,
+            broker: DanmakuTranslationBroker(cloudMinimumRequestInterval: .zero)
+        )
+        for index in 0..<4 {
+            await titles.translate("title \(index)")
+            let result = await withCheckedContinuation { continuation in
+                messages.enqueue(.init(text: "message \(index)", nickname: "viewer", color: 0xFFFFFF)) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            #expect(result.text == "translated")
+            #expect(try restored.cloudConfiguration().model == "first")
+        }
+        #expect(await provider.callCount == 8)
+        #expect(fixture.secrets.readCount == 1)
+        #expect(!fixture.secrets.readOnMainThread)
+
+        try restored.saveCloudConfiguration(baseURL: endpoint, model: "second", apiKey: "")
+        #expect(try await restored.cloudConfigurationAsync().model == "second")
+        try restored.saveCloudConfiguration(baseURL: endpoint, model: "third", apiKey: "fixture-replacement")
+        #expect(try restored.cloudConfiguration().apiKey == "fixture-replacement")
+        #expect(fixture.secrets.readCount == 1)
+        await restored.reloadAPIKey()
+        #expect(try await restored.cloudConfigurationAsync().apiKey == "fixture-replacement")
+        #expect(fixture.secrets.readCount == 2)
+        try restored.deleteAPIKey()
+        #expect(!restored.hasAPIKey)
+        await #expect(throws: RoomTranslationError.apiKeyRequired) { _ = try await restored.cloudConfigurationAsync() }
+        #expect(fixture.secrets.readCount == 2)
+    }
+
+    @Test @MainActor
+    func aTitleCompletionInvalidatesOnlyItsOwnObservedKey() async {
+        let fixture = SettingsFixture()
+        fixture.settings.isEnabled = true
+        let provider = RecordingTranslationProvider(result: "translated")
+        let service = makeService(fixture: fixture, provider: provider)
+        let invalidations = Mutex<[String]>([])
+        for title in ["first", "second"] {
+            withObservationTracking {
+                _ = service.displayTitle(for: title)
+            } onChange: {
+                invalidations.withLock { $0.append(title) }
+            }
+        }
+        await service.translate("second")
+        #expect(invalidations.withLock { $0 } == ["second"])
+        #expect(service.displayTitle(for: "second") == "translated")
+        #expect(service.displayTitle(for: "first") == "first")
+        await service.translate("first")
+        #expect(invalidations.withLock { $0 } == ["second", "first"])
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func anOutstandingReadCannotRestoreADeletedOrReplacedKey(delete: Bool) async throws {
+        let fixture = SettingsFixture()
+        let (started, didStart) = AsyncStream.makeStream(of: Void.self)
+        let (release, resume) = AsyncStream.makeStream(of: Void.self)
+        let storage = MemoryTranslationSecretStorage {
+            didStart.yield(())
+            for await _ in release { break }
+        }
+        let settings = RoomTranslationSettings(defaults: fixture.defaults, secretStorage: storage)
+        let endpoint = "https://translation.example.invalid/v1"
+        try settings.saveCloudConfiguration(baseURL: endpoint, model: "model", apiKey: "fixture-previous")
+        let reload = Task { await settings.reloadAPIKey() }
+        for await _ in started { break }
+        if delete {
+            try settings.deleteAPIKey()
+        } else {
+            try settings.saveCloudConfiguration(baseURL: endpoint, model: "model", apiKey: "fixture-current")
+        }
+        resume.finish()
+        await reload.value
+        #expect(settings.hasAPIKey == !delete)
+        if delete {
+            #expect(throws: RoomTranslationError.apiKeyRequired) { _ = try settings.cloudConfiguration() }
+        } else {
+            #expect(try settings.cloudConfiguration().apiKey == "fixture-current")
         }
     }
 
@@ -712,15 +826,44 @@ private final class SettingsFixture {
     }
 }
 
-private final class MemoryTranslationSecretStorage: RoomTranslationSecretStorage {
-    var data: Data?
-    var readError = false
-    func read() throws -> Data? {
-        if readError { throw RoomTranslationError.secureStorage }
+private final class MemoryTranslationSecretStorage: RoomTranslationSecretStorage, Sendable {
+    private struct State {
+        var data: Data?
+        var readError = false
+        var readCount = 0
+        var readOnMainThread = false
+    }
+    private let state = Mutex(State())
+    private let didRead: @Sendable () async -> Void
+    init(didRead: @escaping @Sendable () async -> Void = {}) { self.didRead = didRead }
+    var readError: Bool {
+        get { state.withLock { $0.readError } }
+        set { state.withLock { $0.readError = newValue } }
+    }
+    var readCount: Int { state.withLock { $0.readCount } }
+    var readOnMainThread: Bool { state.withLock { $0.readOnMainThread } }
+    @concurrent func readForWarmup() async throws -> Data? {
+        let data = try read()
+        await didRead()
         return data
     }
-    func write(_ data: Data) throws { self.data = data }
-    func delete() throws { data = nil }
+    func read() throws -> Data? {
+        try state.withLock {
+            $0.readCount += 1
+            $0.readOnMainThread = $0.readOnMainThread || Thread.isMainThread
+            if $0.readError { throw RoomTranslationError.secureStorage }
+            return $0.data
+        }
+    }
+    func write(_ data: Data) throws { state.withLock { $0.data = data } }
+    func delete() throws { state.withLock { $0.data = nil } }
+}
+
+private struct BackgroundLanguageDetector: RoomTitleLanguageDetecting {
+    func sourceLanguage(for text: String) -> String? {
+        #expect(!Thread.isMainThread)
+        return "en"
+    }
 }
 
 private struct FixedLanguageDetector: RoomTitleLanguageDetecting {

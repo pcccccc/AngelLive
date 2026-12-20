@@ -33,7 +33,7 @@ struct MacVodPlayerView: View {
     @State private var volumeEditing = false
     private var volumeExpanded: Bool { volumeHovered || volumeEditing || voiceOverEnabled }
     @State private var timelineClock = MacPlayerTimelineClock()
-    @State private var duration = 0.0
+    private var duration: Double { timelineClock.duration }
     @State private var seek: Scrub?
     @State private var seekCommitInFlight = false
     @State private var seekTask: Task<Void, Never>?
@@ -53,7 +53,7 @@ struct MacVodPlayerView: View {
     @State private var controlsRevealed = true
     @State private var pointerOverControls = false
     @State private var bottomFrame = CGRect.null
-    @State private var hideTask: Task<Void, Never>?
+    @State private var controlsIdleWait = PlayerIdleWait()
     @State private var sleepActivity: NSObjectProtocol?
     @State private var countdown = 8
     @State private var creditsHeight: CGFloat = 0
@@ -62,7 +62,6 @@ struct MacVodPlayerView: View {
         let id: UUID
         let duration: Double
         let resume: Bool
-        var target: Double
     }
 
     private enum PlaybackError: Error {
@@ -104,8 +103,7 @@ struct MacVodPlayerView: View {
     var body: some View {
         let content = viewport
             .background(MacFullUIWindowProbe(window: $playerWindow))
-            .background(PlayerCursorAutoHide(hideDelay: 3, keepsCursorVisible: holdsControls
-                                              || pointerOverControls || countdownOffer != nil))
+            .background(FullUIPlayerCursor(keepsVisible: holdsControls || pointerOverControls || countdownOffer != nil))
             .macPlayerWindowState(playerWindow) {
                 isFullscreen = playerWindow?.styleMask.contains(.fullScreen) == true
             }
@@ -149,21 +147,21 @@ struct MacVodPlayerView: View {
                     ZStack { status }
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isLoading)
                 }
-                if isScrubbing, let seek {
-                    MacPlayerScrubPreview(position: seek.target, duration: seek.duration, state: seekPreview.state)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                if isScrubbing {
+                    MacPlayerTimelinePreview(clock: timelineClock, seekPreview: seekPreview)
                 }
                 if let countdownOffer { creditsCard(countdownOffer, size: geometry.size) }
                 panels(size: geometry.size)
             }
             .coordinateSpace(name: MacPlayerChrome.hoverSpace)
             .onContinuousHover(coordinateSpace: .named(MacPlayerChrome.hoverSpace)) { phase in
+                let overControls: Bool
                 switch phase {
                 case .active(let point):
-                    pointerOverControls = (0..<(inset + controlHeight)).contains(point.y) || bottomFrame.contains(point)
-                case .ended: pointerOverControls = false
+                    overControls = (0..<(inset + controlHeight)).contains(point.y) || bottomFrame.contains(point)
+                case .ended: overControls = false
                 }
+                if pointerOverControls != overControls { pointerOverControls = overControls }
                 revealControls()
             }
         }
@@ -202,8 +200,7 @@ struct MacVodPlayerView: View {
                 seekCommitInFlight = false
                 seekPreview.cancel()
                 refreshPlaybackStatus()
-                timelineClock.currentTime = 0
-                duration = 0
+                timelineClock.reset()
                 countdown = 8
             }
             .onChange(of: model.progressWarning) { _, message in
@@ -378,12 +375,12 @@ struct MacVodPlayerView: View {
 
     private var progressRow: some View {
         MacSampledPlayerProgressRow(
-            clock: timelineClock, duration: duration, seekTarget: seek?.target, isCommitting: seekCommitInFlight,
+            clock: timelineClock, isCommitting: seekCommitInFlight,
             isScrubbing: isScrubbing, canSeek: canSeek && !seekCommitInFlight,
             updatePosition: updateSeek,
             onEditingChanged: { editing in
                 if editing { _ = beginSeek() }
-                else if let seek { finishSeek(seek.target) }
+                else if seek != nil { finishSeek(timelineClock.seekValue) }
             }, onCancel: { finishSeek(nil) }, seekBy: seekBy, cues: cueTimes
         )
     }
@@ -613,11 +610,13 @@ struct MacVodPlayerView: View {
             if seek == nil, !controller.isRestoring(for: id), let sample = controller.timeSample(for: id),
                sample.current.isFinite, sample.duration.isFinite, sample.duration > 0 {
                 let currentTime = max(0, sample.current)
-                timelineClock.currentTime = currentTime
-                duration = sample.duration
-                model.playbackReady(id: id, duration: duration)
-                model.recordProgress(id: id, position: currentTime, duration: duration)
-                if let marker = model.playback?.creditsMarker, currentTime < marker.start { countdown = 8 }
+                if controlsVisible { timelineClock.update(sample) }
+                // The model still needs samples for progress, intro/credits markers and autoplay.
+                model.playbackReady(id: id, duration: sample.duration)
+                model.recordProgress(id: id, position: currentTime, duration: sample.duration)
+                if countdown != 8, let marker = model.playback?.creditsMarker, currentTime < marker.start {
+                    countdown = 8
+                }
             }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
@@ -635,18 +634,26 @@ struct MacVodPlayerView: View {
     }
 
     private func revealControls() {
-        controlsRevealed = true
-        hideTask?.cancel()
-        guard !isLeaving, !holdsControls, !pointerOverControls, countdownOffer == nil else { return }
-        hideTask = Task { @MainActor in
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        if !controlsRevealed {
+            if seek == nil, let sample = controller.timeSample(for: model.playback?.id),
+               sample.current.isFinite, sample.duration.isFinite, sample.duration > 0 {
+                timelineClock.update(sample)
+            }
+            controlsRevealed = true
+        }
+        guard !isLeaving, !holdsControls, !pointerOverControls, countdownOffer == nil else {
+            controlsIdleWait.cancel()
+            return
+        }
+        controlsIdleWait.extend {
             guard !isLeaving, !holdsControls, !pointerOverControls, countdownOffer == nil else { return }
             controlsRevealed = false
         }
     }
 
     private func refreshPlaybackStatus() {
-        playbackStatus = controller.playbackStatus(for: model.playback?.id)
+        let status = controller.playbackStatus(for: model.playback?.id)
+        if playbackStatus != status { playbackStatus = status }
     }
 
     private func togglePlayback() {
@@ -703,15 +710,15 @@ struct MacVodPlayerView: View {
         guard seek == nil, canSeek, let id = model.playback?.id, model.beginScrubbing(playbackID: id) else {
             return false
         }
-        seek = Scrub(id: id, duration: duration, resume: controller.wantsPlayback && !model.hasFinished,
-                     target: timelineClock.currentTime)
+        timelineClock.seekValue = timelineClock.currentTime
+        seek = Scrub(id: id, duration: duration, resume: controller.wantsPlayback && !model.hasFinished)
         controller.pause()
         return true
     }
 
     private func updateSeek(_ position: Double) {
         guard !seekCommitInFlight, let playback = model.playback, seek?.id == playback.id else { return }
-        seek?.target = position
+        timelineClock.seekValue = position
         seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: position)
     }
 
@@ -743,7 +750,9 @@ struct MacVodPlayerView: View {
     }
 
     private func seekBy(_ offset: Double) {
-        guard let sample = controller.timeSample(for: model.playback?.id), beginSeek() else { return }
+        guard let sample = controller.timeSample(for: model.playback?.id) else { return }
+        if !controlsVisible { timelineClock.update(sample) }
+        guard beginSeek() else { return }
         finishSeek(sample.current + offset)
     }
 
@@ -821,11 +830,15 @@ struct MacVodPlayerView: View {
         guard !isLeaving else { return }
         isLeaving = true
         persistProgress()
-        hideTask?.cancel()
+        controlsIdleWait.cancel()
         seekTask?.cancel()
         seekPreview.cancel()
         operation?.cancel()
         model.cancel()
+        Task {
+            do { try await VodProgressStore.shared.flushPendingWrites() }
+            catch { Logger.warning("点播播放进度写入失败", category: .player) }
+        }
         controller.stop()
         playbackSession.invalidate()
         updateSleepActivity(false)

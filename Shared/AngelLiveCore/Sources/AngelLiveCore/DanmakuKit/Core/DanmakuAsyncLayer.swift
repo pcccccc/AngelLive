@@ -47,9 +47,12 @@ public class DanmakuAsyncLayer: CALayer {
     
     public var didDisplay: ((_ layer: DanmakuAsyncLayer, _ finished: Bool) -> Void)?
     
-    /// The number of queues to draw the danmaku.
-    nonisolated(unsafe) public static var drawDanmakuQueueCount = 16 {
+    private static let maximumQueueCount = min(max(ProcessInfo.processInfo.activeProcessorCount, 2), 4)
+
+    /// Smaller pools may be requested, but never exceed the device's rendering budget.
+    nonisolated(unsafe) public static var drawDanmakuQueueCount = maximumQueueCount {
         didSet {
+            drawDanmakuQueueCount = min(max(drawDanmakuQueueCount, 1), maximumQueueCount)
             guard drawDanmakuQueueCount != oldValue else { return }
             pool = nil
             createPoolIfNeed()
@@ -57,6 +60,14 @@ public class DanmakuAsyncLayer: CALayer {
     }
 
     private let sentinel = Sentinel()
+    // Like contents, this count belongs to the layer's display/finish callbacks on main.
+    // A worker can still be reading the current cell model after cancellation.
+    private var activeDisplays = 0
+
+    func cancelForReuse() -> Bool {
+        sentinel.increase()
+        return activeDisplays == 0
+    }
 
     nonisolated(unsafe) private static var pool: DanmakuQueuePool?
     
@@ -118,8 +129,10 @@ public class DanmakuAsyncLayer: CALayer {
             // 只能用弱引用盒携带 self 穿过绘制队列;盒内引用仅在主 actor 闭包里解包使用,
             // 与 CALayer 的主线程契约一致。
             let ref = WeakLayerRef(layer: self)
+            activeDisplays += 1
             let finish: @MainActor @Sendable (_ image: CGImage?, _ drawn: Bool) -> Void = { image, drawn in
                 guard let self = ref.layer else { return }
+                self.activeDisplays -= 1
                 if drawn, !isCancelled() {
                     self.contents = image
                     self.didDisplay?(self, true)
@@ -128,7 +141,10 @@ public class DanmakuAsyncLayer: CALayer {
                 }
             }
             queue.async {
-                guard !isCancelled() else { return }
+                guard !isCancelled() else {
+                    DispatchQueue.main.async { finish(nil, false) }
+                    return
+                }
                 func draw(in context: CGContext) {
                     if opaque {
                         context.saveGState()
@@ -149,6 +165,7 @@ public class DanmakuAsyncLayer: CALayer {
                 UIGraphicsBeginImageContextWithOptions(size, opaque, scale)
                 guard let context = UIGraphicsGetCurrentContext() else {
                     UIGraphicsEndImageContext()
+                    DispatchQueue.main.async { finish(nil, false) }
                     return
                 }
                 draw(in: context)
@@ -201,9 +218,6 @@ public class DanmakuAsyncLayer: CALayer {
                                       bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.scaleBy(x: scale, y: scale)
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         draw(context)
         return context.makeImage()
     }
@@ -217,7 +231,7 @@ public class DanmakuAsyncLayer: CALayer {
 
     private static func createPoolIfNeed() {
         guard DanmakuAsyncLayer.pool == nil else { return }
-        DanmakuAsyncLayer.pool = DanmakuQueuePool(name: "com.DanmakuKit.DanmakuAsynclayer", queueCount: DanmakuAsyncLayer.drawDanmakuQueueCount, qos: .userInteractive)
+        DanmakuAsyncLayer.pool = DanmakuQueuePool(name: "com.DanmakuKit.DanmakuAsynclayer", queueCount: DanmakuAsyncLayer.drawDanmakuQueueCount, qos: .userInitiated)
     }
 
     private var queue: DispatchQueue {

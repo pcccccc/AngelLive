@@ -96,6 +96,7 @@ public final class DanmakuMixedCellModel: DanmakuCellModel {
 
     private static func measure(text: String, font: DanmakuFont) -> CGSize {
 #if canImport(AppKit) && !canImport(UIKit)
+        DanmakuTextDrawing.baselineOffset(for: font)
         let attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font as CTFont
         ]

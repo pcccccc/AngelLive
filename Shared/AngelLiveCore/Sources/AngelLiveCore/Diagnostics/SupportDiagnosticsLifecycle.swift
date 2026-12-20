@@ -15,9 +15,7 @@ private struct SupportDiagnosticsHostModifier: ViewModifier {
         content
             .supportDiagnosticsEnabled(enabled)
             .onChange(of: enabled) { _, enabled in
-                if !enabled, SupportDiagnosticsService.shared.isRecording {
-                    SupportDiagnosticsService.shared.stopRecording()
-                }
+                if !enabled { SupportDiagnosticsService.shared.stopRecordingIfNeeded() }
             }
             .onChange(of: scenePhase) { previous, current in
                 guard enabled else { return }

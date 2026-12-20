@@ -281,7 +281,10 @@ public final class PluginConsoleService: @unchecked Sendable {
     private static let maxDiagnosticBodyBytesPerSession = 32 * 1_024 * 1_024
     private static let minimumRetainedBodyBytes = 4 * 1_024
 
-    @MainActor public private(set) var entries: [PluginConsoleEntry] = []
+    @MainActor private(set) var entriesRevision: UInt64 = 0
+    @MainActor public private(set) var entries: [PluginConsoleEntry] = [] {
+        didSet { entriesRevision &+= 1 }
+    }
     @MainActor public private(set) var diagnosticEntries: [PluginConsoleEntry] = []
 
     /// 诊断 session 会由 FullUI 显式开启。锁只保护这个很小的跨隔离状态；
@@ -289,6 +292,7 @@ public final class PluginConsoleService: @unchecked Sendable {
     @ObservationIgnored private let diagnosticStateLock = NSLock()
     @ObservationIgnored private var storedDiagnosticSessionID: UUID?
     @MainActor @ObservationIgnored private var omissionSummaries: [UUID: PluginConsoleOmissionSummary] = [:]
+    @MainActor @ObservationIgnored private var pendingBodyUpdates: [BodyUpdateKey: UUID] = [:]
 
     init() {}
 
@@ -348,26 +352,98 @@ public final class PluginConsoleService: @unchecked Sendable {
         responseBody: String? = nil,
         errorMessage: String? = nil
     ) {
-        updateEntry(id: id) { entry in
-            let sanitize = entry.diagnosticSessionID != nil
-            entry.status = status
-            entry.duration = duration
-            entry.responseBody = sanitize
-                ? responseBody.map { SupportDiagnosticSanitizer.body($0) }
-                : responseBody
-            entry.errorMessage = sanitize
-                ? errorMessage.map { SupportDiagnosticSanitizer.text($0) }
-                : errorMessage
-        }
+        applySynchronously(.status(status, duration, responseBody, errorMessage), id: id)
     }
 
     @MainActor
     public func updateRequest(id: UUID, body: String?) {
-        updateEntry(id: id) { entry in
-            entry.requestBody = entry.diagnosticSessionID == nil
-                ? body
-                : body.map { SupportDiagnosticSanitizer.body($0) }
+        applySynchronously(.request(body), id: id)
+    }
+
+    @MainActor
+    func updateStatusAsync(
+        id: UUID,
+        status: PluginConsoleEntryStatus,
+        duration: TimeInterval? = nil,
+        responseBody: String? = nil,
+        errorMessage: String? = nil
+    ) async {
+        await applyAsync(.status(status, duration, responseBody, errorMessage), id: id)
+    }
+
+    @MainActor
+    func updateRequestAsync(id: UUID, body: String?) async {
+        await applyAsync(.request(body), id: id)
+    }
+
+    private enum BodyUpdateKey: Hashable {
+        case request(UUID), status(UUID)
+    }
+
+    private enum BodyUpdate: Sendable {
+        case request(String?)
+        case status(PluginConsoleEntryStatus, TimeInterval?, String?, String?)
+
+        func key(for id: UUID) -> BodyUpdateKey {
+            switch self {
+            case .request: .request(id)
+            case .status: .status(id)
+            }
         }
+
+        @concurrent
+        func sanitizedAsync() async -> Self {
+            sanitized()
+        }
+
+        func sanitized() -> Self {
+            switch self {
+            case .request(let body):
+                return .request(body.map { SupportDiagnosticSanitizer.body($0) })
+            case .status(let status, let duration, let response, let error):
+                return .status(status, duration, response.map { SupportDiagnosticSanitizer.body($0) },
+                               error.map { SupportDiagnosticSanitizer.text($0) })
+            }
+        }
+
+        func apply(to entry: inout PluginConsoleEntry) {
+            switch self {
+            case .request(let body):
+                entry.requestBody = body
+            case .status(let status, let duration, let response, let error):
+                entry.status = status
+                entry.duration = duration
+                entry.responseBody = response
+                entry.errorMessage = error
+            }
+        }
+    }
+
+    @MainActor
+    private func applySynchronously(_ update: BodyUpdate, id: UUID) {
+        guard let context = invocationContext(for: id) else { return }
+        pendingBodyUpdates.removeValue(forKey: update.key(for: id))
+        let value = context.diagnosticSessionID == nil ? update : update.sanitized()
+        updateEntry(id: id, mutation: value.apply)
+    }
+
+    @MainActor
+    private func applyAsync(_ update: BodyUpdate, id: UUID) async {
+        guard let context = invocationContext(for: id) else { return }
+        guard let sessionID = context.diagnosticSessionID else {
+            updateEntry(id: id, mutation: update.apply)
+            return
+        }
+        let key = update.key(for: id)
+        let ticket = UUID()
+        pendingBodyUpdates[key] = ticket
+        let value = await update.sanitizedAsync()
+        guard pendingBodyUpdates[key] == ticket else { return }
+        pendingBodyUpdates.removeValue(forKey: key)
+        // A late callback may still update the developer console. updateEntry only
+        // mirrors it into the diagnostic buffer if its original session is active.
+        guard invocationContext(for: id)?.diagnosticSessionID == sessionID else { return }
+        updateEntry(id: id, mutation: value.apply)
     }
 
     @MainActor
@@ -480,6 +556,7 @@ public final class PluginConsoleService: @unchecked Sendable {
 
     @MainActor
     public func clear() {
+        pendingBodyUpdates.removeAll()
         entries.removeAll()
         diagnosticEntries.removeAll()
         omissionSummaries.removeAll()
@@ -823,7 +900,9 @@ public final class PluginConsoleService: @unchecked Sendable {
         byteLimit: Int
     ) -> Int {
         func truncated(_ text: String) -> (value: String, omitted: Int) {
-            let value = SupportDiagnosticSanitizer.body(text, limit: byteLimit)
+            // Diagnostic bodies were redacted before insertion. Shrinking the
+            // buffer must not rerun the redactor over the retained megabytes.
+            let value = SupportDiagnosticSanitizer.truncate(text, limit: byteLimit)
             return (value, max(0, text.utf8.count - value.utf8.count))
         }
 

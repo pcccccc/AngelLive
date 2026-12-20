@@ -5,6 +5,7 @@ import SharedAssets
 internal import AVFoundation
 import SwiftUI
 #if canImport(KSPlayer)
+import AngelLiveDependencies
 import KSPlayer
 #endif
 
@@ -29,6 +30,186 @@ enum MacPlayerChrome {
 extension EnvironmentValues {
     @Entry var macPlayerAcceptsCommands = true
 }
+
+/// The sleeper checks the latest deadline on waking. Moving the pointer only updates the deadline.
+@MainActor
+final class PlayerIdleWait {
+    private var deadline = ContinuousClock.now
+    private var task: Task<Void, Never>?
+
+    func extend(onIdle: @escaping @MainActor () -> Void) {
+        deadline = .now + .seconds(3)
+        guard task == nil else { return }
+        task = Task {
+            while deadline > .now {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            task = nil
+            onIdle()
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+}
+
+struct FullUIPlayerCursor: NSViewRepresentable {
+    let keepsVisible: Bool
+
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+    func updateNSView(_ view: CursorView, context: Context) { view.keepsVisible = keepsVisible }
+
+    final class CursorView: NSView {
+        var keepsVisible = false {
+            didSet { if oldValue != keepsVisible { activity() } }
+        }
+        private let idleWait = PlayerIdleWait()
+        private var monitor: Any?
+        private var pointerTrackingArea: NSTrackingArea?
+        private var didHide = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if window !== newWindow {
+                restoreCursor()
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+                NotificationCenter.default.removeObserver(self)
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, monitor == nil else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey(_:)),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey(_:)),
+                                                   name: NSWindow.didBecomeKeyNotification, object: window)
+            window.acceptsMouseMovedEvents = true
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [
+                .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown,
+                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
+            ]) { [weak self] event in
+                if let self, event.window === self.window { self.activity() }
+                return event
+            }
+            activity()
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let pointerTrackingArea { removeTrackingArea(pointerTrackingArea) }
+            let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect,
+                .mouseEnteredAndExited, .enabledDuringMouseDrag], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            pointerTrackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { activity() }
+        override func mouseExited(with event: NSEvent) { restoreCursor() }
+
+        private func activity() {
+            showCursor()
+            guard !keepsVisible, window?.isKeyWindow == true else {
+                idleWait.cancel()
+                return
+            }
+            idleWait.extend { [weak self] in
+                guard let self, !keepsVisible, let window, window.isKeyWindow, window.isVisible,
+                      bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)),
+                      NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
+                else { return }
+                NSCursor.hide()
+                didHide = true
+            }
+        }
+
+        @objc private func windowResignedKey(_ notification: Notification) { restoreCursor() }
+        @objc private func windowBecameKey(_ notification: Notification) { activity() }
+
+        private func restoreCursor() {
+            idleWait.cancel()
+            showCursor()
+        }
+
+        private func showCursor() {
+            if didHide {
+                NSCursor.unhide()
+                didHide = false
+            }
+        }
+
+        isolated deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            restoreCursor()
+        }
+    }
+}
+
+/// Only the timeline and the scrub preview observe the rapidly changing time values.
+@MainActor
+@Observable
+final class MacPlayerTimelineClock {
+    var currentTime = 0.0
+    var duration = 0.0
+    var seekValue = 0.0
+
+    func update(_ sample: (current: Double, duration: Double)) {
+        let position = sample.current.isFinite ? max(0, sample.current) : 0
+        let total = sample.duration.isFinite ? max(0, sample.duration) : 0
+        if currentTime != position { currentTime = position }
+        if duration != total { duration = total }
+    }
+
+    func reset() {
+        currentTime = 0
+        duration = 0
+        seekValue = 0
+    }
+}
+
+struct MacSampledPlayerProgressRow: View {
+    let clock: MacPlayerTimelineClock
+    let isCommitting: Bool
+    let isScrubbing: Bool
+    let canSeek: Bool
+    let updatePosition: @MainActor @Sendable (Double) -> Void
+    let onEditingChanged: (Bool) -> Void
+    let onCancel: () -> Void
+    let seekBy: (Double) -> Void
+    var cues: [Double] = []
+
+    var body: some View {
+        if clock.duration > 0 {
+            let seekTarget = isScrubbing || isCommitting ? clock.seekValue : nil
+            MacPlayerProgressRow(
+                currentTime: isCommitting ? seekTarget ?? clock.currentTime : clock.currentTime,
+                duration: clock.duration,
+                position: Binding(get: { seekTarget ?? clock.currentTime }, set: updatePosition),
+                isScrubbing: isScrubbing, canSeek: canSeek, onEditingChanged: onEditingChanged,
+                onCancel: onCancel, seekBy: seekBy, cues: cues
+            )
+        }
+    }
+}
+
+#if canImport(KSPlayer)
+struct MacPlayerTimelinePreview: View {
+    let clock: MacPlayerTimelineClock
+    let seekPreview: SeekPreviewModel
+
+    var body: some View {
+        MacPlayerScrubPreview(position: clock.seekValue, duration: clock.duration, state: seekPreview.state)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+#endif
 
 extension View {
     func macPlayerGlass(in shape: some Shape, interactive: Bool = true) -> some View {

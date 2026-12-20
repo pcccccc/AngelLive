@@ -244,6 +244,7 @@ struct ShortDramaPlaybackModelTests {
         await model.selectEpisode(id: secondEpisode)
         _ = try record(model, position: 17)
         model.cancel()
+        try await fixture.progressStore.flushPendingWrites()
 
         let reentryFixture = PlaybackFixture(progressStore: ShortDramaProgressStore(directory: fixture.directory))
         let reentry = reentryFixture.model()
@@ -258,6 +259,7 @@ struct ShortDramaPlaybackModelTests {
         #expect(reentry.beginScrubbing(playbackID: restoredID))
         await reentry.completeScrubbing(playbackID: restoredID, targetTime: 4, duration: 100,
                                        seekSucceeded: true, resumePlayback: false)
+        try await reentryFixture.progressStore.flushPendingWrites()
         #expect(try ShortDramaProgressStore(directory: fixture.directory).load(for: fixture.progressKey)
             .episodes[secondEpisode]?.position == 4)
         await reentry.selectEpisode(id: firstEpisode)
@@ -397,6 +399,7 @@ struct ShortDramaPlaybackModelTests {
         firstWindow.recordProgress(id: firstID, position: 40, duration: 100)
         secondWindow.recordProgress(id: secondID, position: 25, duration: 100)
         firstWindow.flushProgress()
+        try await fixture.progressStore.flushPendingWrites()
         let disk = try ShortDramaProgressStore(directory: fixture.directory).load(for: fixture.progressKey)
         #expect(disk.episodes[firstEpisode]?.position == 40)
         #expect(disk.episodes[secondEpisode]?.position == 25)
@@ -421,6 +424,7 @@ struct ShortDramaPlaybackModelTests {
         }
         #expect(try fixture.progressStore.load(for: fixture.progressKey).lastEpisodeID == activeEpisode)
         pausedWindow.cancel()
+        try await fixture.progressStore.flushPendingWrites()
         #expect(try ShortDramaProgressStore(directory: fixture.directory).load(for: fixture.progressKey).lastEpisodeID == activeEpisode)
     }
 

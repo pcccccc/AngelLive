@@ -289,6 +289,78 @@ struct PlaylistPlatformServiceTests {
 
 @Suite("Playlist instances and identity")
 struct PlaylistInstanceStoreTests {
+    @Test("Async persistence can read the last committed list during a reload or write")
+    func snapshotRemainsAvailableDuringIO() async throws {
+        final class Probe: PlaylistInstancePersistence {
+            let memory = PlaylistInstanceMemoryPersistence()
+            // Only the callback handle is synchronized. Invoke it outside this lock.
+            let onAccess = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+            func load() throws -> Data? {
+                let probe = onAccess.withLock { $0 }
+                probe?()
+                return try memory.load()
+            }
+            func save(_ data: Data) throws {
+                let probe = onAccess.withLock { $0 }
+                probe?()
+                try memory.save(data)
+            }
+        }
+        let persistence = Probe()
+        let store = PlaylistInstanceStore(persistence: persistence, warmInBackground: true)
+        let instance = try await store.addAsync(
+            name: "Initial", iconURL: nil, sourceURL: "https://source-a.example.invalid/list"
+        )
+        await store.warmUp()
+        try await confirmation(expectedCount: 2) { access in
+            persistence.onAccess.withLock { callback in
+                callback = { [weak store] in
+                    #expect(!Thread.isMainThread)
+                    #expect(store?.instance(id: instance.id) == instance)
+                    access()
+                }
+            }
+            defer { persistence.onAccess.withLock { $0 = nil } }
+            try await store.reload()
+            try await store.removeAsync(id: instance.id)
+        }
+        #expect(store.all().isEmpty)
+    }
+
+    @Test("concurrent async edits serialize with warmup, reload and legacy reads")
+    func asyncPersistence() async throws {
+        let persistence = PlaylistInstanceMemoryPersistence()
+        let legacy = PlaylistInstanceStore(persistence: persistence)
+        let first = try legacy.add(name: "Existing", iconURL: nil, sourceURL: "https://source-a.example.invalid/list")
+        let store = PlaylistInstanceStore(persistence: persistence, warmInBackground: true)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<12 {
+                group.addTask {
+                    try await store.addAsync(
+                        name: "List \(index)", iconURL: nil,
+                        sourceURL: "https://source-b.example.invalid/\(index)"
+                    )
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(await store.warmUp().count == 13)
+        let updated = try await store.updateAsync(id: first.id, name: "Edited", iconURL: nil, sourceURL: first.sourceURL)
+        #expect(store.instance(id: first.id) == updated)
+        try await store.removeAsync(id: first.id)
+        try await legacy.reload()
+        #expect(legacy.all().count == 12)
+        #expect(legacy.all() == store.all())
+        #expect(legacy.snapshot()?.tombstones[first.id] != nil)
+
+        let invalid = Data("invalid".utf8)
+        try persistence.save(invalid)
+        await #expect(throws: PlaylistInstanceError.storage) { try await store.reload() }
+        #expect(store.all() == legacy.all())
+        await #expect(throws: PlaylistInstanceError.storage) { try await store.removeAsync(id: updated.id) }
+        #expect(try persistence.load() == invalid)
+    }
+
     @Test("names are required and unique, URLs are validated")
     func validation() throws {
         let store = PlaylistInstanceStore(persistence: PlaylistInstanceMemoryPersistence())

@@ -383,9 +383,15 @@ private struct ThemeExportRequest: Equatable, Sendable {
             try data.write(to: url, options: .atomic)
             return PreparedTheme(request: self, url: url, document: ThemeDocument(data: data))
         } catch {
-            try? FileManager.default.removeItem(at: directory)
+            removeTemporaryThemeDirectory(directory)
             throw error
         }
+    }
+}
+
+private func removeTemporaryThemeDirectory(_ directory: URL) {
+    Task.detached(priority: .utility) {
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 
@@ -395,7 +401,7 @@ private struct PreparedTheme: Sendable {
     let document: ThemeDocument
 
     func remove() {
-        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        removeTemporaryThemeDirectory(url.deletingLastPathComponent())
     }
 }
 
@@ -576,7 +582,7 @@ private struct PlatformAppearanceThemeImportSheet: View {
             if let application { await apply(application) }
         }
         .themeAlert("无法导入外观主题", message: $errorMessage)
-        .onDisappear { try? FileManager.default.removeItem(at: directory) }
+        .onDisappear { removeTemporaryThemeDirectory(directory) }
     }
 
     private var matchSummaryText: LocalizedStringKey {

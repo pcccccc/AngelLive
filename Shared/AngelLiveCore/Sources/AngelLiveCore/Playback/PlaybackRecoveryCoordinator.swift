@@ -237,7 +237,7 @@ public final class PlaybackRecoveryCoordinator {
         healthyAccum = 0
         lastPlayhead = -1
         monitoring = true
-        phase = .healthy
+        if phase != .healthy { phase = .healthy }
         startDriverIfRequested()
     }
 
@@ -260,7 +260,7 @@ public final class PlaybackRecoveryCoordinator {
             enginePlaying = true
             startupElapsed = 0
             stallAccum = 0
-            if attempts == 0 { phase = .healthy }
+            if attempts == 0, phase != .healthy { phase = .healthy }
         case .ended:
             enginePlaying = false
             handleStreamEnd()
@@ -294,7 +294,7 @@ public final class PlaybackRecoveryCoordinator {
             monitoring = false
             enginePlaying = false
             healthyAccum = 0
-            phase = .idle
+            if phase != .idle { phase = .idle }
             stopDriver()
             return
         }
@@ -303,7 +303,7 @@ public final class PlaybackRecoveryCoordinator {
         } else if !isRecovering {
             // 从未起播就结束:真终局。
             monitoring = false
-            phase = .idle
+            if phase != .idle { phase = .idle }
         }
     }
 
@@ -325,7 +325,7 @@ public final class PlaybackRecoveryCoordinator {
                     if healthyAccum >= config.healthyConfirmSeconds {
                         attempts = 0
                         healthyAccum = 0
-                        phase = .healthy
+                        if phase != .healthy { phase = .healthy }
                     }
                 } else {
                     healthyAccum = 0
@@ -344,11 +344,11 @@ public final class PlaybackRecoveryCoordinator {
                 if healthyAccum >= config.healthyConfirmSeconds {
                     attempts = 0
                     healthyAccum = 0
-                    phase = .healthy
+                    if phase != .healthy { phase = .healthy }
                 }
             } else {
                 healthyAccum = 0
-                phase = .healthy
+                if phase != .healthy { phase = .healthy }
             }
             return
         }
@@ -365,7 +365,7 @@ public final class PlaybackRecoveryCoordinator {
                     // 网络在动、只是首帧慢:重置计时再等一轮,不消耗熔断预算。
                     startupElapsed = 0
                     startupBaselineBytes = sample.bytesRead
-                    phase = .suspect
+                    if phase != .suspect { phase = .suspect }
                 } else {
                     triggerRecovery(reason: "起播超时 \(Int(config.startupTimeout))s 无进度",
                                     startupFailure: .timeout)

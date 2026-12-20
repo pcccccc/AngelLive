@@ -21,6 +21,7 @@ public final class SeekPreviewModel {
     @ObservationIgnored private var playbackID: UUID?
     @ObservationIgnored private var lifecycleID = UUID()
     @ObservationIgnored private var generator: AVAssetImageGenerator?
+    @ObservationIgnored private let thumbnailWorker: SeekThumbnailWorker
     @ObservationIgnored private var thumbnailOptions: KSOptions?
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var thumbnailRequest: Task<Void, Never>?
@@ -32,7 +33,13 @@ public final class SeekPreviewModel {
     @ObservationIgnored private var thumbnails: [SeekPreviewFrame] = []
     @ObservationIgnored private var isDisplaying = false
 
-    public init() {}
+    public init() {
+        thumbnailWorker = .shared
+    }
+
+    init(thumbnailWorker: SeekThumbnailWorker) {
+        self.thumbnailWorker = thumbnailWorker
+    }
 
     public func update(id: UUID, url: URL, quality: LiveQualityDetail, targetTime: Double) {
         guard targetTime.isFinite, targetTime >= 0 else { return }
@@ -73,6 +80,7 @@ public final class SeekPreviewModel {
         }
         isDisplaying = true
         guard !isUnavailable else {
+            if case .unavailable = state { return }
             state = .unavailable
             return
         }
@@ -82,7 +90,7 @@ public final class SeekPreviewModel {
         // Keep the last decoded frame visible while pursuing the next target. Its actualTime
         // tells the viewer where this approximate preview came from during continuous dragging.
         switch state {
-        case .frame: break
+        case .frame, .loading: break
         default: state = .loading
         }
         if usesThumbnailCache {
@@ -191,7 +199,7 @@ public final class SeekPreviewModel {
         guard isCurrent(id: id, lifecycle: lifecycle), let options = thumbnailOptions else { return }
         // The worker is shared across model instances, so a cancelled network read must
         // leave its single batch before any newly selected episode starts another one.
-        let frames = await SeekThumbnailWorker.shared.generate(url: url, options: options) { [weak self] frame in
+        let frames = await thumbnailWorker.generate(url: url, options: options) { [weak self] frame in
             Task { @MainActor [weak self] in
                 guard let self, self.playbackID == id, self.lifecycleID == lifecycle,
                       self.thumbnails.count < 24,
@@ -218,42 +226,106 @@ public final class SeekPreviewModel {
     private func showNearestThumbnail() {
         guard isDisplaying, let target = latestTarget,
               let frame = thumbnails.min(by: { abs($0.time - target) < abs($1.time - target) }) else { return }
+        if case let .frame(_, time) = state, time == frame.time { return }
         state = .frame(frame.image, actualTime: frame.time)
+    }
+
+    func waitForCurrentThumbnails() async {
+        await thumbnailRequest?.value
     }
 }
 
-private struct SeekPreviewFrame: Sendable {
+struct SeekPreviewFrame: Sendable {
     let image: CGImage
     let time: Double
+
+    init?(scaling image: CGImage, time: Double) {
+        self.init(sourceWidth: image.width, sourceHeight: image.height, time: time) { context in
+            context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            return true
+        }
+    }
+
+    // Retain only an independent thumbnail, even when the decoder reuses its buffers.
+    init?(sourceWidth: Int, sourceHeight: Int, time: Double, draw: (CGContext) -> Bool) {
+        guard time.isFinite, sourceWidth > 0, sourceHeight > 0 else { return nil }
+        let scale = min(1, 320 / Double(max(sourceWidth, sourceHeight)))
+        let width = max(1, Int(Double(sourceWidth) * scale))
+        let height = max(1, Int(Double(sourceHeight) * scale))
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        guard draw(context), let scaled = context.makeImage() else { return nil }
+        self.image = scaled
+        self.time = time
+    }
 }
 
-/// KSPlayer's batch API checks cancellation between frames. Opening/reading may finish only
-/// after the preview timeout; actor serialization prevents overlapping batches during that wait.
-private actor SeekThumbnailWorker {
-    static let shared = SeekThumbnailWorker()
+/// KSPlayer's async entry point performs blocking FFmpeg calls after awaiting the input.
+/// A task executor keeps those resumptions on the utility queue and preserves cancellation.
+@available(macOS 15, iOS 18, tvOS 18, *)
+private final class SeekThumbnailExecutor: TaskExecutor {
+    static let shared = SeekThumbnailExecutor()
+    private let queue = DispatchQueue(label: "AngelLive.SeekThumbnails", qos: .utility)
 
-    func generate(
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+
+actor SeekThumbnailWorker {
+    static let shared = SeekThumbnailWorker()
+    typealias Stream = @Sendable (URL, KSOptions, (CGImage, Double, Int) -> Void) async throws -> Void
+    private let stream: Stream?
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    var queuedBatchCount: Int { waiting.count }
+
+    init(stream: Stream? = nil) {
+        self.stream = stream
+    }
+
+    fileprivate func generate(
         url: URL, options: KSOptions, onFrame: @escaping @Sendable (SeekPreviewFrame) -> Void
+    ) async -> [SeekPreviewFrame] {
+        guard !Task.isCancelled else { return [] }
+        // The actor is reentrant while opening a stream. Admit one entire batch at a time.
+        if busy {
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            busy = true
+        }
+        defer {
+            if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+        }
+        guard !Task.isCancelled else { return [] }
+        if #available(macOS 15, iOS 18, tvOS 18, *) {
+            let stream: Stream = stream ?? { url, options, progress in
+                try await FFmpegUtility.streamThumbnail(for: url, options: options, thumbnailCount: 24, progressBlock: progress)
+            }
+            return await withTaskExecutorPreference(SeekThumbnailExecutor.shared, isolation: nil) {
+                await Self.readFrames(url: url, options: options, stream: stream, onFrame: onFrame)
+            }
+        }
+        if let stream {
+            return await Self.readFrames(url: url, options: options, stream: stream, onFrame: onFrame)
+        }
+        return await LegacySeekThumbnails.generate(url: url, options: options, onFrame: onFrame)
+    }
+
+    private static func readFrames(
+        url: URL, options: KSOptions, stream: Stream, onFrame: @escaping @Sendable (SeekPreviewFrame) -> Void
     ) async -> [SeekPreviewFrame] {
         guard !Task.isCancelled else { return [] }
         var frames: [SeekPreviewFrame] = []
         do {
-            try await FFmpegUtility.streamThumbnail(for: url, options: options, thumbnailCount: 24) { image, time, _ in
-                guard !Task.isCancelled, time.isFinite else { return }
-                // streamThumbnail yields source-size CGImages; ThumbnailController's thumbWidth
-                // is ignored in this dependency revision, so resize before retaining any image.
+            try await stream(url, options) { image, time, _ in
+                guard !Task.isCancelled else { return }
                 autoreleasepool {
-                    let scale = min(1, 320 / Double(max(image.width, image.height)))
-                    let width = max(1, Int(Double(image.width) * scale))
-                    let height = max(1, Int(Double(image.height) * scale))
-                    guard let context = CGContext(
-                        data: nil, width: width, height: height, bitsPerComponent: 8,
-                        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                    ) else { return }
-                    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-                    guard let scaled = context.makeImage() else { return }
-                    let frame = SeekPreviewFrame(image: scaled, time: time)
+                    guard let frame = SeekPreviewFrame(scaling: image, time: time) else { return }
                     frames.append(frame)
                     onFrame(frame)
                 }
@@ -261,7 +333,7 @@ private actor SeekThumbnailWorker {
         } catch {
             // Retain any partial real frames; this batch is never retried for the same episode.
         }
-        return frames
+        return Task.isCancelled ? [] : frames
     }
 }
 #endif

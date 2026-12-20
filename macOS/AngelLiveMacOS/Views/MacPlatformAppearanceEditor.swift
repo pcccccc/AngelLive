@@ -2,10 +2,25 @@ import AngelLiveCore
 import SharedAssets
 import SwiftUI
 
+/// 仅在打开预览时取值。窗口缩放期间不向页面发布逐像素的宽度变化。
+final class MacAppearanceGridMeasurement {
+    var width: CGFloat = 0
+}
+
+private extension PlatformAppearanceStore {
+    func flushAfterEditing() {
+        Task {
+            do { try await flush() }
+            catch { Logger.warning("配置页外观保存失败", category: .ui) }
+        }
+    }
+}
+
 // MARK: - Toolbar Popover
 
 struct MacPlatformAppearancePopover: View {
     let openSettings: () -> Void
+    @Environment(\.platformAppearanceLibrary) private var library
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -33,6 +48,7 @@ struct MacPlatformAppearancePopover: View {
         .modifier(MacFullUIFormControls(usesFullUI: true))
         .padding(14)
         .frame(width: 348)
+        .onDisappear { (library?.store ?? .shared).flushAfterEditing() }
     }
 }
 
@@ -67,7 +83,7 @@ struct MacPlatformAppearancePage: View {
                                     PlatformAppearanceRowIcon(platform: platform, side: 20)
                                     Text(verbatim: platform.title)
                                     Spacer()
-                                    Text(store.snapshot.appearance(for: platform.pluginId).logoMode.appearanceTitle)
+                                    Text(store.logoMode(for: platform.pluginId).appearanceTitle)
                                         .foregroundStyle(.secondary)
                                 }
                                 .contentShape(Rectangle())
@@ -165,6 +181,7 @@ struct MacPlatformAppearancePage: View {
             gridSpacing: gridSpacing,
             gridPadding: gridPadding
         )
+        .onDisappear { store.flushAfterEditing() }
     }
 }
 
@@ -252,6 +269,7 @@ struct MacPlatformAppearanceCardEditor: View {
                 for: .scrollContent
             )
         }
+        .onDisappear { store.flushAfterEditing() }
     }
 }
 

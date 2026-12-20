@@ -16,6 +16,8 @@ import SharedAssets
 /// 两栏均为纵向滚动,鼠标滚轮原生可用,无需横向滚轮补丁。
 struct CategoryManagementView: View {
     @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.displayScale) private var displayScale
+    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(PlatformDetailViewModel.self) private var viewModel
     /// 面板内正在浏览的一级分类(未提交),提交发生在点击二级分类时。
     @State private var browsingMainIndex = 0
@@ -67,12 +69,13 @@ struct CategoryManagementView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
+            let icon = usesFullUI ? platformIcon : nil
             ScrollView {
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(Array(currentSubCategories.enumerated()), id: \.offset) { index, subCategory in
                         Button { commit(subIndex: index) } label: {
                             CategoryCard(category: subCategory, isSelected: isCommitted(subIndex: index),
-                                         platformIcon: platformIcon)
+                                         platformIcon: usesFullUI ? icon : platformIcon)
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isCommitted(subIndex: index) ? .isSelected : [])
@@ -108,7 +111,11 @@ struct CategoryManagementView: View {
 
     /// 平台默认图标
     private var platformIcon: NSImage? {
-        MacPlatformIconProvider.tabImage(for: viewModel.platform.liveType)
+        MacPlatformIconProvider.tabImage(
+            for: viewModel.platform.liveType,
+            catalogRevision: usesFullUI ? pluginAvailability.catalogRevision : nil,
+            pixelSize: max(1, Int(ceil(44 * displayScale)))
+        )
     }
 }
 

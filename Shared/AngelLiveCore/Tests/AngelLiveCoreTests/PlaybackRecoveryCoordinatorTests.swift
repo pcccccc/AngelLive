@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import AngelLiveCore
 
@@ -70,6 +71,18 @@ struct PlaybackRecoveryCoordinatorTests {
         #expect(c.phase == .idle)
         c.episodeChanged(streamKey: "k1")
         #expect(c.phase == .healthy)
+    }
+
+    @Test("steady healthy ticks leave the phase observation untouched")
+    func steadyPlaybackDoesNotRebroadcastThePhase() async {
+        let coordinator = makeCoordinator(config: .phone(stallMonitoringEnabled: true), recorder: .init())
+        coordinator.episodeChanged(streamKey: "fixture")
+        await confirmation(expectedCount: 0) { invalidated in
+            _ = withObservationTracking { coordinator.phase } onChange: { invalidated() }
+            coordinator.stateChanged(.readyToPlay)
+            for time in 1...8 { tick(coordinator, healthy(playhead: Double(time))) }
+            #expect(coordinator.phase == .healthy)
+        }
     }
 
     // MARK: 2. 起播超时 → 阶梯首档 reloadPlayArgs

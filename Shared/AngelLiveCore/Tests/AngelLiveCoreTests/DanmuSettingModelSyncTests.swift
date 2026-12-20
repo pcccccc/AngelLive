@@ -6,6 +6,33 @@ import Testing
 @Suite("Danmu settings across windows")
 @MainActor
 struct DanmuSettingModelSyncTests {
+    @Test func keywordCacheTracksExternalWritesAndFoldsUnicodeOncePerListChange() throws {
+        let suite = "DanmuSettingModelSyncTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let otherDefaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DanmuSettingModel(defaults: defaults, changes: .init())
+        let initial = settings.blockedKeywordsVersion
+        settings.blockedKeywords = ["  Café  ", "cafe", "ＣＡＦＥ", " 剧透 ", " "]
+        #expect(settings.blockedKeywords == ["Café", "剧透"])
+        #expect(settings.blockedKeywordsVersion == initial + 1)
+        for _ in 0..<32 {
+            #expect(settings.shouldBlockDanmu("Message with ＣＡＦＥ"))
+            #expect(settings.shouldBlockDanmu("有剧透的消息"))
+            #expect(!settings.shouldBlockDanmu("普通消息"))
+        }
+        defaults.set(true, forKey: DanmuSettingModel.globalShowDanmu)
+        #expect(settings.blockedKeywordsVersion == initial + 1)
+        otherDefaults.set([" News ", "NEWS"], forKey: DanmuSettingModel.globalDanmuBlockedKeywords)
+        #expect(settings.blockedKeywordsVersion == initial + 2)
+        #expect(settings.blockedKeywords == ["News"])
+        #expect(settings.shouldBlockDanmu("daily news"))
+        #expect(!settings.shouldBlockDanmu("Café"))
+        otherDefaults.removeObject(forKey: DanmuSettingModel.globalDanmuBlockedKeywords)
+        #expect(settings.blockedKeywordsVersion == initial + 3)
+        #expect(!settings.shouldBlockDanmu("News"))
+    }
+
     @Test func eachPreferenceNotifiesTheOtherWindowAndPersistsInItsSuite() async throws {
         let suite = "DanmuSettingModelSyncTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -358,6 +358,7 @@ public final class DanmakuTranslationPipeline {
     private var nextSequence = 0
     private var order: [Int] = []
     private var pending: [Int: Pending] = [:]
+    private var planningTail: Task<Void, Never>?
     private var observedRevision: Int
     private var hasNotifiedNativeFailure = false
 
@@ -403,12 +404,7 @@ public final class DanmakuTranslationPipeline {
         let currentGeneration = generation
         let revision = settings.revision
 
-        guard settings.isDanmakuEnabled,
-              let plan = makePlan(message: message, revision: revision),
-              plan.segments.contains(where: { segment in
-                  if case .translate = segment { return true }
-                  return false
-              }) else {
+        guard settings.isDanmakuEnabled else {
             pending[sequence] = Pending(
                 original: message,
                 revision: revision,
@@ -434,29 +430,51 @@ public final class DanmakuTranslationPipeline {
         )
         order.append(sequence)
 
-        let broker = broker
-        let timeout = messageTimeout
-        let clock = clock
-        let task = Task { [weak self] in
-            let result: TranslationResult
-            do {
-                result = try await Self.translate(plan, broker: broker, timeout: timeout, clock: clock)
-            } catch {
-                result = TranslationResult(message: message, nativeFailure: nil)
-            }
+        // Plan in arrival order so a fast cache hit cannot consume an earlier
+        // message's cloud budget. Provider work remains concurrent.
+        let previous = planningTail
+        let engine = settings.engine
+        let target = settings.targetLanguage
+        let provider = engine == .apple ? appleProvider : llmProvider
+        planningTail = Task { [weak self, languageDetector, settings, broker, messageTimeout, clock] in
+            await previous?.value
             guard !Task.isCancelled else { return }
-            self?.complete(
-                sequence: sequence,
-                generation: currentGeneration,
-                revision: revision,
-                result: result
+            let cloud = engine == .llm ? try? await settings.cloudConfigurationAsync() : nil
+            let plan = await Self.makePlan(
+                message: message, revision: revision, engine: engine, target: target,
+                languageDetector: languageDetector, cloud: cloud, provider: provider
             )
+            guard !Task.isCancelled, let self else { return }
+            guard let plan, settings.revision == revision else {
+                complete(
+                    sequence: sequence, generation: currentGeneration, revision: revision,
+                    result: TranslationResult(message: message, nativeFailure: nil)
+                )
+                return
+            }
+            pending[sequence]?.task = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                let result: TranslationResult
+                do {
+                    result = try await Self.translate(plan, broker: broker, timeout: messageTimeout, clock: clock)
+                } catch {
+                    result = TranslationResult(message: message, nativeFailure: nil)
+                }
+                guard !Task.isCancelled else { return }
+                self?.complete(
+                    sequence: sequence,
+                    generation: currentGeneration,
+                    revision: revision,
+                    result: result
+                )
+            }
         }
-        pending[sequence]?.task = task
+        pending[sequence]?.task = planningTail
     }
 
     public func reset() {
         generation &+= 1
+        planningTail = nil
         for item in pending.values { item.task?.cancel() }
         pending.removeAll()
         order.removeAll()
@@ -464,59 +482,47 @@ public final class DanmakuTranslationPipeline {
         hasNotifiedNativeFailure = false
     }
 
-    private func makePlan(message: DanmakuDisplayMessage, revision: Int) -> TranslationPlan? {
-        let engine = settings.engine
-        let target = settings.targetLanguage
-        let segments = message.segments.map { segment -> SegmentPlan in
+    @concurrent private static func makePlan(
+        message: DanmakuDisplayMessage,
+        revision: Int,
+        engine: RoomTranslationEngine,
+        target: String,
+        languageDetector: any RoomTitleLanguageDetecting,
+        cloud: RoomTranslationCloudConfiguration?,
+        provider: any RoomTranslationProvider
+    ) async -> TranslationPlan? {
+        guard engine != .llm || cloud != nil else { return nil }
+        var segments: [SegmentPlan] = []
+        segments.reserveCapacity(message.segments.count)
+        var needsTranslation = false
+        for segment in message.segments {
+            guard !Task.isCancelled else { return nil }
             guard case .text(let text) = segment,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let source = languageDetector.sourceLanguage(for: text),
-                  !roomTranslationLanguagesMatch(source, target) else {
-                return .unchanged(segment)
+                  let source = await languageDetector.translationSource(for: text, target: target) else {
+                segments.append(.unchanged(segment))
+                continue
             }
-            return .translate(text: text, sourceLanguage: source)
+            needsTranslation = true
+            segments.append(.translate(text: text, sourceLanguage: source))
         }
-        guard segments.contains(where: { segment in
-            if case .translate = segment { return true }
-            return false
-        }) else { return nil }
-
-        let endpoint: String
-        let model: String
-        let baseURL: URL?
-        let apiKey: String?
-        let provider: any RoomTranslationProvider
-
-        if engine == .llm {
-            guard let cloud = try? settings.cloudConfiguration() else { return nil }
-            endpoint = settings.cloudBaseURL
-            model = cloud.model
-            baseURL = cloud.baseURL
-            apiKey = cloud.apiKey
-            provider = llmProvider
-        } else {
-            endpoint = ""
-            model = ""
-            baseURL = nil
-            apiKey = nil
-            provider = appleProvider
-        }
+        guard needsTranslation else { return nil }
 
         return TranslationPlan(
             message: message,
             segments: segments,
             engine: engine,
             targetLanguage: target,
-            endpoint: endpoint,
-            model: model,
-            baseURL: baseURL,
-            apiKey: apiKey,
+            endpoint: cloud?.baseURL.absoluteString ?? "",
+            model: cloud?.model ?? "",
+            baseURL: cloud?.baseURL,
+            apiKey: cloud?.apiKey,
             revision: revision,
             provider: provider
         )
     }
 
-    private static func translate(
+    @concurrent private static func translate(
         _ plan: TranslationPlan,
         broker: DanmakuTranslationBroker,
         timeout: Duration,
@@ -592,7 +598,7 @@ public final class DanmakuTranslationPipeline {
         )
     }
 
-    private static func readableText(
+    nonisolated private static func readableText(
         from segments: [DanmakuDisplaySegment],
         original: String
     ) -> String {
@@ -626,6 +632,7 @@ public final class DanmakuTranslationPipeline {
     private func reconcileConfiguration() {
         guard observedRevision != settings.revision else { return }
         observedRevision = settings.revision
+        planningTail = nil
         hasNotifiedNativeFailure = false
         for sequence in order {
             guard var item = pending[sequence], item.result == nil else { continue }

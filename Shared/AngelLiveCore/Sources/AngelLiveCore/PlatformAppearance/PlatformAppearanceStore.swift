@@ -22,6 +22,9 @@ public final class PlatformAppearanceStore {
     }
 
     public private(set) var snapshot = PlatformAppearanceSnapshot()
+    public private(set) var orderedPluginIds: [String] = []
+    public private(set) var logoModesByPluginId: [String: PlatformLogoMode] = [:]
+    public private(set) var liveRoomDensities: [PlatformDeviceIdiom: PlatformGridDensity] = [:]
     public private(set) var isReady = false
     public private(set) var assetsRevision = 0
     public private(set) var profileRevision = 0
@@ -35,7 +38,7 @@ public final class PlatformAppearanceStore {
     @ObservationIgnored private var scope: String?
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
 
     public convenience init(directory: URL) {
         self.init(directory: directory, useHostDefaults: false)
@@ -59,7 +62,7 @@ public final class PlatformAppearanceStore {
                 if loaded != snapshot {
                     commit(loaded, source: .local)
                 } else {
-                    self.snapshot = loaded
+                    publish(loaded)
                     mirrorDensities()
                 }
             } catch {
@@ -79,7 +82,7 @@ public final class PlatformAppearanceStore {
             return UserDefaults.shared.string(forKey: densityKey(idiom)).flatMap(PlatformGridDensity.init(rawValue:))
                 ?? .standard
         }
-        return snapshot.liveRoomDensity(for: idiom)
+        return liveRoomDensities[idiom] ?? .standard
     }
 
     public func updateLiveRoomDensity(_ density: PlatformGridDensity, for idiom: PlatformDeviceIdiom) {
@@ -112,7 +115,11 @@ public final class PlatformAppearanceStore {
     }
 
     public func orderedPlatforms(_ platforms: [Platformdescription]) -> [Platformdescription] {
-        snapshot.ordered(platforms, id: \.pluginId)
+        PlatformAppearanceSnapshot.ordered(platforms, id: \.pluginId, order: orderedPluginIds)
+    }
+
+    public func logoMode(for pluginID: String) -> PlatformLogoMode {
+        logoModesByPluginId[pluginID] ?? .auto
     }
 
     public func updateGlobal<Value>(
@@ -299,6 +306,12 @@ public final class PlatformAppearanceStore {
         }
         let (stored, hasBackup) = try await disk.loadProfile(scope: newScope)
         try Task.checkCancellation()
+        // A commit in the new scope must never cancel an old account's last edit.
+        // Another edit can arrive while the disk actor writes the previous one.
+        while saveTask != nil || persistenceFailed {
+            try await flush()
+            try Task.checkCancellation()
+        }
         let previousScope = scope
         let next = stored ?? (previousScope == nil ? snapshot : PlatformAppearanceSnapshot())
         // Keep edits made while loading under the previous account's disk path.
@@ -321,11 +334,14 @@ public final class PlatformAppearanceStore {
         postChange(.sync)
     }
 
-    func flush() async throws {
+    public func flush() async throws {
+        if !isReady { await ready() }
+        guard isReady else { throw CocoaError(.fileReadCorruptFile) }
+        saveTask?.cancel()
+        saveTask = nil
         let value = snapshot
         let account = scope
         let revision = revision
-        await saveTask?.value
         do {
             try await disk.save(value, scope: account, revision: revision)
             if revision == self.revision { persistenceFailed = false }
@@ -340,18 +356,41 @@ public final class PlatformAppearanceStore {
         return stored.union(snapshot.referencedAssetIDs)
     }
 
-    private func commit(_ value: PlatformAppearanceSnapshot, source: ChangeSource) {
+    private func publish(_ value: PlatformAppearanceSnapshot) {
+        if orderedPluginIds != value.orderedPluginIds { orderedPluginIds = value.orderedPluginIds }
+        if liveRoomDensities != value.liveRoomDensities { liveRoomDensities = value.liveRoomDensities }
+        if snapshot.cardOverrides != value.cardOverrides {
+            // A background-only override has exactly the same logo as an absent card.
+            let modes = value.cardOverrides.compactMapValues { $0.logoMode == .auto ? nil : $0.logoMode }
+            if logoModesByPluginId != modes { logoModesByPluginId = modes }
+        }
         snapshot = value
-        mirrorDensities()
+    }
+
+    private func commit(_ value: PlatformAppearanceSnapshot, source: ChangeSource) {
+        let densitiesChanged = liveRoomDensities != value.liveRoomDensities
+        publish(value)
+        if densitiesChanged { mirrorDensities() }
         revision += 1
         let revision = revision
         let scope = scope
+        saveTask?.cancel()
         saveTask = Task { [weak self, disk] in
             do {
+                try await Task.sleep(for: .milliseconds(250))
+                try Task.checkCancellation()
+            } catch { return }
+            do {
                 try await disk.save(value, scope: scope, revision: revision)
-                if self?.revision == revision { self?.persistenceFailed = false }
+                if !Task.isCancelled, self?.revision == revision {
+                    self?.saveTask = nil
+                    self?.persistenceFailed = false
+                }
             } catch {
-                if self?.revision == revision { self?.persistenceFailed = true }
+                if !Task.isCancelled, self?.revision == revision {
+                    self?.saveTask = nil
+                    self?.persistenceFailed = true
+                }
             }
         }
         postChange(source)

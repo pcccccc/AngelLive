@@ -8,6 +8,7 @@
 
 import SwiftUI
 import AppKit
+import Combine
 import AngelLiveCore
 
 /// macOS 平台弹幕承载视图，基于 DanmakuKit 的 NSView 封装
@@ -31,6 +32,8 @@ struct DanmuView: NSViewRepresentable {
         view.paddingTop = paddingTop
         view.paddingBottom = paddingBottom
         if usesBitmapRendering {
+            view.enableCellReusable = true
+            context.coordinator.trackSize = size
             view.protectedZones = protectedZones
         }
         view.layer?.masksToBounds = true
@@ -40,10 +43,19 @@ struct DanmuView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: DanmakuView, context: Context) {
-        nsView.usesBitmapRendering = usesBitmapRendering
+        if nsView.usesBitmapRendering != usesBitmapRendering {
+            nsView.usesBitmapRendering = usesBitmapRendering
+            nsView.enableCellReusable = usesBitmapRendering
+            if !usesBitmapRendering {
+                context.coordinator.cancelResize()
+                nsView.protectedZones = []
+            }
+        }
         // §6.1 切字号:仅当 frame 真变化(窗口尺寸变)时才重算轨道;trackHeight/padding 各自 didSet 已在真变化时重算
         let newFrame = CGRect(origin: .zero, size: size)
-        if nsView.frame != newFrame {
+        if usesBitmapRendering {
+            if nsView.frame != newFrame { nsView.frame = newFrame }
+        } else if nsView.frame != newFrame {
             nsView.frame = newFrame
             nsView.recalculateTracks()
         }
@@ -54,7 +66,7 @@ struct DanmuView: NSViewRepresentable {
         nsView.paddingTop = paddingTop
         nsView.paddingBottom = paddingBottom
         if usesBitmapRendering {
-            nsView.protectedZones = protectedZones
+            context.coordinator.updateTracks(for: nsView, zones: protectedZones)
         }
         nsView.layer?.masksToBounds = true
         if nsView.status != .play {
@@ -67,9 +79,55 @@ struct DanmuView: NSViewRepresentable {
         Coordinator()
     }
 
+    static func dismantleNSView(_ nsView: DanmakuView, coordinator: Coordinator) {
+        if nsView.usesBitmapRendering { coordinator.cancelResize() }
+    }
+
     final class Coordinator {
         private weak var view: DanmakuView?
         @MainActor private var roomGeneration = UUID()
+
+        // Resize observation belongs to this representable, not the room's longer-lived message queue.
+        fileprivate var trackSize: CGSize?
+        private weak var resizingWindow: NSWindow?
+        private var resizeEnd: AnyCancellable?
+        private var pendingZones: [DanmakuProtectedZone] = []
+
+        fileprivate func updateTracks(for view: DanmakuView, zones: [DanmakuProtectedZone]) {
+            guard let window = view.window, window.inLiveResize else {
+                if resizeEnd != nil { cancelResize() }
+                applyTracks(to: view, zones: zones)
+                return
+            }
+            // During resize the old zones briefly become empty while video geometry catches up.
+            pendingZones = zones
+            guard resizingWindow !== window else { return }
+            resizingWindow = window
+            resizeEnd = NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification, object: window)
+                .first()
+                .sink { [weak self, weak view, weak window] _ in
+                    guard let self else { return }
+                    defer { cancelResize() }
+                    guard let view, let window, view.window === window, view.usesBitmapRendering else { return }
+                    applyTracks(to: view, zones: pendingZones)
+                }
+        }
+
+        fileprivate func cancelResize() {
+            resizeEnd = nil
+            resizingWindow = nil
+            pendingZones = []
+        }
+
+        private func applyTracks(to view: DanmakuView, zones: [DanmakuProtectedZone]) {
+            // DanmakuView recalculates on this transition when margins are present.
+            let zonesChangeTracks = view.protectedZones.isEmpty != zones.isEmpty
+                && (view.paddingTop != 0 || view.paddingBottom != 0)
+            view.protectedZones = zones
+            guard trackSize != view.bounds.size else { return }
+            trackSize = view.bounds.size
+            if !zonesChangeTracks { view.recalculateTracks() }
+        }
 
         func attach(view: DanmakuView) {
             self.view = view

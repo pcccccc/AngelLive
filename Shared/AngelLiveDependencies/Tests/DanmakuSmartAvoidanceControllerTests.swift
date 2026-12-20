@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
+import Observation
 import Testing
 @testable import AngelLiveDependencies
 
@@ -74,6 +75,32 @@ struct DanmakuSmartAvoidanceControllerTests {
         await sample(controller)
         #expect(controller.samplingInterval == normal)
         #expect(controller.zones == [zone(person)])
+    }
+
+    @Test("Sub-point tracking jitter is silent until cumulative movement crosses the publication threshold")
+    func publishesCumulativeMovement() async throws {
+        let initial = CGRect(x: 0.2, y: 0.4, width: 0.3, height: 0.4)
+        let moved = initial.offsetBy(dx: 0.01, dy: 0)
+        let detector = ScriptedDetector([[initial], [moved], [moved], [moved, .init(x: 0.7, y: 0.5, width: 0.1, height: 0.2)]])
+        let source = try StubFrameSource()
+        let controller = makeController(detector)
+        controller.update(input(), source: source)
+        await sample(controller)
+        #expect(controller.zones == [zone(initial)])
+
+        await confirmation(expectedCount: 0) { changed in
+            _ = withObservationTracking { controller.zones } onChange: { changed() }
+            await sample(controller)
+            #expect(controller.zones == [zone(initial)])
+        }
+        await confirmation { changed in
+            _ = withObservationTracking { controller.zones } onChange: { changed() }
+            await sample(controller)
+        }
+        let published = try #require(controller.zones.first)
+        #expect(abs(published.rect.minX - (0.2 + 0.0064) * videoSize.width) < 0.000001)
+        await sample(controller)
+        #expect(controller.zones.count == 2)
     }
 
     @Test("Stream, layout and visibility changes clear zones before another frame")
@@ -231,8 +258,39 @@ struct DanmakuSmartAvoidanceControllerTests {
     }
 
     #if canImport(KSPlayer)
+    @Test("A decoded buffer is rendered off main, rotated and downscaled before detection")
+    func rendersDecodedFrameOffMain() async throws {
+        var allocation: CVPixelBuffer?
+        let status = CVPixelBufferCreate(nil, 640, 320, kCVPixelFormatType_32BGRA, nil, &allocation)
+        try #require(status == kCVReturnSuccess)
+        let pixels = try #require(allocation)
+        let source = StubFrameSource(frame: .decoded(pixels, applying: .init(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)))
+        let person = CGRect(x: 0.2, y: 0.4, width: 0.3, height: 0.4)
+        let detector = ScriptedDetector([[person]])
+        let clock = ManualClock()
+        await confirmation { createdContext in
+            let worker = DanmakuAvoidanceWorker {
+                #expect(!Thread.isMainThread)
+                createdContext()
+                return CIContext(options: [.useSoftwareRenderer: true])
+            }
+            let controller = DanmakuSmartAvoidanceController(
+                detector: detector, worker: worker,
+                readBudget: { .init(thermalState: .nominal, isLowPowerModeEnabled: false) },
+                now: { clock.now }, automaticallySamples: false
+            )
+            controller.update(input(), source: source)
+            controller.sample()
+            controller.sample()
+            #expect(source.captures == 1)
+            await controller.waitForCurrentDetection()
+            #expect(await detector.imageSize == CGSize(width: 160, height: 320))
+            #expect(controller.zones == [zone(person)])
+        }
+    }
+
     @Test("Captured thumbnails preserve displayed rotation and reflection after the decoder reuses its buffer")
-    func independentOrientedThumbnails() throws {
+    func independentOrientedThumbnails() async throws {
         let width = 640, height = 320
         var allocation: CVPixelBuffer?
         let status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &allocation)
@@ -252,19 +310,21 @@ struct DanmakuSmartAvoidanceControllerTests {
             }
         }
         CVPixelBufferUnlockBaseAddress(pixels, [])
-        let context = CIContext(options: [.useSoftwareRenderer: true])
+        let worker = DanmakuAvoidanceWorker { CIContext(options: [.useSoftwareRenderer: true]) }
         let turns: [(CGAffineTransform, Int)] = [
             (.identity, 0), (.init(rotationAngle: .pi / 2), 1), (.init(rotationAngle: .pi), 3),
             (.init(rotationAngle: -CGFloat.pi / 2), 2), (.init(scaleX: -1, y: 1), 1),
             (.init(scaleX: 1, y: -1), 2), (.init(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0), 0),
             (.init(a: 0, b: -1, c: -1, d: 0, tx: 0, ty: 0), 3)
         ]
-        let images = try turns.map { transform, quadrant in
+        var images: [(CGImage, Int)] = []
+        for (transform, quadrant) in turns {
             let orientation = try #require(DanmakuSurfaceMapping.imageOrientation(for: transform))
-            let image = try #require(KSDanmakuAvoidanceFrameSource.copySmallImage(pixels, applying: orientation, context: context))
+            let frame = DanmakuAvoidanceFrame.decoded(pixels, applying: orientation)
+            let image = try #require(await worker.copySmallImage(frame))
             #expect(image.width == (orientation.a == 0 ? 160 : 320))
             #expect(image.height == (orientation.a == 0 ? 320 : 160))
-            return (image, quadrant)
+            images.append((image, quadrant))
         }
         CVPixelBufferLockBaseAddress(pixels, [])
         memset(CVPixelBufferGetBaseAddress(pixels), 0, stride * height)
@@ -363,13 +423,17 @@ private final class StubFrameSource: DanmakuAvoidanceFrameSource {
     private(set) var captures = 0
     private(set) var probes = 0
     private(set) var suspensions = 0
-    private let image: CGImage
+    private let frame: DanmakuAvoidanceFrame
+
+    init(frame: DanmakuAvoidanceFrame) {
+        self.frame = frame
+    }
 
     init() throws {
         let context = try #require(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(),
                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        image = try #require(context.makeImage())
+        frame = .image(try #require(context.makeImage()))
     }
 
     func availability() -> DanmakuFrameAvailability {
@@ -377,9 +441,9 @@ private final class StubFrameSource: DanmakuAvoidanceFrameSource {
         return state
     }
 
-    func snapshot() -> CGImage? {
+    func snapshot() -> DanmakuAvoidanceFrame? {
         captures += 1
-        return image
+        return frame
     }
 
     func suspend() { suspensions += 1 }
@@ -388,6 +452,7 @@ private final class StubFrameSource: DanmakuAvoidanceFrameSource {
 private actor ScriptedDetector: DanmakuPersonDetecting {
     private var results: [[CGRect]]
     private(set) var calls = 0
+    private(set) var imageSize: CGSize?
 
     init(_ results: [[CGRect]]) {
         self.results = results
@@ -395,6 +460,7 @@ private actor ScriptedDetector: DanmakuPersonDetecting {
 
     func detectPeople(in image: CGImage) async throws -> [CGRect] {
         calls += 1
+        imageSize = CGSize(width: image.width, height: image.height)
         return results.isEmpty ? [] : results.removeFirst()
     }
 }

@@ -23,6 +23,7 @@ struct MacPlayerLoadingScreen: View {
                         .serialize(by: FormatIndicatedCacheSerializer.png)
                         .backgroundDecode()
                         .loadDiskFileSynchronously(false)
+                        .cancelOnDisappear(true)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -87,6 +88,9 @@ struct MacPlayerLoadingScreen: View {
     private var avatar: some View {
         if !room.userHeadImg.isEmpty, let url = URL(string: room.userHeadImg) {
             KFImage(url)
+                .loadDiskFileSynchronously(false)
+                .backgroundDecode()
+                .cancelOnDisappear(true)
                 .resizable()
                 .scaledToFill()
                 .frame(width: 48, height: 48)

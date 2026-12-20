@@ -6,7 +6,127 @@ import Testing
 struct VodProgressTests {
     private let key = VodProgressKey(pluginID: "fixture.plugin", workID: "work-a")
 
-    @Test func identicalWorkAndEpisodeIDsRemainIsolatedByPlugin() throws {
+    @Test func throttledTicksKeepHistoryStableUntilCompletionOrEpisodeChange() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VodProgressStore(directory: directory)
+        var session = VodProgressSession(snapshot: try await store.loadAsync(for: key))
+        let id = UUID()
+        _ = session.start(playbackID: id, episodeID: "first")
+        #expect(session.ready(playbackID: id, duration: 100) == true)
+        func metadata() -> VodHistoryMetadata { .init(title: "Fixture", kind: .series, episodeID: "first") }
+        try store.updateEpisode(try #require(session.snapshot.episodes["first"]), episodeID: "first",
+                                for: key, historyMetadata: metadata(), playbackStarted: true)
+        let revision = store.historyRevision
+        for tick in [0.25, 0.5, 0.75] {
+            #expect(session.record(playbackID: id, position: tick, duration: 100) == false)
+        }
+        #expect(session.record(playbackID: id, position: 1, duration: 100) == true)
+        try store.updateEpisode(try #require(session.snapshot.episodes["first"]), episodeID: "first",
+                                for: key, historyMetadata: metadata())
+        #expect(store.historyRevision == revision)
+        #expect(store.historyEntries.first?.position == 1)
+        #expect(session.markCreditsReached(playbackID: id, position: 1.25, duration: 100) == true)
+        try store.updateEpisode(try #require(session.snapshot.episodes["first"]), episodeID: "first",
+                                for: key, historyMetadata: metadata())
+        #expect(store.historyEntries.first?.completed == true)
+        #expect(store.historyRevision == revision + 1)
+        try store.updateEpisode(.init(position: 0, duration: 100, completed: false, updatedAt: .now),
+                                episodeID: "second", for: key, historyMetadata: metadata())
+        #expect(store.historyRevision == revision + 2)
+    }
+
+    @Test func batchClearIsImmediateAndPersistsEachRecordInOrder() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VodProgressStore(directory: directory)
+        let keys = [key, VodProgressKey(pluginID: "source-b", workID: key.workID)]
+        for key in keys {
+            _ = try await store.loadAsync(for: key)
+            try store.updateEpisode(.init(position: 5, duration: 10, completed: false, updatedAt: .now),
+                                    episodeID: "first", for: key,
+                                    historyMetadata: .init(title: "Fixture", kind: .movie))
+            try store.flushIfNeeded(for: key)
+        }
+        let revision = store.historyRevision
+        #expect(store.historyEntries.count == keys.count)
+        try store.clearHistory()
+        #expect(store.historyEntries.isEmpty)
+        #expect(store.historyRevision == revision + 1)
+        try store.clearHistory()
+        #expect(store.historyRevision == revision + 1)
+        try await store.flushPendingWrites()
+        let reopened = VodProgressStore(directory: directory)
+        await reopened.loadHistoryAsync()
+        #expect(reopened.historyEntries.isEmpty)
+        for key in keys {
+            let record = try await reopened.loadAsync(for: key)
+            #expect(record.historyHidden == true)
+            #expect(record.episodes["first"]?.position == 5)
+        }
+    }
+
+    @Test func revisitingHistoryDiscoversNewFilesWithoutOverwritingLocalProgress() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VodProgressStore(directory: directory)
+        await store.loadHistoryAsync()
+        let metadata = VodHistoryMetadata(title: "Fixture", kind: .movie)
+        try store.updateEpisode(.init(position: 7, duration: 10, completed: false, updatedAt: .now),
+                                episodeID: "first", for: key, historyMetadata: metadata)
+        let other = VodProgressKey(pluginID: "source-b", workID: key.workID)
+        let writer = VodProgressStore(directory: directory)
+        for key in [key, other] {
+            try writer.updateEpisode(.init(position: 3, duration: 10, completed: false, updatedAt: .now),
+                                     episodeID: "first", for: key, historyMetadata: metadata)
+            try writer.flush(for: key)
+        }
+        try await writer.flushPendingWrites()
+        await store.loadHistoryAsync()
+        #expect(Set(store.historyEntries.map(\.key)) == [key, other])
+        #expect(try store.load(for: key).episodes["first"]?.position == 7)
+        #expect(try store.load(for: other).episodes["first"]?.position == 3)
+    }
+
+    @Test func failedBatchWriteRestoresOnlyTheAffectedRowAndRetainsNewerSamples() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VodProgressStore(directory: directory)
+        let other = VodProgressKey(pluginID: "source-b", workID: key.workID)
+        for key in [key, other] {
+            _ = try await store.loadAsync(for: key)
+            try store.updateEpisode(.init(position: 5, duration: 10, completed: false, updatedAt: .now),
+                                    episodeID: "first", for: key,
+                                    historyMetadata: .init(title: "Fixture", kind: .movie))
+        }
+        // A directory at just one destination prevents replacing it with a regular file.
+        let blocked = directory.appendingPathComponent(key.filename)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        try store.clearHistory()
+        #expect(store.historyEntries.isEmpty)
+        try store.updateEpisode(.init(position: 7, duration: 10, completed: false, updatedAt: .now),
+                                episodeID: "first", for: key)
+        do {
+            try await store.flushPendingWrites()
+            Issue.record("The write to the occupied destination must fail")
+        } catch {
+            #expect(store.historyWarning != nil)
+        }
+        #expect(store.historyEntries.map(\.key) == [key])
+        #expect(store.historyEntries.first?.position == 7)
+        #expect(try store.load(for: other).historyHidden == true)
+        try FileManager.default.removeItem(at: blocked)
+        try store.clearHistory()
+        try await store.flushPendingWrites()
+        #expect(store.historyWarning == nil)
+        let reopened = VodProgressStore(directory: directory)
+        await reopened.loadHistoryAsync()
+        #expect(reopened.historyEntries.isEmpty)
+        #expect(try reopened.load(for: key).episodes["first"]?.position == 7)
+        #expect(try reopened.load(for: other).episodes["first"]?.position == 5)
+    }
+
+    @Test func identicalWorkAndEpisodeIDsRemainIsolatedByPlugin() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let other = VodProgressKey(pluginID: "source-b", workID: key.workID)
@@ -18,6 +138,7 @@ struct VodProgressTests {
         let sample = VodEpisodeProgress(position: 5, duration: 10, completed: false, updatedAt: .now)
         try store.updateEpisode(sample, episodeID: first.id, for: key)
         try store.flush(for: key)
+        try await store.flushPendingWrites()
         #expect(try store.load(for: other).episodes.isEmpty)
     }
 
@@ -52,7 +173,7 @@ struct VodProgressTests {
         #expect(!json.contains("\"url\"") && !json.contains("\"headers\"") && !json.contains("\"requestContext\""))
     }
 
-    @Test func unreadableFileIsKeptWhileOtherWorksRemainWritable() throws {
+    @Test func unreadableFileIsKeptWhileOtherWorksRemainWritable() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -67,10 +188,11 @@ struct VodProgressTests {
         let other = VodProgressKey(pluginID: "fixture.plugin", workID: "work-b")
         try store.updateEpisode(sample, episodeID: "episode-a", for: other)
         try store.flush(for: other)
+        try await store.flushPendingWrites()
         #expect(try store.load(for: other).episodes["episode-a"] == sample)
     }
 
-    @Test func removingHistoryKeepsProgressUntilANewPlaybackStarts() throws {
+    @Test func removingHistoryKeepsProgressUntilANewPlaybackStarts() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VodProgressStore(directory: directory)
@@ -80,8 +202,9 @@ struct VodProgressTests {
         try store.removeHistory(for: key)
         try store.updateEpisode(sample, episodeID: "episode-a", for: key, historyMetadata: metadata)
         try store.flush(for: key)
+        try await store.flushPendingWrites()
         let reopened = VodProgressStore(directory: directory)
-        reopened.loadHistory()
+        await reopened.loadHistoryAsync()
         #expect(reopened.historyEntries.isEmpty)
         #expect(try reopened.load(for: key).episodes["episode-a"] == sample)
         try reopened.updateEpisode(sample, episodeID: "episode-a", for: key,

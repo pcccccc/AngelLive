@@ -129,7 +129,7 @@ struct FavoriteSyncRaceTests {
         let first = fixture.coordinator(executor: offline)
         first.setFullUIEnabled(true)
         await first.resumePendingOperations()
-        let recorded = try first.recordFavoriteRemoval(Self.room("offline"))
+        let recorded = try await first.recordFavoriteRemoval(Self.room("offline"))
         let revision = try #require(recorded)
         let failures = await first.runNowAndCollectFailures(revisions: [revision])
         #expect(failures.count == 1)
@@ -175,7 +175,7 @@ struct FavoriteSyncRaceTests {
         let model = fixture.model(coordinator: coordinator)
         coordinator.setFullUIEnabled(true)
         await coordinator.resumePendingOperations()
-        let recorded = try coordinator.recordFavoriteRemoval(Self.room("pending"))
+        let recorded = try await coordinator.recordFavoriteRemoval(Self.room("pending"))
         let revision = try #require(recorded)
         let pending = coordinator.pendingMetadataForTesting()
         let intents = coordinator.favoriteRemovalsForTesting()
@@ -194,6 +194,26 @@ struct FavoriteSyncRaceTests {
         #expect(executor.writePermissions == [false, true])
         #expect(coordinator.pendingMetadataForTesting().isEmpty)
         #expect(coordinator.favoriteRemovalsForTesting().first?.legacyComplete == true)
+    }
+
+    @Test("Stopping during atomic replacement preserves the last committed snapshot", arguments: [true, false])
+    func stopDuringReplacement(hasPrevious: Bool) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let old = Data("committed".utf8)
+        if hasPrevious { try old.write(to: url, options: .atomic) }
+        let session = FavoriteSyncSession()
+        let engine = FavoriteSyncEngine(session: session)
+        let saved = try session.commit(to: url) {
+            try Data("stale".utf8).write(to: url, options: .atomic)
+            engine.stop()
+        }
+        #expect(!saved)
+        if hasPrevious {
+            #expect(try Data(contentsOf: url) == old)
+        } else {
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
     }
 
     @Test("An invalidated session cannot save before or after restart")
@@ -273,6 +293,47 @@ struct FavoriteSyncRaceTests {
         #expect(await session.save([added, remote], revision: beforeRemoteAddition.revision, to: fixture.store))
         try await model.removeFavoriteRoom(room: added)
         #expect(await fixture.store.load().map(\.roomId) == ["remote"])
+    }
+
+    @Test("Import deduplicates identities and commits membership, retry metadata and groups once")
+    func importUsesOnePersistencePass() async throws {
+        let fixture = try FavoriteRetryFixture()
+        defer { fixture.cleanUp() }
+        let coordinator = fixture.coordinator(executor: FavoriteRetryProbe())
+        coordinator.setFullUIEnabled(true)
+        defer { coordinator.setFullUIEnabled(false) }
+        await coordinator.resumePendingOperations()
+        let store = FavoriteLocalStore(directory: fixture.directory)
+        let model = AppFavoriteModel(defaults: fixture.defaults, localStore: store, retryCoordinator: coordinator)
+        let additions = (0..<50).map { Self.room("room-\($0)") }
+        let otherSource = LiveModel(userName: "Different", roomTitle: "", roomCover: "", userHeadImg: "",
+                                    liveType: LiveType(rawValue: "source-b")!, liveState: nil,
+                                    userId: additions[0].userId, roomId: additions[0].roomId, liveWatchedCount: nil)
+        let alias = LiveModel(userName: "Alias", roomTitle: "", roomCover: "", userHeadImg: "",
+                              liveType: additions[1].liveType, liveState: nil,
+                              userId: additions[1].userId, roomId: "changed", liveWatchedCount: nil)
+        let data = try FavoriteBackupService.export(rooms: additions + [additions[0], alias, otherSource],
+                                                    format: .angelLive, deviceName: nil)
+        let version = model.listVersion
+        let membership = coordinator.favoriteMembershipRevision()
+        let initial = await store.loadVersioned()
+        let report = try await model.importBackup(data)
+        let saved = await store.loadVersioned()
+        #expect(report.added == additions + [otherSource])
+        #expect(report.skipped == [additions[0], alias])
+        #expect(report.failed.isEmpty)
+        #expect(saved.revision == initial.revision + 1)
+        #expect(saved.rooms.count == report.addedCount)
+        #expect(coordinator.favoriteMembershipRevision() == membership + 1)
+        #expect(model.listVersion == version + 1)
+        #expect(model.groupedRoomList.flatMap(\.roomList).count == report.addedCount)
+        #expect(model.favoriteKeys.count == report.addedCount)
+        #expect(model.isFavorited(room: otherSource))
+        let repeated = try await model.importBackup(data)
+        #expect(repeated.added.isEmpty && repeated.skippedCount == additions.count + 3)
+        #expect(await store.loadVersioned().revision == saved.revision)
+        #expect(coordinator.favoriteMembershipRevision() == membership + 1)
+        #expect(model.listVersion == version + 1)
     }
 
     private static func room(_ id: String) -> LiveModel {

@@ -7,7 +7,7 @@ struct MacPluginSourcesView: View {
     @Environment(PluginSourceManager.self) private var manager
     @Environment(PluginAvailabilityService.self) private var availability
     let reloadCatalog: () async -> Void
-    let commitPending: () -> Bool
+    let commitPending: () async -> Bool
     @State private var playlists = PlaylistInstanceStore.shared.all()
     @State private var statuses: [UUID: PlaylistRefreshStatus] = [:]
     @State private var editingPlaylist: PlaylistInstance?
@@ -58,9 +58,17 @@ struct MacPluginSourcesView: View {
             }
         }
         .padding(16)
+        .task {
+            let store = PlaylistInstanceStore.shared
+            await store.warmUp()
+            guard !Task.isCancelled else { return }
+            playlists = store.all()
+        }
         .task(id: playlists.map(\.id)) {
             for instance in playlists {
-                statuses[instance.id] = await PlaylistPlatformService.shared.status(instanceID: instance.id)
+                let status = await PlaylistPlatformService.shared.status(instanceID: instance.id)
+                guard !Task.isCancelled else { return }
+                statuses[instance.id] = status
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
@@ -74,8 +82,9 @@ struct MacPluginSourcesView: View {
     }
 
     private func removeSource(_ url: String, associatedPlugins: Bool) {
-        guard !manager.isManagementBusy, commitPending() else { return }
+        guard !manager.isManagementBusy else { return }
         Task {
+            guard await commitPending(), !manager.isManagementBusy else { return }
             if associatedPlugins { await manager.removeSourceAndAssociatedPlugins(url) }
             else { manager.removeSource(url) }
             await availability.refresh()
@@ -93,11 +102,11 @@ struct MacPluginSourcesView: View {
     }
 
     private func deletePlaylist(_ instance: PlaylistInstance) {
-        guard commitPending() else { return }
-        localError = nil
         Task {
+            guard await commitPending() else { return }
+            localError = nil
             do {
-                try PlaylistInstanceStore.shared.remove(id: instance.id)
+                try await PlaylistInstanceStore.shared.removeAsync(id: instance.id)
                 await PlaylistPlatformService.shared.removeCache(instanceID: instance.id)
                 await availability.checkAvailability()
             } catch { localError = (error as? LocalizedError)?.errorDescription ?? "无法删除播放列表。" }
@@ -289,18 +298,26 @@ struct MacPluginAddSourceView: View {
 }
 
 struct MacPlaylistIcon: View {
+    @Environment(PluginAvailabilityService.self) private var availability
+    @Environment(\.displayScale) private var displayScale
     let instance: PlaylistInstance?
     var name: String? = nil
-    var iconFileURL: URL? = nil
+    var previewIconURL: String? = nil
     let size: CGFloat
-    private var fileURL: URL? { iconFileURL ?? instance.flatMap(PlaylistIconCache.cachedFileURL(for:)) }
+
     var body: some View {
-        if let fileURL, let image = NSImage(contentsOf: fileURL) {
-            Image(nsImage: image).resizable().scaledToFit().frame(width: size, height: size)
-        } else {
-            Text(PlaylistIconCache.monogram(for: name ?? instance?.name ?? ""))
-                .font(.system(size: size * 0.75, weight: .semibold))
-                .foregroundStyle(.secondary).frame(width: size, height: size)
+        Group {
+            if let image = MacPlatformIconProvider.playlistIcon(
+                for: instance?.iconURL ?? previewIconURL, catalogRevision: availability.catalogRevision,
+                pixelSize: max(1, Int(ceil(size * displayScale)))
+            ) {
+                Image(nsImage: image).resizable().scaledToFit()
+            } else {
+                Text(PlaylistIconCache.monogram(for: name ?? instance?.name ?? ""))
+                    .font(.system(size: size * 0.75, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
         }
+        .frame(width: size, height: size)
     }
 }

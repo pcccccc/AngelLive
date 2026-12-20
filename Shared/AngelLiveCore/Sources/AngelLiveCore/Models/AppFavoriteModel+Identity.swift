@@ -8,7 +8,65 @@
 
 import Foundation
 
+/// 与 isSameStreamer 一致，两个维度各自按平台计数。移除当前槽位后仍能识别存量重复项。
+struct FavoriteIdentityIndex {
+    private struct Key: Hashable {
+        let source: LiveType
+        let field: FavoriteIdentityKey
+        let value: String
+    }
+
+    private var counts: [Key: Int] = [:]
+
+    init(_ rooms: [LiveModel]) {
+        counts.reserveCapacity(rooms.count * 2)
+        for room in rooms { insert(room) }
+    }
+
+    private func keys(_ room: LiveModel) -> [Key] {
+        var result: [Key] = []
+        if let user = AppFavoriteModel.validIdentity(room.userId) {
+            result.append(Key(source: room.liveType, field: .userId, value: user))
+        }
+        if let id = AppFavoriteModel.validIdentity(room.roomId) {
+            result.append(Key(source: room.liveType, field: .roomId, value: id))
+        }
+        return result
+    }
+
+    func contains(_ room: LiveModel) -> Bool {
+        keys(room).contains { counts[$0] != nil }
+    }
+
+    mutating func insert(_ room: LiveModel) {
+        for key in keys(room) { counts[key, default: 0] += 1 }
+    }
+
+    mutating func remove(_ room: LiveModel) {
+        for key in keys(room) {
+            if counts[key] == 1 { counts[key] = nil }
+            else { counts[key]? -= 1 }
+        }
+    }
+}
+
 extension AppFavoriteModel {
+    /// 一批成员共享各来源的身份策略。导入时不应为每一行重复解析同一份 manifest。
+    static func identityKeys(
+        for rooms: [LiveModel], startingWith known: [String: FavoriteIdentityKey] = [:]
+    ) -> [String: FavoriteIdentityKey] {
+        var identities = known
+        for room in rooms where identities[room.liveType.rawValue] == nil {
+            identities[room.liveType.rawValue] = PlatformHostBehavior.favoriteIdentityKey(for: room.liveType)
+        }
+        return identities
+    }
+
+    static func stableKeys(for rooms: [LiveModel]) -> [String] {
+        let identities = identityKeys(for: rooms)
+        return rooms.map { favoriteUniqueKey(for: $0, identityKey: identities[$0.liveType.rawValue] ?? .roomId) }
+    }
+
     /// 规整一个标识字段:非空、非 "0"、去空白后才算「有效维度」,否则返回 nil。
     static func validIdentity(_ raw: String) -> String? {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -150,6 +208,17 @@ extension AppFavoriteModel {
         identityKey: FavoriteIdentityKey,
         otherFavorites: [LiveModel]
     ) -> LiveModel {
+        mergingRefreshIdentity(old: old, incoming: incoming, identityKey: identityKey) { candidate in
+            otherFavorites.contains { isSameStreamer($0, candidate) }
+        }
+    }
+
+    static func mergingRefreshIdentity(
+        old: LiveModel,
+        incoming: LiveModel,
+        identityKey: FavoriteIdentityKey,
+        conflicts: (LiveModel) -> Bool
+    ) -> LiveModel {
         func replacement(userId: String, roomId: String) -> LiveModel {
             LiveModel(
                 userName: incoming.userName,
@@ -190,7 +259,7 @@ extension AppFavoriteModel {
         }
 
         let candidate = replacement(userId: candidateUserId, roomId: candidateRoomId)
-        if otherFavorites.contains(where: { isSameStreamer($0, candidate) }) {
+        if conflicts(candidate) {
             return replacement(userId: old.userId, roomId: old.roomId)
         }
         return candidate

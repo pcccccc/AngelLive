@@ -110,27 +110,39 @@ public struct ShortDramaHistoryClassification: Sendable {
     }
 }
 
+extension ShortDramaProgressKey: PlaybackProgressKey {}
+
+extension ShortDramaProgressSnapshot: PlaybackProgressRecord {
+    static var invalidSnapshot: any Error { ShortDramaProgressStore.StorageError.invalidSnapshot }
+    var lastEpisodeCompleted: Bool { lastEpisodeID.flatMap { episodes[$0]?.completed } ?? false }
+    var historyRow: ShortDramaHistoryEntry? {
+        guard historyHidden != true, !episodes.isEmpty || historyMetadata != nil else { return nil }
+        return ShortDramaHistoryEntry(snapshot: self)
+    }
+
+    mutating func setHistoryHidden(_ hidden: Bool?) { historyHidden = hidden }
+
+    static func precedes(_ lhs: ShortDramaHistoryEntry, _ rhs: ShortDramaHistoryEntry) -> Bool {
+        if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+        if lhs.key.pluginID != rhs.key.pluginID { return lhs.key.pluginID < rhs.key.pluginID }
+        return lhs.key.roomID < rhs.key.roomID
+    }
+}
+
 /// One small atomic file per drama. Playback URLs and credentials never enter the snapshot.
 @MainActor
 @Observable
 public final class ShortDramaProgressStore {
     public static let shared = ShortDramaProgressStore()
     public enum StorageError: Error { case invalidSnapshot }
-    public private(set) var historyEntries: [ShortDramaHistoryEntry] = []
-    public private(set) var historyRevision: UInt = 0
-    public private(set) var historyWarning: String?
-    @ObservationIgnored private let directory: URL
-    @ObservationIgnored private let write: (Data, URL) throws -> Void
-    @ObservationIgnored private let resolveHistoryPlugin: ((LiveModel) -> String?)?
-    @ObservationIgnored private var entries: [ShortDramaProgressKey: Entry] = [:]
-    @ObservationIgnored private var readFailures: [ShortDramaProgressKey: any Error] = [:]
-    @ObservationIgnored private var historyLoaded = false
-
-    private struct Entry {
-        var snapshot: ShortDramaProgressSnapshot
-        var dirty = false
-        var lastFlushAttempt: Date?
+    public var historyEntries: [ShortDramaHistoryEntry] { storage.historyEntries }
+    public var historyRevision: UInt { storage.historyRevision }
+    public var historyWarning: String? {
+        storage.historyReadFailed || !storage.writeFailures.isEmpty ? "部分短剧历史暂时无法读取或保存" : nil
     }
+
+    private let storage: PlaybackProgressStorage<ShortDramaProgressSnapshot>
+    private let resolveHistoryPlugin: ((LiveModel) -> String?)?
 
     public init(directory: URL? = nil) {
         #if os(tvOS)
@@ -139,32 +151,22 @@ public final class ShortDramaProgressStore {
         #else
         let base = URL.applicationSupportDirectory
         #endif
-        self.directory = directory ?? base.appendingPathComponent("ShortDramaProgress", isDirectory: true)
-        write = { data, url in try data.write(to: url, options: .atomic) }
+        storage = .init(directory: directory ?? base.appendingPathComponent("ShortDramaProgress", isDirectory: true))
         resolveHistoryPlugin = nil
     }
 
     init(directory: URL, write: @escaping (Data, URL) throws -> Void,
          resolveHistoryPlugin: ((LiveModel) -> String?)? = nil) {
-        self.directory = directory
-        self.write = write
+        storage = .init(directory: directory, write: write)
         self.resolveHistoryPlugin = resolveHistoryPlugin
     }
 
     public func load(for key: ShortDramaProgressKey) throws -> ShortDramaProgressSnapshot {
-        guard key.isValid else { throw StorageError.invalidSnapshot }
-        if let failure = readFailures[key] { throw failure }
-        if let entry = entries[key] { return entry.snapshot }
-        do {
-            let snapshot = try readSnapshot(for: key)
-            entries[key] = Entry(snapshot: snapshot)
-            refreshHistoryEntries()
-            return snapshot
-        } catch {
-            // Keep the unreadable file and prevent a later session from overwriting it with defaults.
-            readFailures[key] = error
-            throw error
-        }
+        try storage.load(key)
+    }
+
+    public func loadAsync(for key: ShortDramaProgressKey) async throws -> ShortDramaProgressSnapshot {
+        try await storage.loadAsync(key)
     }
 
     public func updateEpisode(
@@ -174,58 +176,45 @@ public final class ShortDramaProgressStore {
         guard progress.isValid, !episodeID.isEmpty, historyMetadata?.isValid ?? true else {
             throw StorageError.invalidSnapshot
         }
-        _ = try load(for: key)
-        entries[key]?.snapshot.episodes[episodeID] = progress
-        entries[key]?.snapshot.lastEpisodeID = episodeID
-        if let historyMetadata { entries[key]?.snapshot.historyMetadata = historyMetadata }
-        entries[key]?.dirty = true
-        refreshHistoryEntries()
+        try storage.update(key) { snapshot in
+            snapshot.episodes[episodeID] = progress
+            snapshot.lastEpisodeID = episodeID
+            if let historyMetadata { snapshot.historyMetadata = historyMetadata }
+        }
     }
 
-    /// Enumerate once, then use accepted in-memory events. A failed read is retried on the next visit.
-    /// Legacy rooms only enrich matching existing progress; they never fabricate a watched position.
+    /// For synchronous host callbacks. Observe historyEntries or await loadHistoryAsync for completion.
     public func loadHistory(
         legacyRooms: [LiveModel] = [],
         classification: ShortDramaHistoryClassification? = nil
     ) {
-        let classification = classification ?? historyClassification(for: legacyRooms)
-        var failed = false
-        if !historyLoaded || historyWarning != nil {
-            do {
-                let files: [URL]
-                do {
-                    files = try FileManager.default.contentsOfDirectory(
-                        at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-                } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                    historyLoaded = true
-                    migrateLegacyHistory(legacyRooms, classification: classification, failed: &failed)
-                    historyWarning = failed ? "部分短剧历史暂时无法读取或保存" : nil
-                    refreshHistoryEntries()
-                    return
-                }
-                let cachedFilenames = Set(entries.keys.map(\.filename))
-                for file in files where file.pathExtension == "json" && !cachedFilenames.contains(file.lastPathComponent) {
-                    do {
-                        let snapshot = try JSONDecoder().decode(ShortDramaProgressSnapshot.self,
-                                                               from: Data(contentsOf: file))
-                        guard snapshot.isValid, file.lastPathComponent == snapshot.key.filename else {
-                            throw StorageError.invalidSnapshot
-                        }
-                        entries[snapshot.key] = Entry(snapshot: snapshot)
-                        readFailures.removeValue(forKey: snapshot.key)
-                    } catch {
-                        // Do not remove or replace damaged/unsupported records when listing the rest.
-                        failed = true
-                    }
-                }
-                historyLoaded = true
-            } catch {
-                failed = true
-            }
+        if resolveHistoryPlugin != nil {
+            storage.loadInjectedHistory()
+            migrateLegacyHistory(legacyRooms, classification: classification ?? historyClassification(for: legacyRooms))
+            return
         }
-        migrateLegacyHistory(legacyRooms, classification: classification, failed: &failed)
-        historyWarning = failed ? "部分短剧历史暂时无法读取或保存" : nil
-        refreshHistoryEntries()
+        Task { await loadHistoryAsync(legacyRooms: legacyRooms, classification: classification) }
+    }
+
+    public func loadHistoryAsync(
+        legacyRooms: [LiveModel] = [],
+        classification: ShortDramaHistoryClassification? = nil
+    ) async {
+        await storage.loadHistory()
+        guard !legacyRooms.isEmpty else { return }
+        let resolved: ShortDramaHistoryClassification
+        if let classification { resolved = classification }
+        else if resolveHistoryPlugin != nil { resolved = historyClassification(for: legacyRooms) }
+        else { resolved = await Self.classifyAsync(legacyRooms) }
+        guard !Task.isCancelled else { return }
+        migrateLegacyHistory(legacyRooms, classification: resolved)
+        // The public historyWarning reports any per-file failure, including migration writes.
+        do { try await storage.flushPendingWrites() } catch { return }
+    }
+
+    @concurrent
+    private static func classifyAsync(_ rooms: [LiveModel]) async -> ShortDramaHistoryClassification {
+        classify(rooms)
     }
 
     /// FullUI classification includes hidden records, so removing a drama cannot move it into live history.
@@ -235,9 +224,9 @@ public final class ShortDramaProgressStore {
 
     public func isShortDramaHistory(_ room: LiveModel, classification: ShortDramaHistoryClassification) -> Bool {
         if classification.pluginIDs[.init(room)] != nil { return true }
-        return entries.values.contains {
-            $0.snapshot.key.roomID == room.roomId
-                && $0.snapshot.historyMetadata?.recordedLiveType == room.liveType
+        return storage.records.contains {
+            $0.key.roomID == room.roomId
+                && $0.historyMetadata?.recordedLiveType == room.liveType
         }
     }
 
@@ -249,7 +238,11 @@ public final class ShortDramaProgressStore {
             }
             return ShortDramaHistoryClassification(pluginIDs: pluginIDs)
         }
-        return .make(
+        return Self.classify(rooms)
+    }
+
+    private nonisolated static func classify(_ rooms: [LiveModel]) -> ShortDramaHistoryClassification {
+        .make(
             for: rooms,
             platforms: LiveParseJSPlatformManager.platformSnapshot,
             installedPluginIDs: { Set(SandboxPluginCatalog.installedPluginMap().keys) },
@@ -258,9 +251,9 @@ public final class ShortDramaProgressStore {
     }
 
     public func liveHistory(from rooms: [LiveModel], classification: ShortDramaHistoryClassification) -> [LiveModel] {
-        let recordedRooms = Set(entries.values.compactMap { entry -> ShortDramaHistoryClassification.RoomIdentity? in
-            guard let liveType = entry.snapshot.historyMetadata?.recordedLiveType else { return nil }
-            return .init(liveType: liveType, roomID: entry.snapshot.key.roomID)
+        let recordedRooms = Set(storage.records.compactMap { entry -> ShortDramaHistoryClassification.RoomIdentity? in
+            guard let liveType = entry.historyMetadata?.recordedLiveType else { return nil }
+            return .init(liveType: liveType, roomID: entry.key.roomID)
         })
         return rooms.filter {
             let identity = ShortDramaHistoryClassification.RoomIdentity($0)
@@ -270,113 +263,68 @@ public final class ShortDramaProgressStore {
 
     public func removeHistory(for key: ShortDramaProgressKey) throws {
         _ = try load(for: key)
-        guard var candidate = entries[key], candidate.snapshot.historyHidden != true else { return }
-        candidate.snapshot.historyHidden = true
-        try writeHistoryChange(candidate, for: key)
+        try storage.hide([key])
     }
 
     public func clearHistory() throws {
-        // Each independent file commits atomically. A failed file remains visible and can be retried.
-        var firstFailure: (any Error)?
-        for key in historyEntries.map(\.key) {
-            do { try removeHistory(for: key) } catch { if firstFailure == nil { firstFailure = error } }
-        }
-        if let firstFailure { throw firstFailure }
+        try storage.clearHistory()
     }
 
-    /// Called only once after a new playback UUID really becomes ready or finishes restoring.
-    /// Ordinary samples may update metadata but must never undo a history removal.
-    func recordPlaybackStarted(metadata: ShortDramaHistoryMetadata, for key: ShortDramaProgressKey) throws {
+    /// Ordinary samples must never undo a history removal.
+    func recordPlaybackStarted(metadata: ShortDramaHistoryMetadata, for key: ShortDramaProgressKey,
+                               episode: (id: String, sample: ShortDramaEpisodeProgress)? = nil) throws {
         guard metadata.isValid else { throw StorageError.invalidSnapshot }
-        _ = try load(for: key)
-        guard var candidate = entries[key] else { return }
-        candidate.snapshot.historyMetadata = metadata
-        candidate.snapshot.historyHidden = false
-        // Share the same failure throttle as ordinary progress writes.
-        entries[key]?.lastFlushAttempt = .now
-        try writeHistoryChange(candidate, for: key)
+        if let episode, episode.id.isEmpty || !episode.sample.isValid { throw StorageError.invalidSnapshot }
+        try storage.update(key, playbackStarted: true) {
+            if let episode {
+                $0.episodes[episode.id] = episode.sample
+                $0.lastEpisodeID = episode.id
+            }
+            $0.historyMetadata = metadata
+            $0.historyHidden = false
+        }
+        try flush(for: key)
     }
 
-    private func writeHistoryChange(_ candidate: Entry, for key: ShortDramaProgressKey) throws {
-        let data = try JSONEncoder().encode(candidate.snapshot)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try write(data, directory.appendingPathComponent(key.filename))
-        var committed = candidate
-        committed.dirty = false
-        committed.lastFlushAttempt = .now
-        entries[key] = committed
-        refreshHistoryEntries()
-    }
-
-    private func migrateLegacyHistory(
-        _ rooms: [LiveModel], classification: ShortDramaHistoryClassification, failed: inout Bool
-    ) {
+    private func migrateLegacyHistory(_ rooms: [LiveModel], classification: ShortDramaHistoryClassification) {
+        var records: [ShortDramaProgressKey: ShortDramaProgressSnapshot] = [:]
+        var failures = Set<ShortDramaProgressKey>()
         for room in rooms {
             guard let pluginID = classification.pluginIDs[.init(room)] else { continue }
             let key = ShortDramaProgressKey(pluginID: pluginID, roomID: room.roomId)
-            guard var candidate = entries[key], candidate.snapshot.historyMetadata == nil,
-                  !candidate.snapshot.episodes.isEmpty else { continue }
-            let updatedAt = candidate.snapshot.episodes.values.map(\.updatedAt).max() ?? .now
-            candidate.snapshot.historyMetadata = ShortDramaHistoryMetadata(room: room, lastWatchedAt: updatedAt)
-            do { try writeHistoryChange(candidate, for: key) } catch { failed = true }
+            guard records[key] == nil, var record = storage.cached(key),
+                  let updatedAt = record.episodes.values.lazy.map(\.updatedAt).max() else { continue }
+            if record.historyMetadata == nil {
+                record.historyMetadata = ShortDramaHistoryMetadata(room: room, lastWatchedAt: updatedAt)
+            } else {
+                if failedToSave(key) { failures.insert(key) }
+                continue
+            }
+            records[key] = record
         }
-    }
-
-    private func refreshHistoryEntries() {
-        historyRevision &+= 1
-        historyEntries = entries.values.compactMap { entry in
-            let snapshot = entry.snapshot
-            guard snapshot.historyHidden != true,
-                  !snapshot.episodes.isEmpty || snapshot.historyMetadata != nil else { return nil }
-            return ShortDramaHistoryEntry(snapshot: snapshot)
-        }.sorted {
-            if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
-            if $0.key.pluginID != $1.key.pluginID { return $0.key.pluginID < $1.key.pluginID }
-            return $0.key.roomID < $1.key.roomID
-        }
+        do { try storage.migrate(records, retrying: failures) }
+        catch { return } // The injected writer also records the failure in historyWarning.
     }
 
     public func flush(for key: ShortDramaProgressKey) throws {
-        _ = try load(for: key)
-        try persist(for: key, now: .now)
+        try storage.flush(key, now: .now)
     }
 
     public func flushIfNeeded(for key: ShortDramaProgressKey, now: Date = .now) throws {
-        _ = try load(for: key)
-        guard let entry = entries[key], entry.dirty,
-              entry.lastFlushAttempt.map({ now.timeIntervalSince($0) >= 5 }) ?? true else { return }
-        try persist(for: key, now: now)
+        try storage.flush(key, now: now, periodic: true)
     }
 
-    private func readSnapshot(for key: ShortDramaProgressKey) throws -> ShortDramaProgressSnapshot {
-        let file = directory.appendingPathComponent(key.filename)
-        let data: Data
-        do {
-            data = try Data(contentsOf: file)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return ShortDramaProgressSnapshot(key: key)
-        }
-        let snapshot = try JSONDecoder().decode(ShortDramaProgressSnapshot.self, from: data)
-        guard snapshot.isValid, snapshot.key == key else { throw StorageError.invalidSnapshot }
-        return snapshot
+    public func flushPendingWrites() async throws {
+        try await storage.flushPendingWrites()
     }
+
+    func failedToSave(_ key: ShortDramaProgressKey) -> Bool { storage.writeFailures[key] != nil }
 
     /// Test setup seam only. Production hosts submit one accepted episode event at a time.
     func save(_ snapshot: ShortDramaProgressSnapshot) throws {
         guard snapshot.isValid else { throw StorageError.invalidSnapshot }
-        _ = try load(for: snapshot.key)
-        entries[snapshot.key]?.snapshot = snapshot
-        entries[snapshot.key]?.dirty = true
+        try storage.update(snapshot.key) { $0 = snapshot }
         try flush(for: snapshot.key)
-    }
-
-    private func persist(for key: ShortDramaProgressKey, now: Date) throws {
-        guard let entry = entries[key], entry.dirty else { return }
-        entries[key]?.lastFlushAttempt = now
-        let data = try JSONEncoder().encode(entry.snapshot)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try write(data, directory.appendingPathComponent(key.filename))
-        entries[key]?.dirty = false
     }
 }
 
@@ -386,13 +334,7 @@ public struct ShortDramaProgressSession: Sendable {
     private var playbackID: UUID?
     private var episodeID: String?
     private var acceptsSamples = false
-    private var lastSample: Sample?
-
-    private struct Sample: Equatable, Sendable {
-        let position: Double
-        let duration: Double
-        let completed: Bool
-    }
+    private var lastPosition: Double?
 
     var activeEpisodeID: String? { episodeID }
 
@@ -412,7 +354,7 @@ public struct ShortDramaProgressSession: Sendable {
         self.playbackID = playbackID
         self.episodeID = episodeID
         acceptsSamples = false
-        lastSample = nil
+        lastPosition = nil
         guard let progress = snapshot.episodes[episodeID], !progress.completed, progress.position > 0 else {
             return nil
         }
@@ -437,7 +379,7 @@ public struct ShortDramaProgressSession: Sendable {
         playbackID = nil
         episodeID = nil
         acceptsSamples = false
-        lastSample = nil
+        lastPosition = nil
     }
 
     @discardableResult
@@ -448,12 +390,11 @@ public struct ShortDramaProgressSession: Sendable {
               position.isFinite, position >= 0, duration.isFinite, duration > 0 else { return false }
         // Periodic samples after EOF must not undo the recorded completion.
         let completed = snapshot.episodes[episodeID]?.completed == true
-        let sample = Sample(position: completed ? duration : min(position, duration),
-                            duration: duration, completed: completed)
-        guard sample != lastSample,
-              update(episodeID: episodeID, position: sample.position, duration: duration,
+        let target = completed ? duration : min(position, duration)
+        guard lastPosition.map({ abs(target - $0) >= 1 }) ?? true,
+              update(episodeID: episodeID, position: target, duration: duration,
                      completed: completed, updatedAt: updatedAt) else { return false }
-        lastSample = sample
+        lastPosition = target
         return true
     }
 
@@ -467,7 +408,7 @@ public struct ShortDramaProgressSession: Sendable {
         let completed = position >= duration
         guard update(episodeID: episodeID, position: target, duration: duration,
                      completed: completed, updatedAt: updatedAt) else { return false }
-        lastSample = Sample(position: target, duration: duration, completed: completed)
+        lastPosition = target
         return true
     }
 
@@ -477,7 +418,7 @@ public struct ShortDramaProgressSession: Sendable {
               let progress = snapshot.episodes[episodeID] else { return false }
         guard update(episodeID: episodeID, position: progress.duration, duration: progress.duration,
                      completed: true, updatedAt: updatedAt) else { return false }
-        lastSample = Sample(position: progress.duration, duration: progress.duration, completed: true)
+        lastPosition = progress.duration
         return true
     }
 

@@ -10,9 +10,11 @@ public final class PluginDeferredUninstall {
 
     @ObservationIgnored private let canUninstall: @MainActor (String) -> Bool
     @ObservationIgnored private let uninstall: @MainActor (String) -> Bool
+    @ObservationIgnored private var uninstallAsync: (@MainActor (String) async -> Bool)?
     @ObservationIgnored private let delay: Duration
     @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
     @ObservationIgnored private var commitTask: Task<Void, Never>?
+    @ObservationIgnored private var removalTask: Task<Bool, Never>?
     @ObservationIgnored private var generation: UUID?
 
     public init(
@@ -29,13 +31,23 @@ public final class PluginDeferredUninstall {
         self.sleep = sleep
     }
 
+    convenience init(
+        canUninstall: @escaping @MainActor (String) -> Bool,
+        uninstall: @escaping @MainActor (String) -> Bool,
+        uninstallAsync: @escaping @MainActor (String) async -> Bool,
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.init(canUninstall: canUninstall, uninstall: uninstall, sleep: sleep)
+        self.uninstallAsync = uninstallAsync
+    }
+
     deinit {
         commitTask?.cancel()
     }
 
     @discardableResult
     public func stageUninstall(pluginId: String) -> Bool {
-        guard canUninstall(pluginId) else { return false }
+        guard removalTask == nil, canUninstall(pluginId) else { return false }
         guard pendingUninstallPluginId != pluginId else { return true }
         commitPendingUninstall()
         pendingUninstallPluginId = pluginId
@@ -54,12 +66,14 @@ public final class PluginDeferredUninstall {
                 return
             }
             guard !Task.isCancelled, let self, self.generation == token else { return }
-            self.commitPendingUninstall()
+            self.commitTask = nil
+            await self.commitPendingUninstallAsync()
         }
         return true
     }
 
     public func undoPendingUninstall() {
+        guard removalTask == nil else { return }
         clearPending()
     }
 
@@ -67,9 +81,32 @@ public final class PluginDeferredUninstall {
     /// Failure still clears the intent so the caller can show the plugin again.
     @discardableResult
     public func commitPendingUninstall() -> Bool {
+        guard removalTask == nil else { return false }
         guard let pluginId = pendingUninstallPluginId else { return true }
         clearPending()
         return uninstall(pluginId)
+    }
+
+    /// Keep the pending ID until the filesystem commit finishes. Hosts refresh
+    /// availability when it clears and must not observe a half-removed plugin.
+    @discardableResult
+    public func commitPendingUninstallAsync() async -> Bool {
+        if let removalTask { return await removalTask.value }
+        guard let uninstallAsync, let pluginId = pendingUninstallPluginId else {
+            return commitPendingUninstall()
+        }
+        commitTask?.cancel()
+        commitTask = nil
+        generation = nil
+        pendingUninstallDeadline = nil
+        let task = Task { [weak self] in
+            let success = await uninstallAsync(pluginId)
+            self?.removalTask = nil
+            self?.clearPending()
+            return success
+        }
+        removalTask = task
+        return await task.value
     }
 
     private func clearPending() {

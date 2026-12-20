@@ -164,36 +164,112 @@ extension Notification.Name {
     static let playlistChangeSourceKey = "source"
 }
 
-/// 播放列表实例的唯一所有者。
-///
-/// 平台注册表在同步、非隔离的路径上读取实例（`LiveParseJSPlatformManager.availablePlatforms`），
-/// 因此用 `OSAllocatedUnfairLock` 保护内存快照。不变量：所有读写都在锁内完成且锁内不挂起、
-/// 不调用外部代码；持久化写入在锁内同步完成，失败时内存快照不变。
-public final class PlaylistInstanceStore: Sendable {
-    public static let shared = PlaylistInstanceStore(persistence: PlaylistInstanceKeychain())
+/// 同步兼容入口与异步操作共用同一个串行执行器，保证读、校验、写入、发布按事务执行。
+/// 只有已提交的内存快照允许并发读取。锁内不做编解码、钥匙串访问或通知。
+private actor PlaylistInstanceDisk {
+    private nonisolated let queue = DispatchSerialQueue(label: "AngelLive.PlaylistInstanceDisk", qos: .utility)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     private let persistence: any PlaylistInstancePersistence
-    private let state = OSAllocatedUnfairLock<PlaylistInstanceSnapshot?>(initialState: nil)
-    static let syncChangeSource = "icloud"
+    private struct State {
+        var snapshot: PlaylistInstanceSnapshot?
+        var needsReload = false
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    nonisolated var cached: PlaylistInstanceSnapshot? { state.withLock { $0.snapshot } }
+    nonisolated var current: PlaylistInstanceSnapshot? {
+        state.withLock { $0.needsReload ? nil : $0.snapshot }
+    }
 
-    init(persistence: any PlaylistInstancePersistence) {
+    init(_ persistence: any PlaylistInstancePersistence) {
         self.persistence = persistence
     }
 
-    public func all() -> [PlaylistInstance] {
-        snapshot()?.instances ?? []
+    // 同步宿主在迁移到异步增删改前，仍须收到真实的写入错误。
+    nonisolated func readSync() -> PlaylistInstanceSnapshot? {
+        if let current { return current }
+        return queue.sync { try? readOnQueue() }
     }
 
-    /// nil 表示本地数据暂时读取失败；同步不得在此状态下写入。
-    func snapshot() -> PlaylistInstanceSnapshot? {
-        state.withLock { cached in
-            if let cached { return cached }
-            // 读取失败不缓存空列表，避免后续写入覆盖掉尚未读出的已有实例。
-            guard let loaded = try? loadFromPersistence() else { return nil }
-            cached = loaded
-            return loaded
+    nonisolated private func readOnQueue(reload: Bool = false) throws -> PlaylistInstanceSnapshot {
+        if !reload, let current { return current }
+        do {
+            let snapshot = try persistence.load().map(PlaylistInstanceSnapshot.decode) ?? .empty
+            state.withLock { $0 = State(snapshot: snapshot) }
+            return snapshot
+        } catch {
+            // 读取失败不能缓存空列表，否则后续写入会覆盖尚未读出的实例。
+            // 查询仍可显示上次成功的快照，后续修改则必须先重新读到真实数据。
+            if reload { state.withLock { $0.needsReload = true } }
+            Logger.warning("Playlist instances could not be loaded: \(type(of: error))", category: .general)
+            throw PlaylistInstanceError.storage
         }
     }
+
+    func read(reload: Bool = false) throws -> (snapshot: PlaylistInstanceSnapshot, changed: Bool) {
+        let previous = cached
+        let loaded = try readOnQueue(reload: reload)
+        return (loaded, previous != loaded)
+    }
+
+    nonisolated private func commitOnQueue<T>(_ change: (inout PlaylistInstanceSnapshot) throws -> T) throws -> T {
+        var snapshot = try readOnQueue()
+        let result = try change(&snapshot)
+        do {
+            try persistence.save(JSONEncoder().encode(snapshot))
+        } catch {
+            throw PlaylistInstanceError.storage
+        }
+        state.withLock { [snapshot] in $0 = State(snapshot: snapshot) }
+        return result
+    }
+
+    nonisolated func commitSync<T>(_ change: (inout PlaylistInstanceSnapshot) throws -> T) throws -> T {
+        try queue.sync { try commitOnQueue(change) }
+    }
+
+    func commit<T: Sendable>(_ change: @Sendable (inout PlaylistInstanceSnapshot) throws -> T) throws -> T {
+        try commitOnQueue(change)
+    }
+}
+
+public final class PlaylistInstanceStore: Sendable {
+    public static let shared = PlaylistInstanceStore(persistence: PlaylistInstanceKeychain(), warmInBackground: true)
+
+    private let disk: PlaylistInstanceDisk
+    private let warmInBackground: Bool
+    static let syncChangeSource = "icloud"
+
+    init(persistence: any PlaylistInstancePersistence, warmInBackground: Bool = false) {
+        disk = PlaylistInstanceDisk(persistence)
+        self.warmInBackground = warmInBackground
+        if warmInBackground {
+            Task { await self.warmUp() }
+        }
+    }
+
+    /// 平台目录的同步查询仅访问内存。冷启动时预热完成后通过原有通知刷新目录。
+    public func all() -> [PlaylistInstance] {
+        (warmInBackground ? disk.cached : snapshot())?.instances ?? []
+    }
+
+    @discardableResult
+    public func warmUp() async -> [PlaylistInstance] {
+        if let current = disk.current { return current.instances }
+        guard let loaded = try? await disk.read() else { return disk.cached?.instances ?? [] }
+        if warmInBackground && loaded.changed && !loaded.snapshot.instances.isEmpty {
+            Self.notify(source: Self.syncChangeSource)
+        }
+        return loaded.snapshot.instances
+    }
+
+    public func reload() async throws {
+        let loaded = try await disk.read(reload: true)
+        if loaded.changed { Self.notify(source: Self.syncChangeSource) }
+    }
+
+    /// 同步服务运行在自己的 actor 上，读失败时不得把空快照合入云端。
+    func snapshot() -> PlaylistInstanceSnapshot? { disk.readSync() }
 
     public func instance(id: UUID) -> PlaylistInstance? {
         all().first { $0.id == id }
@@ -205,68 +281,113 @@ public final class PlaylistInstanceStore: Sendable {
 
     @discardableResult
     public func add(
-        name: String,
-        iconURL: String?,
-        sourceURL: String,
-        reservedNames: Set<String> = []
+        name: String, iconURL: String?, sourceURL: String, reservedNames: Set<String> = []
     ) throws -> PlaylistInstance {
+        let result = try disk.commitSync(Self.addition(name, iconURL, sourceURL, reservedNames))
+        Self.notify()
+        return result
+    }
+
+    @discardableResult
+    public func addAsync(
+        name: String, iconURL: String?, sourceURL: String, reservedNames: Set<String> = []
+    ) async throws -> PlaylistInstance {
+        let result = try await disk.commit(Self.addition(name, iconURL, sourceURL, reservedNames))
+        Self.notify()
+        return result
+    }
+
+    private static func addition(
+        _ name: String, _ icon: String?, _ source: String, _ reserved: Set<String>
+    ) throws -> @Sendable (inout PlaylistInstanceSnapshot) throws -> PlaylistInstance {
         let instance = PlaylistInstance(
-            name: try Self.validatedName(name),
-            iconURL: try Self.validatedIconURL(iconURL),
-            sourceURL: try Self.validatedSourceURL(sourceURL)
+            name: try validatedName(name), iconURL: try validatedIconURL(icon), sourceURL: try validatedSourceURL(source)
         )
-        try mutate { instances in
-            try Self.ensureUnique(instance.name, excluding: nil, in: instances.instances, reservedNames: reservedNames)
-            instances.instances.append(instance)
+        return { snapshot in
+            try ensureUnique(instance.name, excluding: nil, in: snapshot.instances, reservedNames: reserved)
+            snapshot.instances.append(instance)
+            return instance
         }
-        return instance
     }
 
     @discardableResult
     public func update(
-        id: UUID,
-        name: String,
-        iconURL: String?,
-        sourceURL: String,
-        reservedNames: Set<String> = []
+        id: UUID, name: String, iconURL: String?, sourceURL: String, reservedNames: Set<String> = []
     ) throws -> PlaylistInstance {
-        let validatedName = try Self.validatedName(name)
-        let validatedIcon = try Self.validatedIconURL(iconURL)
-        let validatedSource = try Self.validatedSourceURL(sourceURL)
-        var updated: PlaylistInstance?
-        try mutate { instances in
-            guard let index = instances.instances.firstIndex(where: { $0.id == id }) else {
+        let result = try disk.commitSync(Self.edit(id, name, iconURL, sourceURL, reservedNames))
+        Self.notify()
+        return result
+    }
+
+    @discardableResult
+    public func updateAsync(
+        id: UUID, name: String, iconURL: String?, sourceURL: String, reservedNames: Set<String> = []
+    ) async throws -> PlaylistInstance {
+        let result = try await disk.commit(Self.edit(id, name, iconURL, sourceURL, reservedNames))
+        Self.notify()
+        return result
+    }
+
+    private static func edit(
+        _ id: UUID, _ name: String, _ icon: String?, _ source: String, _ reserved: Set<String>
+    ) throws -> @Sendable (inout PlaylistInstanceSnapshot) throws -> PlaylistInstance {
+        let validatedName = try validatedName(name)
+        let validatedIcon = try validatedIconURL(icon)
+        let validatedSource = try validatedSourceURL(source)
+        return { snapshot in
+            guard let index = snapshot.instances.firstIndex(where: { $0.id == id }) else {
                 throw PlaylistInstanceError.notFound
             }
-            try Self.ensureUnique(validatedName, excluding: id, in: instances.instances, reservedNames: reservedNames)
-            instances.instances[index].name = validatedName
-            instances.instances[index].iconURL = validatedIcon
-            instances.instances[index].sourceURL = validatedSource
-            instances.instances[index].updatedAt = .now
-            updated = instances.instances[index]
+            try ensureUnique(validatedName, excluding: id, in: snapshot.instances, reservedNames: reserved)
+            snapshot.instances[index].name = validatedName
+            snapshot.instances[index].iconURL = validatedIcon
+            snapshot.instances[index].sourceURL = validatedSource
+            snapshot.instances[index].updatedAt = .now
+            return snapshot.instances[index]
         }
-        guard let updated else { throw PlaylistInstanceError.notFound }
-        return updated
     }
 
     public func remove(id: UUID) throws {
-        try mutate { instances in
-            guard instances.instances.contains(where: { $0.id == id }) else { return }
-            instances.instances.removeAll { $0.id == id }
-            instances.tombstones[id] = .now
+        try disk.commitSync(Self.removal(id))
+        Self.notify()
+    }
+
+    public func removeAsync(id: UUID) async throws {
+        try await disk.commit(Self.removal(id))
+        Self.notify()
+    }
+
+    private static func removal(_ id: UUID) -> @Sendable (inout PlaylistInstanceSnapshot) -> Void {
+        { snapshot in
+            guard snapshot.instances.contains(where: { $0.id == id }) else { return }
+            snapshot.instances.removeAll { $0.id == id }
+            snapshot.tombstones[id] = .now
         }
     }
 
-    /// 写入同步合并结果。不做名称校验（以各端已保存的数据为准），以同步来源发出变更通知。
     func applySynced(_ snapshot: PlaylistInstanceSnapshot, expected: PlaylistInstanceSnapshot) throws -> Bool {
-        var applied = false
-        try mutate(source: Self.syncChangeSource) { current in
-            // 合并期间本地又有改动时放弃本次写入，由下一轮同步重新合并。
-            guard current == expected else { return }
+        let applied = try disk.commitSync { current in
+            guard current == expected else { return false }
             current = snapshot
-            applied = true
+            return true
         }
+        if applied { Self.notify(source: Self.syncChangeSource) }
         return applied
+    }
+
+    private static func notify(source: String? = nil) {
+        @MainActor func post() {
+            NotificationCenter.default.post(
+                name: .playlistInstancesDidChange,
+                object: nil,
+                userInfo: source.map { [Notification.Name.playlistChangeSourceKey: $0] }
+            )
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { post() }
+        } else {
+            Task { @MainActor in post() }
+        }
     }
 
     // MARK: - Validation
@@ -309,39 +430,6 @@ public final class PlaylistInstanceStore: Sendable {
         let clashesWithReserved = reservedNames.contains { $0.lowercased() == folded }
         if clashesWithInstance || clashesWithReserved {
             throw PlaylistInstanceError.duplicateName
-        }
-    }
-
-    // MARK: - Persistence
-
-    private func mutate(source: String? = nil, _ change: (inout PlaylistInstanceSnapshot) throws -> Void) throws {
-        // change 只在锁内同步执行、不逃逸，无需 Sendable。
-        try state.withLockUnchecked { cached in
-            var instances = try cached ?? loadFromPersistence()
-            try change(&instances)
-            let data: Data
-            do {
-                data = try JSONEncoder().encode(instances)
-                try persistence.save(data)
-            } catch {
-                throw PlaylistInstanceError.storage
-            }
-            cached = instances
-        }
-        NotificationCenter.default.post(
-            name: .playlistInstancesDidChange,
-            object: nil,
-            userInfo: source.map { [Notification.Name.playlistChangeSourceKey: $0] }
-        )
-    }
-
-    private func loadFromPersistence() throws -> PlaylistInstanceSnapshot {
-        do {
-            guard let data = try persistence.load() else { return .empty }
-            return try PlaylistInstanceSnapshot.decode(data)
-        } catch {
-            Logger.warning("Playlist instances could not be loaded: \(type(of: error))", category: .general)
-            throw PlaylistInstanceError.storage
         }
     }
 }

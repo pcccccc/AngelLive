@@ -20,7 +20,12 @@ public final class ShortDramaPlaybackModel {
     public private(set) var playback: ShortDramaPlayback?
     public private(set) var hasFinished = false
     public private(set) var selectionNote: String?
-    public private(set) var progressWarning: String?
+    private var localProgressWarning: String?
+    public var progressWarning: String? {
+        if let localProgressWarning { return localProgressWarning }
+        guard !episodes.isEmpty, let key = progress?.snapshot.key, progressStore.failedToSave(key) else { return nil }
+        return "播放进度暂时无法保存"
+    }
     public var autoplay = true
 
     @ObservationIgnored private var request: Task<Void, Never>?
@@ -65,10 +70,12 @@ public final class ShortDramaPlaybackModel {
                 let platform = try self.platform()
                 let args = try await self.dependencies.loadArguments(platform, self.room)
                 guard self.isCurrent(token) else { return }
-                self.episodes = try ShortDramaCatalog.episodes(
+                let episodes = try ShortDramaCatalog.episodes(
                     pluginID: platform.pluginId, roomID: self.room.roomId, playArgs: args
                 )
-                self.loadProgress(pluginID: platform.pluginId)
+                await self.loadProgress(pluginID: platform.pluginId, token: token)
+                guard self.isCurrent(token) else { return }
+                self.episodes = episodes
                 guard let first = self.progress?.preferredEpisode(in: self.episodes)
                     ?? ShortDramaCompletionPolicy.firstPlayableEpisode(in: self.episodes)
                     ?? self.episodes.first else { return }
@@ -247,7 +254,10 @@ public final class ShortDramaPlaybackModel {
                 throw ShortDramaPlaybackError.noPlaybackURL
             }
             // Another window may have accepted progress while this episode was preparing.
-            if progressStorageAvailable { loadProgress(pluginID: platform.pluginId) }
+            if progressStorageAvailable {
+                await loadProgress(pluginID: platform.pluginId, token: token)
+                guard isCurrent(token) else { return }
+            }
             let id = UUID()
             completion.startPlayback(id: id)
             let resumePosition = progress?.start(playbackID: id, episodeID: episode.id)
@@ -357,20 +367,22 @@ public final class ShortDramaPlaybackModel {
         historyRecordedPlaybackID = id
         do {
             let metadata = historyMetadata(updatedAt: sample.updatedAt)
-            try progressStore.updateEpisode(sample, episodeID: episodeID, for: progress.snapshot.key,
-                                            historyMetadata: metadata)
-            try progressStore.recordPlaybackStarted(metadata: metadata, for: progress.snapshot.key)
+            try progressStore.recordPlaybackStarted(metadata: metadata, for: progress.snapshot.key,
+                                                     episode: (episodeID, sample))
         } catch {
             warnAboutProgress("短剧历史暂时无法保存")
         }
     }
 
-    private func loadProgress(pluginID: String) {
+    private func loadProgress(pluginID: String, token: UUID) async {
         let key = ShortDramaProgressKey(pluginID: pluginID, roomID: room.roomId)
         do {
-            progress = ShortDramaProgressSession(snapshot: try progressStore.load(for: key))
+            let snapshot = try await progressStore.loadAsync(for: key)
+            guard isCurrent(token) else { return }
+            progress = ShortDramaProgressSession(snapshot: snapshot)
             progressStorageAvailable = true
         } catch {
+            guard isCurrent(token) else { return }
             // A damaged or unreadable file is retained rather than replaced by an empty snapshot.
             progress = ShortDramaProgressSession(snapshot: ShortDramaProgressSnapshot(key: key))
             progressStorageAvailable = false
@@ -386,7 +398,7 @@ public final class ShortDramaPlaybackModel {
 
     private func warnAboutProgress(_ message: String) {
         guard progressWarning == nil else { return }
-        progressWarning = message
+        localProgressWarning = message
     }
 
     private func updateCompletionHold() async {

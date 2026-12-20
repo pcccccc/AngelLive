@@ -272,29 +272,36 @@ public final class PlatformCredentialSyncService: ObservableObject {
         let defaults = UserDefaults.standard
         let storedSyncTime = defaults.object(forKey: Keys.lastICloudSyncTime) as? Double
         let hasSyncSetting = defaults.object(forKey: Keys.iCloudSyncEnabled) != nil
-        if !hasSyncSetting || storedSyncTime == nil {
-            let migration = LegacySessionDefaultsMigration.live()
-            if !hasSyncSetting,
-               let enabled = migration.settingKeys(for: .iCloudSyncEnabled).lazy
-                   .compactMap({ defaults.object(forKey: $0) as? Bool }).first {
-                defaults.set(enabled, forKey: Keys.iCloudSyncEnabled)
-            }
-            if storedSyncTime == nil,
-               let time = migration.settingKeys(for: .iCloudSyncTime).lazy
-                   .compactMap({ defaults.object(forKey: $0) as? Double }).first {
-                defaults.set(time, forKey: Keys.lastICloudSyncTime)
-            }
-        }
         self.iCloudSyncEnabled = defaults.bool(forKey: Keys.iCloudSyncEnabled)
-
-        if let timeInterval = defaults.object(forKey: Keys.lastICloudSyncTime) as? Double {
+        if let timeInterval = storedSyncTime {
             self.lastICloudSyncTime = Date(timeIntervalSince1970: timeInterval)
         }
         PersistentSyncRetryCoordinator.shared.setCredentialBackgroundRetriesEnabled(iCloudSyncEnabled)
 
         Task {
+            if !hasSyncSetting || storedSyncTime == nil {
+                let legacy = await Self.legacySettings()
+                // A user change or a sync completed during discovery takes precedence.
+                if let enabled = legacy.enabled, defaults.object(forKey: Keys.iCloudSyncEnabled) == nil {
+                    iCloudSyncEnabled = enabled
+                }
+                if let time = legacy.time, defaults.object(forKey: Keys.lastICloudSyncTime) == nil {
+                    defaults.set(time, forKey: Keys.lastICloudSyncTime)
+                    lastICloudSyncTime = Date(timeIntervalSince1970: time)
+                }
+            }
             await refreshAllLoginStatus()
         }
+    }
+
+    @concurrent
+    private static func legacySettings() async -> (enabled: Bool?, time: Double?) {
+        let migration = LegacySessionDefaultsMigration.live()
+        let defaults = UserDefaults.standard
+        return (
+            migration.settingKeys(for: .iCloudSyncEnabled).lazy.compactMap { defaults.object(forKey: $0) as? Bool }.first,
+            migration.settingKeys(for: .iCloudSyncTime).lazy.compactMap { defaults.object(forKey: $0) as? Double }.first
+        )
     }
 
     // MARK: - 登录状态查询
@@ -752,11 +759,14 @@ public final class PlatformCredentialSyncService: ObservableObject {
             .map { names.displayName(for: $0.pluginId) }
     }
 
-    /// 格式化同步时间
-    public static func formatSyncTime(_ date: Date) -> String {
+    private static let syncTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    public static func formatSyncTime(_ date: Date) -> String {
+        syncTimeFormatter.string(from: date)
     }
 
     // MARK: - 局域网同步 (Bonjour)

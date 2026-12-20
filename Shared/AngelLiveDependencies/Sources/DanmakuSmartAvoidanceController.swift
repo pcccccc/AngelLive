@@ -1,7 +1,10 @@
 import AngelLiveCore
 import CoreGraphics
+import CoreImage
+import CoreVideo
 import Foundation
 import Observation
+import VideoToolbox
 import Vision
 #if canImport(KSPlayer)
 import KSPlayer
@@ -55,7 +58,7 @@ enum DanmakuFrameAvailability: Equatable {
 
 /// Both rectangles use player-local, top-left coordinates. The full video rectangle
 /// maps detections; the visible part excludes both letterboxing and cropped pixels.
-struct DanmakuSurfaceMapping {
+struct DanmakuSurfaceMapping: Equatable {
     let video: CGRect
     let visible: CGRect
 
@@ -89,11 +92,22 @@ struct DanmakuSurfaceMapping {
     }
 }
 
+enum DanmakuAvoidanceFrame: Sendable {
+    case image(CGImage)
+    case pixels(CIImage, orientation: CGAffineTransform)
+
+    static func decoded(_ buffer: CVPixelBuffer, applying orientation: CGAffineTransform) -> Self {
+        // The immutable, lazy CIImage retains the decoded buffer, preventing pool reuse
+        // until the worker has rendered it. No mutable buffer crosses the actor boundary.
+        .pixels(CIImage(cvPixelBuffer: buffer), orientation: orientation)
+    }
+}
+
 @MainActor
 protocol DanmakuAvoidanceFrameSource: AnyObject {
     var onChange: (@MainActor () -> Void)? { get set }
     func availability() -> DanmakuFrameAvailability
-    func snapshot() -> CGImage?
+    func snapshot() -> DanmakuAvoidanceFrame?
     func suspend()
 }
 
@@ -110,7 +124,9 @@ public final class DanmakuSmartAvoidanceController {
     /// Zones in the video container's local coordinates.
     public private(set) var zones: [DanmakuProtectedZone] = []
 
-    @ObservationIgnored private var detector: (any DanmakuPersonDetecting)?
+    @ObservationIgnored private let detector: (any DanmakuPersonDetecting)?
+    @ObservationIgnored private let worker: DanmakuAvoidanceWorker
+    @ObservationIgnored private var publishedMapping: DanmakuSurfaceMapping?
     @ObservationIgnored private let readBudget: () -> DanmakuSamplingBudget
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
     @ObservationIgnored private let automaticallySamples: Bool
@@ -136,6 +152,7 @@ public final class DanmakuSmartAvoidanceController {
 
     init(
         detector: (any DanmakuPersonDetecting)?,
+        worker: DanmakuAvoidanceWorker = .shared,
         readBudget: @escaping () -> DanmakuSamplingBudget = {
             let processInfo = ProcessInfo.processInfo
             return DanmakuSamplingBudget(thermalState: processInfo.thermalState,
@@ -145,6 +162,7 @@ public final class DanmakuSmartAvoidanceController {
         automaticallySamples: Bool = true
     ) {
         self.detector = detector
+        self.worker = worker
         self.readBudget = readBudget
         self.now = now
         self.automaticallySamples = automaticallySamples
@@ -262,8 +280,8 @@ public final class DanmakuSmartAvoidanceController {
         case let .ready(_, _, frameSize, _):
             startSamplingIfNeeded()
             publishBoxes(in: presentation(input, fallbackSize: frameSize), at: now())
-            guard takeSnapshot, inference == nil, let image = source.snapshot() else { return }
-            runDetection(image, availability: state)
+            guard takeSnapshot, inference == nil, let frame = source.snapshot() else { return }
+            runDetection(frame, availability: state)
         }
     }
 
@@ -282,14 +300,20 @@ public final class DanmakuSmartAvoidanceController {
         }
     }
 
-    private func runDetection(_ image: CGImage, availability: DanmakuFrameAvailability) {
+    private func runDetection(_ frame: DanmakuAvoidanceFrame, availability: DanmakuFrameAvailability) {
         let generation = generation
         let capturedAt = now()
-        let detector = detector ?? VisionDanmakuPersonDetector.shared
-        inference = Task { [weak self] in
+        inference = Task { [weak self, worker, detector] in
             defer { self?.inference = nil }
             guard !Task.isCancelled else { return }
-            let result = try? await detector.detectPeople(in: image)
+            let result: [CGRect]?
+            do {
+                // An unusable frame is a missed sample. Only detector errors trigger fallback.
+                guard let boxes = try await worker.detect(frame, using: detector) else { return }
+                result = boxes
+            } catch {
+                result = nil
+            }
             guard !Task.isCancelled else { return }
             self?.acceptDetections(result, generation: generation, availability: availability, capturedAt: capturedAt)
         }
@@ -362,7 +386,7 @@ public final class DanmakuSmartAvoidanceController {
             let visible = mapping.visible.contains(mapped) ? mapped : mapped.intersection(mapping.visible)
             return visible.isEmpty ? nil : DanmakuProtectedZone(rect: visible)
         }
-        setZones(visibleZones)
+        setZones(visibleZones, mapping: mapping)
     }
 
     private func showCenterClearance(_ input: DanmakuAvoidanceInput) {
@@ -385,7 +409,19 @@ public final class DanmakuSmartAvoidanceController {
                      containerSize: input.containerSize)
     }
 
-    private func setZones(_ next: [DanmakuProtectedZone]) {
+    private func setZones(_ next: [DanmakuProtectedZone], mapping: DanmakuSurfaceMapping? = nil) {
+        // Keep full precision in the tracker. Compare to the last publication so small
+        // movements accumulate, and always reproject immediately on a geometry change.
+        if let mapping, mapping == publishedMapping, zones.count == next.count {
+            let dx = min(2, mapping.video.width * 0.005)
+            let dy = min(2, mapping.video.height * 0.005)
+            if zip(zones, next).allSatisfy({ old, new in
+                old.weight == new.weight &&
+                    abs(old.rect.minX - new.rect.minX) < dx && abs(old.rect.maxX - new.rect.maxX) < dx &&
+                    abs(old.rect.minY - new.rect.minY) < dy && abs(old.rect.maxY - new.rect.maxY) < dy
+            }) { return }
+        }
+        publishedMapping = mapping
         if zones != next { zones = next }
     }
 
@@ -432,12 +468,61 @@ public final class DanmakuSmartAvoidanceController {
     }
 }
 
-private actor VisionDanmakuPersonDetector: DanmakuPersonDetecting {
-    // Serializes Vision even while a cancelled window's synchronous request is finishing.
-    static let shared = VisionDanmakuPersonDetector()
+actor DanmakuAvoidanceWorker {
+    // Keep rendering and Vision serial even while a cancelled window's request finishes.
+    static let shared = DanmakuAvoidanceWorker()
+    private nonisolated let queue = DispatchSerialQueue(label: "AngelLive.DanmakuAvoidance", qos: .utility)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+    private let makeContext: @Sendable () -> CIContext
+    private lazy var context = makeContext()
 
-    func detectPeople(in image: CGImage) async throws -> [CGRect] {
+    init(makeContext: @escaping @Sendable () -> CIContext = { CIContext(options: [.cacheIntermediates: false]) }) {
+        self.makeContext = makeContext
+    }
+
+    func detect(_ frame: DanmakuAvoidanceFrame, using detector: (any DanmakuPersonDetecting)?) async throws -> [CGRect]? {
         try Task.checkCancellation()
+        guard let image = copySmallImage(frame) else { return nil }
+        try Task.checkCancellation()
+        if let detector { return try await detector.detectPeople(in: image) }
+        return try detectPeople(in: image)
+    }
+
+    func copySmallImage(_ frame: DanmakuAvoidanceFrame) -> CGImage? {
+        switch frame {
+        case let .image(image): return image
+        case let .pixels(image, orientation): return copySmallImage(image, applying: orientation)
+        }
+    }
+
+    private func copySmallImage(_ image: CIImage, applying orientation: CGAffineTransform) -> CGImage? {
+        let extent = image.extent.applying(orientation)
+        guard !extent.isEmpty, extent.width.isFinite, extent.height.isFinite,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let scale = min(1, 320 / max(extent.width, extent.height))
+        let size = CGSize(width: max(1, floor(extent.width * scale)), height: max(1, floor(extent.height * scale)))
+        let transform = orientation
+            .concatenating(CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .concatenating(CGAffineTransform(scaleX: size.width / extent.width, y: size.height / extent.height))
+        // Render eagerly so the only value handed to Vision is a small, independent image.
+        if let rendered = context.createCGImage(image.transformed(by: transform), from: CGRect(origin: .zero, size: size),
+                                                format: .RGBA8, colorSpace: space, deferred: false) {
+            return rendered
+        }
+        // Core Image can return nil even with its software renderer when Metal is unavailable.
+        // Draw into an independent bitmap with the same transform before the decoder reuses the frame.
+        var source: CGImage?
+        guard !Task.isCancelled, let buffer = image.pixelBuffer,
+              VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &source) == noErr, let source,
+              let bitmap = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        bitmap.concatenate(transform)
+        bitmap.draw(source, in: image.extent)
+        return bitmap.makeImage()
+    }
+
+    private func detectPeople(in image: CGImage) throws -> [CGRect] {
         let faces = VNDetectFaceRectanglesRequest()
         let people = VNDetectHumanRectanglesRequest()
         people.upperBodyOnly = true

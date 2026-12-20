@@ -280,7 +280,11 @@ public struct PlatformAppearanceSnapshot: Codable, Equatable, Sendable {
     }
 
     public func ordered<Element>(_ elements: [Element], id: KeyPath<Element, String>) -> [Element] {
-        let ranks = Dictionary(uniqueKeysWithValues: orderedPluginIds.preservingFirstOccurrence.enumerated().map {
+        Self.ordered(elements, id: id, order: orderedPluginIds)
+    }
+
+    static func ordered<Element>(_ elements: [Element], id: KeyPath<Element, String>, order: [String]) -> [Element] {
+        let ranks = Dictionary(uniqueKeysWithValues: order.preservingFirstOccurrence.enumerated().map {
             ($0.element, $0.offset)
         })
         return elements.sorted { ranks[$0[keyPath: id], default: .max] < ranks[$1[keyPath: id], default: .max] }

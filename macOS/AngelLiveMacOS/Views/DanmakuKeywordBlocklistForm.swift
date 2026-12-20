@@ -3,9 +3,19 @@ import AngelLiveCore
 
 struct DanmakuKeywordBlocklistForm: View {
     @Bindable var settings: DanmuSettingModel
+    @Environment(\.usesFullUI) private var usesFullUI
     @State private var draft = ""
 
     var body: some View {
+        if usesFullUI {
+            let keywords = settings.blockedKeywords
+            form { keywords }
+        } else {
+            form { settings.blockedKeywords }
+        }
+    }
+
+    private func form(keywords: @escaping () -> [String]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 TextField("输入要屏蔽的关键词", text: $draft)
@@ -16,10 +26,10 @@ struct DanmakuKeywordBlocklistForm: View {
                     Label("添加", systemImage: "plus")
                 }
                 .buttonStyle(.bordered)
-                .disabled(!canAddKeyword)
+                .disabled(!canAddKeyword(in: keywords()))
             }
 
-            if settings.blockedKeywords.isEmpty {
+            if keywords().isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "text.magnifyingglass")
                         .foregroundStyle(.tertiary)
@@ -30,8 +40,8 @@ struct DanmakuKeywordBlocklistForm: View {
                 .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(settings.blockedKeywords.indices, id: \.self) { index in
-                        let keyword = settings.blockedKeywords[index]
+                    ForEach(keywords().indices, id: \.self) { index in
+                        let keyword = keywords()[index]
                         HStack(spacing: 10) {
                             Image(systemName: "nosign")
                                 .font(.caption.weight(.semibold))
@@ -55,7 +65,7 @@ struct DanmakuKeywordBlocklistForm: View {
                         .padding(.horizontal, 10)
                         .frame(minHeight: 34)
 
-                        if index < settings.blockedKeywords.count - 1 {
+                        if index < keywords().count - 1 {
                             Divider()
                                 .padding(.leading, 30)
                         }
@@ -71,15 +81,15 @@ struct DanmakuKeywordBlocklistForm: View {
         DanmuSettingModel.normalizedBlockedKeywords([draft]).first
     }
 
-    private var canAddKeyword: Bool {
+    private func canAddKeyword(in keywords: [String]) -> Bool {
         guard let normalizedDraft else { return false }
-        return !settings.blockedKeywords.contains {
+        return !keywords.contains {
             $0.compare(normalizedDraft, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) == .orderedSame
         }
     }
 
     private func addKeyword() {
-        guard let normalizedDraft, canAddKeyword else { return }
+        guard let normalizedDraft, canAddKeyword(in: settings.blockedKeywords) else { return }
         settings.addBlockedKeyword(normalizedDraft)
         draft = ""
     }

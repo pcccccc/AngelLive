@@ -450,12 +450,10 @@ public actor PlatformSessionManager {
             let entryId = await MainActor.run {
                 PluginConsoleService.shared.log(tag: "Credential", method: "login", status: .loading)
             }
-            await MainActor.run {
-                PluginConsoleService.shared.updateRequest(
-                    id: entryId,
-                    body: "pluginId: \(pluginId)\ncookieLength: 0"
-                )
-            }
+            await PluginConsoleService.shared.updateRequestAsync(
+                id: entryId,
+                body: "pluginId: \(pluginId)\ncookieLength: 0"
+            )
             await Self.finishCredentialEntry(
                 id: entryId,
                 start: Date(),
@@ -508,19 +506,17 @@ public actor PlatformSessionManager {
             PluginConsoleService.shared.log(tag: "Credential", method: "login", status: .loading)
         }
         let consoleStart = Date()
-        await MainActor.run {
-            PluginConsoleService.shared.updateRequest(
-                id: consoleEntryId,
-                body: """
-                pluginId: \(pluginId)
-                hasUID: \(uid?.isEmpty == false)
-                liveType: \(liveType ?? "-")
-                source: \(source)
-                validateBeforeSave: \(validateBeforeSave)
-                cookieLength: \(cookieLength)
-                """
-            )
-        }
+        await PluginConsoleService.shared.updateRequestAsync(
+            id: consoleEntryId,
+            body: """
+            pluginId: \(pluginId)
+            hasUID: \(uid?.isEmpty == false)
+            liveType: \(liveType ?? "-")
+            source: \(source)
+            validateBeforeSave: \(validateBeforeSave)
+            cookieLength: \(cookieLength)
+            """
+        )
         guard isCurrentLoginAttempt(attempt), !Task.isCancelled else {
             restoreAndFinishLoginAttemptIfCurrent(
                 attempt,
@@ -708,8 +704,8 @@ public actor PlatformSessionManager {
         let snapshot = pluginId
         Task { @MainActor in
             let id = PluginConsoleService.shared.log(tag: "Credential", method: "logout", status: .loading)
-            PluginConsoleService.shared.updateRequest(id: id, body: "pluginId: \(snapshot)")
-            PluginConsoleService.shared.updateStatus(
+            await PluginConsoleService.shared.updateRequestAsync(id: id, body: "pluginId: \(snapshot)")
+            await PluginConsoleService.shared.updateStatusAsync(
                 id: id,
                 status: .success,
                 responseBody: "已清除本地会话与共享凭证池"
@@ -934,7 +930,7 @@ public actor PlatformSessionManager {
             let domains = manifest.hostManagedCredentialDomains
             guard !domains.isEmpty, !LiveParsePluginManager.usesTokenCredentials(manifest) else { return false }
             let renewalStore = LoginTransactionStore()
-            let lease = try pluginManager.runtimeLease(pluginId: pluginId, loginTransactionStore: renewalStore)
+            let lease = try await pluginManager.makeRuntimeLease(pluginId: pluginId, loginTransactionStore: renewalStore)
             let owner = lease.pluginId
             let transactionId = try await renewalStore.begin(pluginId: owner)
             let candidate: (cookie: String, mutated: Bool, absorbedCookieNames: Set<String>)
@@ -1066,9 +1062,7 @@ public actor PlatformSessionManager {
             PluginConsoleService.shared.log(tag: "Credential", method: "validate", status: .loading)
         }
         let consoleStart = Date()
-        await MainActor.run {
-            PluginConsoleService.shared.updateRequest(id: consoleEntryId, body: "pluginId: \(pluginId)")
-        }
+        await PluginConsoleService.shared.updateRequestAsync(id: consoleEntryId, body: "pluginId: \(pluginId)")
         guard let session = getSession(pluginId: pluginId),
               let cookie = session.cookie,
               !cookie.isEmpty else {
@@ -1136,15 +1130,13 @@ public actor PlatformSessionManager {
         errorMessage: String? = nil
     ) async {
         let duration = Date().timeIntervalSince(start)
-        await MainActor.run {
-            PluginConsoleService.shared.updateStatus(
-                id: id,
-                status: status,
-                duration: duration,
-                responseBody: responseBody,
-                errorMessage: errorMessage
-            )
-        }
+        await PluginConsoleService.shared.updateStatusAsync(
+            id: id,
+            status: status,
+            duration: duration,
+            responseBody: responseBody,
+            errorMessage: errorMessage
+        )
     }
 
     /// 返回所有已持久化会话（按 pluginId 去重后的最新版本）。
@@ -1483,23 +1475,9 @@ struct LegacySessionDefaultsMigration {
 
     // Only host-bundled declarations authorize reads from the old shared defaults domain.
     private static let bundledMigrations: [String: [ManifestSessionMigration]] = {
-        guard let resources = Bundle.main.resourceURL?.resolvingSymlinksInPath().standardizedFileURL else { return [:] }
-        let pluginsRoot = resources.appendingPathComponent("Plugins", isDirectory: true)
-        let fileManager = FileManager.default
-        let usesPluginFolder = fileManager.fileExists(atPath: pluginsRoot.path)
-        let root = usesPluginFolder ? pluginsRoot : resources
-        guard root.resolvingSymlinksInPath().path == root.path,
-              let files = fileManager.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
-                                                 options: [.skipsHiddenFiles]) else { return [:] }
-
         var migrations: [String: [ManifestSessionMigration]] = [:]
-        for case let url as URL in files {
-            let name = url.lastPathComponent
-            guard usesPluginFolder ? name == "manifest.json"
-                    : name.hasPrefix("lp_plugin_") && name.hasSuffix("_manifest.json"),
-                  url.resolvingSymlinksInPath().path == url.standardizedFileURL.path,
-                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                  let manifest = try? LiveParsePluginManifest.load(from: url),
+        for entry in BuiltInPluginIndex.entries(in: .main) {
+            guard let manifest = try? entry.manifest.get(),
                   let migration = manifest.sessionMigration else { continue }
             migrations[manifest.pluginId, default: []].append(migration)
         }

@@ -194,11 +194,12 @@ struct SupportDiagnosticsTests {
 
     @Test("schema one report still restores without invented environment or log classification")
     @MainActor
-    func oldReportRestores() throws {
+    func oldReportRestores() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let service = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { [] }, sessionSetter: { _ in })
         service.makeReportForError(title: "错误快照", message: "fixture failure", detail: nil)
+        await service.errorSnapshotTask?.value
         let url = directory.appendingPathComponent("latest.json")
         var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         object["schemaVersion"] = 1
@@ -250,7 +251,7 @@ struct SupportDiagnosticsTests {
 
     @Test("error snapshot makes absent platform responses explicit")
     @MainActor
-    func errorSnapshotStatesCoverage() throws {
+    func errorSnapshotStatesCoverage() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let service = SupportDiagnosticsService(
@@ -263,6 +264,67 @@ struct SupportDiagnosticsTests {
         #expect(report.entries.isEmpty)
         #expect(report.limitations.joined().contains("未采集"))
         #expect(!service.reportText.contains("private"))
+        let revision = service.currentReportRevision
+        let url = try service.exportReport()
+        await service.errorSnapshotTask?.value
+        #expect(service.currentReportRevision == revision)
+        #expect(try String(contentsOf: url, encoding: .utf8) == service.reportText)
+        let reloaded = SupportDiagnosticsService(storageDirectory: directory)
+        #expect(reloaded.lastReport?.sessionID == report.sessionID)
+        #expect(!reloaded.reportText.contains("private"))
+    }
+
+    @Test("delayed restore cannot replace a newly started recording or publish an old read error",
+          arguments: [false, true])
+    @MainActor
+    func asyncRestoreObservesGeneration(corrupt: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = SupportDiagnosticsService(storageDirectory: directory, entriesProvider: { [] }, sessionSetter: { _ in })
+        seed.startRecording()
+        seed.stopRecording()
+        let previous = try #require(seed.lastReport)
+        if corrupt { try Data("not-json".utf8).write(to: directory.appendingPathComponent("latest.json")) }
+
+        let reader = SupportDiagnosticsService(storageDirectory: directory, restoreAsynchronously: true)
+        #expect(reader.lastReport == nil)
+        #expect(reader.errorMessage == nil)
+        let read = try #require(reader.restoreTask)
+        await read.value
+        #expect(reader.lastReport?.sessionID == (corrupt ? nil : previous.sessionID))
+        #expect((reader.errorMessage != nil) == corrupt)
+
+        let fixture = Fixture()
+        let service = SupportDiagnosticsService(
+            storageDirectory: directory, entriesProvider: { [] },
+            sessionSetter: { fixture.recordedSessionIDs.append($0) }, restoreAsynchronously: true
+        )
+        let restore = try #require(service.restoreTask)
+        service.startRecording()
+        let current = try #require(fixture.recordedSessionIDs.last ?? nil)
+        service.recordAction(.openedSettings)
+        await restore.value
+        #expect(service.isRecording)
+        #expect(service.lastReport == nil)
+        #expect(service.errorMessage == nil)
+        await service.stopRecordingAsync()
+        #expect(service.lastReport?.sessionID == current)
+        #expect(service.lastReport?.actions.map(\.action) == [.openedSettings])
+    }
+
+    @Test("discarding an immediately published error prevents delayed persistence")
+    @MainActor
+    func discardSupersedesErrorSnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = SupportDiagnosticsService(storageDirectory: directory)
+        service.makeReportForError(title: "错误", message: "fixture failure", detail: nil)
+        let write = try #require(service.errorSnapshotTask)
+        #expect(service.lastReport != nil)
+        service.discardReport()
+        await write.value
+        #expect(service.lastReport == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("latest.json").path))
     }
 
     @Test("the five-minute auto-stop path is session guarded and includes a pending failure", .timeLimit(.minutes(1)))
@@ -275,19 +337,30 @@ struct SupportDiagnosticsTests {
         defer { continuation.finish() }
         let service = SupportDiagnosticsService(
             storageDirectory: directory,
-            entriesProvider: { fixture.entries },
+            entriesProvider: { fixture.onSnapshot?(); return fixture.entries },
             sessionSetter: { sessionID in
                 fixture.recordedSessionIDs.append(sessionID)
                 if sessionID == nil { continuation.yield(true) }
             },
             automaticStopDelayNanoseconds: 1_000_000
         )
+        var didSnapshotAsync = false
+        fixture.onSnapshot = {
+            didSnapshotAsync = service.isProcessing && !service.isRecording
+            fixture.onSnapshot = nil
+        }
         service.startRecording()
+        let timer = try #require(service.automaticStopTask)
         let sessionID = try #require(fixture.recordedSessionIDs.last ?? nil)
         service.makeReportForError(title: "播放失败", message: "Bearer pending-secret", detail: nil)
         #expect(service.isRecording)
         var iterator = stops.makeAsyncIterator()
         #expect(await iterator.next() == true)
+        await timer.value
+        #expect(didSnapshotAsync)
+        #expect(!service.isProcessing)
+        #expect(service.errorMessage == nil)
+        #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("latest.json").path))
 
         let report = try #require(service.lastReport)
         #expect(!service.isRecording)
@@ -501,6 +574,7 @@ struct SupportDiagnosticsTests {
         let task = Task { @MainActor in await service.preparePreviewAndExport() }
         task.cancel()
         let result = await task.value
+        await service.errorSnapshotTask?.value
         #expect(result == nil)
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("support-report.txt").path))
     }

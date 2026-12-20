@@ -1,10 +1,74 @@
 import Foundation
+import Observation
 import Testing
 @testable import AngelLiveCore
 
 @Suite("Short drama progress", .timeLimit(.minutes(1)))
 @MainActor
 struct ShortDramaProgressTests {
+    @Test func positionTicksDoNotInvalidateHistoryOrHideAnExplicitSeek() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ShortDramaProgressStore(directory: directory)
+        var session = makeSession()
+        let key = session.snapshot.key
+        let id = UUID()
+        _ = try await store.loadAsync(for: key)
+        _ = session.start(playbackID: id, episodeID: "first")
+        #expect(session.ready(playbackID: id, duration: 100) == true)
+        #expect(session.record(playbackID: id, position: 0, duration: 100) == true)
+        try store.updateEpisode(try #require(session.snapshot.episodes["first"]), episodeID: "first", for: key)
+        let revision = store.historyRevision
+        for tick in [0.25, 0.5, 0.75] {
+            #expect(session.record(playbackID: id, position: tick, duration: 100) == false)
+        }
+        #expect(session.record(playbackID: id, position: 1, duration: 100) == true)
+        try await confirmation(expectedCount: 0) { invalidated in
+            _ = withObservationTracking { store.historyEntries } onChange: { invalidated() }
+            try store.updateEpisode(try #require(session.snapshot.episodes["first"]), episodeID: "first", for: key)
+            #expect(store.historyRevision == revision)
+            #expect(store.historyEntries.first?.position == 1)
+        }
+        #expect(session.seekSucceeded(playbackID: id, position: 0.75, duration: 100) == true)
+        #expect(session.snapshot.episodes["first"]?.position == 0.75)
+    }
+
+    @Test func batchClearAfterAsyncLoadRetainsTheLatestPositionOnDisk() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = ShortDramaProgressStore(directory: directory)
+        let keys = ["source-a", "source-b", "source-c"].map {
+            ShortDramaProgressKey(pluginID: $0, roomID: "shared-room")
+        }
+        for key in keys {
+            _ = try await source.loadAsync(for: key)
+            try source.updateEpisode(.init(position: 1, duration: 10, completed: false, updatedAt: .now),
+                                     episodeID: "first", for: key)
+            try source.flushIfNeeded(for: key)
+        }
+        try await source.flushPendingWrites()
+        let store = ShortDramaProgressStore(directory: directory)
+        await store.loadHistoryAsync()
+        #expect(Set(store.historyEntries.map(\.key)) == Set(keys))
+        let key = keys[0]
+        let revision = store.historyRevision
+        try store.updateEpisode(.init(position: 6, duration: 10, completed: false, updatedAt: .now),
+                                episodeID: "first", for: key)
+        try store.flush(for: key)
+        try store.clearHistory()
+        #expect(store.historyEntries.isEmpty)
+        #expect(store.historyRevision == revision + 1)
+        try await store.flushPendingWrites()
+        let reopened = ShortDramaProgressStore(directory: directory)
+        await reopened.loadHistoryAsync()
+        #expect(reopened.historyEntries.isEmpty)
+        for item in keys {
+            let record = try await reopened.loadAsync(for: item)
+            #expect(record.historyHidden == true)
+            #expect(record.episodes["first"]?.position == (item == key ? 6 : 1))
+        }
+    }
+
     @Test("canonical episode events share one throttle and preserve sibling episodes")
     func sharedThrottleAndEventOrder() throws {
         let directory = temporaryDirectory()
@@ -94,7 +158,7 @@ struct ShortDramaProgressTests {
     }
 
     @Test("each plugin and drama has an isolated collision-free file")
-    func identityIsolation() throws {
+    func identityIsolation() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ShortDramaProgressStore(directory: directory)
@@ -114,6 +178,7 @@ struct ShortDramaProgressTests {
             #expect(session.record(playbackID: id, position: Double(index + 1), duration: 120) == true)
             try store.save(session.snapshot)
         }
+        try await store.flushPendingWrites()
         for (index, key) in keys.enumerated() {
             #expect(try store.load(for: key).episodes["episode"]?.position == Double(index + 1))
         }
@@ -121,7 +186,7 @@ struct ShortDramaProgressTests {
     }
 
     @Test("switching episodes retains every position and reloads the last watched episode")
-    func episodePositionsSurviveReload() throws {
+    func episodePositionsSurviveReload() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ShortDramaProgressStore(directory: directory)
@@ -134,6 +199,7 @@ struct ShortDramaProgressTests {
         session.ready(playbackID: second, duration: 100)
         #expect(session.record(playbackID: second, position: 18, duration: 80) == true)
         try store.save(session.snapshot)
+        try await store.flushPendingWrites()
         var reloaded = ShortDramaProgressSession(snapshot: try store.load(for: session.snapshot.key))
         #expect(reloaded.snapshot.lastEpisodeID == "second")
         #expect(reloaded.start(playbackID: UUID(), episodeID: "second") == 18)
@@ -248,7 +314,7 @@ struct ShortDramaProgressTests {
     }
 
     @Test("an atomic write failure leaves the previous file and in-memory update available")
-    func failedSavePreservesPreviousFile() throws {
+    func failedSavePreservesPreviousFile() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ShortDramaProgressStore(directory: directory)
@@ -258,12 +324,14 @@ struct ShortDramaProgressTests {
         session.ready(playbackID: id, duration: 100)
         #expect(session.record(playbackID: id, position: 10, duration: 100) == true)
         try store.save(session.snapshot)
+        try await store.flushPendingWrites()
         #expect(session.record(playbackID: id, position: 20, duration: 100) == true)
         let failing = ShortDramaProgressStore(directory: directory) { _, _ in throw FixtureError.write }
         #expect(throws: FixtureError.self) { try failing.save(session.snapshot) }
         #expect(try store.load(for: session.snapshot.key).episodes["first"]?.position == 10)
         #expect(session.snapshot.episodes["first"]?.position == 20)
         try store.save(session.snapshot)
+        try await store.flushPendingWrites()
         #expect(try store.load(for: session.snapshot.key).episodes["first"]?.position == 20)
     }
 

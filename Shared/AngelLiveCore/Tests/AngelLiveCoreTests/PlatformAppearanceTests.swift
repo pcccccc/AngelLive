@@ -2,7 +2,9 @@ import CloudKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import Observation
 import SwiftUI
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import AngelLiveCore
@@ -45,34 +47,74 @@ import UniformTypeIdentifiers
                                            descripiton: "", liveType: "fixture.alpha")
         await store.ready()
 
-        func pixels() throws -> Data {
+        #if os(macOS)
+        typealias NativeImage = NSImage
+        #else
+        typealias NativeImage = UIImage
+        #endif
+        func nativeImage() throws -> NativeImage {
             #if os(macOS)
             let image = icons.platformNSImage(for: platform, side: 24, displayScale: 2)
             #expect(!image.isTemplate)
-            let bitmap = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            #expect(image.size == CGSize(width: 24, height: 24))
             #else
             let image = try #require(icons.platformUIImage(for: platform, side: 24, displayScale: 2))
             #expect(image.renderingMode == .alwaysOriginal)
-            let bitmap = try #require(image.cgImage)
             #endif
+            return image
+        }
+
+        func pixels(_ image: NativeImage) throws -> Data {
+            #if os(macOS)
+            let rendered = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            #else
+            let rendered = image.cgImage
+            #endif
+            guard let bitmap = rendered else { throw CocoaError(.fileReadCorruptFile) }
             #expect(bitmap.width == 48 && bitmap.height == 48)
             return try #require(bitmap.dataProvider?.data) as Data
         }
 
+        func reference(_ scheme: ColorScheme) throws -> Data {
+            let original = PlatformAppearanceIcon(
+                pluginID: platform.pluginId, title: platform.title, mode: .auto, customImage: nil,
+                square: nil, side: 24, radius: 24 * 0.24, isAnimated: false
+            )
+            .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: original)
+            renderer.scale = 2
+            #if os(macOS)
+            return try pixels(#require(renderer.nsImage))
+            #else
+            return try pixels(#require(renderer.uiImage))
+            #endif
+        }
+
+        func matches(_ lhs: Data, _ rhs: Data, maxChannelDelta: Int = 2) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            return zip(lhs, rhs).allSatisfy { abs(Int($0) - Int($1)) <= maxChannelDelta }
+        }
+
         let lightRequest = icons.request(platforms: [platform], catalogRevision: 0, dark: false)
-        let lightFallback = try pixels()
+        let lightFallback = try nativeImage()
+        #expect(try nativeImage() === lightFallback)
         await icons.load(lightRequest, side: 24, displayScale: 2)
-        let lightLoaded = try pixels()
-        #expect(lightLoaded == lightFallback)
-        #expect(try pixels() == lightLoaded)
+        #expect(try nativeImage() !== lightFallback)
+        let lightLoaded = try pixels(nativeImage())
+        #expect(try matches(lightLoaded, reference(.light)))
+        #expect(try pixels(nativeImage()) == lightLoaded)
 
         let darkRequest = icons.request(platforms: [platform], catalogRevision: 0, dark: true)
-        let darkFallback = try pixels()
-        #expect(darkFallback != lightLoaded)
+        let darkFallback = try nativeImage()
+        #expect(darkFallback !== lightFallback)
+        #expect(try nativeImage() === darkFallback)
         await icons.load(darkRequest, side: 24, displayScale: 2)
-        let darkLoaded = try pixels()
-        #expect(darkLoaded == darkFallback)
-        #expect(darkLoaded != lightLoaded)
+        #expect(try nativeImage() !== darkFallback)
+        let darkLoaded = try pixels(nativeImage())
+        #expect(try matches(darkLoaded, reference(.dark)))
+        #expect(!matches(darkLoaded, lightLoaded, maxChannelDelta: 20))
+        await icons.load(lightRequest, side: 24, displayScale: 2)
+        #expect(try pixels(nativeImage()) == darkLoaded)
         try await store.flush()
     }
 
@@ -439,6 +481,91 @@ import UniformTypeIdentifiers
         #expect(await service.sync() == .synced)
         #expect(try await assets.data(for: assetID) == imageData)
         #expect(await cloud.state().writes == 0)
+    }
+
+    @Test @MainActor
+    func sliderChangesDebounceDiskWritesAndFlushCancelsThePendingDelay() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PlatformAppearanceStore(directory: directory)
+        await store.ready()
+        store.updateGlobal(\.backgroundBlurRadius, to: 3)
+        let first = try #require(store.saveTask)
+        let start = ContinuousClock.now
+        store.updateGlobal(\.backgroundBlurRadius, to: 7)
+        let last = try #require(store.saveTask)
+        #expect(first.isCancelled)
+        #expect(!last.isCancelled)
+        #expect(store.snapshot.backgroundBlurRadius == 7)
+        await last.value
+        #expect(start.duration(to: .now) >= .milliseconds(250))
+        let saved = PlatformAppearanceStore(directory: directory)
+        await saved.ready()
+        #expect(saved.snapshot == store.snapshot)
+
+        store.updateGlobal(\.backgroundBlurRadius, to: 11)
+        let deferred = try #require(store.saveTask)
+        try await store.flush()
+        #expect(deferred.isCancelled)
+        #expect(!store.persistenceFailed)
+        let flushed = PlatformAppearanceStore(directory: directory)
+        await flushed.ready()
+        #expect(flushed.snapshot == store.snapshot)
+    }
+
+    @Test @MainActor
+    func appearanceSlidersLeaveOrderLogoAndRoomDensityObserversAlone() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PlatformAppearanceStore(directory: directory)
+        await store.ready()
+        let pluginID = "fixture.plugin"
+        let invalidations = Mutex(0)
+        withObservationTracking {
+            _ = store.orderedPlatforms([])
+            _ = store.logoMode(for: pluginID)
+            _ = store.liveRoomDensity(for: .mac)
+        } onChange: {
+            invalidations.withLock { $0 += 1 }
+        }
+        store.updateGlobal(\.backgroundBlurRadius, to: 8)
+        var metrics = PlatformDeviceIdiom.mac.defaultMetrics
+        metrics.cardHeight += 5
+        metrics.cornerRadius += 1
+        store.updateMetrics(metrics, for: .mac)
+        let id = PlatformAppearanceAssetCache.assetID(for: Data("fixture-image".utf8))
+        for focalY in [0.2, 0.4, 0.6] {
+            store.updateCard(pluginID) { $0.backgroundOverride = .customImage(assetID: id, focalY: focalY) }
+        }
+        #expect(store.snapshot.appearance(for: pluginID).backgroundOverride == .customImage(assetID: id, focalY: 0.6))
+        #expect(invalidations.withLock { $0 } == 0)
+        store.setOrder([pluginID])
+        #expect(invalidations.withLock { $0 } == 1)
+        let logo = PlatformLogoMode.symbol(name: "star", tintHex: nil)
+        store.updateCard(pluginID) { $0.logoMode = logo }
+        store.updateLiveRoomDensity(.compact, for: .mac)
+        try await store.flush()
+        let restored = PlatformAppearanceStore(directory: directory)
+        await restored.ready()
+        #expect(restored.orderedPluginIds == [pluginID])
+        #expect(restored.logoModesByPluginId == [pluginID: logo])
+        #expect(restored.liveRoomDensities == [.mac: .compact])
+    }
+
+    @Test @MainActor
+    func scopeSwitchPreservesThePreviousProfilesDebouncedEdit() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PlatformAppearanceStore(directory: directory)
+        let scopeA = PlatformAppearanceAssetCache.digest(for: Data("fixture.alpha".utf8))
+        let scopeB = PlatformAppearanceAssetCache.digest(for: Data("fixture.beta".utf8))
+        try await store.bind(to: scopeA)
+        store.updateGlobal(\.backgroundBlurRadius, to: 9)
+        let edited = store.snapshot
+        try await store.bind(to: scopeB)
+        #expect(store.snapshot != edited)
+        try await store.bind(to: scopeA)
+        #expect(store.snapshot == edited)
     }
 
     @Test @MainActor

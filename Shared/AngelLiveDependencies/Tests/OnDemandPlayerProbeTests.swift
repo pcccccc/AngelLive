@@ -28,6 +28,108 @@ struct OnDemandPlayerProbeTests {
         #expect(KSOnDemandPlayerController.trackDisplayName("jpn", language: nil) == "日语")
     }
 
+    @Test func lateSubtitlesPublishOneCompletedBatchAndRetiredEventsAreIgnored() async throws {
+        let url = try #require(URL(string: "https://media.example.invalid/fixture"))
+        let player = KSAVPlayer(url: url, options: KSOptions())
+        defer { player.stop() }
+        let model = SubtitleModel(url: url)
+        var snapshots = [[String]]()
+        var observation: OnDemandTrackObservation? = OnDemandTrackObservation(model: model, player: player) {
+            snapshots.append(model.subtitleInfos.map(\.subtitleID))
+        }
+        let external = URLSubtitleInfo(subtitleID: "ext:fixture", name: "Fixture", url: try subtitleURL(.srt))
+        model.addSubtitle(info: external)
+        observation?.recordSubtitles()
+        await drainMainQueue()
+        #expect(snapshots.isEmpty)
+
+        let first = EmbeddedSubtitle("first")
+        model.addSubtitle(info: first)
+        model.addSubtitle(info: first)
+        model.addSubtitle(info: EmbeddedSubtitle("second"))
+        await drainMainQueue()
+        #expect(snapshots == [["ext:fixture", "first", "second"]])
+
+        model.addSubtitle(info: EmbeddedSubtitle("retired"))
+        observation = nil
+        await drainMainQueue()
+        #expect(snapshots.count == 1)
+    }
+
+    @Test func mediaSelectionObservesOnlyTheBoundItemEvenWhenTheQueueIsReused() async throws {
+        let url = try #require(URL(string: "https://media.example.invalid/fixture"))
+        let player = KSAVPlayer(url: url, options: KSOptions())
+        defer { player.stop() }
+        let first = AVPlayerItem(asset: AVMutableComposition())
+        let next = AVPlayerItem(asset: AVMutableComposition())
+        player.player.replaceCurrentItem(with: first)
+        let model = SubtitleModel(url: url)
+        var changes = 0
+        let observation = OnDemandTrackObservation(model: model, player: player) { changes += 1 }
+        #expect(observation.matches(model: model, player: player))
+        NotificationCenter.default.post(name: AVPlayerItem.mediaSelectionDidChangeNotification, object: next)
+        await drainMainQueue()
+        #expect(changes == 0)
+        NotificationCenter.default.post(name: AVPlayerItem.mediaSelectionDidChangeNotification, object: first)
+        await drainMainQueue()
+        #expect(changes == 1)
+        player.player.replaceCurrentItem(with: next)
+        #expect(!observation.matches(model: model, player: player))
+    }
+
+    @Test(arguments: [false, true])
+    func externalSubtitleEditsPreserveUnrelatedTracksAndSelections(isSecondary: Bool) throws {
+        let url = try #require(URL(string: "https://media.example.invalid/fixture"))
+        let model = SubtitleModel(url: url)
+        let embedded = EmbeddedSubtitle("embedded")
+        let original = URLSubtitleInfo(subtitleID: "ext:cue", name: "First", url: try subtitleURL(.srt))
+        let replacement = URLSubtitleInfo(subtitleID: original.subtitleID, name: "Next", url: try subtitleURL(.vtt))
+        let other = URLSubtitleInfo(subtitleID: "ext:other", name: "Other", url: try subtitleURL(.srt))
+        // KSPlayer may already have another source's object with the same ID.
+        let unattached = URLSubtitleInfo(subtitleID: other.subtitleID, name: "Unused", url: try subtitleURL(.vtt))
+        model.addSubtitle(info: embedded)
+        model.selectedSubtitleInfo = isSecondary ? other : original
+        model.secondarySubtitleInfo = isSecondary ? original : other
+
+        let current = [replacement.subtitleID: replacement]
+        KSOnDemandPlayerController.reconcileExternalSubtitles(
+            in: model, url: url, previous: [original.subtitleID: original, unattached.subtitleID: unattached], current: current
+        )
+        #expect(model.subtitleInfos.count == 3)
+        #expect(model.subtitleInfos.contains { $0 === embedded })
+        #expect(model.subtitleInfos.contains { $0 === other })
+        #expect(model.subtitleInfos.contains { $0 === replacement })
+        #expect(model.selectedSubtitleInfo === (isSecondary ? other : replacement))
+        #expect(model.secondarySubtitleInfo === (isSecondary ? replacement : other))
+        #expect(!original.isSelected)
+
+        KSOnDemandPlayerController.reconcileExternalSubtitles(in: model, url: url, previous: current, current: [:])
+        #expect(model.subtitleInfos.count == 2)
+        #expect(model.subtitleInfos.contains { $0 === embedded })
+        #expect(model.subtitleInfos.contains { $0 === other })
+        #expect(model.selectedSubtitleInfo === (isSecondary ? other : nil))
+        #expect(model.secondarySubtitleInfo === (isSecondary ? nil : other))
+        #expect(!replacement.isSelected)
+        #expect(other.isSelected)
+    }
+
+    private func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    @MainActor private final class EmbeddedSubtitle: @preconcurrency SubtitleInfo {
+        let subtitleID: String
+        let languageCode: String? = "eng"
+        let delay: TimeInterval = 0
+        var isSelected = false
+        private(set) var nameReads = 0
+        var name: String { nameReads += 1; return "eng" }
+        init(_ id: String) { subtitleID = id }
+        func search(with query: KSSubtitleQuery) -> [SubtitlePart] { [] }
+    }
+
     #if DEBUG
     @Test func localMovieReportsPlaybackAcrossPlayAndPause() async throws {
         let files = try await VodDemoMedia.shared.prepare()
@@ -51,6 +153,34 @@ struct OnDemandPlayerProbeTests {
         #expect(status.isPlaying)
         #expect(!status.isPreparing)
         #expect(controller.playbackStatus(for: UUID()) == .preparing)
+        let caption = EmbeddedSubtitle("late")
+        layer.subtitleModel.addSubtitle(info: caption)
+        await drainMainQueue()
+        #expect(controller.subtitleTracks.contains { $0.id == "int:late" && $0.name == "英语" })
+        let reads = caption.nameReads
+        #expect(reads > 0)
+        for _ in 0..<12 { #expect(controller.timeSample(for: id) != nil) }
+        #expect(caption.nameReads == reads)
+        controller.selectSubtitle(id: "int:late")
+        #expect(layer.subtitleModel.selectedSubtitleInfo === caption)
+        let original = VodExternalSubtitle(subtitleID: "cue", name: "First", format: .srt, url: try subtitleURL(.srt))
+        let updated = VodExternalSubtitle(subtitleID: "cue", name: "Next", format: .vtt, url: try subtitleURL(.vtt))
+        func attach(_ tracks: [VodExternalSubtitle]) {
+            controller.attach(coordinator, playbackID: id, url: url, subtitles: tracks,
+                              resumePosition: nil, desiredPlayback: true)
+        }
+        attach([original, original])
+        #expect(layer.subtitleModel.selectedSubtitleInfo === caption)
+        controller.selectSubtitle(id: original.id)
+        #expect((layer.subtitleModel.selectedSubtitleInfo as? URLSubtitleInfo)?.downloadURL == original.url)
+        attach([updated])
+        #expect((layer.subtitleModel.selectedSubtitleInfo as? URLSubtitleInfo)?.downloadURL == updated.url)
+        #expect(layer.subtitleModel.subtitleInfos.filter { $0.subtitleID == updated.id }.count == 1)
+        attach([])
+        #expect(controller.selectedSubtitleID == nil)
+        #expect(controller.subtitleTracks.contains { $0.id == "int:late" })
+        controller.selectSubtitle(id: nil)
+        #expect(layer.subtitleModel.selectedSubtitleInfo == nil)
         controller.pause()
         #expect(!controller.playbackStatus(for: id).isPlaying)
         #expect(!controller.playbackStatus(for: id).isPreparing)
@@ -171,7 +301,6 @@ struct OnDemandPlayerProbeTests {
         controller.attach(coordinator, playbackID: id, url: url, subtitles: external + [external[0]],
                           userAgent: "fixture-agent", resumePosition: nil, desiredPlayback: false)
         try await waitUntil("HDR10 player readiness") { layer.player.isReadyToPlay && layer.player.loadState == .playable }
-        controller.refreshTracks()
         #expect(controller.subtitleTracks.filter(\.isExternal).map(\.id) == ["ext:srt", "ext:vtt", "ext:ass"])
         #expect(controller.subtitleTracks.contains { !$0.isExternal })
         #expect(controller.audioTracks.count == 2)
@@ -184,7 +313,6 @@ struct OnDemandPlayerProbeTests {
         let other = try #require(controller.audioTracks.first { $0.id != controller.selectedAudioTrackID })
         controller.selectAudioTrack(id: other.id)
         try await waitUntil("Second audio track selected") {
-            controller.refreshTracks()
             return controller.selectedAudioTrackID == other.id
         }
         controller.selectSubtitle(id: "ext:srt")

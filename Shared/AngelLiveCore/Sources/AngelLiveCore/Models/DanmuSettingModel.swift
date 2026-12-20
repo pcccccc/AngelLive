@@ -8,6 +8,7 @@
 import Foundation
 import SwiftUI
 import Observation
+import os
 
 @Observable
 public final class DanmuSettingModel {
@@ -29,6 +30,7 @@ public final class DanmuSettingModel {
     private static let sharedChanges = ObservationRegistrar()
     private let changes: ObservationRegistrar
     private let defaults: UserDefaults
+    private let keywordIndex: DanmuKeywordIndex
 
     public convenience init() {
         self.init(defaults: .shared, changes: Self.sharedChanges)
@@ -37,6 +39,7 @@ public final class DanmuSettingModel {
     public init(defaults: UserDefaults, changes: ObservationRegistrar) {
         self.defaults = defaults
         self.changes = changes
+        keywordIndex = DanmuKeywordIndex(defaults: defaults)
     }
 
     convenience init(avoidanceDefaults: UserDefaults, avoidanceChanges: ObservationRegistrar = .init()) {
@@ -112,20 +115,22 @@ public final class DanmuSettingModel {
         }
         set {
             changes.withMutation(of: self, keyPath: \.avoidanceMode) {
-                defaults.set(newValue.rawValue, forKey: Self.globalDanmuAvoidanceMode, synchronize: true)
+                defaults.set(newValue.rawValue, forKey: Self.globalDanmuAvoidanceMode)
             }
         }
     }
 
     /// User-defined terms that are suppressed before they reach either danmaku surface.
     public var blockedKeywords: [String] {
-        get {
-            Self.normalizedBlockedKeywords(preference(\.blockedKeywords, key: Self.globalDanmuBlockedKeywords, default: []))
-        }
+        get { keywordIndex.value.keywords }
         set {
-            setPreference(Self.normalizedBlockedKeywords(newValue), for: \.blockedKeywords, key: Self.globalDanmuBlockedKeywords)
+            let normalized = Self.normalizedBlockedKeywords(newValue)
+            defaults.set(normalized, forKey: Self.globalDanmuBlockedKeywords)
+            keywordIndex.reload()
         }
     }
+
+    public var blockedKeywordsVersion: UInt64 { keywordIndex.value.version }
 
     private func preference<Value>(
         _ keyPath: KeyPath<DanmuSettingModel, Value>, key: String, default fallback: Value
@@ -138,7 +143,7 @@ public final class DanmuSettingModel {
         _ value: Value, for keyPath: KeyPath<DanmuSettingModel, Value>, key: String
     ) {
         changes.withMutation(of: self, keyPath: keyPath) {
-            defaults.set(value, forKey: key, synchronize: true)
+            defaults.set(value, forKey: key)
         }
     }
 
@@ -151,29 +156,15 @@ public final class DanmuSettingModel {
     }
 
     public func shouldBlockDanmu(_ text: String) -> Bool {
-        Self.shouldBlockDanmu(text, keywords: blockedKeywords)
+        keywordIndex.value.matches(text)
     }
 
     public static func normalizedBlockedKeywords(_ keywords: [String]) -> [String] {
-        var seen = Set<String>()
-        return keywords.compactMap { keyword in
-            let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let identity = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
-            return seen.insert(identity).inserted ? trimmed : nil
-        }
+        DanmuKeywordIndex.Value(keywords).keywords
     }
 
     public static func shouldBlockDanmu(_ text: String, keywords: [String]) -> Bool {
-        let normalizedKeywords = normalizedBlockedKeywords(keywords)
-        return normalizedKeywords.contains { keyword in
-            text.range(
-                of: keyword,
-                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-                range: nil,
-                locale: .current
-            ) != nil
-        }
+        DanmuKeywordIndex.Value(keywords).matches(text)
     }
 
     public var danmuAlphaString = ""
@@ -227,6 +218,84 @@ public final class DanmuSettingModel {
             danmuSpeed = 0.85
         default:
             danmuSpeed = 0.7
+        }
+    }
+}
+
+private final class DanmuKeywordIndex: NSObject, Observable {
+    struct Value: Sendable {
+        private static let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        let source: [String]
+        let locale: Locale
+        private(set) var keywords: [String] = []
+        private(set) var folded: [String] = []
+        var version: UInt64 = 0
+
+        init(_ source: [String], locale: Locale = .current) {
+            self.source = source
+            self.locale = locale
+            var seen = Set<String>()
+            for keyword in source {
+                let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let identity = trimmed.folding(options: Self.options, locale: locale)
+                guard !identity.isEmpty, seen.insert(identity).inserted else { continue }
+                keywords.append(trimmed)
+                folded.append(identity)
+            }
+        }
+
+        func matches(_ text: String) -> Bool {
+            guard !folded.isEmpty else { return false }
+            let message = text.folding(options: Self.options, locale: locale)
+            return folded.contains { message.contains($0) }
+        }
+    }
+
+    private let defaults: UserDefaults
+    private let changes = ObservationRegistrar()
+    // Defaults notifications run on the writer's thread. Only immutable snapshots and
+    // their ordering token cross threads. Defaults access and folding stay outside the lock.
+    private let state = OSAllocatedUnfairLock(initialState: (value: Value([]), generation: UInt64(0)))
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        super.init()
+        // A second UserDefaults object for this suite can be the notification sender.
+        for name in [UserDefaults.didChangeNotification, NSLocale.currentLocaleDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged(_:)), name: name, object: nil)
+        }
+        reload()
+    }
+
+    var value: Value {
+        changes.access(self, keyPath: \.value)
+        return state.withLock { $0.value }
+    }
+
+    @objc private func preferencesChanged(_ notification: Notification) {
+        reload()
+    }
+
+    func reload() {
+        let (previous, generation) = state.withLock {
+            $0.generation &+= 1
+            return ($0.value, $0.generation)
+        }
+        let source = defaults.stringArray(forKey: DanmuSettingModel.globalDanmuBlockedKeywords) ?? []
+        let locale = Locale.current
+        guard source != previous.source || locale != previous.locale else { return }
+        var next = Value(source, locale: locale)
+        let changed = previous.keywords != next.keywords || previous.folded != next.folded
+        next.version = changed ? previous.version &+ 1 : previous.version
+        let snapshot = next
+        func publish() {
+            state.withLock { if $0.generation == generation { $0.value = snapshot } }
+        }
+        if changed {
+            changes.withMutation(of: self, keyPath: \.value) { publish() }
+        } else {
+            publish()
         }
     }
 }

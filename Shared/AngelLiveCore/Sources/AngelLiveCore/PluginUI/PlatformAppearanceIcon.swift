@@ -147,15 +147,25 @@ struct PlatformAppearanceIcon: View {
             .clipShape(shape)
     }
 
+    private static let symbolAvailability: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 512
+        return cache
+    }()
+
     private static func hasSymbol(_ name: String) -> Bool {
         if name.hasPrefix("kubai:") {
             return PlatformAppearanceOptions.kubaiIconName(from: name) != nil
         }
+        let key = name as NSString
+        if let cached = symbolAvailability.object(forKey: key) { return cached.boolValue }
         #if os(macOS)
-        return NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+        let available = NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
         #else
-        return UIImage(systemName: name) != nil
+        let available = UIImage(systemName: name) != nil
         #endif
+        symbolAvailability.setObject(NSNumber(value: available), forKey: key)
+        return available
     }
 }
 
@@ -180,7 +190,7 @@ public struct PlatformAppearanceRowIcon: View {
 
     public var body: some View {
         let store = library?.store ?? .shared
-        let mode = store.snapshot.appearance(for: platform.pluginId).logoMode
+        let mode = store.logoMode(for: platform.pluginId)
         let artworkRequest = ArtworkRequest(
             dark: colorScheme == .dark,
             revision: catalog.catalogRevision,
@@ -236,7 +246,8 @@ public final class PlatformAppearanceSidebarIcons {
 
     private var icons: [String: Entry] = [:]
     // Tab labels request their first image before the asynchronous load starts.
-    @ObservationIgnored private var requestedDark = false
+    @ObservationIgnored private var latestRequest: Request?
+    @ObservationIgnored private var placeholder: (dark: Bool, side: CGFloat, image: NativeImage)?
 
     #if os(macOS)
     private typealias NativeImage = NSImage
@@ -264,15 +275,16 @@ public final class PlatformAppearanceSidebarIcons {
         catalogRevision: UInt,
         dark: Bool
     ) -> Request {
-        requestedDark = dark
-        let logos = platforms.map { ($0.pluginId, store.snapshot.appearance(for: $0.pluginId).logoMode) }
-        return .init(
+        let logos = platforms.map { ($0.pluginId, store.logoMode(for: $0.pluginId)) }
+        let request = Request(
             platforms: platforms,
             logos: Dictionary(logos, uniquingKeysWith: { first, _ in first }),
             revision: catalogRevision,
             assetsRevision: store.assetsRevision,
             dark: dark
         )
+        latestRequest = request
+        return request
     }
 
     public func load(
@@ -317,7 +329,7 @@ public final class PlatformAppearanceSidebarIcons {
                 )
             }
         }
-        if !Task.isCancelled { icons = next }
+        if !Task.isCancelled, latestRequest == request { icons = next }
     }
 
     public func image(
@@ -344,31 +356,28 @@ public final class PlatformAppearanceSidebarIcons {
     #endif
 
     private func nativeImage(for platform: Platformdescription, side: CGFloat, displayScale: CGFloat) -> NativeImage {
-        let mode = store.snapshot.appearance(for: platform.pluginId).logoMode
+        let mode = store.logoMode(for: platform.pluginId)
+        let requestedDark = latestRequest?.dark ?? false
         if let entry = icons[platform.pluginId], entry.logo == mode,
            entry.title == platform.title, entry.dark == requestedDark {
             return entry.image
         }
-        let fallback = PlatformAppearanceIcon(
-            pluginID: platform.pluginId,
-            title: platform.title,
-            mode: mode,
-            customImage: nil,
-            square: nil,
-            side: side,
-            radius: side * 0.24,
-            isAnimated: false
-        )
-        .environment(\.colorScheme, requestedDark ? .dark : .light)
-        if let image = render(fallback, scale: displayScale) { return image }
+        if let placeholder, placeholder.dark == requestedDark, placeholder.side == side {
+            return placeholder.image
+        }
         #if os(macOS)
-        let symbol = NSImage(systemSymbolName: "textformat", accessibilityDescription: nil) ?? NSImage(size: .zero)
+        let size = CGSize(width: side, height: side)
+        let symbol = NSImage(systemSymbolName: "textformat", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [requestedDark ? .white : .black])) ?? NSImage(size: size)
+        symbol.size = size
         symbol.isTemplate = false
-        return symbol
         #else
-        return UIImage(systemName: "textformat")?.withTintColor(requestedDark ? .white : .black, renderingMode: .alwaysOriginal)
+        let symbol = UIImage(systemName: "textformat", withConfiguration: UIImage.SymbolConfiguration(pointSize: side))?
+            .withTintColor(requestedDark ? .white : .black, renderingMode: .alwaysOriginal)
             ?? UIImage().withRenderingMode(.alwaysOriginal)
         #endif
+        placeholder = (requestedDark, side, symbol)
+        return symbol
     }
 
     private func render<V: View>(_ view: V, scale: CGFloat) -> NativeImage? {

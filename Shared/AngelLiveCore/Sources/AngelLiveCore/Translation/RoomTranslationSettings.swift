@@ -4,8 +4,14 @@ import Security
 
 protocol RoomTranslationSecretStorage {
     func read() throws -> Data?
+    @MainActor func readForWarmup() async throws -> Data?
     func write(_ data: Data) throws
     func delete() throws
+}
+
+extension RoomTranslationSecretStorage {
+    // In-memory stores used by the hosts' tests can be confined to the main actor.
+    @MainActor func readForWarmup() async throws -> Data? { try read() }
 }
 
 struct RoomTranslationKeychain: RoomTranslationSecretStorage {
@@ -21,6 +27,8 @@ struct RoomTranslationKeychain: RoomTranslationSecretStorage {
             kSecUseDataProtectionKeychain as String: true
         ]
     }
+
+    @concurrent func readForWarmup() async throws -> Data? { try read() }
 
     func read() throws -> Data? {
         var request = query
@@ -60,6 +68,8 @@ struct RoomTranslationKeychain: RoomTranslationSecretStorage {
         }
     }
 }
+
+typealias RoomTranslationCloudConfiguration = (baseURL: URL, model: String, apiKey: String)
 
 @MainActor @Observable
 public final class RoomTranslationSettings {
@@ -112,14 +122,8 @@ public final class RoomTranslationSettings {
         if engine == .apple {
             return Self.nativeAvailabilityError
         }
-        do {
-            _ = try cloudConfiguration()
-            return nil
-        } catch let error as RoomTranslationError {
-            return error
-        } catch {
-            return .serviceUnavailable
-        }
+        // An outstanding read is not evidence that a credential is missing.
+        return cloudConfigurationError
     }
 
     static var nativeAvailabilityError: RoomTranslationError? {
@@ -137,8 +141,11 @@ public final class RoomTranslationSettings {
 
     private let defaults: UserDefaults
     private let secretStorage: any RoomTranslationSecretStorage
+    @ObservationIgnored private var secretWarmup: Task<Void, Never>?
+    @ObservationIgnored private var cachedConfiguration: RoomTranslationCloudConfiguration?
+    private var cloudConfigurationError: RoomTranslationError?
 
-    private struct SecretRecord: Codable {
+    private struct SecretRecord: Codable, Sendable {
         let endpoint: String
         let apiKey: String
     }
@@ -163,7 +170,8 @@ public final class RoomTranslationSettings {
         cloudBaseURL = savedBaseURL
         cloudModel = defaults.string(forKey: Keys.cloudModel) ?? ""
         revision = defaults.integer(forKey: Keys.revision)
-        hasAPIKey = Self.readSecret(from: secretStorage, matching: savedBaseURL) != nil
+        hasAPIKey = false
+        startSecretWarmup()
     }
 
     public func saveCloudConfiguration(baseURL: String, model: String, apiKey: String) throws {
@@ -176,10 +184,9 @@ public final class RoomTranslationSettings {
         if endpointChanged && candidateKey.isEmpty {
             throw RoomTranslationError.apiKeyRequired
         }
-        let committedSecret = Self.readSecret(from: secretStorage, matching: cloudBaseURL)
-        if candidateKey.isEmpty, committedSecret == nil {
-            throw RoomTranslationError.apiKeyRequired
-        }
+        let committedKey = candidateKey.isEmpty ? cachedConfiguration?.apiKey : candidateKey
+        guard let committedKey else { throw cloudConfigurationError ?? RoomTranslationError.apiKeyRequired }
+        guard let url = URL(string: normalizedURL) else { throw RoomTranslationError.invalidBaseURL }
 
         // Persisting a replacement secret is the commit point for an endpoint
         // change. The old secret can therefore never be paired with the new URL.
@@ -192,6 +199,10 @@ public final class RoomTranslationSettings {
             }
         }
 
+        secretWarmup?.cancel()
+        secretWarmup = nil
+        cachedConfiguration = (url, normalizedModel, committedKey)
+        cloudConfigurationError = nil
         cloudBaseURL = normalizedURL
         cloudModel = normalizedModel
         hasAPIKey = true
@@ -202,31 +213,58 @@ public final class RoomTranslationSettings {
 
     public func deleteAPIKey() throws {
         try secretStorage.delete()
+        secretWarmup?.cancel()
+        secretWarmup = nil
+        cachedConfiguration = nil
+        cloudConfigurationError = cloudBaseURL.isEmpty || cloudModel.isEmpty ? .cloudConfigurationRequired : .apiKeyRequired
         hasAPIKey = false
         advanceRevision()
     }
 
-    func cloudConfiguration() throws -> (baseURL: URL, model: String, apiKey: String) {
+    func cloudConfiguration() throws -> RoomTranslationCloudConfiguration {
+        guard let cachedConfiguration else { throw cloudConfigurationError ?? RoomTranslationError.apiKeyRequired }
+        return cachedConfiguration
+    }
+
+    func cloudConfigurationAsync() async throws -> RoomTranslationCloudConfiguration {
+        let revision = revision
+        await secretWarmup?.value
+        try Task.checkCancellation()
+        guard revision == self.revision else { throw CancellationError() }
+        return try cloudConfiguration()
+    }
+
+    public func reloadAPIKey() async {
+        startSecretWarmup()
+        advanceRevision()
+        await secretWarmup?.value
+    }
+
+    private func startSecretWarmup() {
+        secretWarmup?.cancel()
+        secretWarmup = nil
+        cachedConfiguration = nil
+        hasAPIKey = false
         guard !cloudBaseURL.isEmpty, !cloudModel.isEmpty else {
-            throw RoomTranslationError.cloudConfigurationRequired
+            cloudConfigurationError = .cloudConfigurationRequired
+            return
         }
-        let normalizedURL = try Self.normalizedBaseURL(cloudBaseURL)
-        guard let baseURL = URL(string: normalizedURL) else {
-            throw RoomTranslationError.invalidBaseURL
+        cloudConfigurationError = nil
+        secretWarmup = Task { [weak self, secretStorage, cloudBaseURL, cloudModel] in
+            do {
+                try Task.checkCancellation()
+                let data = try await secretStorage.readForWarmup()
+                let configuration = try await Self.decodeConfiguration(data, endpoint: cloudBaseURL, model: cloudModel)
+                // A successful save, deletion or reload retires this task even for a same-URL key change.
+                guard !Task.isCancelled, let self else { return }
+                cachedConfiguration = configuration
+                hasAPIKey = true
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.cloudConfigurationError = (error as? RoomTranslationError) ?? .secureStorage
+            }
+            self?.secretWarmup = nil
         }
-        let secretData: Data?
-        do {
-            secretData = try secretStorage.read()
-        } catch {
-            throw RoomTranslationError.secureStorage
-        }
-        guard let secretData,
-              let record = try? JSONDecoder().decode(SecretRecord.self, from: secretData),
-              record.endpoint == cloudBaseURL,
-              !record.apiKey.isEmpty else {
-            throw RoomTranslationError.apiKeyRequired
-        }
-        return (baseURL, cloudModel, record.apiKey)
     }
 
     private func persistChange<T: Equatable>(oldValue: T, newValue: T, key: String) {
@@ -240,7 +278,7 @@ public final class RoomTranslationSettings {
         defaults.set(revision, forKey: Keys.revision)
     }
 
-    static func normalizedBaseURL(_ rawValue: String) throws -> String {
+    nonisolated static func normalizedBaseURL(_ rawValue: String) throws -> String {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed),
               components.scheme?.lowercased() == "https",
@@ -261,17 +299,17 @@ public final class RoomTranslationSettings {
         return normalized
     }
 
-    private static func readSecret(
-        from storage: any RoomTranslationSecretStorage,
-        matching endpoint: String
-    ) -> SecretRecord? {
-        guard !endpoint.isEmpty,
-              let data = try? storage.read(),
+    @concurrent private static func decodeConfiguration(
+        _ data: Data?, endpoint: String, model: String
+    ) async throws -> RoomTranslationCloudConfiguration {
+        let normalizedURL = try normalizedBaseURL(endpoint)
+        guard let baseURL = URL(string: normalizedURL) else { throw RoomTranslationError.invalidBaseURL }
+        guard let data,
               let record = try? JSONDecoder().decode(SecretRecord.self, from: data),
               record.endpoint == endpoint,
               !record.apiKey.isEmpty else {
-            return nil
+            throw RoomTranslationError.apiKeyRequired
         }
-        return record
+        return (baseURL, model, record.apiKey)
     }
 }

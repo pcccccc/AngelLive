@@ -61,7 +61,9 @@ public final class PlatformAPITokenService {
         let attempt = UUID()
         attempts[pluginId] = attempt
         let baseline = try await manager.apiTokenVault.snapshot(pluginId: pluginId)
-        let lease = try manager.runtimeLease(pluginId: pluginId)
+        let lease = try await manager.makeRuntimeLease(pluginId: pluginId)
+        try Task.checkCancellation()
+        guard attempts[pluginId] == attempt else { throw APITokenError.changed }
         guard lease.credentialKinds.contains(candidate.kind.rawValue) else { throw APITokenError.invalid }
         let timeout = validationTimeout
         let status: CredentialStatus

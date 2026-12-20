@@ -11,6 +11,8 @@ import AngelLiveCore
 struct MacAccountManagementView: View {
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(\.usesFullUI) private var usesFullUI
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usesMacSettingsPresentation) private var usesSettingsPresentation
     private let recoveryPluginIDs: [String]?
@@ -154,7 +156,11 @@ struct MacAccountManagementView: View {
                 subtitle: loginMethodDescription(for: entry)
             ) {
                 if let liveType = LiveType(rawValue: entry.liveType),
-                   let icon = MacPlatformIconProvider.tabImage(for: liveType) {
+                   let icon = MacPlatformIconProvider.tabImage(
+                       for: liveType,
+                       catalogRevision: usesFullUI ? pluginAvailability.catalogRevision : nil,
+                       pixelSize: max(1, Int(ceil(20 * displayScale)))
+                   ) {
                     Image(nsImage: icon)
                         .resizable()
                         .scaledToFit()

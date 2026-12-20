@@ -6,6 +6,102 @@ import Testing
 
 @Suite("Plugin update performance contracts", .serialized)
 struct PluginUpdatePerformanceContractTests {
+    @Test("built-in discovery indexes only valid bundle locations and reuses immutable manifests",
+          arguments: [false, true])
+    func bundledIndex(folderMode: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bundleURL = root.appendingPathComponent("Fixture.bundle", isDirectory: true)
+        #if os(macOS)
+        let contents = bundleURL.appendingPathComponent("Contents", isDirectory: true)
+        let resources = contents.appendingPathComponent("Resources", isDirectory: true)
+        #else
+        let contents = bundleURL
+        let resources = contents
+        #endif
+        let localized = resources.appendingPathComponent("en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: localized, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": "fixture.\(UUID().uuidString)", "CFBundlePackageType": "BNDL"]
+        try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+        let flatName = "lp_plugin_fixture_manifest.json"
+        try Data("invalid".utf8).write(to: localized.appendingPathComponent(flatName))
+        let file: URL
+        if folderMode {
+            let folder = resources.appendingPathComponent("Plugins/fixture.plugin/1.0.0", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            file = folder.appendingPathComponent("manifest.json")
+            try Data("invalid".utf8).write(to: resources.appendingPathComponent(flatName))
+        } else {
+            file = resources.appendingPathComponent(flatName)
+            let external = root.appendingPathComponent("external.json")
+            try Data("invalid".utf8).write(to: external)
+            try FileManager.default.createSymbolicLink(at: resources.appendingPathComponent("lp_plugin_link_manifest.json"),
+                                                       withDestinationURL: external)
+        }
+        let manifest = LiveParsePluginManifest(pluginId: "fixture.plugin", version: "1.0.0", apiVersion: 1,
+                                               liveTypes: ["fixture.plugin"], entry: "plugin.js")
+        try JSONEncoder().encode(manifest).write(to: file)
+        let bundle = try #require(Bundle(url: bundleURL))
+        let entries = BuiltInPluginIndex.entries(in: bundle)
+        #expect(entries.count == 1)
+        let first = try #require(entries.first)
+        #expect(try first.manifest.get().pluginId == manifest.pluginId)
+        try Data("edited-after-index".utf8).write(to: file)
+        let storage = try LiveParsePluginStorage(baseDirectory: root.appendingPathComponent("sandbox"))
+        let manager = LiveParsePluginManager(storage: storage, bundle: bundle)
+        let selected = try manager.resolveManifest(pluginId: manifest.pluginId)
+        #expect(selected.manifest.version == manifest.version)
+        #expect(selected.location == .builtIn)
+    }
+
+    @Test("manifest capability reads follow same-path republishing and explicit invalidation")
+    func capabilityRevisions() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let manifest = root.appendingPathComponent("manifest.json")
+        try Data(#"{"capabilities":{"vod":"available"}}"#.utf8).write(to: manifest)
+        #expect(PlatformCapability.selectedStatus(.vod, manifestURL: manifest).isSupported)
+        try Data(#"{"capabilities":{"vod":"unavailable"}}"#.utf8).write(to: manifest)
+        LiveParsePluginStorage.bumpMutationRevision()
+        #expect(!PlatformCapability.selectedStatus(.vod, manifestURL: manifest).isSupported)
+        try Data(#"{"capabilities":{"vod":"partial"}}"#.utf8).write(to: manifest)
+        PlatformCapability.invalidateCache()
+        #expect(PlatformCapability.selectedStatus(.vod, manifestURL: manifest).isSupported)
+    }
+
+    @Test("batch uninstall reserves each plugin once, preserves a busy plugin, and reloads once")
+    @MainActor
+    func asyncBatchUninstall() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let storage = try LiveParsePluginStorage(baseDirectory: root)
+        for id in ["fixture.plugin", "source-a", "source-b"] {
+            let directory = try storage.validatedPluginVersionDirectory(pluginId: id, version: "1.0.0")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try storage.setLastGoodVersion(pluginId: id, version: "1.0.0")
+        }
+        let runtime = LiveParsePluginManager(storage: storage)
+        let manager = PluginSourceManager(pluginManager: runtime, defaults: defaults, syncSourceChanges: false)
+        let revision = runtime.currentStateRevision
+        let reserved = try LiveParsePluginInstaller.reserve(pluginId: "source-b", storage: storage)
+        defer { LiveParsePluginInstaller.release(reserved) }
+        let removed = await manager.uninstallPluginsAsync(pluginIds: ["fixture.plugin", "source-a", "source-a", "source-b"])
+        #expect(removed == ["fixture.plugin", "source-a"])
+        #expect(runtime.currentStateRevision == revision + 1)
+        #expect(Set(storage.loadState().plugins.keys) == ["source-b"])
+        #expect(manager.installedVersion(for: "fixture.plugin") == nil)
+        #expect(manager.installedVersion(for: "source-a") == nil)
+        #expect(manager.installedVersion(for: "source-b") == "1.0.0")
+        #expect(manager.errorMessage?.contains("安装或更新") == true)
+        #expect(!manager.isManagementBusy)
+    }
+
     @Test("Manifest selection matches runtime resolution across pin, last-good, reload, and disable without executing JS")
     func manifestSelection() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

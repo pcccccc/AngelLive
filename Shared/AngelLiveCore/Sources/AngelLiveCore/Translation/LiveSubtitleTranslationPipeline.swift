@@ -116,15 +116,20 @@ public final class LiveSubtitleTranslationPipeline {
             text = ""
             lastError = error
             startNextIfNeeded()
-        case let .request(request, provider):
+        case let .request(sourceLanguage):
             let executionID = UUID()
             let executionGeneration = generation
+            let targetLanguage = settings.targetLanguage
+            let usesCloud = settings.engine == .llm
+            let provider = usesCloud ? llmProvider : appleProvider
             activeInput = input
             activeExecutionID = executionID
             activeTask = Task { [weak self] in
                 guard let self else { return }
                 await self.perform(
-                    request: request,
+                    sourceLanguage: sourceLanguage,
+                    targetLanguage: targetLanguage,
+                    usesCloud: usesCloud,
                     provider: provider,
                     input: input,
                     executionID: executionID,
@@ -143,49 +148,24 @@ public final class LiveSubtitleTranslationPipeline {
             return .unsupported
         }
 
-        let request: RoomTranslationRequest
-        if settings.engine == .llm {
-            do {
-                let cloud = try settings.cloudConfiguration()
-                request = RoomTranslationRequest(
-                    text: input.original,
-                    sourceLanguage: sourceLanguage,
-                    targetLanguage: targetLanguage,
-                    baseURL: cloud.baseURL,
-                    model: cloud.model,
-                    apiKey: cloud.apiKey,
-                    contentKind: .subtitle,
-                    purpose: .automatic
-                )
-            } catch let error as RoomTranslationError {
-                return .failure(error)
-            } catch {
-                return .failure(.serviceUnavailable)
-            }
-            return .request(request, llmProvider)
+        if settings.engine == .llm, let error = settings.availabilityError {
+            return .failure(error)
         }
-
-        request = RoomTranslationRequest(
-            text: input.original,
-            sourceLanguage: sourceLanguage,
-            targetLanguage: targetLanguage,
-            baseURL: nil,
-            model: nil,
-            apiKey: nil,
-            contentKind: .subtitle,
-            purpose: .automatic
-        )
-        return .request(request, appleProvider)
+        return .request(sourceLanguage)
     }
 
     private func perform(
-        request: RoomTranslationRequest,
+        sourceLanguage: String,
+        targetLanguage: String,
+        usesCloud: Bool,
         provider: any RoomTranslationProvider,
         input: Input,
         executionID: UUID,
         generation executionGeneration: UInt
     ) async {
         do {
+            try Task.checkCancellation()
+            let cloud = usesCloud ? try await settings.cloudConfigurationAsync() : nil
             try await waitForRequestInterval()
             try Task.checkCancellation()
             guard isCurrent(
@@ -197,9 +177,10 @@ public final class LiveSubtitleTranslationPipeline {
             }
             lastRequestInstant = .now
 
-            let translated = try await provider.translate(request)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !translated.isEmpty else { throw RoomTranslationError.invalidResponse }
+            let translated = try await Self.translate(
+                input.original, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
+                cloud: cloud, provider: provider
+            )
             try Task.checkCancellation()
             complete(
                 .success(translated),
@@ -228,6 +209,28 @@ public final class LiveSubtitleTranslationPipeline {
                 generation: executionGeneration
             )
         }
+    }
+
+    @concurrent private static func translate(
+        _ original: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        cloud: RoomTranslationCloudConfiguration?,
+        provider: any RoomTranslationProvider
+    ) async throws -> String {
+        try Task.checkCancellation()
+        let request = RoomTranslationRequest(
+            text: original,
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            baseURL: cloud?.baseURL,
+            model: cloud?.model,
+            apiKey: cloud?.apiKey,
+            contentKind: .subtitle
+        )
+        let translated = try await provider.translate(request).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !translated.isEmpty else { throw RoomTranslationError.invalidResponse }
+        return translated
     }
 
     private func waitForRequestInterval() async throws {
@@ -363,6 +366,6 @@ private extension LiveSubtitleTranslationPipeline {
         case passthrough(String)
         case unsupported
         case failure(RoomTranslationError)
-        case request(RoomTranslationRequest, any RoomTranslationProvider)
+        case request(String)
     }
 }

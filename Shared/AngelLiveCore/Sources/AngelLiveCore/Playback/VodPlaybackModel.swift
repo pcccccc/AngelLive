@@ -16,7 +16,13 @@ public final class VodPlaybackModel {
     public private(set) var isLoadingDetail = false
     public private(set) var isLoadingPlayback = false
     public private(set) var errorMessage: String?
-    public private(set) var progressWarning: String?
+    private var localProgressWarning: String?
+    public var progressWarning: String? {
+        if let localProgressWarning { return localProgressWarning }
+        guard let detail,
+              progressStore.failedToSave(.init(pluginID: detail.pluginID, workID: detail.workID)) else { return nil }
+        return "播放进度暂时无法保存"
+    }
     public private(set) var selectionNote: String?
     public private(set) var hasFinished = false
     public private(set) var activeIntroSkipTarget: Double?
@@ -91,7 +97,7 @@ public final class VodPlaybackModel {
             return
         }
         cancelled = false
-        loadProgress(for: detail)
+        await loadProgress(for: detail, token: generation)
     }
 
     public func sources(for episode: VodEpisode) async throws -> [VodPlaybackSource] {
@@ -115,15 +121,16 @@ public final class VodPlaybackModel {
         selectedEpisodeID = nil
         selectedSourceID = nil
         progressSnapshot = nil
-        progressWarning = nil
+        localProgressWarning = nil
         progress = nil
         let task = Task { [weak self] in
             guard let self, self.isCurrent(token) else { return }
             do {
                 let detail = try await self.dependencies.loadDetail()
                 guard self.isCurrent(token) else { return }
+                await self.loadProgress(for: detail, token: token)
+                guard self.isCurrent(token) else { return }
                 self.detail = detail
-                self.loadProgress(for: detail)
                 let episode = self.preferredEpisode
                 self.selectedEpisodeID = episode?.id
                 self.selectedSeasonID = episode.flatMap { preferred in
@@ -180,7 +187,8 @@ public final class VodPlaybackModel {
             guard resolved.quality.playbackHints?.isLive == false else {
                 throw VodCatalogError.requiresOnDemandMedia
             }
-            loadProgress(for: detail)
+            await loadProgress(for: detail, token: token)
+            guard isCurrent(token) else { return }
             let id = UUID()
             let resume = progress?.start(playbackID: id, episodeID: episode.id)
             completion.startPlayback(id: id)
@@ -306,7 +314,7 @@ public final class VodPlaybackModel {
         do {
             try progressStore.flush(for: key)
         } catch {
-            progressWarning = "播放进度暂时无法保存"
+            localProgressWarning = "播放进度暂时无法保存"
         }
     }
 
@@ -359,16 +367,18 @@ public final class VodPlaybackModel {
         errorMessage = message?.isEmpty == false ? message : fallback
     }
 
-    private func loadProgress(for detail: VodWorkDetail) {
+    private func loadProgress(for detail: VodWorkDetail, token: UUID) async {
         let key = VodProgressKey(pluginID: detail.pluginID, workID: detail.workID)
         let snapshot: VodProgressSnapshot
         do {
-            snapshot = try progressStore.load(for: key)
+            snapshot = try await progressStore.loadAsync(for: key)
+            guard isCurrent(token) else { return }
             progressStorageAvailable = true
         } catch {
+            guard isCurrent(token) else { return }
             snapshot = progressSnapshot ?? VodProgressSnapshot(key: key)
             progressStorageAvailable = false
-            progressWarning = "暂时无法读取观看进度，本次将从头播放"
+            localProgressWarning = "暂时无法读取观看进度，本次将从头播放"
         }
         progressSnapshot = snapshot
         progress = VodProgressSession(snapshot: snapshot)
@@ -377,22 +387,24 @@ public final class VodPlaybackModel {
     private func acceptPosition(id: UUID, position: Double, duration: Double, flush: Bool, confirmedSeek: Bool = false) {
         guard let playback, playback.id == id, !hasFinished,
               position.isFinite, position >= 0, duration.isFinite, duration > 0 else { return }
+        let introTarget: Double?
         if !introDismissed, let marker = playback.introMarker, marker.fits(duration: duration),
            position >= marker.start, position < marker.end {
-            activeIntroSkipTarget = marker.end
+            introTarget = marker.end
         } else {
-            activeIntroSkipTarget = nil
+            introTarget = nil
         }
+        if activeIntroSkipTarget != introTarget { activeIntroSkipTarget = introTarget }
 
         let creditsStart = playback.creditsMarker.flatMap { $0.fits(duration: duration) ? $0.start : nil }
         let isInCredits = creditsStart.map { position >= $0 } ?? false
-        if isInCredits {
-            if !creditsDismissed, let next = nextEpisode {
-                pendingCreditsOffer = VodCreditsOffer(playbackID: id, nextEpisode: next)
-            }
+        let offer: VodCreditsOffer?
+        if isInCredits, !creditsDismissed, let next = nextEpisode {
+            offer = VodCreditsOffer(playbackID: id, nextEpisode: next)
         } else {
-            pendingCreditsOffer = nil
+            offer = nil
         }
+        if pendingCreditsOffer != offer { pendingCreditsOffer = offer }
 
         if let protectedResumePosition {
             guard confirmedSeek || min(position, duration) >= protectedResumePosition else { return }
@@ -414,7 +426,8 @@ public final class VodPlaybackModel {
     private func commitProgress(flush: Bool, playbackStarted: Bool = false) {
         guard let detail, let episode = selectedEpisode, let snapshot = progress?.snapshot,
               let sample = snapshot.episodes[episode.id] else { return }
-        progressSnapshot = snapshot
+        var accepted = snapshot
+        defer { progressSnapshot = accepted }
         guard progressStorageAvailable else { return }
         let metadata = VodHistoryMetadata(
             title: detail.title, posterURL: detail.posterURL, kind: detail.kind, episodeID: episode.id,
@@ -424,14 +437,14 @@ public final class VodPlaybackModel {
         do {
             try progressStore.updateEpisode(sample, episodeID: episode.id, for: snapshot.key,
                                             historyMetadata: metadata, playbackStarted: playbackStarted)
+            accepted = try progressStore.load(for: snapshot.key)
             if flush {
                 try progressStore.flush(for: snapshot.key)
             } else {
                 try progressStore.flushIfNeeded(for: snapshot.key)
             }
-            progressSnapshot = try progressStore.load(for: snapshot.key)
         } catch {
-            progressWarning = "播放进度暂时无法保存"
+            localProgressWarning = "播放进度暂时无法保存"
         }
     }
 

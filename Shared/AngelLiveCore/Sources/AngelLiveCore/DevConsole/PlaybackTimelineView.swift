@@ -53,10 +53,12 @@ public struct PlaybackTimelineView: View {
     }
 
     private var timelineContent: some View {
-        Group {
+        let snapshot = TimelineSnapshot(entries: log.entries, selectedID: selectedSessionID)
+        let visibleEntries = snapshot.visibleEntries
+        return Group {
             #if os(iOS)
             List {
-                controls
+                controls(snapshot)
                     .buttonStyle(.borderless)
                     .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 10, trailing: 16))
 
@@ -64,7 +66,7 @@ public struct PlaybackTimelineView: View {
                     emptyState
                 } else {
                     if dynamicTypeSize.isAccessibilitySize {
-                        accessibilityOverview
+                        accessibilityOverview(visibleEntries)
                     } else {
                         TimelineChart(entries: visibleEntries)
                             .frame(height: 160)
@@ -84,7 +86,7 @@ public struct PlaybackTimelineView: View {
             .listStyle(.plain)
             #else
             VStack(spacing: 0) {
-                controls
+                controls(snapshot)
                 if visibleEntries.isEmpty {
                     emptyState
                 } else {
@@ -104,7 +106,7 @@ public struct PlaybackTimelineView: View {
             #endif
         }
         #if os(tvOS)
-        .sheet(item: $selectedEntry, onDismiss: restoreEntryFocus) { entry in
+        .sheet(item: $selectedEntry, onDismiss: { restoreEntryFocus(in: visibleEntries) }) { entry in
             PlaybackEventDetailView(entry: entry)
         }
         #else
@@ -174,7 +176,7 @@ public struct PlaybackTimelineView: View {
     #endif
 
     #if os(tvOS)
-    private func restoreEntryFocus() {
+    private func restoreEntryFocus(in visibleEntries: [PlaybackEventEntry]) {
         guard usesFullUIBackNavigation, let returnEntryID else { return }
         if visibleEntries.contains(where: { $0.id == returnEntryID }) {
             focusedControl = .event(returnEntryID)
@@ -185,19 +187,19 @@ public struct PlaybackTimelineView: View {
     }
     #endif
 
-    private var controls: some View {
+    private func controls(_ snapshot: TimelineSnapshot) -> some View {
         Group {
             #if os(iOS)
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 12) {
-                    sessionPicker
+                    sessionPicker(snapshot)
                     actions
                 }
             } else {
-                adaptiveControls
+                adaptiveControls(snapshot)
             }
             #else
-            adaptiveControls
+            adaptiveControls(snapshot)
             #endif
         }
         #if !os(iOS)
@@ -206,21 +208,18 @@ public struct PlaybackTimelineView: View {
         #endif
     }
 
-    private var adaptiveControls: some View {
+    private func adaptiveControls(_ snapshot: TimelineSnapshot) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { sessionPicker; Spacer(); actions }
-            VStack(alignment: .leading, spacing: 8) { sessionPicker; actions }
+            HStack(spacing: 12) { sessionPicker(snapshot); Spacer(); actions }
+            VStack(alignment: .leading, spacing: 8) { sessionPicker(snapshot); actions }
         }
     }
 
-    private var sessionPicker: some View {
-        Group {
-            if sessions.isEmpty {
-                Text("暂无会话")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("播放会话，暂无会话")
-            } else {
-                Picker("播放会话", selection: sessionBinding) {
+    private func sessionPicker(_ snapshot: TimelineSnapshot) -> some View {
+        let sessions = snapshot.sessions
+        return Group {
+            if let selected = snapshot.selection {
+                Picker("播放会话", selection: Binding(get: { selected }, set: { selectedSessionID = $0 })) {
                     ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
                         Text("播放会话 \(index + 1)/\(sessions.count) · \(session.date.formatted(date: .omitted, time: .standard))")
                             .tag(session.id)
@@ -228,6 +227,10 @@ public struct PlaybackTimelineView: View {
                 }
                 .labelsHidden()
                 .accessibilityLabel("播放会话")
+            } else {
+                Text("暂无会话")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("播放会话，暂无会话")
             }
         }
         .frame(maxWidth: sessionPickerMaximumWidth, alignment: .leading)
@@ -289,11 +292,11 @@ public struct PlaybackTimelineView: View {
     }
 
     #if os(iOS)
-    private var accessibilityOverview: some View {
+    private func accessibilityOverview(_ visibleEntries: [PlaybackEventEntry]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("事件概览")
                 .font(.headline)
-            Text(accessibilityOverviewText)
+            Text(accessibilityOverviewText(visibleEntries))
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .lineLimit(nil)
@@ -303,7 +306,7 @@ public struct PlaybackTimelineView: View {
         .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
     }
 
-    private var accessibilityOverviewText: String {
+    private func accessibilityOverviewText(_ visibleEntries: [PlaybackEventEntry]) -> String {
         guard let first = visibleEntries.first?.elapsed, let last = visibleEntries.last?.elapsed else {
             return "共 0 条事件"
         }
@@ -311,26 +314,19 @@ public struct PlaybackTimelineView: View {
     }
     #endif
 
-    private var sessions: [(id: UUID, date: Date)] {
-        Dictionary(grouping: log.entries, by: \.sessionID)
-            .compactMap { id, entries in entries.map(\.date).min().map { (id, $0) } }
-            .sorted { $0.date < $1.date }
-    }
+    private struct TimelineSnapshot {
+        let sessions: [(id: UUID, date: Date)]
+        let selection: UUID?
+        let visibleEntries: [PlaybackEventEntry]
 
-    private var sessionBinding: Binding<UUID> {
-        Binding(
-            get: { selectedSessionID.flatMap { selected in sessions.contains { $0.id == selected } ? selected : nil }
-                ?? sessions.last?.id
-                ?? UUID() },
-            set: { selectedSessionID = $0 }
-        )
-    }
-
-    private var visibleEntries: [PlaybackEventEntry] {
-        guard let id = sessions.contains(where: { $0.id == selectedSessionID }) ? selectedSessionID : sessions.last?.id else {
-            return []
+        init(entries: [PlaybackEventEntry], selectedID: UUID?) {
+            let grouped = Dictionary(grouping: entries, by: \.sessionID)
+            sessions = grouped.compactMap { id, events in
+                events.lazy.map(\.date).min().map { (id: id, date: $0) }
+            }.sorted { $0.date < $1.date }
+            selection = selectedID.flatMap { grouped[$0] == nil ? nil : $0 } ?? sessions.last?.id
+            visibleEntries = selection.flatMap { grouped[$0] }?.sorted { $0.elapsed < $1.elapsed } ?? []
         }
-        return log.entries.filter { $0.sessionID == id }.sorted { $0.elapsed < $1.elapsed }
     }
 
     private var exportErrorBinding: Binding<Bool> {

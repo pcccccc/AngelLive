@@ -233,7 +233,9 @@ public actor PlaylistPlatformService {
 
     @discardableResult
     public func refresh(instanceID: UUID) async throws -> Int {
-        guard let instance = store.instance(id: instanceID) else { throw PlaylistInstanceError.notFound }
+        guard let instance = await store.warmUp().first(where: { $0.id == instanceID }) else {
+            throw PlaylistInstanceError.notFound
+        }
         return try await fetchAndCache(instance).channels.count
     }
 
@@ -264,7 +266,7 @@ public actor PlaylistPlatformService {
 
     /// 读取频道的第一条原始线路，不探测流内容或展开清晰度。
     public func originalStreamURL(instanceID: UUID, roomId: String) async -> URL? {
-        guard let instance = store.instance(id: instanceID) else { return nil }
+        guard let instance = await store.warmUp().first(where: { $0.id == instanceID }) else { return nil }
         let roomId = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !roomId.isEmpty,
               let channel = try? await channel(roomId: roomId, in: instance),
@@ -275,7 +277,7 @@ public actor PlaylistPlatformService {
 
     /// 返回与插件同构的 JSON 数据。
     func handle(_ request: PlaylistPlatformRequest, instanceID: UUID) async throws -> Data {
-        guard let instance = store.instance(id: instanceID) else {
+        guard let instance = await store.warmUp().first(where: { $0.id == instanceID }) else {
             throw LiveParseError.liveParseError("播放列表不可用", "该播放列表已被删除或尚未同步到此设备。")
         }
         let liveType = instance.liveType.rawValue

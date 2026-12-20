@@ -22,13 +22,26 @@ public final class RoomTitleTranslationService {
     private let danmakuBroker: DanmakuTranslationBroker
     private let displayCacheCapacity: Int
     private let testTranslationTimeout: Duration
-    private var displayedTranslations: [RoomTranslationRequestIdentity: String] = [:]
-    private var displayCacheOrder: [RoomTranslationRequestIdentity] = []
+    @ObservationIgnored private var displayedTranslations: [RoomTranslationRequestIdentity: String] = [:]
+    @ObservationIgnored private var displayCacheOrder: [RoomTranslationRequestIdentity] = []
+
+    // A subscript key path observes one title, even before its translation arrives.
+    // There is no separate slot to retain after eviction or an unsuccessful request.
+    private subscript(key: RoomTranslationRequestIdentity) -> String? {
+        get {
+            access(keyPath: \.[key])
+            return displayedTranslations[key]
+        }
+        set {
+            guard displayedTranslations[key] != newValue else { return }
+            withMutation(keyPath: \.[key]) { displayedTranslations[key] = newValue }
+        }
+    }
 
     public convenience init() {
         self.init(
             settings: .shared,
-            languageDetector: NaturalRoomTitleLanguageDetector(),
+            languageDetector: NaturalRoomTitleLanguageDetector.shared,
             appleProvider: liveAppleRoomTranslationProvider(),
             llmProvider: OpenAICompatibleTranslationProvider.live()
         )
@@ -56,21 +69,22 @@ public final class RoomTitleTranslationService {
 
     public func displayTitle(for original: String) -> String {
         guard settings.isEnabled else { return original }
-        return displayedTranslations[requestIdentity(for: original)] ?? original
+        return self[requestIdentity(for: original)] ?? original
     }
 
     public func translate(_ original: String) async {
-        guard settings.isEnabled,
-              let key = cacheKey(for: original),
-              !roomTranslationLanguagesMatch(key.sourceLanguage, key.targetLanguage) else {
-            return
-        }
         let displayKey = requestIdentity(for: original)
-        if displayedTranslations[displayKey] != nil { return }
+        guard displayKey.enabled, displayedTranslations[displayKey] == nil,
+              let source = await languageDetector.translationSource(for: original, target: settings.targetLanguage),
+              !Task.isCancelled, requestIdentity(for: original) == displayKey else { return }
+        let key = cacheKey(for: original, sourceLanguage: source)
 
         let request: RoomTranslationRequest
         do {
-            request = try makeRequest(text: original, sourceLanguage: key.sourceLanguage)
+            request = try await makeRequest(text: original, sourceLanguage: source)
+            guard !Task.isCancelled, isCurrent(key) else { return }
+        } catch is CancellationError {
+            return
         } catch {
             record(error, for: key)
             return
@@ -92,7 +106,7 @@ public final class RoomTitleTranslationService {
             }
             try Task.checkCancellation()
             guard isCurrent(key) else { return }
-            storeForDisplay(translated, displayKey: displayKey, key: key)
+            storeForDisplay(translated, displayKey: displayKey)
             lastErrorMessage = nil
         } catch is CancellationError {
         } catch {
@@ -109,7 +123,7 @@ public final class RoomTitleTranslationService {
         let targetsEnglish = target.lowercased().split(separator: "-").first == "en"
         let text = targetsEnglish ? "これは翻訳のテストです" : "A neutral live room title"
         let source = targetsEnglish ? "ja" : "en"
-        let request = try makeRequest(
+        let request = try await makeRequest(
             text: text,
             sourceLanguage: source,
             purpose: .explicitTest
@@ -252,11 +266,8 @@ public final class RoomTitleTranslationService {
         )
     }
 
-    private func cacheKey(for original: String) -> RoomTranslationCacheKey? {
-        guard let sourceLanguage = languageDetector.sourceLanguage(for: original) else {
-            return nil
-        }
-        return RoomTranslationCacheKey(
+    private func cacheKey(for original: String, sourceLanguage: String) -> RoomTranslationCacheKey {
+        RoomTranslationCacheKey(
             original: original,
             sourceLanguage: sourceLanguage,
             targetLanguage: settings.targetLanguage,
@@ -271,9 +282,9 @@ public final class RoomTitleTranslationService {
         text: String,
         sourceLanguage: String,
         purpose: RoomTranslationRequestPurpose = .automatic
-    ) throws -> RoomTranslationRequest {
+    ) async throws -> RoomTranslationRequest {
         if settings.engine == .llm {
-            let cloud = try settings.cloudConfiguration()
+            let cloud = try await settings.cloudConfigurationAsync()
             return RoomTranslationRequest(
                 text: text,
                 sourceLanguage: sourceLanguage,
@@ -351,15 +362,14 @@ public final class RoomTitleTranslationService {
 
     private func storeForDisplay(
         _ translation: String,
-        displayKey: RoomTranslationRequestIdentity,
-        key: RoomTranslationCacheKey
+        displayKey: RoomTranslationRequestIdentity
     ) {
-        displayedTranslations[displayKey] = translation
+        self[displayKey] = translation
         displayCacheOrder.removeAll { $0 == displayKey }
         displayCacheOrder.append(displayKey)
         while displayCacheOrder.count > displayCacheCapacity, let oldest = displayCacheOrder.first {
             displayCacheOrder.removeFirst()
-            displayedTranslations.removeValue(forKey: oldest)
+            self[oldest] = nil
         }
     }
 
@@ -373,7 +383,7 @@ public final class RoomTitleTranslationService {
     }
 }
 
-struct RoomTranslationRequestIdentity: Hashable {
+struct RoomTranslationRequestIdentity: Hashable, Sendable {
     let original: String
     let enabled: Bool
     let revision: Int

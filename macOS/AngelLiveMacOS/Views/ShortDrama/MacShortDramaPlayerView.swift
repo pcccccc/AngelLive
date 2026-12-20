@@ -22,9 +22,12 @@ struct MacShortDramaPlayerView: View {
     @State private var playerWindow: NSWindow?
     @State private var isPlaying = false
     @State private var isReady = false
-    @State private var currentTime = 0.0
-    @State private var duration = 0.0
-    @State private var seekValue = 0.0
+    @State private var timelineClock = MacPlayerTimelineClock()
+    @State private var timelineStatus = TimelineStatus.unavailable
+    @State private var legacyCurrentTime = 0.0
+    @State private var legacyDuration = 0.0
+    @State private var legacySeekValue = 0.0
+    @State private var controlsIdleWait = PlayerIdleWait()
     @State private var isSeeking = false
     @State private var seekCommitInFlight = false
     @State private var resumeAfterSeek = false
@@ -50,7 +53,7 @@ struct MacShortDramaPlayerView: View {
     @State private var closeDeadline: ContinuousClock.Instant?
     @State private var preMuteVolume: Float = 1
     @State private var menuTrackingCount = 0
-    @State private var hideControlsTask: Task<Void, Never>?
+    @State private var legacyHideControlsTask: Task<Void, Never>?
     @State private var pointerOverControls = false
     @State private var bottomControlsFrame = CGRect.null
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -88,6 +91,14 @@ struct MacShortDramaPlayerView: View {
     }
 
     private var isSeekable: Bool { controller.isSeekable(for: model.playback?.id) }
+    private var currentTime: Double { usesFullUI ? timelineClock.currentTime : legacyCurrentTime }
+    private var duration: Double { usesFullUI ? timelineClock.duration : legacyDuration }
+    private var seekValue: Double {
+        get { usesFullUI ? timelineClock.seekValue : legacySeekValue }
+        nonmutating set {
+            if usesFullUI { timelineClock.seekValue = newValue } else { legacySeekValue = newValue }
+        }
+    }
     private var isScrubbing: Bool { isSeeking && !seekCommitInFlight }
     private var inset: CGFloat { MacPlayerChrome.inset }
     private var chromeVisible: Bool { controlsVisible && !isScrubbing }
@@ -108,6 +119,13 @@ struct MacShortDramaPlayerView: View {
     }
     private var controlsVisible: Bool { controlsRevealed || controlsHeld }
 
+    private struct SamplingID: Equatable {
+        let playback: UUID?
+        let usesFullUI: Bool
+    }
+
+    private enum TimelineStatus { case unavailable, readOnly, seekable }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -127,8 +145,9 @@ struct MacShortDramaPlayerView: View {
                 }
                 // This layer owns only uncovered video clicks and pointer activity.
                 // Controls and the existing top window-drag strip receive their own events.
-                MacShortDramaInteractionArea(onActivity: revealControls, onClick: videoClicked)
-                .allowsHitTesting(!showsEpisodes && !showVideoInfo && !isScrubbing)
+                MacShortDramaInteractionArea(tracksPointer: !usesFullUI, onActivity: revealControls, onClick: videoClicked)
+                    .id(usesFullUI)
+                    .allowsHitTesting(!showsEpisodes && !showVideoInfo && !isScrubbing)
                     .accessibilityHidden(true)
                 if !isFullscreen {
                     WindowDragArea()
@@ -161,9 +180,13 @@ struct MacShortDramaPlayerView: View {
                     .allowsHitTesting(chromeVisible && !showsEpisodes && !showVideoInfo)
                     .accessibilityHidden(showsEpisodes || showVideoInfo || !chromeVisible)
                 if isScrubbing {
-                    MacPlayerScrubPreview(position: seekValue, duration: duration, state: seekPreview.state)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    if usesFullUI {
+                        MacPlayerTimelinePreview(clock: timelineClock, seekPreview: seekPreview)
+                    } else {
+                        MacPlayerScrubPreview(position: legacySeekValue, duration: legacyDuration, state: seekPreview.state)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
                 if showsEpisodes {
                     episodeOverlay(size: geometry.size)
@@ -179,9 +202,10 @@ struct MacShortDramaPlayerView: View {
             .onContinuousHover(coordinateSpace: .named(MacPlayerChrome.hoverSpace)) { phase in
                 switch phase {
                 case .active(let point):
-                    pointerOverControls = MacPlayerChrome.isPointerOverControls(
+                    let overControls = MacPlayerChrome.isPointerOverControls(
                         point, inset: inset, bottomFrame: bottomControlsFrame
                     )
+                    if !usesFullUI || pointerOverControls != overControls { pointerOverControls = overControls }
                     revealControls()
                 case .ended:
                     guard pointerOverControls else { return }
@@ -191,7 +215,13 @@ struct MacShortDramaPlayerView: View {
             }
         }
         .background(PlayerWindowReferenceView(window: $playerWindow))
-        .background(PlayerCursorAutoHide(hideDelay: 3, keepsCursorVisible: controlsHeld || pointerOverControls))
+        .background {
+            if usesFullUI {
+                FullUIPlayerCursor(keepsVisible: controlsHeld || pointerOverControls)
+            } else {
+                PlayerCursorAutoHide(hideDelay: 3, keepsCursorVisible: controlsHeld || pointerOverControls)
+            }
+        }
         .macPlayerWindowState(playerWindow) {
             isFullscreen = playerWindow?.styleMask.contains(.fullScreen) == true
             isPinned = playerWindow?.level == .floating
@@ -210,23 +240,22 @@ struct MacShortDramaPlayerView: View {
             do { try await Task.sleep(until: closeDeadline, clock: .continuous) } catch { return }
             closePlayer()
         }
-        .task(id: model.playback?.id) {
-            let id = model.playback?.id
-            while !Task.isCancelled, !isLeaving, model.playback?.id == id {
-                controller.restoreIfPossible(model: model, onReady: playbackReady)
-                if let sample = controller.timeSample(for: id) {
-                    currentTime = sample.current.isFinite ? max(0, sample.current) : 0
-                    duration = sample.duration.isFinite ? max(0, sample.duration) : 0
-                    if !isSeeking {
-                        seekValue = currentTime
-                        if let id {
-                            model.playbackReady(id: id, duration: sample.duration)
-                            model.recordProgress(id: id, position: sample.current, duration: sample.duration)
-                        }
-                    }
-                }
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        .task(id: SamplingID(playback: model.playback?.id, usesFullUI: usesFullUI)) {
+            await samplePlayback(id: model.playback?.id)
+        }
+        .onChange(of: usesFullUI) {
+            legacyHideControlsTask?.cancel()
+            legacyHideControlsTask = nil
+            controlsIdleWait.cancel()
+            if usesFullUI {
+                updateTimeline((legacyCurrentTime, legacyDuration))
+                timelineClock.seekValue = legacySeekValue
+            } else {
+                legacyCurrentTime = timelineClock.currentTime
+                legacyDuration = timelineClock.duration
+                legacySeekValue = isSeeking ? timelineClock.seekValue : legacyCurrentTime
             }
+            revealControls()
         }
         .onChange(of: model.playback?.id) { _, _ in
             windowAspectController?.resetForMediaChange()
@@ -237,9 +266,14 @@ struct MacShortDramaPlayerView: View {
             seekCommitInFlight = false
             isReady = false
             isPlaying = false
-            currentTime = 0
-            duration = 0
-            seekValue = 0
+            if usesFullUI {
+                timelineClock.reset()
+                timelineStatus = .unavailable
+            } else {
+                legacyCurrentTime = 0
+                legacyDuration = 0
+                legacySeekValue = 0
+            }
             isSeeking = false
             // Preparation must not overwrite a pause restored when an episode panel closes.
             if showsEpisodes || isLeaving { controller.setDesiredPlayback(false) }
@@ -249,9 +283,9 @@ struct MacShortDramaPlayerView: View {
             revealControls()
         }
         .onChange(of: controlsHeld) { _, _ in revealControls() }
-        .onChange(of: seekValue) {
-            if isScrubbing, let playback = model.playback {
-                seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: seekValue)
+        .onChange(of: legacySeekValue) {
+            if !usesFullUI, isScrubbing, let playback = model.playback {
+                seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: legacySeekValue)
             }
         }
         .onChange(of: controller.wantsPlayback) { _, wantsPlayback in
@@ -303,7 +337,8 @@ struct MacShortDramaPlayerView: View {
 
     private var commandActions: MacPlayerCommandActions {
         let canControlPlayback = !showsEpisodes && !showVideoInfo && !showAirPlay && !isSeeking
-        let seek: ((Double) -> Void)? = isSeekable ? { offset in seekBy(offset) } : nil
+        let canSeek = usesFullUI ? timelineStatus == .seekable : isSeekable
+        let seek: ((Double) -> Void)? = canSeek ? { offset in seekBy(offset) } : nil
         return MacPlayerCommandActions(
             isPlaying: isPlaying, isMuted: volume == 0, isFullscreen: isFullscreen,
             togglePlayback: togglePlayback, toggleMute: toggleMute, toggleFullscreen: toggleFullscreen,
@@ -423,11 +458,21 @@ struct MacShortDramaPlayerView: View {
                     .animation(chromeAnimation, value: chromeVisible)
                     .accessibilityHidden(!chromeVisible)
             }
-            if duration > 0 {
+            if usesFullUI, timelineStatus != .unavailable {
+                MacSampledPlayerProgressRow(
+                    clock: timelineClock, isCommitting: seekCommitInFlight, isScrubbing: isScrubbing,
+                    canSeek: timelineStatus == .seekable && !seekCommitInFlight && !model.isLoading,
+                    updatePosition: updateScrub,
+                    onEditingChanged: seekEditingChanged, onCancel: cancelScrubbing, seekBy: seekBy
+                )
+                .padding(.bottom, MacPlayerProgressRow.buttonGap)
+                .opacity(controlsVisible ? 1 : 0)
+                .animation(chromeAnimation, value: controlsVisible)
+            } else if !usesFullUI, legacyDuration > 0 {
                 MacPlayerProgressRow(
-                    currentTime: seekCommitInFlight ? seekValue : currentTime, duration: duration,
-                    position: Binding(get: { isSeeking ? seekValue : currentTime }, set: {
-                        if isSeeking && !seekCommitInFlight { seekValue = $0 }
+                    currentTime: seekCommitInFlight ? legacySeekValue : legacyCurrentTime, duration: legacyDuration,
+                    position: Binding(get: { isSeeking ? legacySeekValue : legacyCurrentTime }, set: {
+                        if isSeeking && !seekCommitInFlight { legacySeekValue = $0 }
                     }),
                     isScrubbing: isScrubbing, canSeek: isSeekable && !seekCommitInFlight && !model.isLoading,
                     onEditingChanged: seekEditingChanged, onCancel: cancelScrubbing, seekBy: seekBy
@@ -496,11 +541,56 @@ struct MacShortDramaPlayerView: View {
         }
     }
 
+    private func updateTimeline(_ sample: (current: Double, duration: Double)) {
+        timelineClock.update(sample)
+        let status: TimelineStatus = timelineClock.duration > 0 ? (isSeekable ? .seekable : .readOnly) : .unavailable
+        if timelineStatus != status { timelineStatus = status }
+    }
+
+    private func samplePlayback(id: UUID?) async {
+        guard !usesFullUI || id != nil else { return }
+        while !Task.isCancelled, !isLeaving, model.playback?.id == id {
+            // Restoration and progress recording run independently of the visible timeline.
+            controller.restoreIfPossible(model: model, onReady: playbackReady)
+            if let sample = controller.timeSample(for: id) {
+                if usesFullUI {
+                    if controlsVisible { updateTimeline(sample) }
+                } else {
+                    legacyCurrentTime = sample.current.isFinite ? max(0, sample.current) : 0
+                    legacyDuration = sample.duration.isFinite ? max(0, sample.duration) : 0
+                    if !isSeeking { legacySeekValue = legacyCurrentTime }
+                }
+                if !isSeeking, let id {
+                    model.playbackReady(id: id, duration: sample.duration)
+                    model.recordProgress(id: id, position: sample.current, duration: sample.duration)
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+    }
+
     private func revealControls() {
+        if usesFullUI {
+            if !controlsRevealed {
+                if !isSeeking, let sample = controller.timeSample(for: model.playback?.id) {
+                    updateTimeline(sample)
+                }
+                controlsRevealed = true
+            }
+            guard !controlsHeld, !pointerOverControls, !isLeaving else {
+                controlsIdleWait.cancel()
+                return
+            }
+            controlsIdleWait.extend {
+                guard !isLeaving, !controlsHeld, !pointerOverControls else { return }
+                controlsRevealed = false
+            }
+            return
+        }
         controlsRevealed = true
-        hideControlsTask?.cancel()
+        legacyHideControlsTask?.cancel()
         guard !controlsHeld, !pointerOverControls, !isLeaving else { return }
-        hideControlsTask = Task { @MainActor in
+        legacyHideControlsTask = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard !Task.isCancelled, !isLeaving, !controlsHeld else { return }
             controlsRevealed = false
@@ -510,7 +600,8 @@ struct MacShortDramaPlayerView: View {
     private func videoClicked() {
         guard !controlsHeld else { return }
         if controlsVisible {
-            hideControlsTask?.cancel()
+            if usesFullUI { controlsIdleWait.cancel() }
+            else { legacyHideControlsTask?.cancel() }
             controlsRevealed = false
         } else { revealControls() }
     }
@@ -626,11 +717,18 @@ struct MacShortDramaPlayerView: View {
         run { await model.selectEpisode(id: id) }
     }
 
+    private func updateScrub(_ position: Double) {
+        guard isScrubbing, let playback = model.playback, playback.id == seekPlaybackID else { return }
+        timelineClock.seekValue = position
+        seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: position)
+    }
+
     private func seekEditingChanged(_ editing: Bool) {
         if editing {
             guard !isSeeking, let id = model.playback?.id, isSeekable,
                   model.beginScrubbing(playbackID: id) else { return }
             seekPlaybackID = id
+            if usesFullUI { timelineClock.seekValue = timelineClock.currentTime }
             resumeAfterSeek = controller.wantsPlayback && !model.hasFinished
             isSeeking = true
             controller.pause()
@@ -660,7 +758,7 @@ struct MacShortDramaPlayerView: View {
                 seekCommitInFlight = false
                 isSeeking = false
                 if succeeded {
-                    currentTime = target
+                    if usesFullUI { timelineClock.currentTime = target } else { legacyCurrentTime = target }
                     seekValue = target
                 } else {
                     seekValue = currentTime
@@ -673,6 +771,9 @@ struct MacShortDramaPlayerView: View {
     }
 
     private func seekBy(_ offset: Double) {
+        if usesFullUI, !controlsVisible, let sample = controller.timeSample(for: model.playback?.id) {
+            updateTimeline(sample)
+        }
         let target = min(duration, max(0, currentTime + offset))
         guard target != currentTime else { return }
         revealControls()
@@ -743,13 +844,23 @@ struct MacShortDramaPlayerView: View {
         feedbackTask?.cancel()
         feedbackTask = nil
         feedbackToast = nil
-        hideControlsTask?.cancel()
-        hideControlsTask = nil
+        if usesFullUI {
+            controlsIdleWait.cancel()
+        } else {
+            legacyHideControlsTask?.cancel()
+            legacyHideControlsTask = nil
+        }
         operation?.cancel()
         operation = nil
         panelHoldTask?.cancel()
         panelHoldTask = nil
         model.cancel()
+        if usesFullUI {
+            Task {
+                do { try await ShortDramaProgressStore.shared.flushPendingWrites() }
+                catch { Logger.warning("短剧播放进度写入失败", category: .player) }
+            }
+        }
         controller.stop()
         playbackSession.invalidate()
         updateSleepActivity(false)
@@ -805,11 +916,14 @@ private struct MacShortDramaControlGroupsLayout: Layout {
 }
 
 private struct MacShortDramaInteractionArea: NSViewRepresentable {
+    let tracksPointer: Bool
     let onActivity: () -> Void
     let onClick: () -> Void
 
     func makeNSView(context: Context) -> MacShortDramaInteractionNSView {
-        MacShortDramaInteractionNSView()
+        let view = MacShortDramaInteractionNSView()
+        view.tracksPointer = tracksPointer
+        return view
     }
 
     func updateNSView(_ view: MacShortDramaInteractionNSView, context: Context) {
@@ -819,6 +933,7 @@ private struct MacShortDramaInteractionArea: NSViewRepresentable {
 }
 
 private final class MacShortDramaInteractionNSView: NSView {
+    var tracksPointer = false
     var onActivity: (() -> Void)?
     var onClick: (() -> Void)?
     private var pointerTrackingArea: NSTrackingArea?
@@ -831,6 +946,7 @@ private final class MacShortDramaInteractionNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        guard tracksPointer else { return }
         if let trackingWindow, let previousAcceptsMouseMovedEvents {
             trackingWindow.acceptsMouseMovedEvents = previousAcceptsMouseMovedEvents
         }
@@ -841,6 +957,7 @@ private final class MacShortDramaInteractionNSView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
+        guard tracksPointer else { return }
         if let pointerTrackingArea { removeTrackingArea(pointerTrackingArea) }
         let area = NSTrackingArea(rect: .zero,
                                  options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
@@ -849,8 +966,8 @@ private final class MacShortDramaInteractionNSView: NSView {
         pointerTrackingArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) { onActivity?() }
-    override func mouseMoved(with event: NSEvent) { onActivity?() }
+    override func mouseEntered(with event: NSEvent) { if tracksPointer { onActivity?() } }
+    override func mouseMoved(with event: NSEvent) { if tracksPointer { onActivity?() } }
     override func mouseDown(with event: NSEvent) {
         mouseDownLocation = event.locationInWindow
         pointerDragged = false

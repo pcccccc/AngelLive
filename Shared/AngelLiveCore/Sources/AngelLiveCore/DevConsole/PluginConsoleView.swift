@@ -22,6 +22,9 @@ public struct PluginConsoleView: View {
     private let usesFullUIEmptyState: Bool
 
     @State private var searchText = ""
+    @State private var query = ""
+    @State private var availableTags: [String] = []
+    @State private var matches: (filter: ConsoleEntryFilter, entries: [PluginConsoleEntry])?
     @State private var selectedStatus: ConsoleStatusFilter = .all
     @State private var selectedTag: String? = nil
     @FocusState private var isSearchFocused: Bool
@@ -41,19 +44,25 @@ public struct PluginConsoleView: View {
     }
 
     public var body: some View {
+        let entries = service.entries
+        let filter = ConsoleEntryFilter(query: query, status: selectedStatus, tag: selectedTag)
+        let update = FilterUpdate(filter: filter, revision: service.entriesRevision, service: ObjectIdentifier(service))
+        let filteredEntries = filter.isActive ? matches?.entries ?? [] : entries
         VStack(spacing: 0) {
             header
-            if !service.entries.isEmpty {
+            if !entries.isEmpty {
                 searchBar
                 filterChipsRow
             }
-            if service.entries.isEmpty {
+            if entries.isEmpty {
                 if usesFullUIEmptyState {
                     FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .overlay,
                                          title: "暂无插件调用记录", message: "插件运行时日志将在此显示")
                 } else {
                     emptyState
                 }
+            } else if filter.isActive && matches?.filter != filter {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredEntries.isEmpty {
                 if usesFullUIEmptyState {
                     FullUIEmptyStateView(icon: .search, tone: .neutral, surface: .overlay, title: "没有匹配的记录") {
@@ -63,50 +72,36 @@ public struct PluginConsoleView: View {
                     noMatchState
                 }
             } else {
-                entryList
+                entryList(filteredEntries)
             }
+        }
+        .task(id: searchText) {
+            let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
+            guard !Task.isCancelled else { return }
+            query = text
+        }
+        // Tags are immutable. The service only prepends, evicts the tail, or clears.
+        .task(id: entries.first?.id) {
+            let tags = await ConsoleEntryFilter.tags(in: entries)
+            guard !Task.isCancelled else { return }
+            if tags != availableTags { availableTags = tags }
+        }
+        .task(id: update) {
+            guard filter.isActive, !entries.isEmpty else {
+                if matches != nil { matches = nil }
+                return
+            }
+            let result = await filter.apply(to: entries)
+            guard !Task.isCancelled, update.revision == service.entriesRevision else { return }
+            matches = (filter, result)
         }
     }
 
-    // MARK: - 派生数据
-
-    /// 当前过滤后的可见 entry。搜索匹配 tag / method / request / response / errorMessage 全字段。
-    private var filteredEntries: [PluginConsoleEntry] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return service.entries.filter { entry in
-            switch selectedStatus {
-            case .all: break
-            case .loading: if entry.status != .loading { return false }
-            case .success: if entry.status != .success { return false }
-            case .error:   if entry.status != .error   { return false }
-            }
-            if let selectedTag, entry.tag != selectedTag {
-                return false
-            }
-            if !query.isEmpty {
-                let haystacks: [String?] = [
-                    entry.tag,
-                    entry.method,
-                    entry.requestBody,
-                    entry.responseBody,
-                    entry.errorMessage
-                ]
-                let matched = haystacks.contains { ($0 ?? "").lowercased().contains(query) }
-                if !matched { return false }
-            }
-            return true
-        }
-    }
-
-    /// 已经出现过的 tag 集合,保留出现顺序作为筛选 chip 列表。
-    private var availableTags: [String] {
-        var seen = Set<String>()
-        var ordered: [String] = []
-        for entry in service.entries where !seen.contains(entry.tag) {
-            seen.insert(entry.tag)
-            ordered.append(entry.tag)
-        }
-        return ordered
+    private struct FilterUpdate: Equatable {
+        let filter: ConsoleEntryFilter
+        let revision: UInt64
+        let service: ObjectIdentifier
     }
 
     // MARK: - Header
@@ -289,7 +284,7 @@ public struct PluginConsoleView: View {
         .font(.caption)
     }
 
-    private var entryList: some View {
+    private func entryList(_ filteredEntries: [PluginConsoleEntry]) -> some View {
         List {
             ForEach(filteredEntries) { entry in
                 row(for: entry)
@@ -317,8 +312,52 @@ public struct PluginConsoleView: View {
 
 // MARK: - 状态筛选
 
+/// 在后台对日志快照应用筛选条件。
+struct ConsoleEntryFilter: Sendable, Equatable {
+    let query: String
+    let status: ConsoleStatusFilter
+    let tag: String?
+
+    var isActive: Bool { !query.isEmpty || status != .all || tag != nil }
+
+    @concurrent
+    static func tags(in entries: [PluginConsoleEntry]) async -> [String] {
+        var seen = Set<String>()
+        return entries.compactMap { seen.insert($0.tag).inserted ? $0.tag : nil }
+    }
+
+    @concurrent
+    func apply(to entries: [PluginConsoleEntry]) async -> [PluginConsoleEntry] {
+        var result: [PluginConsoleEntry] = []
+        for entry in entries {
+            if Task.isCancelled { break }
+            if let tag, entry.tag != tag { continue }
+            switch status {
+            case .all: break
+            case .loading: guard entry.status == .loading else { continue }
+            case .success: guard entry.status == .success else { continue }
+            case .error: guard entry.status == .error else { continue }
+            }
+            if query.isEmpty || entry.tag.localizedStandardContains(query)
+                || entry.method.localizedStandardContains(query)
+                || contains(entry.errorMessage) || contains(entry.requestBody) || contains(entry.responseBody) {
+                result.append(entry)
+            }
+        }
+        return result
+    }
+
+    private func contains(_ value: String?) -> Bool {
+        guard let value else { return false }
+        let limit = ConsoleBodyPreview.byteLimit
+        if value.utf8.count <= limit { return value.localizedStandardContains(query) }
+        let prefix = SupportDiagnosticSanitizer.characterPrefix(of: value, maxBytes: limit)
+        return String(prefix).localizedStandardContains(query)
+    }
+}
+
 /// 控制台状态筛选选项。
-enum ConsoleStatusFilter: CaseIterable, Hashable {
+enum ConsoleStatusFilter: CaseIterable, Hashable, Sendable {
     case all, loading, success, error
 
     var label: String {

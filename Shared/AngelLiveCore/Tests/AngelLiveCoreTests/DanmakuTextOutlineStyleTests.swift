@@ -43,6 +43,60 @@ import AppKit
 @Suite("Danmaku text drawing rasterization")
 @MainActor
 struct DanmakuTextDrawingTests {
+    @Test("CoreText draws both outline and fill without an AppKit graphics context",
+          arguments: [CGFloat(15), 20, 25, 32, 50, 65], [false, true])
+    func rasterizesAtTheOriginalBaseline(size: CGFloat, dark: Bool) throws {
+        let font = NSFont.systemFont(ofSize: size)
+        let origin = DanmakuTextCellModel(str: "Fgy弹幕", strFont: font).textDrawingOrigin
+        try compareDrawing(font: font, dark: dark, origin: origin)
+    }
+
+    @Test("mixed text retains the fractional origin and baseline after an inline image")
+    func mixedTextOrigin() throws {
+        let font = NSFont.systemFont(ofSize: 25)
+        let image = try #require(makeBitmap()?.context.makeImage())
+        let model = DanmakuMixedCellModel(segments: [.image(image, pixelSize: nil), .text("Fgy弹幕")], font: font)
+        let origin = try #require(model.layoutItems.last?.rect.origin)
+        try compareDrawing(font: font, dark: false, origin: origin)
+    }
+
+    private func compareDrawing(font: NSFont, dark: Bool, origin: CGPoint) throws {
+        let color = dark ? NSColor.black : NSColor.white
+        let edge = dark ? NSColor.white : NSColor.black
+        let text = "Fgy弹幕"
+        let bitmap = try #require(Bitmap(width: 640, height: 208))
+        let reference = try #require(Bitmap(width: 640, height: 208))
+        let context = bitmap.context
+        context.scaleBy(x: 2, y: 2)
+        reference.context.scaleBy(x: 2, y: 2)
+        context.textMatrix = CGAffineTransform(scaleX: 2, y: 2)
+        context.textPosition = CGPoint(x: 3, y: 4)
+        let originalMatrix = context.textMatrix
+        DanmakuTextDrawing.draw(text, font: font, color: color, at: origin, in: context)
+        #expect(context.textMatrix == originalMatrix)
+        #expect(context.textPosition == CGPoint(x: 3, y: 4))
+        let image = try #require(context.makeImage())
+        let pixels = bitmap.pixels()
+        #expect(pixels.contains { $0.alpha > 0.9 && $0.red < 0.1 })
+        #expect(pixels.contains { $0.alpha > 0.9 && $0.red > 0.9 })
+
+        // Match the original two-pass drawing contract, including AppKit's rounded
+        // baseline. The reference and renderer use this machine's own system font.
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: reference.context, flipped: false)
+        reference.context.setLineJoin(.round)
+        reference.context.setLineCap(.round)
+        NSAttributedString(string: text, attributes: [
+            .font: font, .foregroundColor: edge, .strokeColor: edge, .strokeWidth: -5
+        ]).draw(at: origin)
+        NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]).draw(at: origin)
+        let expected = try #require(reference.context.makeImage())
+        let bytes = try #require(image.dataProvider?.data)
+        let expectedBytes = try #require(expected.dataProvider?.data)
+        #expect(CFEqual(bytes, expectedBytes))
+    }
+
     @Test("applies translucent text alpha once to a transparent bitmap")
     func compositesTranslucentTextAsOneLayer() throws {
         let bitmap = try #require(makeBitmap())
@@ -115,10 +169,6 @@ struct DanmakuTextDrawingTests {
     }
 
     private func drawText(_ text: String = "H", in context: CGContext, color: DanmakuColor) {
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        defer { NSGraphicsContext.restoreGraphicsState() }
-
         DanmakuTextDrawing.draw(
             text,
             font: .systemFont(ofSize: 32),
