@@ -33,60 +33,87 @@ final class TVEpisodePlayerConfiguration: ObservableObject {
     }
 }
 
-@MainActor
-@Observable
-final class TVPlaybackClock {
-    var position = 0.0
-    var duration = 0.0 {
-        didSet {
-            if (oldValue > 0) != (duration > 0) { hasDuration = duration > 0 }
-        }
-    }
-    private(set) var hasDuration = false
+/// The engine and the EOF hold outlive a preview while its seek settles.
+struct TVEpisodeSeek {
+    let playbackID: UUID
+    let resumes: Bool
+}
 
-    // The short-drama controls observe only transitions into and out of a
-    // preview. Repeated remote adjustments update the readout and the track.
-    var isSeeking = false
-    var resumeAfterSeek = false
-    var scrubTarget: Double? {
-        didSet {
-            if (oldValue == nil) != (scrubTarget == nil) { isScrubbing = scrubTarget != nil }
-        }
+@MainActor @Observable
+final class TVEpisodeTimeline {
+    let scrub = PlaybackScrubTransaction()
+    var clock: PlaybackDisplayClock { scrub.clock }
+
+    // Keep fractional seconds for transport, Now Playing, and track geometry.
+    // A known duration under one second has a zero display value.
+    private(set) var sample = (current: 0.0, duration: 0.0)
+
+    func update(_ sample: (current: Double, duration: Double)) {
+        let current = sample.current.isFinite ? max(0, sample.current) : 0
+        let duration = sample.duration.isFinite ? max(0, sample.duration) : 0
+        if self.sample != (current, duration) { self.sample = (current, duration) }
+        clock.update(elapsed: current, duration: duration)
     }
-    private(set) var isScrubbing = false
+
+    func endScrub(commit: Bool) -> Double? {
+        guard commit else {
+            scrub.cancelScrub()
+            return nil
+        }
+        let target = scrub.commitScrub()
+        sample.current = target
+        return target
+    }
+
+    func reset() {
+        scrub.cancelScrub()
+        clock.reset()
+        sample = (0, 0)
+    }
 }
 
 /// Only the metadata and timeline observe elapsed time, including with controls hidden.
 struct TVPlaybackMetadata: ViewModifier {
-    let clock: TVPlaybackClock
+    let timeline: TVEpisodeTimeline
     let item: @MainActor (Double, Double) -> TVNowPlayingManager.Item?
 
     func body(content: Content) -> some View {
-        content.tvNowPlaying(item(clock.duration, clock.position))
+        content.tvNowPlaying(item(timeline.sample.duration, timeline.sample.current))
+    }
+}
+
+struct TVEpisodeSeekReadout: View {
+    let scrub: PlaybackScrubTransaction
+    let preview: SeekPreviewModel
+
+    var body: some View {
+        if scrub.isScrubbing {
+            TVPlayerSeekReadout(time: scrub.displayTime, duration: scrub.clock.duration, preview: preview)
+                .transition(.opacity)
+        }
     }
 }
 
 struct TVPlaybackTimelineButton<Control: Hashable>: View {
-    let clock: TVPlaybackClock
-    let scrubTarget: @MainActor () -> Double?
-    var cues: [Double] = []
+    let timeline: TVEpisodeTimeline
+    var cues: @MainActor (Double) -> [Double] = { _ in [] }
     let focus: FocusState<Control?>.Binding
     let item: Control
     let disabled: Bool
     let action: () -> Void
 
     var body: some View {
-        let target = scrubTarget()
+        let scrub = timeline.scrub
         Button(action: action) {
-            TVPlayerTimeline(elapsed: clock.position, duration: clock.duration, target: target,
-                             isFocused: focus.wrappedValue == item, cues: cues)
+            TVPlayerTimeline(elapsed: scrub.clock.elapsed, duration: scrub.clock.duration, target: scrub.previewTime,
+                             isFocused: focus.wrappedValue == item, timeline: timeline, cues: cues)
         }
         .buttonStyle(TVFullUIHiddenControlButtonStyle())
         .focused(focus, equals: item)
         .focusSection()
         .disabled(disabled)
         .accessibilityLabel("播放进度")
-        .accessibilityValue("\(tvPlayerTimeLabel(target ?? clock.position))，总时长 \(tvPlayerTimeLabel(clock.duration))")
+        .accessibilityValue("\(tvPlayerTimeLabel(scrub.displayTime))，总时长 \(tvPlayerTimeLabel(scrub.clock.duration))")
     }
 }
 
@@ -101,24 +128,28 @@ struct TVPlayerTimeline: View {
     let duration: Double
     let target: Double?
     let isFocused: Bool
-    var cues: [Double] = []
+    var timeline: TVEpisodeTimeline?
+    var cues: @MainActor (Double) -> [Double] = { _ in [] }
 
     private var isScrubbing: Bool { target != nil }
-    private var fraction: CGFloat { CGFloat(min(max((target ?? elapsed) / duration, 0), 1)) }
 
     var body: some View {
         HStack(spacing: 8) {
             time(elapsed)
             GeometryReader { geometry in
-                let playedWidth = geometry.size.width * fraction
+                let sample = timeline?.sample
+                let length = sample?.duration ?? duration
+                let position = target ?? sample?.current ?? elapsed
+                let fraction = length > 0 ? min(max(position / length, 0), 1) : 0
+                let playedWidth = geometry.size.width * CGFloat(fraction)
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.38))
                     Capsule().fill(.white).frame(width: playedWidth)
-                    ForEach(Array(cues.enumerated()), id: \.offset) { _, cue in
-                        if cue.isFinite, duration > 0, (0...duration).contains(cue) {
+                    ForEach(Array(cues(length).enumerated()), id: \.offset) { _, cue in
+                        if cue.isFinite, length > 0, (0...length).contains(cue) {
                             let size: CGFloat = isScrubbing ? 6 : 4
                             Circle().fill(.white).frame(width: size, height: size)
-                                .position(x: geometry.size.width * CGFloat(cue / duration),
+                                .position(x: geometry.size.width * CGFloat(cue / length),
                                           y: geometry.size.height / 2)
                                 .accessibilityHidden(true)
                         }

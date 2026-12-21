@@ -15,6 +15,10 @@ let package = Package(
             name: "AngelLiveCore",
             targets: ["AngelLiveCore"]
         ),
+        .library(
+            name: "AngelLiveDiagnosticsUI",
+            targets: ["AngelLiveDiagnosticsUI"]
+        ),
     ],
     dependencies: [
         .package(url: "https://github.com/Alamofire/Alamofire.git", from: "5.10.2"),
@@ -35,10 +39,18 @@ let package = Package(
                 .product(name: "Cache", package: "Cache"),
                 .product(name: "SharedAssets", package: "SharedAssets")
             ],
-            path: "Sources",
+            path: "Sources/AngelLiveCore",
             linkerSettings: [
                 .linkedFramework("JavaScriptCore")
             ]
+        ),
+        .target(
+            name: "AngelLiveDiagnosticsUI",
+            dependencies: [
+                "AngelLiveCore",
+                .product(name: "SharedAssets", package: "SharedAssets")
+            ],
+            path: "Sources/AngelLiveDiagnosticsUI"
         ),
         .testTarget(
             name: "AngelLiveCoreTests",

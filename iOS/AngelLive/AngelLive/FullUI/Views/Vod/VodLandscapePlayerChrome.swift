@@ -53,7 +53,8 @@ extension VodLandscapePlayerView {
             if showsChrome || seek != nil {
                 VStack(spacing: 0) {
                     VodLandscapeProgressRow(
-                        clock: clock, seek: seek, cues: { Array(Set([introEnd, creditsStart].compactMap { $0 })) },
+                        timeline: timeline, seek: seek, atEnd: model.hasFinished && seek == nil,
+                        cues: { Array(Set([introEnd, creditsStart].compactMap { $0 })) },
                         canSeek: canSeek, onChange: trackSeek, onEnd: finishSeek
                     )
                     .modifier(VodChromeVisibility(isVisible: drawer == nil && hasPlayback))
@@ -180,7 +181,7 @@ extension VodLandscapePlayerView {
     private var centerOverlay: some View {
         if drawer == nil {
             if let seek {
-                VodLandscapeSeekReadout(seek: seek, preview: seekPreview)
+                VodLandscapeSeekReadout(seek: seek, timeline: timeline)
             } else if let error = model.errorMessage {
                 VStack(spacing: 8) {
                     Text(verbatim: error).font(.subheadline)
@@ -281,15 +282,16 @@ extension VodLandscapePlayerView {
 }
 
 private struct VodLandscapeSeekReadout: View {
-    let seek: VodLandscapePlayerView.SeekInteraction
-    let preview: SeekPreviewModel
+    let seek: VodLandscapePlayerView.SeekContext
+    let timeline: FullUIOnDemandTimeline
 
     var body: some View {
-        FullUIPlayerSeekReadout(time: seek.target, duration: seek.duration, preview: preview.state,
+        let time = timeline.scrub.displayTime
+        FullUIPlayerSeekReadout(time: time, duration: timeline.clock.duration, preview: timeline.preview.state,
                                 isHorizontalVideo: true)
             .overlay(alignment: .bottom) {
                 if seek.fromPicture {
-                    let delta = seek.target - seek.origin
+                    let delta = time - seek.origin
                     Text(seek.cancelling ? "松开取消跳转"
                          : "\(delta < 0 ? "−" : "+")\(fullUIPlayerTime(abs(delta))) · 上滑取消")
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -344,20 +346,22 @@ private struct VodLandscapeFeedback: View {
 }
 
 private struct VodLandscapeProgressRow: View {
-    let clock: VodLandscapePlayerView.PlaybackClock
-    let seek: VodLandscapePlayerView.SeekInteraction?
+    let timeline: FullUIOnDemandTimeline
+    let seek: VodLandscapePlayerView.SeekContext?
+    let atEnd: Bool
     let cues: () -> [Double]
     let canSeek: Bool
     let onChange: (Double) -> Void
     let onEnd: (Double?) -> Void
 
     var body: some View {
-        let time = seek?.target ?? clock.current
+        let clock = timeline.clock
+        let time = atEnd ? timeline.seekDuration : timeline.scrub.displayTime
         HStack(spacing: 8) {
             FullUIPlayerTimeLabel(time: time)
                 .offset(y: VodProgressTrack.baselineOffset)
                 .accessibilityHidden(true)
-            VodProgressTrack(time: time, duration: clock.duration, cues: cues(),
+            VodProgressTrack(time: time, duration: timeline.seekDuration, cues: cues(),
                              isScrubbing: seek != nil, isEnabled: canSeek && seek?.fromPicture != true,
                              onChange: onChange, onEnd: onEnd)
             FullUIPlayerTimeLabel(time: clock.duration)
@@ -366,8 +370,8 @@ private struct VodLandscapeProgressRow: View {
         }
         .environment(\.layoutDirection, .leftToRight)
         .frame(height: FullUIPlayerChrome.controlSize)
-        .opacity(clock.duration > 0 ? 1 : 0)
-        .accessibilityHidden(clock.duration <= 0)
+        .opacity(clock.hasDuration ? 1 : 0)
+        .accessibilityHidden(!clock.hasDuration)
     }
 }
 

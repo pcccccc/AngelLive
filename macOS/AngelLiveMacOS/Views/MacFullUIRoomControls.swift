@@ -52,10 +52,8 @@ struct MacFullUIRoomControls: View {
     @State private var closeDeadline: ContinuousClock.Instant?
     @State private var playerSettings = PlayerSettingModel()
     @State private var subtitleActivationID = UUID()
-    @State private var timelineClock = MacPlayerTimelineClock()
-    @State private var isScrubbing = false
-    @State private var resumeAfterScrub = false
-    @State private var seekRequestID: UUID?
+    @State private var timeline = MacPlayerTimeline()
+    @State private var activeSeek: TimelineSeek?
     @State private var playbackID = UUID()
     @State private var playbackRate: Float = 1
     #if canImport(KSPlayer)
@@ -67,8 +65,26 @@ struct MacFullUIRoomControls: View {
         var id: Self { self }
     }
 
+    private struct TimelineSource: Equatable {
+        let fence: PlaybackCallbackFence
+        let options: ObjectIdentifier
+    }
+
+    private struct TimelineSeek {
+        let id = UUID()
+        let source: TimelineSource
+        let resume: Bool
+    }
+
+    private var timelineSource: TimelineSource? {
+        guard isOnDemand, let fence = viewModel.assignedFence, let options = viewModel.playerOption else { return nil }
+        return TimelineSource(fence: fence, options: ObjectIdentifier(options))
+    }
+
+    private var samplingSource: TimelineSource? { controlsVisible ? timelineSource : nil }
     private var room: LiveModel { viewModel.currentRoom }
-    private var duration: Double { timelineClock.duration }
+    private var isScrubbing: Bool { timeline.scrub.isScrubbing }
+    private var seekCommitInFlight: Bool { activeSeek != nil && !isScrubbing }
     private var inset: CGFloat { MacPlayerChrome.inset }
     private var isOnDemand: Bool {
         #if canImport(KSPlayer)
@@ -79,7 +95,7 @@ struct MacFullUIRoomControls: View {
     }
     private var canSeek: Bool {
         #if canImport(KSPlayer)
-        isOnDemand && duration > 0 && coordinator.playerLayer?.player.seekable == true
+        isOnDemand && timeline.clock.hasDuration && coordinator.playerLayer?.player.seekable == true
         #else
         false
         #endif
@@ -87,7 +103,7 @@ struct MacFullUIRoomControls: View {
     private var chromeVisible: Bool { controlsVisible && !isScrubbing }
     private var holdsControls: Bool {
         panel != nil || showStreamer || showDanmakuIssue || roomSwitcherVisible || showVideoInfo
-            || volumeExpanded || menusTracking > 0 || voiceOverEnabled || isScrubbing || seekRequestID != nil
+            || volumeExpanded || menusTracking > 0 || voiceOverEnabled || activeSeek != nil
             || (viewModel.displayState == .playing && coordinator.state == .paused)
     }
     private var airPlayPlayer: AVPlayer? {
@@ -165,7 +181,7 @@ struct MacFullUIRoomControls: View {
                 }
                 #if canImport(KSPlayer)
                 if isScrubbing {
-                    MacPlayerTimelinePreview(clock: timelineClock, seekPreview: seekPreview)
+                    MacPlayerTimelinePreview(scrub: timeline.scrub, seekPreview: seekPreview)
                 }
                 #endif
                 if showVideoInfo {
@@ -214,7 +230,7 @@ struct MacFullUIRoomControls: View {
         }
         .onChange(of: holdsControls) { revealControls() }
         .onChange(of: room) { showStreamer = false; showDanmakuIssue = false }
-        .onChange(of: viewModel.currentPlayURL) { resetTimeline() }
+        .onChange(of: timelineSource, timelineSourceChanged)
         .onChange(of: viewModel.danmakuConnectionIssue) {
             if viewModel.danmakuConnectionIssue == nil { showDanmakuIssue = false }
         }
@@ -237,15 +253,15 @@ struct MacFullUIRoomControls: View {
             do { try await Task.sleep(until: closeDeadline, clock: .continuous) } catch { return }
             closePlayer()
         }
-        .task(id: isOnDemand && controlsVisible) {
-            guard isOnDemand, controlsVisible else { return }
-            await sampleTimeline()
+        .task(id: samplingSource) { [samplingSource] in
+            guard let samplingSource else { return }
+            await sampleTimeline(for: samplingSource)
         }
     }
 
     private var commandActions: MacPlayerCommandActions {
         let canControlPlayback = !roomSwitcherVisible && !showVideoInfo && !showStreamer && !showDanmakuIssue
-            && panel == nil && !isScrubbing && seekRequestID == nil
+            && panel == nil && activeSeek == nil
         let seek: ((Double) -> Void)? = canSeek ? { offset in seekBy(offset) } : nil
         return MacPlayerCommandActions(
             isPlaying: viewModel.isPlaying, isMuted: isMuted, isFullscreen: isFullscreen,
@@ -351,10 +367,9 @@ struct MacFullUIRoomControls: View {
 
     private func onDemandBottom(width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            if duration > 0 {
+            if timeline.clock.hasDuration {
                 MacSampledPlayerProgressRow(
-                    clock: timelineClock, isCommitting: seekRequestID != nil,
-                    isScrubbing: isScrubbing, canSeek: canSeek && seekRequestID == nil, updatePosition: updateScrub,
+                    timeline: timeline, canSeek: canSeek && !seekCommitInFlight, updatePosition: updateScrub,
                     onEditingChanged: seekEditingChanged, onCancel: cancelScrubbing, seekBy: seekBy
                 )
                 .padding(.bottom, MacPlayerProgressRow.buttonGap)
@@ -581,99 +596,120 @@ struct MacFullUIRoomControls: View {
         }
     }
 
-    private func sampleTimeline() async {
+    #if canImport(KSPlayer)
+    private func timelineLayer(for source: TimelineSource) -> KSPlayerLayer? {
+        guard viewModel.accepts(source.fence) else { return nil }
+        return viewModel.watchedPlayerLayer
+    }
+    #endif
+
+    private func sampleTimeline(for source: TimelineSource) async {
         #if canImport(KSPlayer)
         while !Task.isCancelled {
-            if !isScrubbing, seekRequestID == nil, let player = coordinator.playerLayer?.player {
-                let total = player.duration
-                let position = player.currentPlaybackTime
-                timelineClock.duration = total.isFinite ? max(0, total) : 0
-                timelineClock.currentTime = position.isFinite ? min(duration, max(0, position)) : 0
+            if !seekCommitInFlight, let layer = timelineLayer(for: source), layer.player.playbackState != .seeking {
+                timeline.update((layer.player.currentPlaybackTime, layer.player.duration))
             }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
         #endif
     }
 
+    private func timelineSourceChanged(_ old: TimelineSource?, _ new: TimelineSource?) {
+        guard let old, let new, old.options == new.options else {
+            resetTimeline()
+            return
+        }
+        // A failed switch can rebind the same player. Retire the old seek without clearing its timeline.
+        guard let activeSeek else { return }
+        self.activeSeek = nil
+        timeline.scrub.cancelScrub()
+        #if canImport(KSPlayer)
+        seekPreview.endScrubbing()
+        if activeSeek.resume { timelineLayer(for: new)?.play() }
+        #endif
+    }
+
     private func resetTimeline() {
         playbackID = UUID()
-        seekRequestID = nil
-        isScrubbing = false
-        timelineClock.reset()
+        activeSeek = nil
+        timeline.reset()
         #if canImport(KSPlayer)
         seekPreview.cancel()
         #endif
     }
 
     private func updateScrub(_ value: Double) {
-        guard isScrubbing else { return }
-        timelineClock.seekValue = value
+        guard isScrubbing, let activeSeek, viewModel.accepts(activeSeek.source.fence) else { return }
+        timeline.scrub.updateScrub(to: value)
         #if canImport(KSPlayer)
-        if let url = viewModel.currentPlayURL,
+        if let target = timeline.scrub.previewTime, let url = viewModel.currentPlayURL,
            let selection = RoomPlaybackResolver.selection(
                in: viewModel.currentRoomPlayArgs,
                cdnIndex: viewModel.currentCdnIndex,
                qualityIndex: viewModel.currentQualityIndex
            ) {
-            seekPreview.update(id: playbackID, url: url, quality: selection.quality, targetTime: value)
+            seekPreview.update(id: playbackID, url: url, quality: selection.quality, targetTime: target)
         }
         #endif
     }
 
     private func seekEditingChanged(_ editing: Bool) {
         #if canImport(KSPlayer)
-        guard let layer = coordinator.playerLayer else { return }
         if editing {
-            guard canSeek, seekRequestID == nil, !isScrubbing else { return }
-            isScrubbing = true
-            timelineClock.seekValue = timelineClock.currentTime
-            resumeAfterScrub = layer.player.isPlaying
-            if resumeAfterScrub { layer.pause() }
+            guard canSeek, activeSeek == nil, let source = timelineSource,
+                  let layer = timelineLayer(for: source) else { return }
+            let resume = layer.player.isPlaying
+            activeSeek = TimelineSeek(source: source, resume: resume)
+            timeline.scrub.beginScrub(at: timeline.position)
+            if resume { layer.pause() }
         } else {
-            guard isScrubbing else { return }
-            isScrubbing = false
+            guard isScrubbing, let activeSeek, let layer = timelineLayer(for: activeSeek.source) else { return }
             seekPreview.endScrubbing()
-            commitSeek(timelineClock.seekValue, layer: layer, resume: resumeAfterScrub)
+            commitSeek(activeSeek, layer: layer)
         }
         #endif
     }
 
     private func seekBy(_ offset: Double) {
         #if canImport(KSPlayer)
-        guard canSeek, seekRequestID == nil, !isScrubbing, let layer = coordinator.playerLayer else { return }
+        guard canSeek, activeSeek == nil, let source = timelineSource,
+              let layer = timelineLayer(for: source) else { return }
         let sampledTime = layer.player.currentPlaybackTime
-        let currentTime = !controlsVisible && sampledTime.isFinite ? max(0, sampledTime) : timelineClock.currentTime
-        let target = min(duration, max(0, currentTime + offset))
-        guard target != currentTime else { return }
-        commitSeek(target, layer: layer, resume: layer.player.isPlaying)
+        if !controlsVisible, sampledTime.isFinite { timeline.update((sampledTime, layer.player.duration)) }
+        let target = min(timeline.maximum, max(0, timeline.position + offset))
+        guard target != timeline.position else { return }
+        let seek = TimelineSeek(source: source, resume: layer.player.isPlaying)
+        activeSeek = seek
+        timeline.scrub.beginScrub(at: target)
+        commitSeek(seek, layer: layer)
         #endif
     }
 
     private func cancelScrubbing() {
-        guard isScrubbing else { return }
-        isScrubbing = false
+        guard isScrubbing, let activeSeek, viewModel.accepts(activeSeek.source.fence) else { return }
+        self.activeSeek = nil
+        timeline.scrub.cancelScrub()
         #if canImport(KSPlayer)
         seekPreview.endScrubbing()
+        if activeSeek.resume { timelineLayer(for: activeSeek.source)?.play() }
         #endif
-        if resumeAfterScrub { coordinator.playerLayer?.play() }
         revealControls()
     }
 
     #if canImport(KSPlayer)
-    private func commitSeek(_ target: Double, layer: KSPlayerLayer, resume: Bool) {
-        let requestID = UUID()
-        timelineClock.seekValue = target
+    private func commitSeek(_ seek: TimelineSeek, layer: KSPlayerLayer) {
+        let sample = timeline.sample
+        let target = timeline.commitScrub()
         revealControls()
-        seekRequestID = requestID
         layer.player.seek(time: target) { [weak layer] didSeek in
-            guard seekRequestID == requestID else { return }
-            seekRequestID = nil
-            guard let layer, coordinator.playerLayer === layer else { return }
-            if didSeek { timelineClock.currentTime = target }
-            else {
+            guard activeSeek?.id == seek.id, viewModel.accepts(seek.source.fence) else { return }
+            activeSeek = nil
+            guard let layer, timelineLayer(for: seek.source) === layer else { return }
+            if !didSeek {
+                timeline.update(sample)
                 toastManager?.show(icon: "exclamationmark.triangle", message: "未能调整播放进度，请重试", type: .info)
             }
-            if resume { layer.play() }
+            if seek.resume { layer.play() }
             revealControls()
         }
     }
@@ -689,7 +725,7 @@ struct MacFullUIRoomControls: View {
     }
 
     private func togglePlayback() {
-        guard !isScrubbing, seekRequestID == nil else { return }
+        guard activeSeek == nil else { return }
         if viewModel.isPlaying { coordinator.playerLayer?.pause() }
         else { coordinator.playerLayer?.play() }
         revealControls()

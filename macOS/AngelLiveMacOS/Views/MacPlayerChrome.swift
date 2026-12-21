@@ -1,11 +1,11 @@
 import AngelLiveCore
+import AngelLiveDependencies
 import AppKit
 import AVKit
 import SharedAssets
 internal import AVFoundation
 import SwiftUI
 #if canImport(KSPlayer)
-import AngelLiveDependencies
 import KSPlayer
 #endif
 
@@ -151,48 +151,58 @@ struct FullUIPlayerCursor: NSViewRepresentable {
     }
 }
 
-/// Only the timeline and the scrub preview observe the rapidly changing time values.
+/// The native track keeps the fractional sample for smooth progress and exact endpoint seeks.
+/// Labels and the drag preview share the transaction's display clock.
 @MainActor
 @Observable
-final class MacPlayerTimelineClock {
-    var currentTime = 0.0
-    var duration = 0.0
-    var seekValue = 0.0
+final class MacPlayerTimeline {
+    let scrub = PlaybackScrubTransaction()
+    var clock: PlaybackDisplayClock { scrub.clock }
+    private(set) var position = 0.0
+    private(set) var maximum = 0.0
+
+    var sample: (current: Double, duration: Double) { (position, maximum) }
 
     func update(_ sample: (current: Double, duration: Double)) {
-        let position = sample.current.isFinite ? max(0, sample.current) : 0
-        let total = sample.duration.isFinite ? max(0, sample.duration) : 0
-        if currentTime != position { currentTime = position }
-        if duration != total { duration = total }
+        let elapsed = sample.current.isFinite ? max(0, sample.current) : 0
+        let duration = sample.duration.isFinite ? max(0, sample.duration) : 0
+        let value = duration > 0 ? min(elapsed, duration) : elapsed
+        if position != value { position = value }
+        if maximum != duration { maximum = duration }
+        clock.update(elapsed: value, duration: duration)
+    }
+
+    func commitScrub() -> Double {
+        let target = scrub.commitScrub()
+        position = target
+        return target
     }
 
     func reset() {
-        currentTime = 0
-        duration = 0
-        seekValue = 0
+        scrub.cancelScrub()
+        clock.reset()
+        position = 0
+        maximum = 0
     }
 }
 
 struct MacSampledPlayerProgressRow: View {
-    let clock: MacPlayerTimelineClock
-    let isCommitting: Bool
-    let isScrubbing: Bool
+    let timeline: MacPlayerTimeline
     let canSeek: Bool
     let updatePosition: @MainActor @Sendable (Double) -> Void
     let onEditingChanged: (Bool) -> Void
     let onCancel: () -> Void
     let seekBy: (Double) -> Void
-    var cues: [Double] = []
+    var cues: (Double) -> [Double] = { _ in [] }
 
     var body: some View {
-        if clock.duration > 0 {
-            let seekTarget = isScrubbing || isCommitting ? clock.seekValue : nil
+        if timeline.clock.hasDuration {
+            let position = timeline.scrub.previewTime ?? timeline.position
             MacPlayerProgressRow(
-                currentTime: isCommitting ? seekTarget ?? clock.currentTime : clock.currentTime,
-                duration: clock.duration,
-                position: Binding(get: { seekTarget ?? clock.currentTime }, set: updatePosition),
-                isScrubbing: isScrubbing, canSeek: canSeek, onEditingChanged: onEditingChanged,
-                onCancel: onCancel, seekBy: seekBy, cues: cues
+                currentTime: timeline.clock.elapsed, duration: timeline.maximum,
+                position: Binding(get: { position }, set: updatePosition),
+                isScrubbing: timeline.scrub.isScrubbing, canSeek: canSeek, onEditingChanged: onEditingChanged,
+                onCancel: onCancel, seekBy: seekBy, cues: cues(timeline.maximum)
             )
         }
     }
@@ -200,11 +210,11 @@ struct MacSampledPlayerProgressRow: View {
 
 #if canImport(KSPlayer)
 struct MacPlayerTimelinePreview: View {
-    let clock: MacPlayerTimelineClock
+    let scrub: PlaybackScrubTransaction
     let seekPreview: SeekPreviewModel
 
     var body: some View {
-        MacPlayerScrubPreview(position: clock.seekValue, duration: clock.duration, state: seekPreview.state)
+        MacPlayerScrubPreview(position: scrub.displayTime, duration: scrub.clock.duration, state: seekPreview.state)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

@@ -256,11 +256,22 @@ struct LiveDetailPlayerView: View {
     }
 
     private var shouldShowPlatformLoginPrompt: Bool {
-        !viewModel.currentRoom.isDirectStreamRoom && currentPlaybackError?.showsLoginAction == true
+        currentPlaybackError?.showsLoginAction == true && viewModel.loginPluginID != nil
     }
 
     private var currentPluginID: String? {
-        SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)?.pluginId
+        viewModel.loginPluginID
+    }
+
+    private func retryPlayback() {
+        viewModel.retryPlayback {
+            // Retain the playback surface and its system controls, detach only the failed engine.
+            playbackSession.attach(playerLayer: nil)
+            playerCoordinator.resetPlayer()
+            playerCoordinator.state = .initialized
+            playerModel.url = nil
+            playerModel.options = KSOptions()
+        }
     }
 
     private var legacyPlayerGestureMask: GestureMask {
@@ -430,20 +441,9 @@ struct LiveDetailPlayerView: View {
                     onDismiss: {
                         dismiss()
                     },
-                    onRetry: {
-                        viewModel.retryPlayback {
-                            // 保留播放窗口的系统控制权，避免同一地址重新挂载已结束的媒体。
-                            playbackSession.attach(playerLayer: nil)
-                            playerCoordinator.resetPlayer()
-                            playerCoordinator.state = .initialized
-                            playerModel.url = nil
-                        }
-                    },
+                    onRetry: retryPlayback,
                     onLogin: shouldShowPlatformLoginPrompt ? {
-                        authenticationRecoveryRequest = AuthenticationRecoveryRequest(
-                            pluginIDs: SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)
-                                .map { [$0.pluginId] } ?? []
-                        )
+                        authenticationRecoveryRequest = viewModel.loginRequestForPlaybackError()
                     } : nil
                 )
                 .zIndex(100)
@@ -755,7 +755,6 @@ struct LiveDetailPlayerView: View {
                 )
             )
             Logger.debug("[PlayerFlow] Detail onDisappear, kernel=\(viewModel.selectedPlayerKernel.rawValue)", category: .player)
-            viewModel.disconnectSocket()
             // 清除 Now Playing 信息(远程控制命令由 KSPlayer 在 stop() 时自行注销)
             NowPlayingManager.clear(surfaceID: playbackSession.surfaceID)
             // 退出时沿用 representable 的拆除路径，立即清空 layer 并避免重复 stop。
@@ -795,12 +794,12 @@ struct LiveDetailPlayerView: View {
         // 画质面板点击「登录后可用」档位：复用登录恢复 sheet
         .onChange(of: viewModel.pendingLoginRequest?.id) { _, _ in
             guard let request = viewModel.pendingLoginRequest else { return }
-            viewModel.pendingLoginRequest = nil
+            viewModel.clearQualityNotice()
             authenticationRecoveryRequest = request
         }
         .onChange(of: viewModel.lockedQualityNotice) { _, notice in
             guard let notice else { return }
-            viewModel.lockedQualityNotice = nil
+            viewModel.clearQualityNotice()
             presentToast(ToastValue(icon: Image(systemName: "lock.fill"), message: notice))
         }
         .onReceive(
@@ -825,7 +824,11 @@ struct LiveDetailPlayerView: View {
                 .compactMap { $0.object as? String }
         ) { pluginId in
             guard pluginId == currentPluginID else { return }
-            viewModel.refreshPlayback()
+            if currentPlaybackError != nil {
+                retryPlayback()
+            } else {
+                viewModel.refreshPlayback()
+            }
         }
         .modifier(RoomPlayerSheetHost(viewModel: viewModel))
     }

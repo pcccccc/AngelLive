@@ -10,6 +10,7 @@ import SwiftUI
 import SharedAssets
 import Observation
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
 import JXSegmentedView
 

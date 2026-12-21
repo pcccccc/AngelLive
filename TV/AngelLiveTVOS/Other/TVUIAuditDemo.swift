@@ -1,5 +1,6 @@
 #if DEBUG
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
 import Combine
 import SwiftUI

@@ -8,6 +8,7 @@
 import SwiftUI
 import SharedAssets
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
 import Kingfisher
 

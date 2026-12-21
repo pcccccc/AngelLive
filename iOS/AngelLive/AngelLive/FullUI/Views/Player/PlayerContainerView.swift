@@ -422,14 +422,24 @@ struct PlayerContentView: View {
     }
 
     private func configuredPlayerSurface(playURL: URL) -> some View {
-        ZStack {
+        let revision = viewModel.playbackMediaRevision
+        return ZStack {
             // KSVideoPlayerView is empty until this task assigns model.url.
             // Keep an independent view mounted so the task can start.
             Color.clear.allowsHitTesting(false)
             playerSurface
         }
-            .task(id: "\(playURL.absoluteString)_\(viewModel.selectedPlayerKernel.rawValue)") { @MainActor in
-                guard !Task.isCancelled, viewModel.currentPlayURL == playURL else { return }
+            .task(id: "\(revision)_\(viewModel.selectedPlayerKernel.rawValue)") { @MainActor in
+                guard !Task.isCancelled, viewModel.playbackMediaRevision == revision,
+                      viewModel.currentPlayURL == playURL else { return }
+                #if canImport(KSPlayer)
+                if playerModel.url == playURL, playerCoordinator.playerLayer?.url == playURL {
+                    // A same-URL reopen already replaced the sender on the mounted surface.
+                    configureModelIfNeeded(playURL: playURL)
+                    bindPlayerCallbacks(playerCoordinator)
+                    return
+                }
+                #endif
                 Logger.debug(
                     "[PlayerFlow] player task start, kernel=\(viewModel.selectedPlayerKernel.rawValue)",
                     category: .player
@@ -463,7 +473,7 @@ struct PlayerContentView: View {
                 if !keepsPortraitLayoutWhileDetecting {
                     applyVideoFillMode(isVerticalLive: declaredOrientation == .portrait)
                 }
-                // task(id: playURL.absoluteString) 会自动触发重新检测
+                // 新媒体的挂载任务会自动触发重新检测。
             }
     }
 
@@ -506,7 +516,7 @@ struct PlayerContentView: View {
 
     private var isInitialStreamLoading: Bool {
         if let pendingLoadingRoom, pendingLoadingRoom != viewModel.currentRoom { return true }
-        if viewModel.isLoading || viewModel.isResolvingPlaybackSource { return true }
+        if viewModel.isLoading { return true }
         guard let playURL = viewModel.currentPlayURL else { return true }
         #if canImport(KSPlayer)
         let layerURL = playerCoordinator.playerLayer?.url
@@ -786,7 +796,8 @@ struct PlayerContentView: View {
         if playerModel.config !== playerCoordinator {
             playerModel.config = playerCoordinator
         }
-        playerModel.options = viewModel.playerOption
+        guard let options = viewModel.playerOption else { return }
+        playerModel.options = options
 
         // 仅当 URL 变化时才更新，避免重复创建/重置
         if playerModel.url != playURL {

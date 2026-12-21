@@ -282,7 +282,7 @@ public final class PluginConsoleService: @unchecked Sendable {
     private static let maxDiagnosticBodyBytesPerSession = 32 * 1_024 * 1_024
     private static let minimumRetainedBodyBytes = 4 * 1_024
 
-    @MainActor private(set) var entriesRevision: UInt64 = 0
+    @MainActor package private(set) var entriesRevision: UInt64 = 0
     @MainActor @ObservationIgnored private var consoleBuffer: [PluginConsoleEntry] = []
     @MainActor @ObservationIgnored private var consoleSlots: [UUID: Int] = [:]
     @MainActor @ObservationIgnored private var nextSlot = 0

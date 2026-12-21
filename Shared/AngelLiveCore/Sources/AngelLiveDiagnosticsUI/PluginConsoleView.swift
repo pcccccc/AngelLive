@@ -1,12 +1,13 @@
 //
 //  PluginConsoleView.swift
-//  AngelLiveCore
+//  AngelLiveDiagnosticsUI
 //
 //  开发者控制台主视图(跨端复用):头部 + 搜索 + 筛选 + 日志列表 + 详情 sheet。
 //  各端的"容器"(iOS 浮动球+底部 sheet / macOS NSWindow / tvOS 设置页 push)在各端自己实现,
 //  内容统一从这里走。
 //
 
+import AngelLiveCore
 import SharedAssets
 import SwiftUI
 #if canImport(UIKit)
@@ -312,54 +313,7 @@ public struct PluginConsoleView: View {
 
 // MARK: - 状态筛选
 
-/// 在后台对日志快照应用筛选条件。
-struct ConsoleEntryFilter: Sendable, Equatable {
-    let query: String
-    let status: ConsoleStatusFilter
-    let tag: String?
-
-    var isActive: Bool { !query.isEmpty || status != .all || tag != nil }
-
-    @concurrent
-    static func tags(in entries: [PluginConsoleEntry]) async -> [String] {
-        var seen = Set<String>()
-        return entries.compactMap { seen.insert($0.tag).inserted ? $0.tag : nil }
-    }
-
-    @concurrent
-    func apply(to entries: [PluginConsoleEntry]) async -> [PluginConsoleEntry] {
-        var result: [PluginConsoleEntry] = []
-        for entry in entries {
-            if Task.isCancelled { break }
-            if let tag, entry.tag != tag { continue }
-            switch status {
-            case .all: break
-            case .loading: guard entry.status == .loading else { continue }
-            case .success: guard entry.status == .success else { continue }
-            case .error: guard entry.status == .error else { continue }
-            }
-            if query.isEmpty || entry.tag.localizedStandardContains(query)
-                || entry.method.localizedStandardContains(query)
-                || contains(entry.errorMessage) || contains(entry.requestBody) || contains(entry.responseBody) {
-                result.append(entry)
-            }
-        }
-        return result
-    }
-
-    private func contains(_ value: String?) -> Bool {
-        guard let value else { return false }
-        let limit = ConsoleBodyPreview.byteLimit
-        if value.utf8.count <= limit { return value.localizedStandardContains(query) }
-        let prefix = SupportDiagnosticSanitizer.characterPrefix(of: value, maxBytes: limit)
-        return String(prefix).localizedStandardContains(query)
-    }
-}
-
-/// 控制台状态筛选选项。
-enum ConsoleStatusFilter: CaseIterable, Hashable, Sendable {
-    case all, loading, success, error
-
+private extension ConsoleStatusFilter {
     var label: String {
         switch self {
         case .all:     return "全部"

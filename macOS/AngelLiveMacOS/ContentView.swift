@@ -9,6 +9,7 @@
 import SwiftUI
 import AppKit
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import SharedAssets
 
 

@@ -9,6 +9,7 @@
 
 import SwiftUI
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import SharedAssets
 
 // MARK: - 管理器：直接添加到 keyWindow 上

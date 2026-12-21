@@ -10,6 +10,7 @@
 
 import SwiftUI
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import SharedAssets
 
 /// 独立 NSWindow Scene。`Window(_:id:)` 保证全局唯一,反复触发只激活同一个窗口。

@@ -7,7 +7,6 @@
 //
 
 import Foundation
-import Alamofire
 
 // MARK: - 网络请求详情
 
@@ -278,8 +277,6 @@ public enum BusinessError: Error {
             result += "错误代码: \(code)\n"
             result += "错误信息: \(message)"
 
-            result += genericAPIHint(for: code)
-
             if let request = request {
                 result += request.formattedString
             }
@@ -447,48 +444,7 @@ extension LiveParseError {
     }
 }
 
-// MARK: - 日志系统
-//
-// LiveParse 的日志统一走 AngelLiveCore 的 `Logger`(分类 .network),不再维护第二套 logger。
-// 保留这 4 个全局辅助函数是因为:① 它们能自动捕获 #function;② NetworkRequestHelper 已大量使用。
-// 过滤/静音通过 `Logger.setLevel(_:for: .network)` / `Logger.mute(.network)` 统一控制。
-
-/// 记录调试日志
-func logDebug(_ message: String, file: String = #file, function: String = #function, line: Int = #line) {
-    Logger.debug("\(function) - \(message)", category: .network, file: file, line: line)
-}
-
-/// 记录信息日志
-func logInfo(_ message: String, file: String = #file, function: String = #function, line: Int = #line) {
-    Logger.info("\(function) - \(message)", category: .network, file: file, line: line)
-}
-
-/// 记录警告日志
-func logWarning(_ message: String, file: String = #file, function: String = #function, line: Int = #line) {
-    Logger.warning("\(function) - \(message)", category: .network, file: file, line: line)
-}
-
-/// 记录错误日志
-func logError(_ message: String, file: String = #file, function: String = #function, line: Int = #line) {
-    Logger.error("\(function) - \(message)", category: .network, file: file, line: line)
-}
-
 // MARK: - 辅助函数
-
-private func genericAPIHint(for code: Int) -> String {
-    switch code {
-    case 352, 412:
-        return "\n\n⚠️ 请求被风控或拦截，可能需要登录或完成验证"
-    case -101:
-        return "\n\n⚠️ 登录凭证缺失或已失效"
-    case -400:
-        return "\n\n⚠️ 请求参数错误"
-    case -404:
-        return "\n\n⚠️ 资源不存在"
-    default:
-        return ""
-    }
-}
 
 /// 格式化位置信息，去掉文件路径和行号，只保留资源和函数名
 /// - Parameter location: 原始位置信息，可能包含文件路径和行号（如 "/path/to/file.swift:123"）或函数名（如 "Platform.functionName"）

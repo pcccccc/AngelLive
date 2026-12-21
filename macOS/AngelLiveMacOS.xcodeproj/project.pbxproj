@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		152172A986DF41C4AE9BCC31 /* SharedAssets in Frameworks */ = {isa = PBXBuildFile; productRef = B8B9B3E117FA428194A9E13A /* SharedAssets */; };
 		4F76CB2F2FB1C4BF0019BDFF /* AngelLiveCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4F76CB282FB1C4BF0019BDFF /* AngelLiveCore */; };
+		4F76CB392FB1C4BF0019BDFF /* AngelLiveDiagnosticsUI in Frameworks */ = {isa = PBXBuildFile; productRef = 4F76CB382FB1C4BF0019BDFF /* AngelLiveDiagnosticsUI */; };
 		4F76CB302FB1C4BF0019BDFF /* AngelLiveDependencies in Frameworks */ = {isa = PBXBuildFile; productRef = 4F76CB292FB1C4BF0019BDFF /* AngelLiveDependencies */; };
 		4F76CB322FB1C4BF0019BDFF /* Package.resolved in Resources */ = {isa = PBXBuildFile; fileRef = FBE22D672EE027C300866D4B /* Package.resolved */; };
 		4F76CB332FB1C4BF0019BDFF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FB0F0B8E2EC5DE940006AE6E /* Assets.xcassets */; };
@@ -16,6 +17,7 @@
 		FB0F0B8F2EC5DE940006AE6E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FB0F0B8E2EC5DE940006AE6E /* Assets.xcassets */; };
 		FBE22D682EE027C300866D4B /* Package.resolved in Resources */ = {isa = PBXBuildFile; fileRef = FBE22D672EE027C300866D4B /* Package.resolved */; };
 		FBF74A742EA1F9A400591EEA /* AngelLiveCore in Frameworks */ = {isa = PBXBuildFile; productRef = FBF74A732EA1F9A400591EEA /* AngelLiveCore */; };
+		FBF74A782EA1F9A400591EEA /* AngelLiveDiagnosticsUI in Frameworks */ = {isa = PBXBuildFile; productRef = FBF74A772EA1F9A400591EEA /* AngelLiveDiagnosticsUI */; };
 		FBF74A762EA1F9A400591EEA /* AngelLiveDependencies in Frameworks */ = {isa = PBXBuildFile; productRef = FBF74A752EA1F9A400591EEA /* AngelLiveDependencies */; };
 		FBSPARKLE12EE8A0000000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = FBSPARKLE12EE8A0000000002 /* Sparkle */; };
 /* End PBXBuildFile section */
@@ -80,6 +82,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4F76CB2F2FB1C4BF0019BDFF /* AngelLiveCore in Frameworks */,
+				4F76CB392FB1C4BF0019BDFF /* AngelLiveDiagnosticsUI in Frameworks */,
 				4F76CB302FB1C4BF0019BDFF /* AngelLiveDependencies in Frameworks */,
 				152172A986DF41C4AE9BCC31 /* SharedAssets in Frameworks */,
 			);
@@ -98,6 +101,7 @@
 			files = (
 				FBSPARKLE12EE8A0000000001 /* Sparkle in Frameworks */,
 				FBF74A742EA1F9A400591EEA /* AngelLiveCore in Frameworks */,
+				FBF74A782EA1F9A400591EEA /* AngelLiveDiagnosticsUI in Frameworks */,
 				FBF74A762EA1F9A400591EEA /* AngelLiveDependencies in Frameworks */,
 				7AE4CD6C6A064E2C92A97B4F /* SharedAssets in Frameworks */,
 			);
@@ -156,6 +160,7 @@
 			name = "AngelLiveMacOS-AppStore";
 			packageProductDependencies = (
 				4F76CB282FB1C4BF0019BDFF /* AngelLiveCore */,
+				4F76CB382FB1C4BF0019BDFF /* AngelLiveDiagnosticsUI */,
 				4F76CB292FB1C4BF0019BDFF /* AngelLiveDependencies */,
 				B8B9B3E117FA428194A9E13A /* SharedAssets */,
 			);
@@ -202,6 +207,7 @@
 			name = AngelLiveMacOS;
 			packageProductDependencies = (
 				FBF74A732EA1F9A400591EEA /* AngelLiveCore */,
+				FBF74A772EA1F9A400591EEA /* AngelLiveDiagnosticsUI */,
 				FBF74A752EA1F9A400591EEA /* AngelLiveDependencies */,
 				BD3882C465134EB3A5D66BD1 /* SharedAssets */,
 				FBSPARKLE12EE8A0000000002 /* Sparkle */,
@@ -742,6 +748,10 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = AngelLiveCore;
 		};
+		4F76CB382FB1C4BF0019BDFF /* AngelLiveDiagnosticsUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AngelLiveDiagnosticsUI;
+		};
 		4F76CB292FB1C4BF0019BDFF /* AngelLiveDependencies */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AngelLiveDependencies;
@@ -757,6 +767,10 @@
 		FBF74A732EA1F9A400591EEA /* AngelLiveCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AngelLiveCore;
+		};
+		FBF74A772EA1F9A400591EEA /* AngelLiveDiagnosticsUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AngelLiveDiagnosticsUI;
 		};
 		FBF74A752EA1F9A400591EEA /* AngelLiveDependencies */ = {
 			isa = XCSwiftPackageProductDependency;

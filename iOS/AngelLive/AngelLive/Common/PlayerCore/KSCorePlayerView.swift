@@ -22,6 +22,7 @@ public struct KSCorePlayerView: View {
     @Binding
     private var title: String
     private let subtitleDataSource: SubtitleDataSource?
+    private let usesCoordinatorCallbacks: Bool
     private let onPlaybackStateChanged: ((KSPlayerLayer, KSPlayerState) -> Void)?
     private let onPlaybackFinished: ((KSPlayerLayer, Error?) -> Void)?
 
@@ -31,6 +32,7 @@ public struct KSCorePlayerView: View {
         options: KSOptions,
         title: Binding<String>,
         subtitleDataSource: SubtitleDataSource?,
+        usesCoordinatorCallbacks: Bool = false,
         onPlaybackStateChanged: ((KSPlayerLayer, KSPlayerState) -> Void)? = nil,
         onPlaybackFinished: ((KSPlayerLayer, Error?) -> Void)? = nil
     ) {
@@ -39,23 +41,13 @@ public struct KSCorePlayerView: View {
         self.options = options
         _title = title
         self.subtitleDataSource = subtitleDataSource
+        self.usesCoordinatorCallbacks = usesCoordinatorCallbacks
         self.onPlaybackStateChanged = onPlaybackStateChanged
         self.onPlaybackFinished = onPlaybackFinished
     }
 
     public var body: some View {
         player
-            .onStateChanged { playerLayer, state in
-                if state == .readyToPlay {
-                    if let subtitleDataSource {
-                        config.playerLayer?.subtitleModel.addSubtitle(dataSource: subtitleDataSource)
-                    }
-                    if let movieTitle = playerLayer.player.dynamicInfo.metadata["title"] {
-                        title = movieTitle
-                    }
-                }
-                onPlaybackStateChanged?(playerLayer, state)
-            }
             .onBufferChanged { bufferedCount, consumeTime in
                 KSLog("bufferedCount:\(bufferedCount),consumeTime:\(consumeTime)")
             }
@@ -114,11 +106,24 @@ public struct KSCorePlayerView: View {
 
     private var player: KSVideoPlayer {
         let player = KSVideoPlayer(coordinator: config, url: url, options: options)
+        // Live playback installs its state and finish callbacks together with the media clock.
+        guard !usesCoordinatorCallbacks else { return player }
+        let configured = player.onStateChanged { playerLayer, state in
+            if state == .readyToPlay {
+                if let subtitleDataSource {
+                    config.playerLayer?.subtitleModel.addSubtitle(dataSource: subtitleDataSource)
+                }
+                if let movieTitle = playerLayer.player.dynamicInfo.metadata["title"] {
+                    title = movieTitle
+                }
+            }
+            onPlaybackStateChanged?(playerLayer, state)
+        }
         // 未注入结束事件时，保留播放器自己的回调。
         if let onPlaybackFinished {
-            return player.onFinish(onPlaybackFinished)
+            return configured.onFinish(onPlaybackFinished)
         }
-        return player
+        return configured
     }
 }
 

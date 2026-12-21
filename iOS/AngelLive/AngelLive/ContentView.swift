@@ -8,6 +8,7 @@
 import SwiftUI
 import Combine
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
 import SharedAssets
 

@@ -13,6 +13,7 @@
 		FBE22D662EE027BB00866D4B /* Package.resolved in Resources */ = {isa = PBXBuildFile; fileRef = FBE22D652EE027BB00866D4B /* Package.resolved */; };
 		FBF74A6F2EA1F99B00591EEA /* AngelLiveCore in Frameworks */ = {isa = PBXBuildFile; productRef = FBF74A6E2EA1F99B00591EEA /* AngelLiveCore */; };
 		FBF74A712EA1F99B00591EEA /* AngelLiveDependencies in Frameworks */ = {isa = PBXBuildFile; productRef = FBF74A702EA1F99B00591EEA /* AngelLiveDependencies */; };
+		FBF74A732EA1F99B00591EEA /* AngelLiveDiagnosticsUI in Frameworks */ = {isa = PBXBuildFile; productRef = FBF74A722EA1F99B00591EEA /* AngelLiveDiagnosticsUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -73,6 +74,7 @@
 			files = (
 				FBA85D9D2EA5E78600D976E1 /* SharedAssets in Frameworks */,
 				FBF74A6F2EA1F99B00591EEA /* AngelLiveCore in Frameworks */,
+				FBF74A732EA1F99B00591EEA /* AngelLiveDiagnosticsUI in Frameworks */,
 				FB6991472EA77D7D00F29F0E /* JXSegmentedView in Frameworks */,
 				FBF74A712EA1F99B00591EEA /* AngelLiveDependencies in Frameworks */,
 			);
@@ -152,6 +154,7 @@
 			name = AngelLive;
 			packageProductDependencies = (
 				FBF74A6E2EA1F99B00591EEA /* AngelLiveCore */,
+				FBF74A722EA1F99B00591EEA /* AngelLiveDiagnosticsUI */,
 				FBF74A702EA1F99B00591EEA /* AngelLiveDependencies */,
 				FBA85D9C2EA5E78600D976E1 /* SharedAssets */,
 				FB6991462EA77D7D00F29F0E /* JXSegmentedView */,
@@ -552,6 +555,10 @@
 		FBF74A702EA1F99B00591EEA /* AngelLiveDependencies */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AngelLiveDependencies;
+		};
+		FBF74A722EA1F99B00591EEA /* AngelLiveDiagnosticsUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AngelLiveDiagnosticsUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

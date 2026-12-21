@@ -10,6 +10,7 @@ import SwiftUI
 import SharedAssets
 import JXSegmentedView
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
 
 class PlatformDetailViewController: UIViewController {

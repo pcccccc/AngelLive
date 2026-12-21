@@ -14,6 +14,7 @@ struct MacFullUIVideoPlayer: NSViewRepresentable, @MainActor Equatable {
     @ObservedObject var coordinator: Coordinator
     let url: URL
     let options: KSOptions
+    var onLayerAttached: ((KSPlayerLayer) -> Void)?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.url == rhs.url && lhs.coordinator === rhs.coordinator && lhs.options === rhs.options
@@ -22,14 +23,20 @@ struct MacFullUIVideoPlayer: NSViewRepresentable, @MainActor Equatable {
     func makeCoordinator() -> Coordinator { coordinator }
 
     func makeNSView(context: Context) -> NSView {
-        context.coordinator.makeView(url: url, options: options)
+        makePlayerView(using: context.coordinator)
     }
 
     func updateNSView(_ view: NSView, context: Context) {
         coordinator.playerLayer?.updateUIView(view)
         if context.coordinator.playerLayer?.url != url {
-            _ = context.coordinator.makeView(url: url, options: options)
+            _ = makePlayerView(using: context.coordinator)
         }
+    }
+
+    private func makePlayerView(using coordinator: Coordinator) -> NSView {
+        let view = coordinator.makeView(url: url, options: options)
+        if let layer = coordinator.playerLayer { onLayerAttached?(layer) }
+        return view
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {

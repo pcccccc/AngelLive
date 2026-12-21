@@ -22,13 +22,10 @@ struct MacShortDramaPlayerView: View {
     @State private var playerWindow: NSWindow?
     @State private var isPlaying = false
     @State private var isReady = false
-    @State private var timelineClock = MacPlayerTimelineClock()
+    @State private var timeline = MacPlayerTimeline()
     @State private var timelineStatus = TimelineStatus.unavailable
     @State private var controlsIdleWait = PlayerIdleWait()
-    @State private var isSeeking = false
-    @State private var seekCommitInFlight = false
-    @State private var resumeAfterSeek = false
-    @State private var seekPlaybackID: UUID?
+    @State private var seek: (id: UUID, resume: Bool)?
     @State private var seekTask: Task<Void, Never>?
     @State private var seekPreview = SeekPreviewModel()
     @State private var feedbackToast: ToastMessage?
@@ -86,9 +83,9 @@ struct MacShortDramaPlayerView: View {
     }
 
     private var isSeekable: Bool { controller.isSeekable(for: model.playback?.id) }
-    private var currentTime: Double { timelineClock.currentTime }
-    private var duration: Double { timelineClock.duration }
-    private var isScrubbing: Bool { isSeeking && !seekCommitInFlight }
+    private var isSeeking: Bool { seek != nil }
+    private var isScrubbing: Bool { timeline.scrub.isScrubbing }
+    private var seekCommitInFlight: Bool { isSeeking && !isScrubbing }
     private var inset: CGFloat { MacPlayerChrome.inset }
     private var chromeVisible: Bool { controlsVisible && !isScrubbing }
     private var playerLayer: KSPlayerLayer? { controller.coordinator?.playerLayer }
@@ -163,7 +160,7 @@ struct MacShortDramaPlayerView: View {
                     .allowsHitTesting(chromeVisible && !showsEpisodes && !showVideoInfo)
                     .accessibilityHidden(showsEpisodes || showVideoInfo || !chromeVisible)
                 if isScrubbing {
-                    MacPlayerTimelinePreview(clock: timelineClock, seekPreview: seekPreview)
+                    MacPlayerTimelinePreview(scrub: timeline.scrub, seekPreview: seekPreview)
                 }
                 if showsEpisodes {
                     episodeOverlay(size: geometry.size)
@@ -220,13 +217,11 @@ struct MacShortDramaPlayerView: View {
             seekTask?.cancel()
             seekTask = nil
             seekPreview.cancel()
-            seekPlaybackID = nil
-            seekCommitInFlight = false
+            seek = nil
             isReady = false
             isPlaying = false
-            timelineClock.reset()
+            timeline.reset()
             timelineStatus = .unavailable
-            isSeeking = false
             // Preparation must not overwrite a pause restored when an episode panel closes.
             if showsEpisodes || isLeaving { controller.setDesiredPlayback(false) }
         }
@@ -393,10 +388,10 @@ struct MacShortDramaPlayerView: View {
             }
             if timelineStatus != .unavailable {
                 MacSampledPlayerProgressRow(
-                    clock: timelineClock, isCommitting: seekCommitInFlight, isScrubbing: isScrubbing,
+                    timeline: timeline,
                     canSeek: timelineStatus == .seekable && !seekCommitInFlight && !model.isLoading,
                     updatePosition: updateScrub,
-                    onEditingChanged: seekEditingChanged, onCancel: cancelScrubbing, seekBy: seekBy
+                    onEditingChanged: seekEditingChanged, onCancel: { finishSeek(commit: false) }, seekBy: seekBy
                 )
                 .padding(.bottom, MacPlayerProgressRow.buttonGap)
                 .opacity(controlsVisible ? 1 : 0)
@@ -463,8 +458,8 @@ struct MacShortDramaPlayerView: View {
     }
 
     private func updateTimeline(_ sample: (current: Double, duration: Double)) {
-        timelineClock.update(sample)
-        let status: TimelineStatus = timelineClock.duration > 0 ? (isSeekable ? .seekable : .readOnly) : .unavailable
+        timeline.update(sample)
+        let status: TimelineStatus = timeline.clock.hasDuration ? (isSeekable ? .seekable : .readOnly) : .unavailable
         if timelineStatus != status { timelineStatus = status }
     }
 
@@ -472,7 +467,7 @@ struct MacShortDramaPlayerView: View {
         while !Task.isCancelled, !isLeaving, model.playback?.id == id {
             // Restoration and progress recording run independently of the visible timeline.
             controller.restoreIfPossible(model: model, onReady: playbackReady)
-            if let sample = controller.timeSample(for: id) {
+            if !seekCommitInFlight, let sample = controller.timeSample(for: id) {
                 if controlsVisible { updateTimeline(sample) }
                 if !isSeeking {
                     model.playbackReady(id: id, duration: sample.duration)
@@ -517,7 +512,7 @@ struct MacShortDramaPlayerView: View {
         if showAirPlay { showAirPlay = false }
         else if showVideoInfo { showVideoInfo = false }
         else if showsEpisodes { closeEpisodes() }
-        else if isScrubbing { cancelScrubbing() }
+        else if isScrubbing { finishSeek(commit: false) }
         else if onExitFullscreen?() == true { return }
         else if isFullscreen { toggleFullscreen() }
         else { closePlayer() }
@@ -620,90 +615,72 @@ struct MacShortDramaPlayerView: View {
     }
 
     private func updateScrub(_ position: Double) {
-        guard isScrubbing, let playback = model.playback, playback.id == seekPlaybackID else { return }
-        timelineClock.seekValue = position
-        seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: position)
+        guard isScrubbing, let playback = model.playback, playback.id == seek?.id else { return }
+        timeline.scrub.updateScrub(to: position)
+        if let target = timeline.scrub.previewTime {
+            seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: target)
+        }
     }
 
     private func seekEditingChanged(_ editing: Bool) {
         if editing {
             guard !isSeeking, let id = model.playback?.id, isSeekable,
                   model.beginScrubbing(playbackID: id) else { return }
-            seekPlaybackID = id
-            timelineClock.seekValue = timelineClock.currentTime
-            resumeAfterSeek = controller.wantsPlayback && !model.hasFinished
-            isSeeking = true
+            timeline.scrub.beginScrub(at: timeline.position)
+            seek = (id, controller.wantsPlayback && !model.hasFinished)
             controller.pause()
         } else {
-            guard isSeeking, !seekCommitInFlight, let id = seekPlaybackID else { return }
-            let target = min(max(0, timelineClock.seekValue), duration)
-            let sampledDuration = duration
-            let shouldResume = resumeAfterSeek
-            seekCommitInFlight = true
-            seekPreview.endScrubbing()
-            seekTask = Task { @MainActor in
-                let succeeded = await controller.seek(to: target, playbackID: id)
-                guard !Task.isCancelled, !isLeaving, model.playback?.id == id else { return }
-                let canResume = shouldResume && !controller.playbackHasFailed(for: id)
-                controller.setDesiredPlayback(canResume && !showsEpisodes, applyImmediately: false)
-                // Core may select the next episode here. Its playback-ID change must not
-                // cancel this task and, through it, the next episode's preparation request.
-                seekTask = nil
-                await model.completeScrubbing(
-                    playbackID: id, targetTime: target, duration: sampledDuration,
-                    seekSucceeded: succeeded, resumePlayback: canResume
-                )
-                guard !Task.isCancelled, !isLeaving, model.playback?.id == id else { return }
-                if model.hasFinished { controller.pause() }
-                seekTask = nil
-                seekPlaybackID = nil
-                seekCommitInFlight = false
-                isSeeking = false
-                if succeeded {
-                    timelineClock.currentTime = target
-                    timelineClock.seekValue = target
-                } else {
-                    timelineClock.seekValue = currentTime
-                    showFeedback("未能调整播放进度，请重试")
-                }
-                if canResume, !showsEpisodes, !model.hasFinished { controller.play() }
-                revealControls()
-            }
+            finishSeek(commit: true)
         }
     }
 
     private func seekBy(_ offset: Double) {
+        guard !isSeeking else { return }
         if !controlsVisible, let sample = controller.timeSample(for: model.playback?.id) {
             updateTimeline(sample)
         }
-        let target = min(duration, max(0, currentTime + offset))
-        guard target != currentTime else { return }
+        let target = min(timeline.maximum, max(0, timeline.position + offset))
+        guard target != timeline.position else { return }
         revealControls()
         seekEditingChanged(true)
-        guard isSeeking else { return }
-        timelineClock.seekValue = target
+        guard isScrubbing else { return }
+        timeline.scrub.updateScrub(to: target)
         seekEditingChanged(false)
     }
 
-    private func cancelScrubbing() {
-        guard isScrubbing, let id = seekPlaybackID else { return }
-        seekCommitInFlight = true
+    private func finishSeek(commit: Bool) {
+        guard let seek, isScrubbing, model.playback?.id == seek.id else { return }
+        let sample = timeline.sample
+        let target: Double?
+        if commit {
+            target = timeline.commitScrub()
+        } else {
+            timeline.scrub.cancelScrub()
+            target = nil
+        }
         seekPreview.endScrubbing()
-        let shouldResume = resumeAfterSeek
-        let sampledDuration = duration
-        timelineClock.seekValue = currentTime
         seekTask = Task { @MainActor in
-            controller.setDesiredPlayback(shouldResume, applyImmediately: false)
+            guard !Task.isCancelled, !isLeaving, model.playback?.id == seek.id else { return }
+            let succeeded: Bool
+            if let target { succeeded = await controller.seek(to: target, playbackID: seek.id) }
+            else { succeeded = false }
+            guard !Task.isCancelled, !isLeaving, model.playback?.id == seek.id else { return }
+            let canResume = seek.resume && !controller.playbackHasFailed(for: seek.id)
+            controller.setDesiredPlayback(canResume && !showsEpisodes, applyImmediately: false)
+            // Releasing the hold can start the next episode. Don't cancel its preparation on the ID change.
             seekTask = nil
             await model.completeScrubbing(
-                playbackID: id, targetTime: nil, duration: sampledDuration,
-                seekSucceeded: false, resumePlayback: shouldResume
+                playbackID: seek.id, targetTime: target, duration: sample.duration,
+                seekSucceeded: succeeded, resumePlayback: canResume
             )
-            guard !Task.isCancelled, !isLeaving, model.playback?.id == id else { return }
-            seekPlaybackID = nil
-            seekCommitInFlight = false
-            isSeeking = false
-            if shouldResume, !model.hasFinished { controller.play() }
+            guard !Task.isCancelled, !isLeaving, model.playback?.id == seek.id else { return }
+            if target != nil, model.hasFinished { controller.pause() }
+            self.seek = nil
+            if target != nil, !succeeded {
+                timeline.update(sample)
+                showFeedback("未能调整播放进度，请重试")
+            }
+            if canResume, !showsEpisodes, !model.hasFinished { controller.play() }
             revealControls()
         }
     }
@@ -743,6 +720,7 @@ struct MacShortDramaPlayerView: View {
         seekTask?.cancel()
         seekTask = nil
         seekPreview.cancel()
+        timeline.reset()
         feedbackTask?.cancel()
         feedbackTask = nil
         feedbackToast = nil

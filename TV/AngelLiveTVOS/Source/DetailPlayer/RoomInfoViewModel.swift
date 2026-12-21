@@ -11,197 +11,155 @@ import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
 
-/// 播放器显示状态
-enum PlayerDisplayState {
-    case loading
-    case playing
-    case error
-    case streamerOffline  // 主播已下播
-}
-
-@Observable
+@MainActor @Observable
 final class RoomInfoViewModel {
     let subtitlePlayback = LiveSubtitlePlaybackState()
-
-    var appViewModel: AppState
-
+    let appViewModel: AppState
     var roomList: [LiveModel] = []
-    var currentRoom: LiveModel
     var currentRoomIsLiked = false
     var currentRoomLikeLoading = false
 
-    var playerOption: PlayerOptions
-    var currentRoomPlayArgs: [LiveQualityModel]?
-    var currentPlayURL: URL?
-    var currentPlayQualityString = "清晰度"
-    var currentPlayQualityQn = 0
-    var currentCdnIndex = 0      // 当前选中的线路索引
-    var currentQualityIndex = 0  // 当前选中的清晰度索引
-    var fullUIQualityTitle: String {
-        guard let selection = RoomPlaybackResolver.selection(
-            in: currentRoomPlayArgs, cdnIndex: currentCdnIndex, qualityIndex: currentQualityIndex
-        ) else { return String(localized: "清晰度") }
-        return PlaybackDisplay.qualityTitle(selection.quality, in: currentRoomPlayArgs)
+    // Favorites update liveState on this display copy. Playback identity belongs to the session.
+    var currentRoom: LiveModel
+    @ObservationIgnored private lazy var sourceSession = makeSourceSession()
+    var currentRoomPlayArgs: [LiveQualityModel]? { sourceSession.playArgs }
+    var currentCdnIndex: Int { sourceSession.currentCDNIndex }
+    var currentQualityIndex: Int { sourceSession.currentQualityIndex }
+    var currentPlayQualityString: String { sourceSession.currentQuality?.title ?? String(localized: "清晰度") }
+    var fullUIQualityTitle: String { sourceSession.currentPlayURLTitle }
+    var currentPlayURL: URL? {
+        #if DEBUG
+        if let auditVideo { return auditVideo }
+        #endif
+        return sourceSession.currentPlayURL
     }
-    var showControlView: Bool = true
+    var currentError: Error? { sourceSession.playbackError }
+    var isLiveEnded: Bool { sourceSession.isLiveEnded }
+    var errorLoginRequest: AuthenticationRecoveryRequest? {
+        if let request = sourceSession.authenticationRecovery { return request }
+        guard currentError?.isLoginSuggested == true,
+              let platform = SandboxPluginCatalog.platform(for: currentRoom.liveType),
+              !DirectStreamPlatformIdentity.isDirectStream(currentRoom.liveType),
+              !PlaylistPlatformIdentity.isPlaylist(currentRoom.liveType) else { return nil }
+        return AuthenticationRecoveryRequest(pluginIDs: [platform.pluginId])
+    }
+    var pendingLoginRequest: AuthenticationRecoveryRequest?
+
+    private(set) var playerOption = PlayerOptions()
+    private(set) var playerCoordinator = KSVideoPlayer.Coordinator()
+    var showControlView = true
     var isPlaying = false
     private(set) var isOnDemand = false
-    var userPaused = false  // 跟踪用户是否手动暂停
-    weak var playerCoordinator: KSVideoPlayer.Coordinator?
-    private var playArgsTask: Task<Void, Never>?
-    private var qualitySwitchTask: Task<Void, Never>?
+    var userPaused = false
 
-    // MARK: - 统一播放恢复协调器
-    /// 卡顿检测 + 自动恢复的单一状态机,替换原 stall watchdog + managed retry(与 iOS/macOS 共用一份)。
-    /// 状态机本体在 AngelLiveCore(可单测);胶水(采样/动作映射)在 AngelLiveDependencies。
-    /// 当前监视的 playerLayer,供 sample provider 读取 KSPlayer dynamicInfo。
-    var watchedPlayerLayer: KSPlayerLayer? {
-        guard !playbackDiagnosticsEnded, let layer = playerCoordinator?.playerLayer, layer.url == currentPlayURL else { return nil }
-        #if canImport(KSPlayer)
-        guard livePlayerCallbacks.isBound(to: layer) else { return nil }
-        #endif
-        return layer
-    }
-    #if canImport(KSPlayer)
     @ObservationIgnored private let livePlayerCallbacks = LiveKSPlayerCallbacks()
-    #endif
-    @ObservationIgnored private var _recoveryCoordinator: PlaybackRecoveryCoordinator?
-    private var _playbackDiagnostics: PlaybackDiagnosticsSession?
-    @ObservationIgnored private var pendingPlayerFinish: (layer: KSPlayerLayer, player: AnyObject, error: Error?)?
-    @ObservationIgnored private var pendingReopenURL: URL?
+    @ObservationIgnored private var mediaFence: PlaybackCallbackFence?
+    @ObservationIgnored private var pendingPlayerFinish: (player: AnyObject, error: Error?, fence: PlaybackCallbackFence)?
+    @ObservationIgnored private var resolvingWithMedia = false
+    @ObservationIgnored private var reportRefreshFailure = false
     @ObservationIgnored private var statusCheckTask: Task<Void, Never>?
-    @ObservationIgnored private var playbackSelectionGeneration = UUID()
-    @ObservationIgnored private var playbackRequestGeneration = UUID()
     @ObservationIgnored private var playbackDiagnosticsEnded = false
     @ObservationIgnored private var playbackDiagnosticsSuspended = false
-    @ObservationIgnored private var hasSelectedInitialPlayback = false
+    private(set) var playbackDiagnostics = PlaybackDiagnosticsSession()
+    var startupStage: PlaybackStartupStage { playbackDiagnostics.startupStage }
+    var recoveryNotice: PlaybackRecoveryNotice? { playbackDiagnostics.recoveryNotice }
+    var hasObservedPlaybackProgress: Bool {
+        currentPlayURL != nil && playbackDiagnostics.hasCurrentSourceProgress
+    }
 
-    @MainActor
-    var playbackDiagnostics: PlaybackDiagnosticsSession {
-        if let session = _playbackDiagnostics { return session }
-        let session = PlaybackDiagnosticsSession()
-        if DirectStreamPlatformIdentity.isDirectStream(currentRoom.liveType), !isTVUIAuditFixture {
-            // 每次换房创建新会话。首次确认在播且时钟推进时才更新排序，采样与媒体回调共用这一次观察。
-            let roomID = currentRoom.roomId
-            withObservationTracking {
-                _ = session.hasStartedPlayback
-            } onChange: {
-                Task { await DirectStreamPlatformService.shared.markPlaybackStarted(roomId: roomID) }
+    private func makeSourceSession() -> RoomSourceSession {
+        let configuration = RoomSourceSession.Configuration(
+            clearsMediaImmediatelyOnSwitch: true,
+            liveReconnectPolicy: .playerManaged,
+            defaultPlaybackQuality: appViewModel.playerSettingsViewModel.defaultPlaybackQuality,
+            onSourceAssigned: { [weak self] quality, url, policy in
+                self?.assignSource(quality, url: url, policy: policy)
+            },
+            onSourceFailure: { [weak self] room, _ in
+                self?.sourceFailed(room: room)
             }
+        )
+        #if DEBUG
+        if isTVUIAuditFixture {
+            return RoomSourceSession(room: currentRoom, configuration: configuration,
+                                     recoveryCoordinator: recoveryCoordinator,
+                                     platformForLiveType: { LiveParseJSPlatform(pluginId: $0.rawValue, liveTypes: [$0]) })
         }
-        _playbackDiagnostics = session
-        return session
+        #endif
+        return RoomSourceSession(room: currentRoom, configuration: configuration,
+                                 recoveryCoordinator: recoveryCoordinator)
     }
 
-    @MainActor var startupStage: PlaybackStartupStage { playbackDiagnostics.startupStage }
-    @MainActor var recoveryNotice: PlaybackRecoveryNotice? { playbackDiagnostics.recoveryNotice }
-    @MainActor var hasObservedPlaybackProgress: Bool {
-        playbackDiagnostics.hasCurrentSourceProgress
-    }
-
-    @MainActor
-    private var callbackFence: PlaybackCallbackFence {
-        PlaybackCallbackFence(room: currentRoom, requestGeneration: playbackRequestGeneration,
-                              selectionGeneration: playbackSelectionGeneration)
-    }
-
-    @MainActor
-    private func accepts(_ fence: PlaybackCallbackFence) -> Bool {
-        fence.accepts(current: callbackFence, ended: playbackDiagnosticsEnded, cancelled: Task.isCancelled)
-    }
-
-    @MainActor
-    private func cancelPlaybackRequests() {
-        playArgsTask?.cancel()
-        playArgsTask = nil
-        qualitySwitchTask?.cancel()
-        qualitySwitchTask = nil
-        statusCheckTask?.cancel()
-        statusCheckTask = nil
-    }
-
-    @MainActor
     func interruptPlaybackDiagnostics() {
         playbackDiagnosticsSuspended = true
-        _playbackDiagnostics?.interruptStartup()
+        playbackDiagnostics.interruptStartup()
     }
 
-    @MainActor
     func endPlaybackDiagnostics() {
+        guard !playbackDiagnosticsEnded else { return }
         playbackDiagnosticsEnded = true
-        #if canImport(KSPlayer)
-        livePlayerCallbacks.unbind()
-        livePlayerCallbacks.onPlaybackTime = nil
-        #endif
-        _recoveryCoordinator?.stop()
-        pendingReopenURL = nil
-        pendingPlayerFinish = nil
-        cancelPlaybackRequests()
+        sourceSession.teardown()
+        detachPlayer()
         disConnectSocket()
         stopRoomTimers()
-        playbackSelectionGeneration = UUID()
-        playbackRequestGeneration = UUID()
-        _playbackDiagnostics?.end()
+        playbackDiagnostics.end()
     }
 
     isolated deinit {
+        statusCheckTask?.cancel()
         stopRoomTimers()
     }
 
-    /// Finish a committed same-URL reopen before a new request takes ownership of the source.
-    @MainActor
-    private func completePendingReopen() {
-        guard let url = pendingReopenURL else { return }
-        pendingReopenURL = nil
-        recordAssignedSource()
-        currentPlayURL = url
-        recoveryCoordinator.urlChanged(url)
-    }
-
-    @MainActor
-    private func recordAssignedSource() {
+    private func detachPlayer() {
+        mediaFence = nil
+        resolvingWithMedia = false
+        reportRefreshFailure = false
         pendingPlayerFinish = nil
-        guard !playbackDiagnosticsEnded,
-              let args = currentRoomPlayArgs, args.indices.contains(currentCdnIndex) else { return }
-        #if canImport(KSPlayer)
-        livePlayerCallbacks.diagnostics = playbackDiagnostics
-        #endif
-        playbackDiagnostics.sourceAssigned(
-            pluginID: SandboxPluginCatalog.platform(for: currentRoom.liveType)?.pluginId ?? currentRoom.liveType.rawValue,
-            lineID: args[currentCdnIndex].cdn,
-            line: currentCdnIndex,
-            quality: currentQualityIndex
-        )
-        if playbackDiagnosticsSuspended { playbackDiagnostics.interruptStartup() }
+        pendingLoginRequest = nil
+        statusCheckTask?.cancel()
+        stopLiveStatusPolling()
+        recoveryCoordinator.stop()
+        livePlayerCallbacks.onPlaybackTime = nil
+        livePlayerCallbacks.unbind()
+        playerCoordinator.resetPlayer()
+        isPlaying = false
+        userPaused = false
+        isOnDemand = false
     }
 
-    /// 懒构造(协调器 init 为 @MainActor;@Observable 不支持 lazy 存储属性,故手写)。
-    @MainActor
-    var recoveryCoordinator: PlaybackRecoveryCoordinator {
-        if let c = _recoveryCoordinator { return c }
-        let c = makeRecoveryCoordinator()
-        _recoveryCoordinator = c
-        return c
-    }
+    // One recovery budget follows the source session. Diagnostics are scoped to
+    // each room visit, so sampling and recovery notices use the current visit.
+    @ObservationIgnored private lazy var recoveryCoordinator = PlaybackRecoveryCoordinator(
+        config: .desktopTV(stallMonitoringEnabled: true),
+        actions: RecoveryActions(
+            refreshSameURL: { [weak self] in
+                guard let self else { return }
+                self.changePlayUrl(cdnIndex: self.currentCdnIndex, urlIndex: self.currentQualityIndex)
+            },
+            switchCDN: { [weak self] in
+                guard let self else { return }
+                if let next = self.nextCdnIndex() {
+                    self.changePlayUrl(cdnIndex: next, urlIndex: 0)
+                } else {
+                    self.refreshForRecovery()
+                }
+            },
+            reloadPlayArgs: { [weak self] in self?.refreshForRecovery() },
+            reportFailed: { [weak self] reason in
+                self?.checkLiveStatusOnError(error: NSError(
+                    domain: "AngelLive.Player.Recovery", code: -1001,
+                    userInfo: [NSLocalizedDescriptionKey: reason]
+                ))
+            }
+        ),
+        sample: { [weak self] in self?.samplePlayback() },
+        observation: { [weak self] observation in
+            guard let self, self.activeMediaFence != nil else { return }
+            if case .sample = observation { return }
+            self.playbackDiagnostics.observe(observation)
+        }
+    )
 
-    @MainActor
-    private func makeRecoveryCoordinator() -> PlaybackRecoveryCoordinator {
-        // tvOS:起播 12s。stall 监控开启(KSAVPlayer 路径由采样源内部豁免 → 返回 nil)。
-        PlaybackRecoveryFactory.make(host: self, config: .desktopTV(stallMonitoringEnabled: true),
-                                     diagnostics: playbackDiagnostics, observesMediaCallbacks: true)
-    }
-
-    var isLoading = false
-    var rotationAngle = 0.0
-    var hasError = false
-    var errorMessage = ""
-    var currentError: Error? = nil
-    var displayState: PlayerDisplayState = .loading  // 播放器显示状态
-    /// 画质面板点击「登录后可用」档位后，请求外层播放页弹出登录（登录协议 v1 authLimit）
-    var pendingLoginRequest: AuthenticationRecoveryRequest?
-
-    var dynamicInfo: DynamicInfo?
-    
     private let danmakuSession = DanmakuSessionCoordinator()
     var danmuCoordinator = DanmuView.Coordinator()
     let danmuShootScheduler = DanmakuShootScheduler() // §6.2 去突发:把批量弹幕摊开逐条发射
@@ -265,683 +223,377 @@ final class RoomInfoViewModel {
 #if DEBUG
     @ObservationIgnored private(set) var tvUIAuditSettings: TVUIAuditSettings?
 
-    @MainActor
+    private var auditVideo: URL?
+
     init(tvUIAuditRoom room: LiveModel, appViewModel: AppState, playArgs: [LiveQualityModel], localVideo: URL? = nil) {
-        self.currentRoom = room
+        currentRoom = room
         self.appViewModel = appViewModel
-        self.roomType = .live
-        self.playerOption = PlayerOptions()
-        self.danmakuTranslationPipeline = nil
-        self.isTVUIAuditFixture = true
-        self.currentRoomPlayArgs = playArgs
+        roomType = .live
+        danmakuTranslationPipeline = nil
+        isTVUIAuditFixture = true
+        playbackDiagnostics = PlaybackDiagnosticsSession(isLoggingEnabled: { false }, finishStartup: { _ in })
         if let localVideo {
-            // The live UI observes real playhead samples. Fixture startup times are never persisted.
-            _playbackDiagnostics = PlaybackDiagnosticsSession(isLoggingEnabled: { false }, finishStartup: { _ in })
+            auditVideo = localVideo
+            playerOption.registerRemoteControll = false
+            playerOption.isLoopPlay = true
             playbackDiagnostics.sourceAssigned(pluginID: room.liveType.rawValue, lineID: "source-a", line: 0, quality: 0)
             recoveryCoordinator.playbackConfigured(isLive: false)
-            playerOption.registerRemoteControll = false
-            #if canImport(KSPlayer)
-            playerOption.isLoopPlay = true
-            #endif
-            currentPlayURL = localVideo
+            bindCallbacks(for: sourceSession.callbackFence)
             return
         }
-        self.tvUIAuditSettings = TVUIAuditSettings()
-        self.userPaused = true
-        self.isPlaying = true
-        self.displayState = .playing
+        tvUIAuditSettings = TVUIAuditSettings()
+        userPaused = true
+        isPlaying = true
         subtitlePlayback.startAutomatically(activationID: subtitlePlayback.activationID)
-        changePlayUrl(cdnIndex: 0, urlIndex: 0, selectionOrigin: .automatic)
-    }
-
-    @MainActor
-    private func selectTVUIAuditQuality(cdnIndex: Int, qualityIndex: Int) {
-        guard let selection = RoomPlaybackResolver.selection(
-            in: currentRoomPlayArgs, cdnIndex: cdnIndex, qualityIndex: qualityIndex
-        ) else { return }
-        currentCdnIndex = cdnIndex
-        currentQualityIndex = qualityIndex
-        currentPlayQualityQn = selection.quality.qn
-        currentPlayQualityString = selection.quality.title
-        currentPlayURL = URL(string: selection.quality.url)
+        sourceSession.applyResolvedPlayArgs(playArgs, preferredSelection: (0, 0))
     }
 #endif
-    
-    @MainActor
+
     init(currentRoom: LiveModel, appViewModel: AppState, enterFromLive: Bool, roomType: LiveRoomListType) {
         KSOptions.isAutoPlay = true
         KSOptions.isSecondOpen = true
-        let option = PlayerOptions()
-        option.userAgent = "libmpv"
-        option.registerRemoteControll = false
-        option.syncSystemRate = SettingStore().syncSystemRate
-        self.playerOption = option
         self.currentRoom = currentRoom
         self.appViewModel = appViewModel
-        self.currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: currentRoom)
+        currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: currentRoom)
         self.roomType = roomType
-        self.danmakuTranslationPipeline = DanmakuTranslationPipeline()
-        getPlayArgs()
+        danmakuTranslationPipeline = DanmakuTranslationPipeline()
+        loadSource(for: currentRoom, action: .openedRoom) { sourceSession.beginInitialLoad() }
     }
-    
-    /**
-     切换清晰度
-    */
+
+    // MARK: - Source lifecycle
+
+    func reloadRoom(liveModel: LiveModel) {
+        guard !playbackDiagnosticsEnded, !isTVUIAuditFixture, liveModel != currentRoom else { return }
+        detachPlayer()
+        disConnectSocket()
+        subtitlePlayback.stop()
+        playbackDiagnostics.end()
+        playbackDiagnostics = PlaybackDiagnosticsSession()
+        currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: liveModel)
+        currentRoomLikeLoading = false
+        showToast = false
+        loadSource(for: liveModel, action: .openedRoom) { sourceSession.switchRoom(liveModel) }
+        currentRoom = sourceSession.currentRoom
+    }
+
+    func retryCurrentPlayer() {
+        guard !playbackDiagnosticsEnded, !isTVUIAuditFixture else { return }
+        // Invalidate the failed engine even if resolution returns the same URL.
+        detachPlayer()
+        loadSource(for: currentRoom, action: .retriedPlayback) { sourceSession.beginManualRetry() }
+    }
+
+    func refreshPlayback(reportFailure: Bool) {
+        guard !playbackDiagnosticsEnded, !isTVUIAuditFixture else { return }
+        if currentError != nil || isLiveEnded {
+            retryCurrentPlayer()
+            return
+        }
+        loadSource(for: currentRoom, action: .retriedPlayback, reportFailure: reportFailure) {
+            sourceSession.refreshCurrentRoom(preservingSelection: true)
+        }
+    }
+
+    private func loadSource(
+        for room: LiveModel, action: SupportDiagnosticAction, reportFailure: Bool = false,
+        begin: () -> Task<Void, Never>?
+    ) {
+        statusCheckTask?.cancel()
+        reportRefreshFailure = reportFailure
+        playbackDiagnostics.fetchingSource()
+        let operation = SupportDiagnosticsService.shared.recordAction(
+            action, context: SupportDiagnosticActionContext.room(
+                room, additional: ["silentRefresh": String(action == .retriedPlayback && mediaFence != nil)]
+            )
+        )
+        let task = SupportDiagnosticContext.$operationID.withValue(operation, operation: begin)
+        monitorRetainedMedia(during: task)
+    }
+
     enum PlaybackQualitySelectionResult: Equatable {
         case accepted
         case loginRecovery
         case unchanged
     }
 
-    @MainActor
     func selectPlaybackQuality(cdnIndex: Int, urlIndex: Int) -> PlaybackQualitySelectionResult {
-        guard let selection = RoomPlaybackResolver.selection(
-            in: currentRoomPlayArgs,
-            cdnIndex: cdnIndex,
-            qualityIndex: urlIndex
-        ) else { return .unchanged }
-        guard let action = RoomPlaybackResolver.lockAction(for: selection.quality) else {
-            changePlayUrl(cdnIndex: cdnIndex, urlIndex: urlIndex, selectionOrigin: .user)
+        guard !playbackDiagnosticsEnded else { return .unchanged }
+        let previous = sourceSession.selectionGeneration
+        let operation = selectionOperation(cdn: cdnIndex, quality: urlIndex, automatic: false)
+        let task = SupportDiagnosticContext.$operationID.withValue(operation) {
+            sourceSession.selectQuality(cdnIndex: cdnIndex, qualityIndex: urlIndex)
+        }
+        if sourceSession.selectionGeneration != previous {
+            reportRefreshFailure = false
+            monitorRetainedMedia(during: task)
             return .accepted
         }
-        switch action {
-        case .requestLogin(let message):
+
+        defer { sourceSession.clearQualityNotice() }
+        if let request = sourceSession.authenticationRecovery {
+            pendingLoginRequest = request
             #if DEBUG
             if isTVUIAuditFixture {
                 pendingLoginRequest = AuthenticationRecoveryRequest(pluginIDs: TVUIAuditFixtures.loginPluginIDs)
-                return .loginRecovery
             }
             #endif
-            if let pluginId = SandboxPluginCatalog.platform(for: currentRoom.liveType)?.pluginId {
-                pendingLoginRequest = AuthenticationRecoveryRequest(pluginIDs: [pluginId])
-                return .loginRecovery
-            }
-            showToast(false, title: message)
-        case .showMessage(let message):
-            showToast(false, title: message)
+            return .loginRecovery
         }
+        if let notice = sourceSession.lockedQualityNotice { showToast(false, title: notice) }
         return .unchanged
     }
 
-    @MainActor
-    func changePlayUrl(cdnIndex: Int, urlIndex: Int) {
-        // 恢复协调器的自动切换：同线路内跳过被锁定的档位
-        let target = currentRoomPlayArgs.map {
-            RoomPlaybackResolver.automaticSelection(
-                in: $0,
-                preferredCdnIndex: cdnIndex,
-                preferredQualityIndex: urlIndex,
-                allowsOtherCDN: false
-            )
-        } ?? (cdnIndex: cdnIndex, qualityIndex: urlIndex)
-        changePlayUrl(cdnIndex: target.cdnIndex, urlIndex: target.qualityIndex, selectionOrigin: .automatic)
+    private func selectionOperation(cdn: Int, quality: Int, automatic: Bool) -> UUID? {
+        guard !isTVUIAuditFixture, let args = currentRoomPlayArgs,
+              currentCdnIndex != cdn || currentQualityIndex != quality,
+              let selection = RoomPlaybackResolver.selection(in: args, cdnIndex: cdn, qualityIndex: quality),
+              !RoomPlaybackResolver.isLocked(selection.quality) else { return nil }
+        return recordSelection(currentCdnIndex != cdn ? .selectedLine : .selectedQuality,
+                               line: args[cdn], index: cdn, quality: selection.quality,
+                               qualityIndex: quality, automatic: automatic)
     }
 
-    @MainActor
-    private func changePlayUrl(
-        cdnIndex: Int,
-        urlIndex: Int,
-        selectionOrigin: PlaybackSelectionOrigin,
-        reportRefreshFailure: Bool = false
-    ) {
-#if DEBUG
-        if isTVUIAuditFixture {
-            selectTVUIAuditQuality(cdnIndex: cdnIndex, qualityIndex: urlIndex)
-            return
-        }
-#endif
-        guard !playbackDiagnosticsEnded else { return }
-        guard let playArgs = currentRoomPlayArgs, !playArgs.isEmpty,
-              playArgs.indices.contains(cdnIndex) else {
-            isLoading = false
-            return
-        }
-
-        let currentCdn = playArgs[cdnIndex]
-        guard currentCdn.qualitys.indices.contains(urlIndex) else { return }
-        completePendingReopen()
-        cancelPlaybackRequests()
-        playbackSelectionGeneration = UUID()
-        renewLiveStatusPolling()
-        playbackDiagnostics.interruptStartup()
-
-        let selectionOperationID: UUID?
-        if currentPlayURL != nil, currentCdnIndex != cdnIndex || currentQualityIndex != urlIndex {
-            selectionOperationID = SupportDiagnosticsService.shared.recordAction(
-                currentCdnIndex != cdnIndex ? .selectedLine : .selectedQuality,
-                context: SupportDiagnosticActionContext.selection(
-                    room: currentRoom,
-                    lineIndex: cdnIndex,
-                    lineName: currentCdn.displayName ?? currentCdn.cdn,
-                    qualityIndex: urlIndex,
-                    qualityName: currentCdn.qualitys[urlIndex].title,
-                    playerKernel: diagnosticPlayerKernel,
-                    additional: ["selection": selectionOrigin.rawValue]
-                )
-            )
-        } else {
-            selectionOperationID = nil
-        }
-
-        // 逻辑会话 = 本次进房(roomId)。同 key 时协调器内部早退,自身的 switchCDN/refresh
-        // 不会重置熔断预算;仅首次进房真正复位。
-        recoveryCoordinator.episodeChanged(streamKey: currentRoom.roomId)
-
-        let tappedSelection = RoomPlaybackResolver.selection(
-            in: playArgs,
-            cdnIndex: cdnIndex,
-            qualityIndex: urlIndex
-        )
-        let currentQuality = currentCdn.qualitys[urlIndex]
-        if RoomPlaybackResolver.requiresRefreshOnSelect(currentQuality) {
-            let debugContext = RoomPlaybackDebugContext(
-                tappedSelection: tappedSelection,
-                effectiveSelection: tappedSelection
-            )
-            currentPlayQualityString = currentQuality.title
-            currentPlayQualityQn = currentQuality.qn
-            self.currentCdnIndex = cdnIndex
-            self.currentQualityIndex = urlIndex
-
-            // 在 applyPlayURL 之前先决定播放内核，避免首次起播沿用 PlayerOptions 默认 [KSAVPlayer]
-            // 导致 FLV 流被 AVPlayer 收到后报 AVError -11850(serverIncorrectlyConfigured) 卡住。
-            let resolved = resolvePlayerTypes(quality: currentQuality, cdnIndex: cdnIndex, urlIndex: urlIndex)
-            applyResolvedPlayerTypes(resolved.playerTypes)
-            recordAutomaticPlaybackConfiguration(
-                cdn: currentCdn,
-                quality: currentQuality,
-                cdnIndex: cdnIndex,
-                qualityIndex: urlIndex
-            )
-
-            applyPlayURL(
-                quality: currentQuality,
-                cdn: currentCdn,
-                debugContext: debugContext,
-                reportRefreshFailure: reportRefreshFailure,
-                diagnosticOperationID: selectionOperationID
-            )
-            return
-        }
-
-        let resolved = resolvePlayerTypes(quality: currentQuality, cdnIndex: cdnIndex, urlIndex: urlIndex)
-        let effectiveSelection = resolved.resolvedSelection ?? tappedSelection
-        let effectiveQuality = effectiveSelection?.quality ?? currentQuality
-        let debugContext = RoomPlaybackDebugContext(
-            tappedSelection: tappedSelection,
-            effectiveSelection: effectiveSelection
-        )
-
-        currentPlayQualityString = effectiveQuality.title
-        currentPlayQualityQn = effectiveQuality.qn
-        self.currentCdnIndex = effectiveSelection?.cdnIndex ?? cdnIndex
-        self.currentQualityIndex = effectiveSelection?.qualityIndex ?? urlIndex
-
-        applyResolvedPlayerTypes(resolved.playerTypes)
-        let effectiveCdn = effectiveSelection.map { playArgs[$0.cdnIndex] } ?? currentCdn
-        recordAutomaticPlaybackConfiguration(
-            cdn: effectiveCdn,
-            quality: effectiveQuality,
-            cdnIndex: self.currentCdnIndex,
-            qualityIndex: self.currentQualityIndex
-        )
-
-        if let resolvedURL = resolved.overrideURL {
-            setPlayURL(resolvedURL, source: "resolved", debugContext: debugContext)
-            currentPlayQualityString = resolved.overrideTitle ?? effectiveQuality.title
-            isLoading = false
-            return
-        }
-
-        applyPlayURL(
-            quality: effectiveQuality,
-            cdn: effectiveCdn,
-            debugContext: debugContext,
-            reportRefreshFailure: reportRefreshFailure,
-            diagnosticOperationID: selectionOperationID
-        )
-    }
-
-    enum PlaybackSelectionOrigin: String {
-        case automatic
-        case user
-    }
-
-    @MainActor
-    private func recordAutomaticPlaybackConfiguration(
-        cdn: LiveQualityModel,
-        quality: LiveQualityDetail,
-        cdnIndex: Int,
-        qualityIndex: Int
-    ) {
-        guard currentPlayURL == nil, SupportDiagnosticContext.operationID != nil else { return }
+    private func recordSelection(
+        _ action: SupportDiagnosticAction, line: LiveQualityModel, index: Int,
+        quality: LiveQualityDetail, qualityIndex: Int, automatic: Bool
+    ) -> UUID? {
         SupportDiagnosticsService.shared.recordAction(
-            .playbackConfigured,
-            context: SupportDiagnosticActionContext.selection(
-                room: currentRoom,
-                lineIndex: cdnIndex,
-                lineName: cdn.displayName ?? cdn.cdn,
-                qualityIndex: qualityIndex,
-                qualityName: quality.title,
-                playerKernel: diagnosticPlayerKernel,
-                additional: ["selection": "automatic"]
+            action, context: SupportDiagnosticActionContext.selection(
+                room: currentRoom, lineIndex: index, lineName: line.displayName ?? line.cdn,
+                qualityIndex: qualityIndex, qualityName: quality.title,
+                playerKernel: playerOption.playerTypes.first.map { String(describing: $0) },
+                additional: ["selection": automatic ? "automatic" : "user"]
             )
         )
     }
 
-    private var diagnosticPlayerKernel: String? {
-        playerOption.playerTypes.first.map(playerTypeName(for:))
-    }
-
-    private struct PlayerTypeResult {
-        let playerTypes: [MediaPlayerProtocol.Type]
-        let overrideURL: URL?
-        let overrideTitle: String?
-        let resolvedSelection: RoomPlaybackSelection?
-    }
-
-    @MainActor
-    private func resolvePlayerTypes(quality: LiveQualityDetail, cdnIndex: Int, urlIndex: Int) -> PlayerTypeResult {
-        let applied = KSPlayerSessionConfigurator.apply(
-            quality: quality,
-            to: playerOption,
-            fallbackUserAgent: "libmpv",
-            liveReconnectPolicy: .playerManaged
+    private func assignSource(
+        _ quality: LiveQualityDetail, url: URL, policy: RoomSourceSession.LiveReconnectPolicy
+    ) {
+        let fence = sourceSession.callbackFence
+        guard sourceSession.accepts(fence), let line = currentRoomPlayArgs?[currentCdnIndex] else { return }
+        let firstAssignment = mediaFence == nil
+        statusCheckTask?.cancel()
+        resolvingWithMedia = false
+        pendingPlayerFinish = nil
+        reportRefreshFailure = false
+        let options = KSPlayerRetryClassifier.makeRetryOptions(
+            quality: quality, fallbackUserAgent: "libmpv", liveReconnectPolicy: KSPlayerLiveReconnectPolicy(policy)
+        ) { options in
+            options.registerRemoteControll = false
+            options.syncSystemRate = SettingStore().syncSystemRate
+        }
+        playerOption = options
+        isOnDemand = !recoveryCoordinator.isLive
+        if !isTVUIAuditFixture {
+            if firstAssignment, SupportDiagnosticContext.operationID != nil {
+                _ = recordSelection(.playbackConfigured, line: line, index: currentCdnIndex,
+                                    quality: quality, qualityIndex: currentQualityIndex, automatic: true)
+            }
+            let native = DirectStreamPlatformIdentity.isDirectStream(currentRoom.liveType)
+                || PlaylistPlatformIdentity.isPlaylist(currentRoom.liveType)
+            BugsnagBootstrap.setLiveContext(platform: native ? nil : currentRoom.liveType.rawValue,
+                                            roomID: native ? nil : currentRoom.roomId)
+            BugsnagBootstrap.setPlayerKernel(options.playerTypes.map { String(describing: $0) }.joined(separator: ","))
+        }
+        playbackDiagnostics.sourceAssigned(
+            pluginID: SandboxPluginCatalog.platform(for: currentRoom.liveType)?.pluginId ?? currentRoom.liveType.rawValue,
+            lineID: line.cdn, line: currentCdnIndex, quality: currentQualityIndex
         )
-        let plan = applied.plan
-        isOnDemand = !plan.isLive
-        recoveryCoordinator.playbackConfigured(isLive: plan.isLive)
+        if playbackDiagnosticsSuspended { playbackDiagnostics.interruptStartup() }
 
-        return PlayerTypeResult(
-            playerTypes: applied.playerTypes,
-            overrideURL: plan.overrideURL,
-            overrideTitle: plan.overrideTitle,
-            resolvedSelection: plan.resolvedSelection
-        )
-    }
-
-    @MainActor
-    private func applyResolvedPlayerTypes(_ playerTypes: [MediaPlayerProtocol.Type]) {
-        guard let first = playerTypes.first else { return }
-        let second = playerTypes.dropFirst().first
-        applyPlayerTypes(first: first, second: second)
-    }
-
-    @MainActor
-    private func setPlayURL(
-        _ url: URL,
-        source: String,
-        debugContext: RoomPlaybackDebugContext? = nil
-    ) {
-        logSelectedStreamBeforePlayback(source: source, debugContext: debugContext)
-        #if canImport(KSPlayer)
-        if let layer = playerCoordinator?.playerLayer, layer.url == url {
-            recordAssignedSource()
-            currentPlayURL = url
-            livePlayerCallbacks.reopen(layer, url: url, options: playerOption)
-            recoveryCoordinator.urlChanged(url)
-            return
-        }
-        #endif
-        if currentPlayURL == url {
-            pendingReopenURL = url
-            currentPlayURL = nil
-            let fence = callbackFence
-            Task { @MainActor [weak self] in
-                await Task.yield()
-                guard let self, self.accepts(fence) else { return }
-                self.completePendingReopen()
-            }
-            return
-        }
-
-        recordAssignedSource()
-        currentPlayURL = url
-        // token 滚动等 URL 变化:仅更新协调器记录,不重置起播计时/熔断(修 Bug A)。
-        recoveryCoordinator.urlChanged(url)
-    }
-
-    @MainActor
-    private func logSelectedStreamBeforePlayback(
-        source: String,
-        debugContext: RoomPlaybackDebugContext?
-    ) {
-        let playerNames = playerOption.playerTypes.map { playerTypeName(for: $0) }
-        let selectedPlayers = playerNames.isEmpty ? "未设置" : playerNames.joined(separator: ",")
-        let tapped = debugContext?.tappedSelection
-        let effective = debugContext?.effectiveSelection
-        let message = "[PlayerDebug][tvOS][WillPlay] source=\(source), tapped=\(tapped?.qualityIndex ?? -1), line=\(effective?.cdnIndex ?? currentCdnIndex), quality=\(effective?.qualityIndex ?? currentQualityIndex), players=\(selectedPlayers)"
-        Logger.debug(message, category: .player)
-        let nativeSource = DirectStreamPlatformIdentity.isDirectStream(currentRoom.liveType)
-            || PlaylistPlatformIdentity.isPlaylist(currentRoom.liveType)
-        BugsnagBootstrap.setLiveContext(platform: nativeSource ? nil : currentRoom.liveType.rawValue,
-                                        roomID: nativeSource ? nil : currentRoom.roomId)
-        BugsnagBootstrap.setPlayerKernel(selectedPlayers)
-    }
-
-    private func playerTypeName(for playerType: MediaPlayerProtocol.Type) -> String {
-        let name = String(describing: playerType)
-        return name
-            .replacingOccurrences(of: "AngelLiveDependencies.", with: "")
-            .replacingOccurrences(of: "KSPlayer.", with: "")
-    }
-
-    @MainActor
-    private func applyPlayURL(
-        quality: LiveQualityDetail,
-        cdn: LiveQualityModel,
-        debugContext: RoomPlaybackDebugContext,
-        reportRefreshFailure: Bool,
-        diagnosticOperationID: UUID? = nil
-    ) {
-        if let diagnosticOperationID {
-            SupportDiagnosticContext.$operationID.withValue(diagnosticOperationID) {
-                applyPlayURL(quality: quality, cdn: cdn, debugContext: debugContext,
-                             reportRefreshFailure: reportRefreshFailure)
-            }
-            return
-        }
-        if RoomPlaybackResolver.shouldRefreshPlaybackOnSelection(quality, currentPlayURL: currentPlayURL) {
-            fetchRefreshedPlayURL(
-                quality: quality,
-                cdn: cdn,
-                cdnIndex: currentCdnIndex,
-                urlIndex: currentQualityIndex,
-                debugContext: debugContext,
-                reportRefreshFailure: reportRefreshFailure
-            )
-            return
-        }
-
-        if let url = RoomPlaybackResolver.playableURL(for: quality) {
-            setPlayURL(url, source: "direct", debugContext: debugContext)
-        } else if reportRefreshFailure {
-            reportUnavailableRefreshSource()
-        }
-        isLoading = false
-    }
-
-    private func fetchRefreshedPlayURL(
-        quality: LiveQualityDetail,
-        cdn: LiveQualityModel,
-        cdnIndex: Int,
-        urlIndex: Int,
-        debugContext: RoomPlaybackDebugContext,
-        reportRefreshFailure: Bool
-    ) {
-        guard let parsePlatform = SandboxPluginCatalog.platform(for: currentRoom.liveType) else {
-            if reportRefreshFailure { reportUnavailableRefreshSource() }
-            isLoading = false
-            return
-        }
-        isLoading = true
-
-        let fence = callbackFence
-        qualitySwitchTask = Task { @MainActor [weak self] in
-            guard let self, self.accepts(fence) else { return }
-            let resolvedQuality: LiveQualityDetail
-            let source: String
-            do {
-                resolvedQuality = try await RoomPlaybackPreparer.prepare(
-                    roomId: fence.room.roomId, cdn: cdn, quality: quality, plugin: parsePlatform
-                )
-                source = "refreshPlayback"
-            } catch is CancellationError {
-                if self.accepts(fence) {
-                    self.qualitySwitchTask = nil
-                    self.isLoading = false
-                    self.deliverPendingPlayerFinish()
-                }
-                return
-            } catch {
-                resolvedQuality = quality
-                source = "direct-fallback"
-            }
-            guard self.accepts(fence) else { return }
-            self.qualitySwitchTask = nil
-            self.applyPreparedPlayURL(resolvedQuality, cdnIndex: cdnIndex, urlIndex: urlIndex,
-                                      source: source, debugContext: debugContext,
-                                      reportRefreshFailure: reportRefreshFailure)
-            self.deliverPendingPlayerFinish()
-        }
-    }
-
-    @MainActor
-    private func applyPreparedPlayURL(
-        _ quality: LiveQualityDetail,
-        cdnIndex: Int,
-        urlIndex: Int,
-        source: String,
-        debugContext: RoomPlaybackDebugContext,
-        reportRefreshFailure: Bool
-    ) {
-        let resolved = resolvePlayerTypes(quality: quality, cdnIndex: cdnIndex, urlIndex: urlIndex)
-
-        currentPlayQualityString = resolved.overrideTitle ?? quality.title
-        currentPlayQualityQn = quality.qn
-        applyResolvedPlayerTypes(resolved.playerTypes)
-
-        if let resolvedURL = resolved.overrideURL {
-            setPlayURL(resolvedURL, source: source, debugContext: debugContext)
-        } else if let url = RoomPlaybackResolver.playableURL(for: quality) {
-            setPlayURL(url, source: source, debugContext: debugContext)
-        } else if reportRefreshFailure {
-            reportUnavailableRefreshSource()
-        }
-        isLoading = false
-    }
-
-    @MainActor
-    private func reportUnavailableRefreshSource() {
-        playbackDiagnostics.sourceUnavailable()
-        showToast(false, title: "刷新失败，暂无可用播放地址")
-    }
-    
-    /// 恢复协调器是否正在自动续播(重新取参/切源)。用于静默刷新,避免全屏错误页打断。
-    @MainActor
-    private var isPlaybackRecovering: Bool {
-        if case .recovering = _recoveryCoordinator?.phase { return true }
-        return false
-    }
-
-    /**
-     获取播放参数。
-     
-     - Parameters:
-       - silent: 已在播时的续播重取;不全屏 loading/错误页抢 UI。
-    */
-    @MainActor
-    func getPlayArgs(silent: Bool = false, diagnosticAction: SupportDiagnosticAction = .openedRoom,
-                     reportRefreshFailure: Bool = false) {
-        guard !isTVUIAuditFixture else { return }
-        guard !playbackDiagnosticsEnded else { return }
-        completePendingReopen()
-        cancelPlaybackRequests()
-        playbackRequestGeneration = UUID()
-        renewLiveStatusPolling()
-        let fence = callbackFence
-        playbackDiagnostics.fetchingSource()
-        if !silent {
-            hasError = false
-            currentError = nil
-            errorMessage = ""
-            displayState = .loading
-            isLoading = true
-        }
-        playArgsTask = Task {
-            guard accepts(fence) else { return }
-            defer {
-                if accepts(fence) {
-                    playArgsTask = nil
-                    deliverPendingPlayerFinish()
-                }
-            }
-            let room = fence.room
-            do {
-                guard let platform = SandboxPluginCatalog.platform(for: room.liveType) else {
-                    throw LiveParseError.liveParseError("不支持的平台", "\(currentRoom.liveType)")
-                }
-                let operationID = SupportDiagnosticsService.shared.recordAction(
-                    diagnosticAction,
-                    context: SupportDiagnosticActionContext.room(
-                        room,
-                        additional: ["silentRefresh": String(silent)]
-                    )
-                )
-                try await SupportDiagnosticContext.$operationID.withValue(operationID) {
-                    let playArgs = try await LiveParseJSPlatformManager.getPlayArgs(
-                        platform: platform,
-                        roomId: room.roomId,
-                        userId: room.userId
-                    )
-                    await self.updateCurrentRoomPlayArgs(playArgs, fence: fence,
-                                                         reportRefreshFailure: reportRefreshFailure)
-                }
-            } catch is CancellationError {
-                if accepts(fence) { isLoading = false }
-            } catch {
-                guard accepts(fence) else { return }
-                playbackDiagnostics.sourceUnavailable()
-                isLoading = false
-                // 恢复过程中取参失败:交给协调器继续阶梯,不立刻进错误页
-                if silent || isPlaybackRecovering {
-                    if reportRefreshFailure { showToast(false, title: "刷新失败，请稍后重试") }
-                    return
-                }
-                // 插件明确返回 NOT_LIVE：显示已下播状态，而不是错误页
-                if error.isNotLive {
-                    displayState = .streamerOffline
-                    return
-                }
-                hasError = true
-                currentError = error
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-    
-    @MainActor
-    private func updateCurrentRoomPlayArgs(
-        _ playArgs: [LiveQualityModel], fence: PlaybackCallbackFence, reportRefreshFailure: Bool
-    ) async {
-        guard accepts(fence) else { return }
-        var preferredIndex = currentCdnIndex
-        if !hasSelectedInitialPlayback {
-            let pluginID = SandboxPluginCatalog.platform(for: currentRoom.liveType)?.pluginId ?? currentRoom.liveType.rawValue
-            if let learned = await CDNPreferenceStore.shared.preferredIndex(in: playArgs, pluginID: pluginID) {
-                preferredIndex = learned
-            }
-            guard accepts(fence) else { return }
-            if preferredIndex != currentCdnIndex {
-                playbackDiagnostics.preferenceApplied(originalIndex: currentCdnIndex, chosenIndex: preferredIndex)
-            }
-        }
-        if playArgs.isEmpty {
-            if reportRefreshFailure {
-                reportUnavailableRefreshSource()
-                isLoading = false
-                return
-            }
-            self.currentRoomPlayArgs = playArgs
-            playbackDiagnostics.sourceUnavailable()
-            self.isLoading = false
-            if !isPlaybackRecovering {
-                showToast(false, title: "获取直播间信息失败")
-            }
-            return
-        }
-
-        // 重新取参后尽量保持当前线路/清晰度,避免无感续播跳回默认档
-        let firstLoad = currentPlayURL == nil
-        // 自动选择跳过插件标记为登录/会员才能看的档位（全部被锁时保持原逻辑）
-        let clamped = if !hasSelectedInitialPlayback {
-            RoomPlaybackResolver.initialSelection(
-                in: playArgs,
-                preferredCdnIndex: preferredIndex,
-                preference: appViewModel.playerSettingsViewModel.defaultPlaybackQuality
-            )
+        if !firstAssignment, let layer = playerCoordinator.playerLayer, layer.url == url {
+            bindCallbacks(for: fence)
+            livePlayerCallbacks.reopen(layer, url: url, options: options)
         } else {
-            RoomPlaybackResolver.automaticSelection(
-                in: playArgs,
-                preferredCdnIndex: preferredIndex,
-                preferredQualityIndex: currentQualityIndex
-            )
-        }
-        if reportRefreshFailure, RoomPlaybackResolver.selection(
-            in: playArgs, cdnIndex: clamped.cdnIndex, qualityIndex: clamped.qualityIndex
-        ) == nil {
-            reportUnavailableRefreshSource()
-            isLoading = false
-            return
-        }
-        self.currentRoomPlayArgs = playArgs
-        // Source resolution has committed. Selecting its quality must not cancel its own task.
-        playArgsTask = nil
-        self.changePlayUrl(
-            cdnIndex: clamped.cdnIndex,
-            urlIndex: clamped.qualityIndex,
-            selectionOrigin: .automatic,
-            reportRefreshFailure: reportRefreshFailure
-        )
-        hasSelectedInitialPlayback = true
-
-        // 开一个定时，检查主播是否已经下播(仅首次装表,避免续播重复挂 timer)
-        if firstLoad, liveFlagTimer == nil,
-           appViewModel.playerSettingsViewModel.openExitPlayerViewWhenLiveEnd,
-           PlatformHostBehavior.supportsLiveEndPolling(for: currentRoom.liveType) {
-            let interval = TimeInterval(appViewModel.playerSettingsViewModel.openExitPlayerViewWhenLiveEndSecond)
-            liveFlagTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
-                guard let self else { timer.invalidate(); return }
-                MainActor.assumeIsolated { self.liveStatusPollingSession?.poll() }
-            }
-            renewLiveStatusPolling()
+            // A retired SwiftUI surface may dismantle after the next one mounts.
+            // Give its resetPlayer() a separate coordinator and media sender.
+            livePlayerCallbacks.unbind()
+            playerCoordinator.resetPlayer()
+            playerCoordinator = KSVideoPlayer.Coordinator()
+            bindCallbacks(for: fence)
         }
 
-        // 仅首次进房拉弹幕;续播重取参数不重连弹幕
-        if firstLoad, appViewModel.danmuSettingsViewModel.showDanmu {
-            getDanmuInfo()
+        if firstAssignment, !isTVUIAuditFixture {
+            startLiveStatusPollingIfNeeded()
+            if appViewModel.danmuSettingsViewModel.showDanmu { getDanmuInfo() }
+        }
+        renewLiveStatusPolling()
+    }
+
+    private func sourceFailed(room: LiveModel) {
+        guard room == currentRoom, !playbackDiagnosticsEnded else { return }
+        playbackDiagnostics.sourceUnavailable()
+        if reportRefreshFailure, currentPlayURL != nil {
+            showToast(false, title: "刷新失败，请稍后重试")
+        }
+        reportRefreshFailure = false
+        if currentPlayURL != nil, currentError == nil, !isLiveEnded { resumeRetainedMedia() }
+    }
+
+    // A refresh or quality preparation can outlive the stream it is replacing.
+    // Keep its finish only until a replacement commits or the request fails.
+    private func monitorRetainedMedia(during task: Task<Void, Never>?) {
+        guard let task, currentPlayURL != nil else { return }
+        statusCheckTask?.cancel()
+        pendingPlayerFinish = nil
+        resolvingWithMedia = true
+        let fence = sourceSession.callbackFence
+        bindCallbacks(for: fence)
+        renewLiveStatusPolling()
+        Task { @MainActor [weak self] in
+            await task.value
+            // A cancelled preparation can return without either source callback.
+            guard let self, self.resolvingWithMedia, self.sourceSession.accepts(fence) else { return }
+            self.resumeRetainedMedia()
         }
     }
-    
-    @MainActor func setPlayerDelegate(playerCoordinator: KSVideoPlayer.Coordinator) {
-        guard !playbackDiagnosticsEnded else { return }
-        self.playerCoordinator = playerCoordinator
-        #if canImport(KSPlayer)
-        if let layer = playerCoordinator.playerLayer { livePlayerCallbacks.bind(to: layer) }
-        livePlayerCallbacks.onPlaybackTime = { [weak self] layer, time, total in
-            self?.player(layer: layer, currentTime: time, totalTime: total)
+
+    private func resumeRetainedMedia() {
+        resolvingWithMedia = false
+        reportRefreshFailure = false
+        bindCallbacks(for: sourceSession.callbackFence)
+        renewLiveStatusPolling()
+        let finish = pendingPlayerFinish
+        pendingPlayerFinish = nil
+        if let finish, let layer = watchedPlayerLayer, finish.player === layer.player {
+            handleFinish(layer, error: finish.error, fence: finish.fence)
         }
-        #endif
-        // Keep the Coordinator as KSPlayerLayerDelegate so its published state,
-        // time model, and tvOS controls continue receiving every engine event.
+    }
+
+    private func startLiveStatusPollingIfNeeded() {
+        guard liveFlagTimer == nil, appViewModel.playerSettingsViewModel.openExitPlayerViewWhenLiveEnd,
+              PlatformHostBehavior.supportsLiveEndPolling(for: currentRoom.liveType) else { return }
+        let interval = TimeInterval(appViewModel.playerSettingsViewModel.openExitPlayerViewWhenLiveEndSecond)
+        liveFlagTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.liveStatusPollingSession?.poll() }
+        }
+    }
+
+    // MARK: - KSPlayer
+
+    private func bindCallbacks(for fence: PlaybackCallbackFence) {
+        guard sourceSession.accepts(fence) else { return }
+        mediaFence = fence
+        livePlayerCallbacks.diagnostics = playbackDiagnostics
+        if let layer = playerCoordinator.playerLayer { livePlayerCallbacks.bind(to: layer) }
+        livePlayerCallbacks.onPlaybackTime = { [weak self] layer, time, _ in
+            guard let self, self.accepts(layer, fence: fence) else { return }
+            self.playbackDiagnostics.observeMediaTime(time, on: layer)
+        }
         playerCoordinator.onStateChanged = { [weak self] layer, state in
-            self?.player(layer: layer, state: state)
+            self?.handleState(layer, state: state, fence: fence)
         }
         playerCoordinator.onFinish = { [weak self] layer, error in
-            self?.player(layer: layer, finish: error)
+            self?.handleFinish(layer, error: error, fence: fence)
+        }
+
+        guard !isTVUIAuditFixture, DirectStreamPlatformIdentity.isDirectStream(fence.room.liveType) else { return }
+        // The media delegate and the recovery sampler can both observe the first advance.
+        let markStarted: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.sourceSession.accepts(fence), self.hasObservedPlaybackProgress else { return }
+                await self.sourceSession.markPlaybackStartedIfNeeded()
+            }
+        }
+        if playbackDiagnostics.hasCurrentSourceProgress {
+            markStarted()
+        } else {
+            withObservationTracking {
+                _ = playbackDiagnostics.hasCurrentSourceProgress
+            } onChange: { markStarted() }
+        }
+    }
+
+    func mountPlayer(_ coordinator: KSVideoPlayer.Coordinator) {
+        guard coordinator === playerCoordinator, let fence = mediaFence, sourceSession.accepts(fence),
+              let layer = coordinator.playerLayer, layer.url == currentPlayURL else { return }
+        livePlayerCallbacks.bind(to: layer)
+        recoveryCoordinator.start()
+        layer.play()
+    }
+
+    private func accepts(_ layer: KSPlayerLayer, fence: PlaybackCallbackFence) -> Bool {
+        sourceSession.accepts(fence) && playerCoordinator.playerLayer === layer
+            && layer.url == currentPlayURL && livePlayerCallbacks.isBound(to: layer)
+    }
+
+    private func handleState(_ layer: KSPlayerLayer, state: KSPlayerState, fence: PlaybackCallbackFence) {
+        guard sourceSession.accepts(fence), playerCoordinator.playerLayer === layer,
+              layer.url == currentPlayURL else { return }
+        // KSPlayer can replace its sender when it falls back to a second engine.
+        livePlayerCallbacks.bind(to: layer)
+        let engineState = mapKSPlayerEngineState(state)
+        playbackDiagnostics.engineStateChanged(engineState, isPlaying: layer.player.isPlaying)
+        playbackDiagnostics.observeMediaState(state, on: layer)
+        isPlaying = layer.player.isPlaying
+        userPaused = !isPlaying
+        if state == .paused { showControlView = true }
+        if isPlaying {
+            let player = layer.player
+            Task { @MainActor [weak self, weak layer, weak player] in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard let self, let layer, self.accepts(layer, fence: fence),
+                      layer.player === player, layer.player.isPlaying else { return }
+                self.showControlView = false
+            }
+        }
+        if state == .readyToPlay, let start = sourceSession.currentQuality?.playbackHints?.startPositionSeconds,
+           start > 0 {
+            livePlayerCallbacks.seekToStartPosition(TimeInterval(start), on: layer)
+        }
+        // KSPlayer follows .playedToTheEnd with finish(nil). Classify that pair once.
+        if state != .playedToTheEnd { recoveryCoordinator.stateChanged(engineState) }
+    }
+
+    private func handleFinish(_ layer: KSPlayerLayer, error: Error?, fence: PlaybackCallbackFence) {
+        guard accepts(layer, fence: fence) else { return }
+        let classification = KSPlayerRetryClassifier.classify(error)
+        guard classification != .cancelled else { return }
+        if resolvingWithMedia {
+            if pendingPlayerFinish?.player !== layer.player || pendingPlayerFinish?.error == nil || error != nil {
+                pendingPlayerFinish = (layer.player, error, fence)
+            }
+            return
+        }
+        switch classification {
+        case .cancelled:
+            return
+        case .streamEnded:
+            if let error, error.isNotLive {
+                sourceSession.reportPlaybackFailure(error, for: fence)
+            } else {
+                recoveryCoordinator.finished(error: nil)
+            }
+        case .transientNetworkIO:
+            recoveryCoordinator.finished(error: error)
+        case .authenticationRequired:
+            guard let error else { return }
+            if !error.isAuthRequired, let platform = SandboxPluginCatalog.platform(for: fence.room.liveType),
+               !DirectStreamPlatformIdentity.isDirectStream(fence.room.liveType),
+               !PlaylistPlatformIdentity.isPlaylist(fence.room.liveType) {
+                sourceSession.reportPlaybackFailure(
+                    PluginAuthenticationRequiredError(pluginIDs: [platform.pluginId]), for: fence
+                )
+            } else {
+                sourceSession.reportPlaybackFailure(error, for: fence)
+            }
+        case .fatalDecode, .unknown:
+            if let error { checkLiveStatusOnError(error: error, fence: fence) }
         }
     }
 
     @MainActor func togglePlayPause() {
         if userPaused {
-            playerCoordinator?.playerLayer?.play()
+            playerCoordinator.playerLayer?.play()
             userPaused = false
         } else {
-            playerCoordinator?.playerLayer?.pause()
+            playerCoordinator.playerLayer?.pause()
             userPaused = true
         }
     }
 
-    @MainActor
-    private func applyPlayerTypes(first: MediaPlayerProtocol.Type, second: MediaPlayerProtocol.Type?) {
-        if let second {
-            playerOption.playerTypes = [first, second]
-        } else {
-            playerOption.playerTypes = [first]
-        }
-    }
-
-    
     func getDanmuInfo() {
         guard !playbackDiagnosticsEnded else { return }
         guard !isTVUIAuditFixture else { return }
@@ -987,34 +639,6 @@ final class RoomInfoViewModel {
         guard !playbackDiagnosticsEnded else { return }
         playbackDiagnosticsSuspended = false
         isDanmakuTranslationSuspended = false
-    }
-
-    @MainActor
-    func refreshPlayback() {
-        refreshPlayback(reportFailure: false)
-    }
-
-    @MainActor
-    func refreshPlayback(reportFailure: Bool) {
-        guard !playbackDiagnosticsEnded, !isTVUIAuditFixture else { return }
-        // 续播重取播放参数:不重连弹幕、尽量静默
-        let silent = currentPlayURL != nil
-        if !silent, appViewModel.danmuSettingsViewModel.showDanmu {
-            disConnectSocket()
-        }
-        getPlayArgs(silent: silent, diagnosticAction: .retriedPlayback,
-                    reportRefreshFailure: reportFailure)
-    }
-
-    @MainActor
-    func retryCurrentPlayer() {
-        guard !playbackDiagnosticsEnded else { return }
-        pendingPlayerFinish = nil
-        completePendingReopen()
-        cancelPlaybackRequests()
-        playbackRequestGeneration = UUID()
-        renewLiveStatusPolling()
-        playerCoordinator?.playerLayer?.play()
     }
 
     func showToast(_ success: Bool, title: String, hideAfter: TimeInterval? = 1.5) {
@@ -1111,14 +735,14 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
     private func renewLiveStatusPolling() {
         guard liveFlagTimer != nil else { return }
         liveStatusPollingSession?.stop()
-        let fence = callbackFence
+        let fence = sourceSession.callbackFence
         let room = fence.room
         liveStatusPollingSession = LiveStatusPollingSession(check: {
             try await ApiManager.getCurrentRoomLiveState(
                 roomId: room.roomId, userId: room.userId, liveType: room.liveType
             )
         }, onEnded: { [weak self] in
-            guard let self, self.accepts(fence) else { return }
+            guard let self, self.sourceSession.accepts(fence) else { return }
             self.stopLiveStatusPolling()
             NotificationCenter.default.post(name: SimpleLiveNotificationNames.playerEndPlay, object: nil)
         }, onFailure: { _ in
@@ -1142,199 +766,6 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
         stopLiveStatusPolling()
     }
 
-    @MainActor func reloadRoom(liveModel: LiveModel) {
-        guard !playbackDiagnosticsEnded else { return }
-        pendingReopenURL = nil
-        pendingPlayerFinish = nil
-        cancelPlaybackRequests()
-        _playbackDiagnostics?.end()
-        _playbackDiagnostics = nil
-        _recoveryCoordinator?.stop()
-        _recoveryCoordinator = nil
-        hasSelectedInitialPlayback = false
-        playbackRequestGeneration = UUID()
-        playbackSelectionGeneration = UUID()
-        stopLiveStatusPolling()
-        currentPlayURL = nil
-        currentRoomPlayArgs = nil
-        currentCdnIndex = 0
-        currentQualityIndex = 0
-        currentPlayQualityString = "清晰度"
-        currentPlayQualityQn = 0
-        pendingLoginRequest = nil
-        currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: liveModel)
-        currentRoomLikeLoading = false
-        showToast = false
-        disConnectSocket()
-        KSOptions.isAutoPlay = true
-        KSOptions.isSecondOpen = true
-        subtitlePlayback.stop()
-        self.currentRoom = liveModel
-        isOnDemand = false
-        getPlayArgs()
-        recoveryCoordinator.start()
-    }
-}
-
-extension RoomInfoViewModel: KSPlayerLayerDelegate {
-    
-    private func acceptsPlayerCallback(from layer: KSPlayerLayer) -> Bool {
-        watchedPlayerLayer === layer
-    }
-
-    // A silent refresh leaves the old source playing. If it ends while resolving,
-    // a successful replacement supersedes that event; a failed one still needs recovery.
-    private func deferPlayerFinishIfResolving(layer: KSPlayerLayer, error: Error?) -> Bool {
-        guard playArgsTask != nil || qualitySwitchTask != nil else { return false }
-        if pendingPlayerFinish?.player !== layer.player || pendingPlayerFinish?.error == nil || error != nil {
-            pendingPlayerFinish = (layer, layer.player, error)
-        }
-        return true
-    }
-
-    private func deliverPendingPlayerFinish() {
-        guard playArgsTask == nil, qualitySwitchTask == nil, let finish = pendingPlayerFinish else { return }
-        pendingPlayerFinish = nil
-        guard finish.layer.player === finish.player else { return }
-        player(layer: finish.layer, finish: finish.error)
-    }
-
-    func player(layer: KSPlayer.KSPlayerLayer, state: KSPlayer.KSPlayerState) {
-        #if canImport(KSPlayer)
-        if !playbackDiagnosticsEnded, playerCoordinator?.playerLayer === layer {
-            livePlayerCallbacks.bind(to: layer)
-        }
-        #endif
-        guard acceptsPlayerCallback(from: layer) else { return }
-        playbackDiagnostics.engineStateChanged(mapKSPlayerEngineState(state), isPlaying: layer.player.isPlaying)
-        #if canImport(KSPlayer)
-        playbackDiagnostics.observeMediaState(state, on: layer)
-        #endif
-        isPlaying = layer.player.isPlaying
-        userPaused = !layer.player.isPlaying
-        self.dynamicInfo = layer.player.dynamicInfo
-        if state == .paused {
-            showControlView = true
-        }
-        if layer.player.isPlaying {
-            let fence = callbackFence
-            let player = layer.player
-            Task { @MainActor [weak self, weak layer, weak player] in
-                do {
-                    try await Task.sleep(for: .seconds(5))
-                } catch {
-                    return
-                }
-                guard let self, let layer, self.accepts(fence), self.acceptsPlayerCallback(from: layer),
-                      layer.player === player, layer.player.isPlaying else { return }
-                self.showControlView = false
-            }
-        }
-        
-        let currentSelection = RoomPlaybackResolver.selection(
-            in: currentRoomPlayArgs,
-            cdnIndex: currentCdnIndex,
-            qualityIndex: currentQualityIndex
-        )
-        if let startPosition = currentSelection?.quality.playbackHints?.startPositionSeconds,
-           startPosition > 0,
-           state == .readyToPlay {
-            #if canImport(KSPlayer)
-            livePlayerCallbacks.seekToStartPosition(TimeInterval(startPosition), on: layer)
-            #else
-            layer.seek(time: TimeInterval(startPosition), autoPlay: true) { _ in }
-            #endif
-        }
-        // 状态变化喂给协调器:起播成功/抖动/终态的判定与熔断预算全在状态机内。
-        if state == .playedToTheEnd, deferPlayerFinishIfResolving(layer: layer, error: nil) { return }
-        recoveryCoordinator.stateChanged(mapKSPlayerEngineState(state))
-    }
-
-    func player(layer: KSPlayer.KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
-        #if canImport(KSPlayer)
-        guard acceptsPlayerCallback(from: layer) else { return }
-        playbackDiagnostics.observeMediaTime(currentTime, on: layer)
-        #endif
-    }
-
-    func player(layer: KSPlayer.KSPlayerLayer, finish error: Error?) {
-        guard acceptsPlayerCallback(from: layer), !deferPlayerFinishIfResolving(layer: layer, error: error) else { return }
-        // 直播 EOF 交给协调器恢复；点播正常结束不重取播放地址。
-        guard let error else {
-            if recoveryCoordinator.isLive {
-                Logger.warning("[Playback] 直播流结束，交给恢复协调器处理", category: .player)
-            } else {
-                Logger.info("[Playback] 点播正常结束", category: .player)
-            }
-            recoveryCoordinator.finished(error: nil)
-            return
-        }
-        let errorMsg = error.localizedDescription
-        // KSPlayer 内部重连最终失败后，可重试错误交给协调器做整会话阶梯重建。
-        if isRetryablePlaybackError(errorMsg) {
-            Logger.warning("[Playback] 播放中断，尝试重新获取地址", category: .player)
-            recoveryCoordinator.finished(error: error)
-            return
-        }
-        Logger.error("[Playback] 播放出错，检查直播状态", category: .player)
-        checkLiveStatusOnError(error: error)
-    }
-
-    // MARK: - 受控播放重建
-
-    private func isRetryablePlaybackError(_ message: String) -> Bool {
-        message.contains("avformat can't open input")
-            || message.contains("timed out")
-            || message.contains("Operation timed out")
-            || message.contains("End of file")
-            || message.contains("readFrame")
-            || message.contains("I/O error")
-    }
-
-    /// 播放器错误时检查直播状态
-    @MainActor
-    func checkLiveStatusOnError(error: Error) {
-        // 恢复阶梯未结束时不进错误页,避免无感续播被打断
-        guard !playbackDiagnosticsEnded, !isPlaybackRecovering else { return }
-        let room = currentRoom
-        let fence = callbackFence
-        statusCheckTask?.cancel()
-        statusCheckTask = Task {
-            let offline: Bool
-            do {
-                try Task.checkCancellation()
-                let state = try await ApiManager.getCurrentRoomLiveState(
-                    roomId: room.roomId, userId: room.userId, liveType: room.liveType
-                )
-                offline = state == .close || state == .unknow
-            } catch is CancellationError {
-                return
-            } catch {
-                offline = error.isNotLive
-            }
-            guard fence.allowsErrorPresentation(current: callbackFence, ended: playbackDiagnosticsEnded,
-                                               cancelled: Task.isCancelled, recovering: isPlaybackRecovering) else { return }
-            if offline {
-                displayState = .streamerOffline
-            } else {
-                hasError = true
-                currentError = error
-                errorMessage = error.localizedDescription
-                displayState = .error
-            }
-        }
-    }
-
-    /// 选择下一条可用 CDN。仅有 1 条时返回 nil,让上层走 refresh 分支。
-    func nextCdnIndex() -> Int? {
-        guard let args = currentRoomPlayArgs, args.count > 1 else { return nil }
-        return (currentCdnIndex + 1) % args.count
-    }
-
-    func player(layer: KSPlayer.KSPlayerLayer, bufferedCount: Int, consumeTime: TimeInterval) {
-
-    }
-    
     //控制层timer和顶部提示timer
     func startTimer() {
         guard !playbackDiagnosticsEnded else { return }
@@ -1374,8 +805,91 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
             }
         }
     }
-
 }
 
-// MARK: - PlaybackRecoveryHost
-extension RoomInfoViewModel: PlaybackRecoveryHost {}
+// MARK: - Playback recovery
+
+extension RoomInfoViewModel: PlaybackRecoveryHost {
+    private var activeMediaFence: PlaybackCallbackFence? {
+        guard let mediaFence, sourceSession.accepts(mediaFence), !resolvingWithMedia,
+              currentError == nil, !isLiveEnded else { return nil }
+        return mediaFence
+    }
+
+    var watchedPlayerLayer: KSPlayerLayer? {
+        guard let fence = activeMediaFence, let layer = playerCoordinator.playerLayer,
+              accepts(layer, fence: fence) else { return nil }
+        return layer
+    }
+
+    private func samplePlayback() -> PlaybackSample? {
+        guard let layer = watchedPlayerLayer else { return nil }
+        let recovery = currentPlaybackSample()
+        // KSAV is exempt from stall detection but still provides a diagnostic clock.
+        if let sample = recovery ?? currentPlaybackDiagnosticSample() {
+            playbackDiagnostics.observeMediaTime(sample.playhead, on: layer)
+            playbackDiagnostics.observeSample(sample, observesPlayhead: false)
+        }
+        return recovery
+    }
+
+    func refreshPlayback() {
+        refreshPlayback(reportFailure: false)
+    }
+
+    private func refreshForRecovery() {
+        guard activeMediaFence != nil else { return }
+        refreshPlayback(reportFailure: false)
+    }
+
+    func nextCdnIndex() -> Int? {
+        guard let args = currentRoomPlayArgs, args.count > 1 else { return nil }
+        return (currentCdnIndex + 1) % args.count
+    }
+
+    func changePlayUrl(cdnIndex: Int, urlIndex: Int) {
+        guard activeMediaFence != nil, let args = currentRoomPlayArgs else { return }
+        let target = RoomPlaybackResolver.automaticSelection(
+            in: args, preferredCdnIndex: cdnIndex, preferredQualityIndex: urlIndex, allowsOtherCDN: false
+        )
+        let operation = selectionOperation(cdn: target.cdnIndex, quality: target.qualityIndex, automatic: true)
+        let task = SupportDiagnosticContext.$operationID.withValue(operation) {
+            sourceSession.applyResolvedPlayArgs(args, preferredSelection: (target.cdnIndex, target.qualityIndex))
+        }
+        monitorRetainedMedia(during: task)
+    }
+
+    func checkLiveStatusOnError(error: Error) {
+        guard let fence = activeMediaFence else { return }
+        checkLiveStatusOnError(error: error, fence: fence)
+    }
+
+    private func checkLiveStatusOnError(error: Error, fence: PlaybackCallbackFence) {
+        guard sourceSession.accepts(fence) else { return }
+        if case .recovering = recoveryCoordinator.phase { return }
+        let room = fence.room
+        statusCheckTask?.cancel()
+        statusCheckTask = Task { @MainActor [weak self] in
+            let offline: Bool
+            do {
+                try Task.checkCancellation()
+                let state = try await ApiManager.getCurrentRoomLiveState(
+                    roomId: room.roomId, userId: room.userId, liveType: room.liveType
+                )
+                offline = state == .close || state == .unknow
+            } catch is CancellationError {
+                return
+            } catch {
+                offline = error.isNotLive
+            }
+            guard let self, self.sourceSession.accepts(fence) else { return }
+            if offline {
+                self.sourceSession.reportPlaybackFailure(
+                    LiveParsePluginError.standardized(.init(code: .notLive, message: "主播已下播")), for: fence
+                )
+            } else {
+                self.sourceSession.reportPlaybackFailure(error, for: fence)
+            }
+        }
+    }
+}

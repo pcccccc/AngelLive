@@ -73,7 +73,6 @@ struct RoomPlayerView: View {
     }
 
     var body: some View {
-        @Bindable var viewModel = viewModel
         GeometryReader { geometry in
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -140,6 +139,8 @@ struct RoomPlayerView: View {
         .focusEffectDisabled()
         .background(PlayerWindowReferenceView(window: $playerWindow))
         .onAppear {
+            viewModel.setPlayerDelegate(playerCoordinator: coordinator)
+            viewModel.recoveryCoordinator.start()
             playbackSession.register()
             playbackSession.attach(playerLayer: coordinator.playerLayer)
             if playerWindow?.isKeyWindow == true {
@@ -215,6 +216,7 @@ struct RoomPlayerView: View {
                 syncWindowAspectRatio()
             }
         }
+        .onChange(of: viewModel.videoNaturalSize) { syncWindowAspectRatio() }
         .onChange(of: viewModel.recoveryNotice) { _, notice in
             showRecoveryNotice(notice)
         }
@@ -235,10 +237,6 @@ struct RoomPlayerView: View {
                 break
             }
         }
-        .onAppear {
-            // 启动统一恢复协调器的 1Hz 采样;起播超时/stall/finish 全由它接管。
-            viewModel.recoveryCoordinator.start()
-        }
         .sheet(item: $authenticationRecoveryRequest) { request in
             NavigationStack {
                 MacAccountManagementView(recoveryPluginIDs: request.pluginIDs)
@@ -249,14 +247,14 @@ struct RoomPlayerView: View {
         // 画质菜单点击「登录后可用」档位：复用登录恢复 sheet
         .onChange(of: viewModel.pendingLoginRequest?.id) { _, _ in
             guard let request = viewModel.pendingLoginRequest else { return }
-            viewModel.pendingLoginRequest = nil
             authenticationRecoveryRequest = request
+            viewModel.clearQualityNotice()
         }
         // 会员档位等只提示不切换；播放器窗口没有全局 toast 浮层，这里就地展示
         .onChange(of: viewModel.lockedQualityNotice) { _, notice in
             guard let notice else { return }
-            viewModel.lockedQualityNotice = nil
             showLockedQualityToast(notice)
+            viewModel.clearQualityNotice()
         }
         .overlay(alignment: .top) {
             if let toast = lockedQualityToast {
@@ -295,7 +293,7 @@ struct RoomPlayerView: View {
                 lockedQualityToast = nil
                 switchingRoom = nil
             } catch is CancellationError {
-                // 最新一次选择拥有切换状态。
+                if !Task.isCancelled, switchingRoom == room { switchingRoom = nil }
             } catch {
                 guard !Task.isCancelled, switchingRoom == room else { return }
                 switchingRoom = nil
@@ -333,11 +331,8 @@ struct RoomPlayerView: View {
     private func cleanupPlayer() {
         guard !didCleanup else { return }
         didCleanup = true
-        viewModel.subtitlePlayback.stop()
         viewModel.endPlaybackDiagnostics()
-        viewModel.recoveryCoordinator.stop()
         coordinator.resetPlayer()
-        viewModel.disconnectSocket()
         allowSleep()
     }
 
@@ -360,21 +355,20 @@ struct RoomPlayerView: View {
 private extension RoomPlayerView {
     @ViewBuilder
     func playbackErrorActions(for viewModel: RoomInfoViewModel) -> some View {
-        if viewModel.playError?.showsLoginAction == true {
+        if viewModel.playError?.showsLoginAction == true, !viewModel.currentRoom.isHostProvided,
+           let platform = SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType) {
             Button {
-                let platform = SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)
-                authenticationRecoveryRequest = AuthenticationRecoveryRequest(
-                    pluginIDs: platform.map { [$0.pluginId] } ?? []
-                )
+                authenticationRecoveryRequest = viewModel.authenticationRecovery
+                    ?? AuthenticationRecoveryRequest(pluginIDs: [platform.pluginId])
             } label: {
-                let platformName = SandboxPluginCatalog.platform(for: viewModel.currentRoom.liveType)?.displayName
-                Text(platformName.map { "登录 \($0)" } ?? "选择登录平台")
+                Text("登录 \(platform.displayName)")
             }
             .buttonStyle(.bordered)
         }
         Button("重试") {
-            viewModel.displayState = .loading
-            viewModel.refreshPlayback()
+            playbackSession.attach(playerLayer: nil)
+            visibleRecoveryNotice = nil
+            viewModel.beginManualRetry()
         }
         .buttonStyle(.borderedProminent)
     }
@@ -402,8 +396,9 @@ private extension RoomPlayerView {
             let showsCover = !viewModel.hasObservedPlaybackProgress
                 && (!isCurrentSource || isInitialStreamLoading(viewModel: viewModel))
             ZStack {
-                if let url = viewModel.currentPlayURL {
-                    videoSurface(url: url, viewModel: viewModel)
+                if let url = viewModel.currentPlayURL, let options = viewModel.playerOption,
+                   let fence = viewModel.assignedFence {
+                    videoSurface(url: url, options: options, fence: fence)
                 }
 
                 ZStack {
@@ -429,31 +424,28 @@ private extension RoomPlayerView {
         }
     }
 
-    func videoSurface(url: URL, viewModel: RoomInfoViewModel) -> some View {
-        MacFullUIVideoPlayer(coordinator: coordinator, url: url, options: viewModel.playerOption)
-            .onAppear {
-                viewModel.setPlayerDelegate(playerCoordinator: coordinator)
-                applyAudioSettings()
-            }
-            .onChange(of: viewModel.currentPlayURL) { _, _ in
-                windowAspectController?.resetForMediaChange()
-                // URL 变化时重新绑定业务回调和采样 layer。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    viewModel.setPlayerDelegate(playerCoordinator: coordinator)
-                    applyAudioSettings()
-                    syncWindowAspectRatio()
-                }
-            }
-            .ignoresSafeArea()
+    func videoSurface(url: URL, options: PlayerOptions, fence: PlaybackCallbackFence) -> some View {
+        MacFullUIVideoPlayer(coordinator: coordinator, url: url, options: options) { layer in
+            guard viewModel.accepts(fence) else { return }
+            viewModel.setPlayerDelegate(playerCoordinator: coordinator)
+            playbackSession.attach(playerLayer: layer)
+            layer.player.isMuted = isMuted
+            layer.player.playbackVolume = volume
+        }
+        .onChange(of: ObjectIdentifier(options)) {
+            windowAspectController?.resetForMediaChange()
+            syncWindowAspectRatio()
+        }
+        .ignoresSafeArea()
     }
 
     @MainActor
     private func syncWindowAspectRatio() {
         guard let windowAspectController,
               let url = viewModel.currentPlayURL,
-              let player = coordinator.playerLayer?.player else { return }
+              let size = viewModel.videoNaturalSize else { return }
         let mediaKey = "\(viewModel.currentRoom.roomId)|\(url.absoluteString)"
-        windowAspectController.updateVideoNaturalSize(player.naturalSize, mediaKey: mediaKey)
+        windowAspectController.updateVideoNaturalSize(size, mediaKey: mediaKey)
     }
 
     @MainActor

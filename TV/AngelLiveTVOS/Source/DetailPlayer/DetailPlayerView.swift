@@ -41,8 +41,16 @@ private struct TVDanmakuOverlayLayer: View {
 }
 
 struct DetailPlayerView: View {
+    @Environment(RoomInfoViewModel.self) private var room
+    var didExitView: (Bool, String) -> Void = { _, _ in }
 
-    @StateObject private var playerCoordinator = KSVideoPlayer.Coordinator()
+    var body: some View {
+        TVRoomPlayer(playerCoordinator: room.playerCoordinator, didExitView: didExitView)
+    }
+}
+
+private struct TVRoomPlayer: View {
+    @ObservedObject var playerCoordinator: KSVideoPlayer.Coordinator
     @State private var didCleanup = false
     @State private var authenticationRecovery: AuthenticationRecoveryRequest?
     @State private var accountRecoveryIsActive = false
@@ -62,7 +70,7 @@ struct DetailPlayerView: View {
     @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
-    public var didExitView: (Bool, String) -> Void = {_, _ in}
+    let didExitView: (Bool, String) -> Void
     
     var body: some View {
         #if canImport(KSPlayer)
@@ -101,8 +109,8 @@ struct DetailPlayerView: View {
     }
 
     private var publishesLivePlayback: Bool {
-        !didCleanup && roomInfoViewModel.currentPlayURL != nil && !roomInfoViewModel.hasError
-            && roomInfoViewModel.displayState != .streamerOffline
+        !didCleanup && roomInfoViewModel.currentPlayURL != nil && roomInfoViewModel.currentError == nil
+            && !roomInfoViewModel.isLiveEnded
     }
 
     private var isPlayingLiveStream: Bool {
@@ -168,11 +176,6 @@ struct DetailPlayerView: View {
                     .compactMap { $0.object as? String }
             ) { pluginId in
                 guard pluginId == SandboxPluginCatalog.platform(for: roomInfoViewModel.currentRoom.liveType)?.pluginId else { return }
-                // 与错误页「重试」一致：先清掉错误态再重新取流
-                if roomInfoViewModel.hasError {
-                    roomInfoViewModel.hasError = false
-                    roomInfoViewModel.currentError = nil
-                }
                 roomInfoViewModel.refreshPlayback()
             }
             .onDisappear {
@@ -213,7 +216,7 @@ struct DetailPlayerView: View {
 
     @ViewBuilder
     private var playerContent: some View {
-        if roomInfoViewModel.displayState == .streamerOffline {
+        if roomInfoViewModel.isLiveEnded {
             // 主播已下播页面
             Group {
                 if usesFullUI {
@@ -245,30 +248,23 @@ struct DetailPlayerView: View {
             .frame(maxWidth: usesFullUI ? .infinity : nil, maxHeight: usesFullUI ? .infinity : nil)
             .background(.black)
             .tvFullUIBackCommand(enabled: usesFullUI) { endPlay() }
-        } else if roomInfoViewModel.hasError, let error = roomInfoViewModel.currentError {
+        } else if let error = roomInfoViewModel.currentError {
+            let login = roomInfoViewModel.errorLoginRequest
             ErrorView(
-                title: error.isAuthRequired ? "播放失败-请登录\(LiveParseTools.getLivePlatformName(roomInfoViewModel.currentRoom.liveType))账号" : "播放失败",
+                title: error.isAuthRequired && login != nil ? "播放失败-请登录\(LiveParseTools.getLivePlatformName(roomInfoViewModel.currentRoom.liveType))账号" : "播放失败",
                 message: error.liveParseMessage,
                 detailMessage: error.liveParseDetail,
                 curlCommand: error.liveParseCurl,
                 showRetry: true,
-                showLoginButton: error.showsLoginAction,
+                showLoginButton: login != nil,
                 onDismiss: {
                     endPlay()
                 },
-                onRetry: {
-                    roomInfoViewModel.hasError = false
-                    roomInfoViewModel.currentError = nil
-                    if error.showsLoginAction || roomInfoViewModel.currentPlayURL == nil {
-                        roomInfoViewModel.getPlayArgs(diagnosticAction: .retriedPlayback)
-                    } else {
-                        roomInfoViewModel.retryCurrentPlayer()
-                    }
-                },
+                onRetry: roomInfoViewModel.retryCurrentPlayer,
                 onLogin: {
-                    let pluginIDs = SandboxPluginCatalog.platform(for: roomInfoViewModel.currentRoom.liveType).map { [$0.pluginId] } ?? []
+                    guard let login else { return }
                     accountRecoveryIsActive = true
-                    authenticationRecovery = AuthenticationRecoveryRequest(pluginIDs: pluginIDs)
+                    authenticationRecovery = login
                 }
             )
         } else if !usesFullUI, roomInfoViewModel.currentPlayURL == nil {
@@ -375,20 +371,11 @@ struct DetailPlayerView: View {
     @ViewBuilder
     private func playerEngine(url: URL, avoidance: TVDanmakuAvoidancePlayback?, layer: KSPlayerLayer?, size: CGSize) -> some View {
         let surface = KSVideoPlayer(coordinator: playerCoordinator, url: url, options: roomInfoViewModel.playerOption)
+            .id(ObjectIdentifier(playerCoordinator))
             .background(Color.black)
             .onAppear {
                 if usesFullUILiveLoading { mountedControlsRoomID = roomInfoViewModel.currentRoom.id }
-                playerCoordinator.playerLayer?.play()
-                roomInfoViewModel.setPlayerDelegate(playerCoordinator: playerCoordinator)
-                // 起播超时、卡顿和结束由恢复协调器的采样处理。
-                roomInfoViewModel.recoveryCoordinator.start()
-            }
-            .onChange(of: url) { _, newURL in
-                // 更换播放地址后，重新绑定 KSPlayer 可能重建的采样层。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    guard !didCleanup, roomInfoViewModel.currentPlayURL == newURL else { return }
-                    roomInfoViewModel.setPlayerDelegate(playerCoordinator: playerCoordinator)
-                }
+                roomInfoViewModel.mountPlayer(playerCoordinator)
             }
         if usesFullUI {
             surface
@@ -585,9 +572,6 @@ struct DetailPlayerView: View {
             .closedRoom,
             context: SupportDiagnosticActionContext.room(roomInfoViewModel.currentRoom)
         )
-        roomInfoViewModel.recoveryCoordinator.stop()
-        playerCoordinator.resetPlayer()
-        roomInfoViewModel.disConnectSocket()
     }
 
     private var usesFullUILiveLoading: Bool {

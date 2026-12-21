@@ -73,12 +73,7 @@ public struct KSVideoPlayerView: View {
                     options: model.options,
                     title: $model.title,
                     subtitleDataSource: subtitleDataSource,
-                    onPlaybackStateChanged: { [weak viewModel] layer, state in
-                        viewModel?.player(layer: layer, state: state)
-                    },
-                    onPlaybackFinished: { [weak viewModel] layer, error in
-                        viewModel?.player(layer: layer, finish: error)
-                    }
+                    usesCoordinatorCallbacks: true
                 )
                     .clipped()
                     .onGeometryChange(for: CGRect.self) { geometry in
@@ -88,6 +83,14 @@ public struct KSVideoPlayerView: View {
                     }
                     .ignoresSafeArea(isFullscreen || isVerticalLiveMode ? .container : [], edges: .all)
                     .onAppear {
+                        viewModel.onPlayerReady = { [weak model = model, subtitleDataSource] layer in
+                            if let subtitleDataSource {
+                                layer.subtitleModel.addSubtitle(dataSource: subtitleDataSource)
+                            }
+                            if let title = layer.player.dynamicInfo.metadata["title"] {
+                                model?.title = title
+                            }
+                        }
                         liftCycleBlock?(model.config, false)
                     }
                     .onDisappear {

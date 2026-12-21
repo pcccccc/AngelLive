@@ -1,10 +1,11 @@
 //
 //  ConsoleEntryRow.swift
-//  AngelLiveCore
+//  AngelLiveDiagnosticsUI
 //
 //  控制台单条日志行 + 详情 sheet。跨端复用。
 //
 
+import AngelLiveCore
 import SwiftUI
 
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, *)

@@ -9,6 +9,7 @@ import SwiftUI
 import Combine
 import AngelLiveDependencies
 import AngelLiveCore
+import AngelLiveDiagnosticsUI
 import SharedAssets
 
 extension SimpleLiveNotificationNames {

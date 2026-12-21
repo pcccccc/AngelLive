@@ -390,7 +390,7 @@ public final class SupportDiagnosticsService {
         }
     }
 
-    func stopRecordingIfNeeded() {
+    package func stopRecordingIfNeeded() {
         guard let sessionID = activeSessionID else { return }
         Task { [weak self] in
             guard let self, self.activeSessionID == sessionID else { return }
