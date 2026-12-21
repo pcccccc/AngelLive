@@ -1,6 +1,7 @@
 #if canImport(KSPlayer)
 import AngelLiveCore
 import AngelLiveDependencies
+import Combine
 import KSPlayer
 import KSPlayerUI
 import SwiftUI
@@ -20,6 +21,23 @@ enum VodPictureMode: String, CaseIterable {
     }
 }
 
+/// Both surfaces are keyed by playback ID. StateObject defers configuration until
+/// SwiftUI mounts that playback, even when the enclosing controls change.
+@MainActor
+final class FullUIOnDemandPlayerOptions: ObservableObject {
+    let value = PlayerOptions()
+
+    init(quality: LiveQualityDetail, autoPlay: Bool, rate: Float, requiresAccurateSeek: Bool) {
+        value.isAutoPlay = autoPlay
+        value.isLoopPlay = false
+        value.registerRemoteControll = false
+        if requiresAccurateSeek { value.isAccurateSeek = true }
+        value.startPlayRate = rate
+        _ = KSPlayerSessionConfigurator.apply(quality: quality, to: value, fallbackUserAgent: "libmpv",
+                                              liveReconnectPolicy: .applicationManaged)
+    }
+}
+
 struct VodPlayerSurface: View {
     let playback: VodResolvedPlayback
     let model: VodPlaybackModel
@@ -33,7 +51,7 @@ struct VodPlayerSurface: View {
     let onState: () -> Void
 
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
-    @State private var options: KSOptions
+    @StateObject private var options: FullUIOnDemandPlayerOptions
 
     init(playback: VodResolvedPlayback, model: VodPlaybackModel, controller: KSOnDemandPlayerController,
          playbackSession: KSPlayerPlaybackSession, rate: Float, pictureMode: VodPictureMode,
@@ -47,19 +65,14 @@ struct VodPlayerSurface: View {
         self.hidesSubtitles = hidesSubtitles
         self.subtitleBottomOffset = subtitleBottomOffset
         self.onState = onState
-        let options = PlayerOptions()
-        options.isAutoPlay = playback.resumePosition == nil
-        options.isLoopPlay = false
-        options.registerRemoteControll = false
-        options.isAccurateSeek = true
-        options.startPlayRate = rate
-        _ = KSPlayerSessionConfigurator.apply(quality: playback.quality, to: options, fallbackUserAgent: "libmpv",
-                                              liveReconnectPolicy: .applicationManaged)
-        _options = State(initialValue: options)
+        _options = StateObject(wrappedValue: FullUIOnDemandPlayerOptions(
+            quality: playback.quality, autoPlay: playback.resumePosition == nil,
+            rate: rate, requiresAccurateSeek: true
+        ))
     }
 
     var body: some View {
-        KSVideoPlayer(coordinator: coordinator, url: playback.url, options: options)
+        KSVideoPlayer(coordinator: coordinator, url: playback.url, options: options.value)
             .onStateChanged(onPlayerState)
             .onFinish(onFinish)
             .allowsHitTesting(false)
@@ -67,7 +80,7 @@ struct VodPlayerSurface: View {
             .onAppear {
                 coordinator.playbackRate = rate
                 controller.attach(coordinator, playbackID: playback.id, url: playback.url,
-                                  subtitles: playback.subtitles, userAgent: options.userAgent,
+                                  subtitles: playback.subtitles, userAgent: options.value.userAgent,
                                   resumePosition: playback.resumePosition, desiredPlayback: true)
                 if let layer = coordinator.playerLayer { onPlayerState(layer, layer.state) }
             }

@@ -12,7 +12,6 @@ struct QRCodeView: View {
     @Environment(QRCodeViewModel.self) private var qrCodeViewModel
     @Environment(AppState.self) private var appViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var image: Image?
 
     var body: some View {
         @Bindable var qrCodeVM = qrCodeViewModel
@@ -21,14 +20,20 @@ struct QRCodeView: View {
             Text("扫码同步")
                 .font(TVFullUIType.panelTitle)
                 .accessibilityAddTraits(.isHeader)
-            if let image {
-                image.tvFullUIQRCode(size: 500)
+            if !qrCodeVM.qrcodeUrl.isEmpty {
+                TVRenderedQRCode(payload: qrCodeVM.qrcodeUrl, side: 536)
                     .accessibilityLabel("同步设备二维码")
+            } else if qrCodeVM.startupFailed {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(TVFullUIType.pageTitle)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 536, height: 536)
+                    .accessibilityHidden(true)
             } else {
                 ProgressView("正在启动同步服务")
-                    .frame(width: 540, height: 540)
+                    .frame(width: 536, height: 536)
             }
-            Text(qrCodeVM.currentState.0 ? "已收到同步请求，请确认。" : qrCodeVM.message)
+            Text(qrCodeVM.isConfirming ? "已收到同步请求，请确认。" : qrCodeVM.message)
                 .font(TVFullUIType.body)
                 .tvReadableCopy(centered: true)
                 .fixedSize(horizontal: false, vertical: true)
@@ -38,25 +43,17 @@ struct QRCodeView: View {
         .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
         .padding(.vertical, TVFullUILayout.verticalSafeArea)
         .ignoresSafeArea(.container)
-        .onChange(of: qrCodeVM.qrcodeUrl, initial: true) { _, address in
-            image = address.isEmpty ? nil : Image(uiImage: Common.generateQRCode(from: address))
-        }
-        .alert("提示", isPresented: $qrCodeVM.currentState.0) {
-            Button("确认", role: .destructive, action: {
-                qrCodeVM.currentState.0.toggle()
+        .alert("提示", isPresented: $qrCodeVM.isConfirming) {
+            Button("确认", role: .destructive) {
                 Task {
                     await qrCodeViewModel.startSyncTask(appViewModel: appViewModel)
-                    await qrCodeViewModel.resetSyncTaskState()
-                }
-            })
-            Button("取消",role: .cancel) {
-                qrCodeVM.currentState.0.toggle()
-                Task {
-                    await qrCodeViewModel.resetSyncTaskState()
                 }
             }
+            Button("取消", role: .cancel) {
+                qrCodeViewModel.resetSyncTaskState()
+            }
         } message: {
-            Text(qrCodeViewModel.currentState.1)
+            Text(qrCodeViewModel.message)
         }
     }
 }

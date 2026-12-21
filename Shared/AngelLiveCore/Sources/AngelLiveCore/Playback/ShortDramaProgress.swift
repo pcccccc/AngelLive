@@ -137,12 +137,15 @@ public final class ShortDramaProgressStore {
     public enum StorageError: Error { case invalidSnapshot }
     public var historyEntries: [ShortDramaHistoryEntry] { storage.historyEntries }
     public var historyRevision: UInt { storage.historyRevision }
+    /// The snapshot used by the most recently completed history refresh.
+    public private(set) var latestHistoryClassification = ShortDramaHistoryClassification(pluginIDs: [:])
     public var historyWarning: String? {
         storage.historyReadFailed || !storage.writeFailures.isEmpty ? "部分短剧历史暂时无法读取或保存" : nil
     }
 
     private let storage: PlaybackProgressStorage<ShortDramaProgressSnapshot>
     private let resolveHistoryPlugin: ((LiveModel) -> String?)?
+    @ObservationIgnored private var historyLoadGeneration: UInt = 0
 
     public init(directory: URL? = nil) {
         #if os(tvOS)
@@ -188,28 +191,54 @@ public final class ShortDramaProgressStore {
         legacyRooms: [LiveModel] = [],
         classification: ShortDramaHistoryClassification? = nil
     ) {
+        // Reserve the generation before scheduling. A later awaited load may
+        // already be running by the time the synchronous caller's task starts.
+        historyLoadGeneration &+= 1
+        let generation = historyLoadGeneration
         if resolveHistoryPlugin != nil {
             storage.loadInjectedHistory()
-            migrateLegacyHistory(legacyRooms, classification: classification ?? historyClassification(for: legacyRooms))
+            let resolved = classification ?? historyClassification(for: legacyRooms)
+            guard generation == historyLoadGeneration else { return }
+            migrateLegacyHistory(legacyRooms, classification: resolved)
+            if generation == historyLoadGeneration { latestHistoryClassification = resolved }
             return
         }
-        Task { await loadHistoryAsync(legacyRooms: legacyRooms, classification: classification) }
+        Task { await refreshHistory(legacyRooms, classification: classification, generation: generation) }
     }
 
     public func loadHistoryAsync(
         legacyRooms: [LiveModel] = [],
         classification: ShortDramaHistoryClassification? = nil
     ) async {
+        guard !Task.isCancelled else { return }
+        historyLoadGeneration &+= 1
+        await refreshHistory(legacyRooms, classification: classification, generation: historyLoadGeneration)
+    }
+
+    private func refreshHistory(
+        _ legacyRooms: [LiveModel], classification: ShortDramaHistoryClassification?, generation: UInt
+    ) async {
+        guard generation == historyLoadGeneration else { return }
         await storage.loadHistory()
-        guard !legacyRooms.isEmpty else { return }
+        guard !Task.isCancelled, generation == historyLoadGeneration else { return }
         let resolved: ShortDramaHistoryClassification
         if let classification { resolved = classification }
-        else if resolveHistoryPlugin != nil { resolved = historyClassification(for: legacyRooms) }
-        else { resolved = await Self.classifyAsync(legacyRooms) }
-        guard !Task.isCancelled else { return }
-        migrateLegacyHistory(legacyRooms, classification: resolved)
-        // The public historyWarning reports any per-file failure, including migration writes.
-        do { try await storage.flushPendingWrites() } catch { return }
+        else { resolved = await historyClassificationAsync(for: legacyRooms) }
+        guard !Task.isCancelled, generation == historyLoadGeneration else { return }
+        if !legacyRooms.isEmpty {
+            migrateLegacyHistory(legacyRooms, classification: resolved)
+            // historyWarning reports write failures. A failed metadata write
+            // doesn't invalidate the classification of the current catalog.
+            try? await storage.flushPendingWrites()
+            guard !Task.isCancelled, generation == historyLoadGeneration else { return }
+        }
+        latestHistoryClassification = resolved
+    }
+
+    public func historyClassificationAsync(for rooms: [LiveModel]) async -> ShortDramaHistoryClassification {
+        guard !rooms.isEmpty else { return .init(pluginIDs: [:]) }
+        if resolveHistoryPlugin != nil { return historyClassification(for: rooms) }
+        return await Self.classifyAsync(rooms)
     }
 
     @concurrent

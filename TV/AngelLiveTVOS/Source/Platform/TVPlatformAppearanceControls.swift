@@ -267,7 +267,7 @@ struct TVPlatformAppearanceControls: View {
 
     private var platformChooser: some View {
         Menu {
-            ForEach(store.snapshot.ordered(platforms.platformInfo, id: \.pluginId)) { platform in
+            ForEach(platforms.orderedPlatforms(in: store)) { platform in
                 Button(platform.title) {
                     withAnimation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)) {
                         selectedPlatformID = platform.pluginId
@@ -286,12 +286,13 @@ struct TVPlatformAppearanceControls: View {
     private func cardControls(_ platform: Platformdescription) -> some View {
         let id = platform.pluginId
         let appearance = store.snapshot.appearance(for: id)
-        let order = store.snapshot.ordered(platforms.platformInfo, id: \.pluginId).map(\.pluginId)
+        let order = platforms.orderedPlatforms(in: store).map(\.pluginId)
+        let logoMode = store.logoMode(for: id)
         return controlGroup(isSettingsPage ? Text(verbatim: platform.title) : Text("单卡外观")) {
             Menu {
                 Button("自动") { setLogo(.auto, for: id) }
                 Button("符号图标") {
-                    if case .symbol = appearance.logoMode { return }
+                    if case .symbol = logoMode { return }
                     setLogo(.symbol(name: "tv", tintHex: nil), for: id)
                 }
                 Button("缩写徽章") {
@@ -299,12 +300,12 @@ struct TVPlatformAppearanceControls: View {
                     setLogo(.monogramBadge(text: glyph, tintHex: nil), for: id)
                 }
             } label: {
-                TVSettingValueRow("图标样式", value: Text(appearance.logoMode.appearanceTitle))
+                TVSettingValueRow("图标样式", value: Text(logoMode.appearanceTitle))
             }
             .tvSettingMenuStyle()
             .focused($focus, equals: .card)
 
-            switch appearance.logoMode {
+            switch logoMode {
             case let .symbol(name, tint):
                 Menu {
                     Section("Kubai 图标") {
@@ -598,7 +599,7 @@ struct TVSettingsPlatformAppearancePreview: View {
         .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: snapshot)
     }
 
-    private func previewItems(_ snapshot: PlatformAppearanceSnapshot) -> [Platformdescription] {
+    private func previewItems() -> [Platformdescription] {
         if platforms.platformInfo.isEmpty {
             return (1...4).map { index in
                 Platformdescription(
@@ -607,13 +608,13 @@ struct TVSettingsPlatformAppearancePreview: View {
                 )
             }
         }
-        return Array(snapshot.ordered(platforms.platformInfo, id: \.pluginId).prefix(12))
+        return Array(platforms.orderedPlatforms(in: appearanceLibrary?.store ?? .shared).prefix(12))
     }
 
     private func stage(
         _ snapshot: PlatformAppearanceSnapshot, metrics: PlatformIdiomCustomMetrics, columns: Int
     ) -> some View {
-        let items = previewItems(snapshot)
+        let items = previewItems()
         let planner = PlatformGridLayoutPlanner(
             containerWidth: referenceContentWidth, columnsCount: columns, spacing: spacing, horizontalPadding: 0
         )

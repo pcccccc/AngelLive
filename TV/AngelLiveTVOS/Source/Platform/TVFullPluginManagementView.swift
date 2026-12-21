@@ -31,6 +31,7 @@ struct TVFullPluginManagementView: View {
     @State private var lastManagementFocus: TVFullPluginFocus = .summary
     @FocusState private var focusedAction: TVFullPluginFocus?
     @State private var deferredUninstall: PluginDeferredUninstall
+    @State private var stagingUninstall: Task<Void, Never>?
     @State private var hasChecked = false
     @State private var installedIDs: [String] = []
     @State private var availableIDs: [String] = []
@@ -69,13 +70,10 @@ struct TVFullPluginManagementView: View {
             canUninstall: { id in
                 pluginSourceManager.installedVersion(for: id) != nil && !pluginSourceManager.isManagementBusy
             },
-            uninstall: { id in
-                let removed = pluginSourceManager.uninstallPlugin(pluginId: id)
-                if removed {
-                    PluginAppGroupSync.syncToAppGroup()
-                    Task { await pluginAvailability.refresh() }
-                }
-                return removed
+            uninstallAsync: { id in
+                guard await pluginSourceManager.uninstallPluginAsync(pluginId: id) else { return }
+                await PluginAppGroupSync.syncToAppGroupAsync()
+                await pluginAvailability.refresh()
             }
         ))
     }
@@ -98,11 +96,11 @@ struct TVFullPluginManagementView: View {
                 guard managementIsVisible else { return }
                 if consentService.isPresenting { consentService.resolve(false) } else { closeManagement() }
             }
-            .onChange(of: focusedAction) { previous, focus in
+            .modifier(TVPluginFocusObserver(focus: $focusedAction) { previous, focus in
                 guard managementIsVisible, !showsConsent, let focus else { return }
                 if previous != nil { returnToSourcesWhenIdle = false }
                 lastManagementFocus = focus
-            }
+            })
             .onChange(of: showsConsent) { wasShowing, isShowing in
                 if isShowing {
                     focusToRestore = lastManagementFocus
@@ -132,7 +130,7 @@ struct TVFullPluginManagementView: View {
                 if !running { rebuildCatalog() }
             }
             .fullScreenCover(item: $selectedPlugin, onDismiss: {
-                restoreManagementFocus(deferredUninstall.pendingUninstallPluginId == nil ? focusToRestore : .undo)
+                restoreManagementFocus(deferredUninstall.pendingUninstallDeadline == nil ? focusToRestore : .undo)
             }) { selection in
                 TVFullPluginDetailView(pluginID: selection.id, manager: pluginSourceManager,
                     availability: pluginAvailability,
@@ -148,7 +146,7 @@ struct TVFullPluginManagementView: View {
             .onDisappear {
                 if managementIsVisible {
                     consentService.endFullUIPresentation()
-                    commitUninstall()
+                    flushUninstall()
                 }
             }
             .background {
@@ -189,7 +187,7 @@ struct TVFullPluginManagementView: View {
                 }
                 .defaultFocus($focusedAction, isEmpty ? .addSource : catalogFocus)
                 .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion),
-                           value: deferredUninstall.pendingUninstallPluginId)
+                           value: deferredUninstall.pendingUninstallDeadline)
                 .disabled(blocked)
                 .allowsHitTesting(!blocked)
                 .accessibilityHidden(blocked)
@@ -216,10 +214,9 @@ struct TVFullPluginManagementView: View {
             }
         }
         .task { await prepareCatalog() }
-        .onChange(of: deferredUninstall.pendingUninstallPluginId) { _, pending in
-            let wasOnUndo = (focusedAction ?? lastManagementFocus) == .undo
-            rebuildCatalog()
-            if pending == nil, wasOnUndo {
+        .onChange(of: deferredUninstall.pendingUninstallPluginId) { rebuildCatalog() }
+        .onChange(of: deferredUninstall.pendingUninstallDeadline) { _, deadline in
+            if deadline == nil, (focusedAction ?? lastManagementFocus) == .undo {
                 restoreManagementFocus(catalogIsEmpty(playlistCount: playlistCount) ? .addSource : focusToRestore)
             }
         }
@@ -444,7 +441,7 @@ struct TVFullPluginManagementView: View {
             return
         }
         #endif
-        commitUninstall()
+        flushUninstall()
         focusToRestore = pluginSourceManager.installedVersion(for: id) == nil ? .available(id) : .installed(id)
         selectedPlugin = TVFullPluginSelection(id: id)
     }
@@ -459,7 +456,7 @@ struct TVFullPluginManagementView: View {
         case .available(let id) where !availableIDs.contains(id): destination = catalogFocus
         case .installAll where !TVPluginStatus.canFocusInstallAll(manager: pluginSourceManager, count: installableIDs.count):
             destination = installableIDs.first.map(TVFullPluginFocus.available) ?? catalogFocus
-        case .undo where deferredUninstall.pendingUninstallPluginId == nil: destination = catalogFocus
+        case .undo where deferredUninstall.pendingUninstallDeadline == nil: destination = catalogFocus
         default: destination = target
         }
         if focusedAction != destination { focusedAction = destination }
@@ -467,7 +464,7 @@ struct TVFullPluginManagementView: View {
 
     private func openSources() {
         guard !pluginSourceManager.isManagementBusy, !consentService.isPresenting else { return }
-        commitUninstall()
+        flushUninstall()
         withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) { showSources = true }
     }
 
@@ -477,36 +474,51 @@ struct TVFullPluginManagementView: View {
 
     private func openAddSource() {
         guard !operationInProgress, !pluginSourceManager.isManagementBusy, !consentService.isPresenting else { return }
-        commitUninstall()
+        flushUninstall()
         focusToRestore = .addSource
         showAddSource = true
     }
 
     private func closeManagement() {
         consentService.endFullUIPresentation()
-        commitUninstall()
+        flushUninstall()
         onClose()
     }
 
     private func stageUninstall(_ id: String) {
-        guard let index = installedIDs.firstIndex(of: id) else { return }
+        guard selectedPlugin?.id == id, stagingUninstall == nil,
+              let index = installedIDs.firstIndex(of: id) else { return }
         let neighbor = index + 1 < installedIDs.count ? installedIDs[index + 1] :
             (index > 0 ? installedIDs[index - 1] : nil)
-        guard deferredUninstall.stageUninstall(pluginId: id) else { return }
-        focusToRestore = neighbor.map(TVFullPluginFocus.installed) ?? .summary
-        withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) { rebuildCatalog() }
-        selectedPlugin = nil
+        stagingUninstall = Task { [deferredUninstall] in
+            defer { stagingUninstall = nil }
+            guard await deferredUninstall.stageUninstallAsync(pluginId: id), selectedPlugin?.id == id else { return }
+            focusToRestore = neighbor.map(TVFullPluginFocus.installed) ?? .summary
+            withAnimation(TVFullUIMotion.shelfGraduation(reduceMotion: reduceMotion)) { rebuildCatalog() }
+            selectedPlugin = nil
+        }
     }
 
-    private func commitUninstall() {
-        _ = deferredUninstall.commitPendingUninstall()
-        _ = pluginSourceManager.commitPendingUninstall()
+    private func commitUninstall() async {
+        await flushUninstall()?.value
+    }
+
+    @discardableResult
+    private func flushUninstall() -> Task<Void, Never>? {
+        guard stagingUninstall != nil || deferredUninstall.pendingUninstallPluginId != nil ||
+                pluginSourceManager.pendingUninstallPluginId != nil else { return nil }
+        // A replacement can be waiting for the previous removal. Retain both intents through dismissal.
+        return Task { [stagingUninstall, deferredUninstall, pluginSourceManager] in
+            await stagingUninstall?.value
+            await deferredUninstall.commitPendingUninstallAsync()
+            await pluginSourceManager.commitPendingUninstallAsync()
+        }
     }
 
     private func undoUninstall() {
         guard let id = deferredUninstall.pendingUninstallPluginId else { return }
         guard let deadline = deferredUninstall.pendingUninstallDeadline, deadline > .now else {
-            commitUninstall()
+            flushUninstall()
             return
         }
         deferredUninstall.undoPendingUninstall()
@@ -602,10 +614,11 @@ struct TVFullPluginManagementView: View {
 
     private func startOperation(_ action: @escaping @MainActor () async -> Void) {
         guard !operationInProgress else { return }
-        commitUninstall()
         operationInProgress = true
         consentService.startFullUIOperation {
             defer { operationInProgress = false }
+            await commitUninstall()
+            guard !Task.isCancelled else { return }
             await action()
         }
     }
@@ -626,7 +639,7 @@ struct TVFullPluginManagementView: View {
             return
         }
         #endif
-        PluginAppGroupSync.syncToAppGroup()
+        await PluginAppGroupSync.syncToAppGroupAsync()
         await pluginAvailability.refresh()
         await pluginSourceManager.refreshCatalogFromLoadedSources()
         rebuildCatalog()
@@ -654,6 +667,15 @@ struct TVFullPluginManagementView: View {
             _ = await pluginSourceManager.installPlugins(pluginIds: ids, sourceURLs: added)
         }
         await refreshAfterMutation()
+    }
+}
+
+private struct TVPluginFocusObserver: ViewModifier {
+    let focus: FocusState<TVFullPluginFocus?>.Binding
+    let changed: (TVFullPluginFocus?, TVFullPluginFocus?) -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: focus.wrappedValue) { previous, next in changed(previous, next) }
     }
 }
 
@@ -962,10 +984,21 @@ private struct TVPluginDetailInformation: View {
         }
         .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
         .focusSection()
-        .task(id: availability.catalogRevision) {
-            manifest = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginID).manifest
-            features = PlatformCapability.declaredFeatures(forPluginId: pluginID) ?? []
+        .task(id: [pluginID, String(availability.catalogRevision)]) {
+            let result = await Self.loadInformation(for: pluginID)
+            guard !Task.isCancelled else { return }
+            manifest = result.manifest
+            features = result.features
         }
+    }
+
+    @concurrent
+    nonisolated private static func loadInformation(
+        for pluginID: String
+    ) async -> (manifest: LiveParsePluginManifest?, features: [PlatformFeature]) {
+        let manifest = try? LiveParsePlugins.shared.resolveManifest(pluginId: pluginID).manifest
+        let features = PlatformCapability.declaredFeatures(forPluginId: pluginID) ?? []
+        return (manifest, features)
     }
 
     // A single paragraph can exceed the viewport. Page through the full text without moving focus.
@@ -1077,7 +1110,7 @@ private struct TVFullPluginSourcesDrawer: View {
     let refreshAll: () -> Void
     let refreshCatalog: @MainActor () async -> Void
     let refreshAfterMutation: @MainActor () async -> Void
-    let commitUninstall: () -> Void
+    let commitUninstall: @MainActor () async -> Void
 
     @Environment(AppState.self) private var appViewModel
     @State private var selectedSource: TVFullSourceSelection?
@@ -1093,7 +1126,7 @@ private struct TVFullPluginSourcesDrawer: View {
         if isPreview { return .sourceBack }
         if let url = manager.sourceURLs.first { return .source(url) }
         if let playlist = playlists.first { return .playlist(playlist.id) }
-        return .sourceAdd
+        return manager.isManagementBusy ? .sourceBack : .sourceAdd
     }
 
     var body: some View {
@@ -1131,19 +1164,21 @@ private struct TVFullPluginSourcesDrawer: View {
             reloadPlaylists()
             restoreFocus()
         }
+        .onChange(of: manager.sourceURLs) { recoverRemovedFocus() }
         .onReceive(
             NotificationCenter.default.publisher(for: .playlistInstancesDidChange).receive(on: RunLoop.main)
         ) { _ in
             reloadPlaylists()
+            recoverRemovedFocus()
         }
         .fullScreenCover(item: $selectedSource, onDismiss: restoreFocus) { selection in
             TVFullSourceDetailView(sourceURL: selection.id, manager: manager,
                 refreshAfterMutation: refreshAfterMutation, commitUninstall: commitUninstall,
-                onClose: { selectedSource = nil })
+                onClose: { if selectedSource?.id == selection.id { selectedSource = nil } })
         }
         .fullScreenCover(item: $selectedPlaylist, onDismiss: restoreFocus) { instance in
             TVPlaylistDetailView(instance: instance, commitUninstall: commitUninstall,
-                onClose: { selectedPlaylist = nil })
+                onClose: { if selectedPlaylist?.id == instance.id { selectedPlaylist = nil } })
                 .environment(appViewModel)
         }
         .fullScreenCover(isPresented: $showAddSource, onDismiss: restoreFocus) {
@@ -1289,9 +1324,23 @@ private struct TVFullPluginSourcesDrawer: View {
         playlists = PlaylistInstanceStore.shared.all()
     }
 
+    private var savedRowWasRemoved: Bool {
+        switch savedFocus {
+        case .source(let url): !manager.sourceURLs.contains(url)
+        case .playlist(let id): !playlists.contains(where: { $0.id == id })
+        default: false
+        }
+    }
+
+    private func recoverRemovedFocus() {
+        // Back can return to the drawer before a confirmed removal finishes.
+        guard selectedSource == nil, selectedPlaylist == nil, !showAddSource,
+              savedRowWasRemoved, focus == nil || focus == savedFocus else { return }
+        restoreFocus()
+    }
+
     private func restoreFocus() {
-        if case .source(let url) = savedFocus, !manager.sourceURLs.contains(url) { savedFocus = nil }
-        if case .playlist(let id) = savedFocus, !playlists.contains(where: { $0.id == id }) { savedFocus = nil }
+        if savedRowWasRemoved { savedFocus = nil }
         focus = savedFocus ?? initialFocus
     }
 
@@ -1311,10 +1360,11 @@ private struct TVFullSourceDetailView: View {
     let sourceURL: String
     let manager: PluginSourceManager
     let refreshAfterMutation: @MainActor () async -> Void
-    let commitUninstall: () -> Void
+    let commitUninstall: @MainActor () async -> Void
     let onClose: () -> Void
     @FocusState private var focus: TVFullPluginFocus?
     @State private var isRefreshing = false
+    @State private var isRemoving = false
     var body: some View {
         TVFullDualColumnLayout {
             VStack(alignment: .leading, spacing: TVPluginLayout.infoSpacing) {
@@ -1332,7 +1382,7 @@ private struct TVFullSourceDetailView: View {
         } right: {
             VStack(spacing: TVPluginLayout.actionSpacing) {
                 TVFullOperationRow(title: isRefreshing ? "刷新中" : "刷新订阅源", symbol: "arrow.clockwise",
-                    disabled: manager.isManagementBusy || isRefreshing) {
+                    disabled: manager.isManagementBusy || isRefreshing || isRemoving) {
                         isRefreshing = true
                         Task {
                             _ = await manager.refreshSource(sourceURL)
@@ -1344,22 +1394,15 @@ private struct TVFullSourceDetailView: View {
                     .focused($focus, equals: .sourceBack)
                 TVPluginConfirmRow(title: "删除来源 · 保留插件", symbol: "trash",
                     confirmation: "再按一次删除来源", destructive: true,
-                    disabled: manager.isManagementBusy || isRefreshing) {
-                        commitUninstall()
-                        manager.removeSource(sourceURL)
-                        onClose()
+                    disabled: manager.isManagementBusy || isRefreshing || isRemoving) {
+                        removeSource(includingPlugins: false)
                     }
                     .focused($focus, equals: .sourceDelete)
                     .padding(.top, TVPluginLayout.destructiveSpacing)
                 TVPluginConfirmRow(title: "删除并卸载关联插件", symbol: "trash",
                     confirmation: "再按一次删除并卸载", destructive: true,
-                    disabled: manager.isManagementBusy || isRefreshing) {
-                        commitUninstall()
-                        Task {
-                            await manager.removeSourceAndAssociatedPlugins(sourceURL)
-                            await refreshAfterMutation()
-                            onClose()
-                        }
+                    disabled: manager.isManagementBusy || isRefreshing || isRemoving) {
+                        removeSource(includingPlugins: true)
                     }.focused($focus, equals: .sourceDeleteAll)
             }.focusSection()
         }
@@ -1367,15 +1410,32 @@ private struct TVFullSourceDetailView: View {
         .interactiveDismissDisabled()
         .tvFullUIBackCommand(perform: onClose)
     }
+
+    private func removeSource(includingPlugins: Bool) {
+        guard !isRemoving else { return }
+        isRemoving = true
+        Task {
+            defer { isRemoving = false }
+            await commitUninstall()
+            if includingPlugins {
+                await manager.removeSourceAndAssociatedPlugins(sourceURL)
+                await refreshAfterMutation()
+            } else {
+                manager.removeSource(sourceURL)
+            }
+            onClose()
+        }
+    }
 }
 
 private struct TVPlaylistDetailView: View {
     let instance: PlaylistInstance
-    let commitUninstall: () -> Void
+    let commitUninstall: @MainActor () async -> Void
     let onClose: () -> Void
     @Environment(AppState.self) private var appViewModel
     @State private var status: PlaylistRefreshStatus?
     @State private var isRefreshing = false
+    @State private var isRemoving = false
     @State private var isEditing = false
     @State private var message: String?
     @FocusState private var focus: TVFullPluginFocus?
@@ -1398,14 +1458,14 @@ private struct TVPlaylistDetailView: View {
         } right: {
             VStack(spacing: TVPluginLayout.actionSpacing) {
                 TVFullOperationRow(title: isRefreshing ? "正在刷新" : "刷新播放列表", symbol: "arrow.clockwise",
-                    disabled: isRefreshing, action: refresh)
+                    disabled: isRefreshing || isRemoving, action: refresh)
                     .focused($focus, equals: .sourceRefresh)
-                TVFullOperationRow(title: "编辑播放列表", symbol: "pencil", disabled: isRefreshing) { isEditing = true }
+                TVFullOperationRow(title: "编辑播放列表", symbol: "pencil", disabled: isRefreshing || isRemoving) { isEditing = true }
                     .focused($focus, equals: .sourceEdit)
                 TVFullOperationRow(title: "返回", symbol: "chevron.left", action: onClose)
                     .focused($focus, equals: .sourceBack)
                 TVPluginConfirmRow(title: "删除播放列表", symbol: "trash", confirmation: "再按一次删除",
-                    destructive: true, disabled: isRefreshing, action: remove)
+                    destructive: true, disabled: isRefreshing || isRemoving, action: remove)
                     .focused($focus, equals: .sourceDelete)
                     .padding(.top, TVPluginLayout.destructiveSpacing)
             }.focusSection()
@@ -1432,10 +1492,13 @@ private struct TVPlaylistDetailView: View {
     }
 
     private func remove() {
-        commitUninstall()
+        guard !isRemoving else { return }
+        isRemoving = true
         Task {
+            defer { isRemoving = false }
+            await commitUninstall()
             do {
-                try PlaylistInstanceStore.shared.remove(id: instance.id)
+                try await PlaylistInstanceStore.shared.removeAsync(id: instance.id)
                 await PlaylistPlatformService.shared.removeCache(instanceID: instance.id)
                 await appViewModel.pluginAvailability.checkAvailability()
                 onClose()
@@ -1481,9 +1544,8 @@ private struct TVPluginRemoteInputPanel: View {
                 .accessibilityAddTraits(.isHeader)
             if service.isRunning && !service.localIPAddress.isEmpty {
                 let urlString = "http://\(service.localIPAddress):\(service.port)/config?mode=plugins"
-                if let url = URL(string: urlString), let image = TVURLQRCode.makeImage(for: url) {
-                    Image(uiImage: image)
-                        .tvFullUIQRCode()
+                if let url = URL(string: urlString) {
+                    TVRenderedQRCode(payload: url.absoluteString)
                         .accessibilityLabel("扫码用手机输入")
                 }
                 Text(verbatim: urlString)
@@ -1580,7 +1642,7 @@ private struct TVPlaylistEditView: View {
                 try Task.checkCancellation()
                 let reserved = Set(LiveParseJSPlatformManager.availablePlatforms
                     .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }.map(\.displayName))
-                let updated = try PlaylistInstanceStore.shared.update(id: instance.id, name: name,
+                let updated = try await PlaylistInstanceStore.shared.updateAsync(id: instance.id, name: name,
                     iconURL: icon, sourceURL: source, reservedNames: reserved)
                 if let preview { await PlaylistPlatformService.shared.seed(preview, for: updated) }
                 if let icon = updated.iconURL, !icon.isEmpty { await PlaylistIconCache.fetch(iconURL: icon) }
@@ -1740,7 +1802,7 @@ private struct TVFullPluginSourceInputView: View {
                     .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
                     .map(\.displayName))
                 let icon = playlistIconURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                let instance = try PlaylistInstanceStore.shared.add(
+                let instance = try await PlaylistInstanceStore.shared.addAsync(
                     name: playlistName,
                     iconURL: icon,
                     sourceURL: sourceURL,

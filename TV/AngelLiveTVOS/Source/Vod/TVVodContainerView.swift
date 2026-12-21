@@ -15,6 +15,7 @@ struct TVVodContainerView: View {
     private struct Launch {
         let episode: VodEpisode
         let sourceID: String?
+        let detailProgress: TVVodWorkDetailView.DetailProgress
     }
 
     init(room: LiveModel, settings: GeneralSettingModel, resumeFromHistory: Bool = false, onExit: @escaping () -> Void) {
@@ -56,9 +57,9 @@ struct TVVodContainerView: View {
     }
 
     private var detailPage: some View {
-        TVVodWorkDetailView(room: room, model: model, isActive: launch == nil, onExit: onExit) { episode, sourceID in
+        TVVodWorkDetailView(room: room, model: model, frozenProgress: launch?.detailProgress, onExit: onExit) { episode, sourceID in
             withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
-                launch = Launch(episode: episode, sourceID: sourceID)
+                launch = Launch(episode: episode, sourceID: sourceID, detailProgress: .init(model: model))
             }
         }
         .disabled(launch != nil)

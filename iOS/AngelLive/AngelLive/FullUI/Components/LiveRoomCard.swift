@@ -10,6 +10,19 @@ import AngelLiveCore
 import AngelLiveDependencies
 import SharedAssets
 
+extension Array where Element == LiveModel {
+    /// LiveModel equality only covers identity. A card and its actions also
+    /// depend on the displayed metadata, streamer identity and current state.
+    nonisolated func matchesRoomListContent(_ other: Self) -> Bool {
+        elementsEqual(other) { lhs, rhs in
+            lhs == rhs && lhs.userName == rhs.userName && lhs.userId == rhs.userId
+                && lhs.roomTitle == rhs.roomTitle && lhs.roomCover == rhs.roomCover
+                && lhs.userHeadImg == rhs.userHeadImg && lhs.liveState == rhs.liveState
+                && lhs.liveWatchedCount == rhs.liveWatchedCount
+        }
+    }
+}
+
 struct LiveRoomDensityToolbarMenu: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.displayScale) private var displayScale
@@ -91,6 +104,7 @@ struct LiveRoomCard: View {
     @State private var isCheckingLiveState = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.presentToast) private var presentToast
     /// 外部导航状态 - 用于解决 PiP 导航状态丢失问题
     @Environment(\.liveRoomNavigationState) private var externalNavigationState
@@ -414,7 +428,9 @@ struct LiveRoomCard: View {
                     .fill(AppConstants.Colors.secondaryBackground)
                 if let url = coverURL {
                     KFImage(url)
+                        .visibleContentLoadingPolicy()
                         .setProcessor(DownsamplingImageProcessor(size: coverDownsampleSize(for: geometry.size)))
+                        .scaleFactor(displayScale)
                         .placeholder { logoMonogram(size: geometry.size.height * 0.4) }
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -452,10 +468,12 @@ struct LiveRoomCard: View {
                 if let url = coverURL {
                     // 背景模糊层：模糊在缓存时预处理，避免滚动时 GPU 实时模糊（减少 offscreen passes）
                     KFImage(url)
+                        .visibleContentLoadingPolicy()
                         .setProcessor(
                             DownsamplingImageProcessor(size: CGSize(width: 80, height: 45))
                             |> BlurImageProcessor(blurRadius: 8)
                         )
+                        .scaleFactor(displayScale)
                         .placeholder {
                             Rectangle()
                                 .fill(AppConstants.Colors.placeholderGradient())
@@ -464,7 +482,9 @@ struct LiveRoomCard: View {
                         .overlay(
                             // 前景层按卡片实际显示尺寸解码，保留少量余量，避免完整解码原图占用内存。
                             KFImage(url)
+                                .visibleContentLoadingPolicy()
                                 .setProcessor(DownsamplingImageProcessor(size: targetSize))
+                                .scaleFactor(displayScale)
                                 .placeholder {
                                     placeholderCover()
                                 }
@@ -500,7 +520,9 @@ struct LiveRoomCard: View {
                     Circle().fill(AppConstants.Colors.secondaryBackground)
                     if let url = avatarURL {
                         KFImage(url)
+                            .visibleContentLoadingPolicy()
                             .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
+                            .scaleFactor(displayScale)
                             .placeholder { logoMonogram(size: 13) }
                             .resizable()
                             .aspectRatio(contentMode: .fit)
@@ -511,7 +533,9 @@ struct LiveRoomCard: View {
                 }
             } else if let url = avatarURL {
                 KFImage(url)
+                    .visibleContentLoadingPolicy()
                     .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
+                    .scaleFactor(displayScale)
                     .placeholder { avatarPlaceholder }
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -563,17 +587,8 @@ private struct LiveRoomCardContextMenu: View {
 
     private var menu: RoomOriginalLinkMenu { RoomOriginalLinkMenu(displayScale: displayScale) }
 
-    private var isFavorited: Bool {
-        favoriteModel.roomList.contains { item in
-            if !room.userId.isEmpty, !item.userId.isEmpty {
-                return item.liveType == room.liveType && item.userId == room.userId
-            }
-            return item.liveType == room.liveType && item.roomId == room.roomId
-        }
-    }
-
     var body: some View {
-        let saved = isFavorited
+        let saved = favoriteModel.isFavorited(room: room)
         if !saved {
             Button {
                 Task {

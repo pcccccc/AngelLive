@@ -38,7 +38,7 @@ private struct TVSponsorAcknowledgementsList: View {
         VStack(spacing: 0) {
             HStack(spacing: 60) {
                 TVSponsorQRCodeCard(
-                    image: TVSponsorQRCodes.packyCode,
+                    url: SponsorAcknowledgements.packyCodeURL,
                     caption: "扫码注册 PackyCode"
                 )
                 TVPackyCodeSponsorContent()
@@ -49,7 +49,7 @@ private struct TVSponsorAcknowledgementsList: View {
 
             HStack(spacing: 60) {
                 TVSponsorQRCodeCard(
-                    image: TVSponsorQRCodes.ksPlayer,
+                    url: SponsorAcknowledgements.ksPlayerURL,
                     caption: "扫码查看 KSPlayer 项目"
                 )
                 TVKSPlayerSponsorContent()
@@ -101,18 +101,18 @@ private struct TVKSPlayerSponsorContent: View {
 }
 
 private struct TVSponsorQRCodeCard: View {
-    let image: UIImage?
+    let url: URL
     let caption: LocalizedStringKey
 
     var body: some View {
-        VStack(spacing: 8) {
+        TVQRCodeContent(payload: url.absoluteString) { image in
             if let image {
-                Image(uiImage: image)
-                    .tvFullUIQRCode()
-                    .accessibilityLabel("二维码")
-                Text(caption)
-                    .font(TVFullUIType.badge)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 8) {
+                    image.accessibilityLabel("二维码")
+                    Text(caption)
+                        .font(TVFullUIType.badge)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 Text("暂时无法生成二维码")
                     .font(TVFullUIType.cardMeta)
@@ -124,9 +124,4 @@ private struct TVSponsorQRCodeCard: View {
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
     }
-}
-
-private enum TVSponsorQRCodes {
-    static let packyCode = TVURLQRCode.makeImage(for: SponsorAcknowledgements.packyCodeURL)
-    static let ksPlayer = TVURLQRCode.makeImage(for: SponsorAcknowledgements.ksPlayerURL)
 }

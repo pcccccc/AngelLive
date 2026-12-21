@@ -5,26 +5,54 @@
 //  Created by Claude on 11/1/25.
 //
 
+import AngelLiveCore
+import SwiftUI
 import UIKit
-import CoreImage.CIFilterBuiltins
 
-class QRCodeGenerator {
+/// Only the presenting view retains the current code and its input.
+struct FullUIQRCodeImage: View {
+    let payload: String
+    var suppliedPNG: Data?
+    let side: CGFloat
+    @Environment(\.displayScale) private var displayScale
+    @State private var result: (request: Request, image: UIImage)?
 
-    /// 生成二维码图片
-    /// - Parameter string: 要编码的字符串
-    /// - Returns: 二维码 UIImage
-    static func generateQRCode(from string: String) -> UIImage {
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        let transform = CGAffineTransform(scaleX: 10, y: 10)
+    private struct Request: Equatable {
+        let payload: String
+        let suppliedPNG: Data?
+        let pixelSize: Int
+    }
 
-        if let outputImage = filter.outputImage?.transformed(by: transform) {
-            if let cgimg = context.createCGImage(outputImage, from: outputImage.extent) {
-                return UIImage(cgImage: cgimg)
+    var body: some View {
+        let request = Request(payload: payload, suppliedPNG: suppliedPNG, pixelSize: Int((side * displayScale).rounded()))
+        Group {
+            if let result, result.request == request {
+                Image(uiImage: result.image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Color.clear
             }
         }
+        .frame(width: side, height: side)
+        .task(id: request) {
+            guard result?.request != request else { return }
+            result = nil
+            let image: UIImage?
+            if let data = request.suppliedPNG, let decoded = await Self.decode(data) {
+                image = decoded
+            } else {
+                image = await SharedQRCodeRenderer.uiImage(request.payload, pixelSize: request.pixelSize)
+            }
+            guard !Task.isCancelled else { return }
+            result = (request, image ?? UIImage(systemName: "xmark.circle") ?? UIImage())
+        }
+    }
 
-        return UIImage(systemName: "xmark.circle") ?? UIImage()
+    @concurrent
+    nonisolated private static func decode(_ data: Data) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        return UIImage(data: data)?.preparingForDisplay()
     }
 }

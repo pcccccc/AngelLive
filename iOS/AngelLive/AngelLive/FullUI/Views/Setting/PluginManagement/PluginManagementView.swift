@@ -28,6 +28,7 @@ struct PluginManagementView: View {
     @State private var discoveredInventory: [ManagedPluginItem] = []
     @State private var catalog = PluginManagementCatalog()
     @State private var stagedUninstallID: String?
+    @State private var stagingTask: Task<Void, Never>?
     @State private var hiddenInstalledIDs: Set<String> = []
     @State private var highlightedIDs: Set<String> = []
     @State private var feedback = PluginManagementFeedback()
@@ -41,7 +42,10 @@ struct PluginManagementView: View {
         self.entry = entry
         self.isPresentedModally = isPresentedModally
     }
-    private var canOperate: Bool { operationTask == nil && !manager.isManagementBusy && !installation.isPreparing && !installation.isInstalling }
+    private var canOperate: Bool {
+        operationTask == nil && stagingTask == nil && !manager.isManagementBusy
+            && !installation.isPreparing && !installation.isInstalling
+    }
     private var consentLocked: Bool { consent.isPresenting(for: consentHostID) }
     private var consentButtonID: UUID? {
         guard consentLocked, let origin = feedback.consentOrigin, origin.matches(consent.pendingReason) else { return nil }
@@ -180,7 +184,7 @@ struct PluginManagementView: View {
         .toolbar {
             if isPresentedModally {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { commitPending(); dismiss() }.disabled(consentLocked)
+                    Button("关闭") { dismiss() }.disabled(consentLocked)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -204,11 +208,12 @@ struct PluginManagementView: View {
             refreshCatalog()
         }
         .onDisappear {
-            commitPending(); consent.presentationDidDisappear(consentHostID)
+            finishUninstallOnExit()
+            consent.presentationDidDisappear(consentHostID)
             operationTask?.cancel()
             refreshTask?.cancel(); refreshTask = nil
         }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { commitPending() } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { finishUninstallOnExit() } }
         .onChange(of: searchText) { _, _ in applySearch() }
         .onChange(of: context.sourceURLs) { _, _ in refreshCatalog() }
         .onChange(of: manager.sourceURLs) { _, _ in refreshCatalog() }
@@ -244,7 +249,7 @@ struct PluginManagementView: View {
         .onChange(of: manager.pendingUninstallPluginId) { old, _ in
             guard let old, old == stagedUninstallID else { return }
             stagedUninstallID = nil
-            refreshAfterUninstall(old)
+            Task { await refreshAfterUninstall(old) }
         }
         .onChange(of: canOperate) { _, ready in
             if ready && !didPrepare {
@@ -289,7 +294,8 @@ struct PluginManagementView: View {
 
     private func prepareIfNeeded() async {
         guard !didPrepare, canOperate else { return }
-        didPrepare = true; commitPending()
+        didPrepare = true
+        guard await commitPending(), !Task.isCancelled else { return }
         await installation.prepare(entry, context: context, manager: manager)
         if !Task.isCancelled { lastChecked = Date() }
     }
@@ -382,19 +388,19 @@ struct PluginManagementView: View {
             update([item.pluginID], consentOrigin: origin)
             return
         }
-        guard commitPending() else { return }
-        feedback.consentOrigin = origin
         operationTask = Task {
             defer { feedback.consentOrigin = nil; operationTask = nil; refreshItems() }
+            guard await commitPending(), !Task.isCancelled else { return }
+            feedback.consentOrigin = origin
             await installation.install(pluginIds: [item.pluginID], sourceURLs: item.sourceURL.map { [$0] } ?? context.sourceURLs, manager: manager, availability: availability)
         }
     }
     private func update(_ ids: [String], consentOrigin: PluginActionConsentOrigin? = nil) {
         guard canOperate, !ids.isEmpty else { return }
-        guard commitPending() else { return }
-        feedback.consentOrigin = consentOrigin
         operationTask = Task {
             defer { feedback.consentOrigin = nil; operationTask = nil; refreshItems() }
+            guard await commitPending(), !Task.isCancelled else { return }
+            feedback.consentOrigin = consentOrigin
             _ = await manager.updateAllPlugins(pluginIds: ids)
             await availability.refresh()
             await manager.refreshCatalogFromLoadedSources()
@@ -402,21 +408,21 @@ struct PluginManagementView: View {
     }
     private func retryInstall() {
         guard canOperate else { return }
-        guard commitPending() else { return }
         operationTask = Task {
             defer { operationTask = nil; refreshItems() }
+            guard await commitPending(), !Task.isCancelled else { return }
             await installation.retryFailed(manager: manager, availability: availability)
         }
     }
     private func installAll() {
-        guard canOperate, commitPending() else { return }
-        let ids = catalog.items.compactMap { item in
-            manager.installedVersion(for: item.pluginID) == nil ? item.pluginID : nil
-        }
+        guard canOperate else { return }
+        let candidates = catalog.items.map(\.pluginID)
         let sourceURLs = context.sourceURLs
-        guard !ids.isEmpty else { return }
         operationTask = Task {
             defer { operationTask = nil; refreshItems() }
+            guard await commitPending(), !Task.isCancelled else { return }
+            let ids = candidates.filter { manager.installedVersion(for: $0) == nil }
+            guard !ids.isEmpty else { return }
             await installation.install(pluginIds: ids, sourceURLs: sourceURLs, manager: manager, availability: availability)
         }
     }
@@ -426,18 +432,20 @@ struct PluginManagementView: View {
         refreshTask = Task { await refresh() }
     }
     private func retryPreparation() {
-        guard canOperate, commitPending() else { return }
+        guard canOperate else { return }
         refreshTask?.cancel()
         refreshTask = Task {
+            guard await commitPending(), !Task.isCancelled, canOperate else { return }
             await installation.prepare(entry, context: context, manager: manager)
             guard !Task.isCancelled else { return }
             lastChecked = Date(); refreshCatalog()
         }
     }
     private func retrySource(_ url: String) {
-        guard canOperate, commitPending() else { return }
+        guard canOperate else { return }
         refreshTask?.cancel()
         refreshTask = Task {
+            guard await commitPending(), !Task.isCancelled, canOperate else { return }
             await installation.retrySource(url, context: context, manager: manager)
             guard !Task.isCancelled else { return }
             lastChecked = Date(); refreshCatalog()
@@ -445,7 +453,7 @@ struct PluginManagementView: View {
     }
     private func showAllSources() { context.showAllSources(); searchText = ""; check() }
     private func refresh() async {
-        guard canOperate, commitPending() else { return }
+        guard canOperate, await commitPending(), !Task.isCancelled, canOperate else { return }
         if let urls = context.sourceURLs {
             await installation.prepare(.sources(urls), context: context, manager: manager, resetsResult: false)
         } else {
@@ -458,40 +466,54 @@ struct PluginManagementView: View {
 
     private func stageUninstall(_ id: String, origin: PluginInstalledSection.UninstallOrigin = .action) {
         guard canOperate else { return }
-        let previous = stagedUninstallID ?? manager.pendingUninstallPluginId
-        func stageAndRemove() -> Bool {
-            guard manager.stageUninstall(pluginId: id) else { return false }
-            stagedUninstallID = id
-            hiddenInstalledIDs.insert(id)
-            installedItems.removeAll { $0.pluginID == id }
-            return true
+        stagingTask = Task {
+            defer { stagingTask = nil }
+            if let previous = manager.pendingUninstallPluginId, previous != id {
+                guard await commitPending() else { return }
+            }
+            guard !manager.isManagementBusy, await manager.deferredUninstall.stageUninstallAsync(pluginId: id) else {
+                applySearch()
+                return
+            }
+            func removeRow() {
+                stagedUninstallID = id
+                hiddenInstalledIDs.insert(id)
+                installedItems.removeAll { $0.pluginID == id }
+            }
+            if origin == .swipe { removeRow() }
+            else { withAnimation(itemAnimation) { removeRow() } }
         }
-        let staged = origin == .swipe ? stageAndRemove() : withAnimation(itemAnimation, stageAndRemove)
-        if staged, let previous, previous != id { refreshAfterUninstall(previous) }
     }
 
     private func undoUninstall() {
-        guard let id = manager.pendingUninstallPluginId else { return }
+        guard let id = manager.pendingUninstallPluginId, manager.pendingUninstallDeadline != nil else { return }
         stagedUninstallID = nil
         manager.undoPendingUninstall()
         hiddenInstalledIDs.remove(id)
         applySearch()
     }
 
-    @discardableResult private func commitPending() -> Bool {
+    private func finishUninstallOnExit() {
+        guard stagingTask != nil || manager.pendingUninstallPluginId != nil else { return }
+        Task { [stagingTask] in
+            await stagingTask?.value
+            _ = await commitPending()
+        }
+    }
+
+    private func commitPending() async -> Bool {
         guard let id = manager.pendingUninstallPluginId else { return true }
+        let needsRefresh = stagedUninstallID == id
         stagedUninstallID = nil
-        let committed = manager.commitPendingUninstall()
-        refreshAfterUninstall(id)
+        let committed = await manager.commitPendingUninstallAsync()
+        if needsRefresh { await refreshAfterUninstall(id) }
         return committed
     }
 
-    private func refreshAfterUninstall(_ id: String) {
-        Task {
-            await availability.refresh()
-            if manager.pendingUninstallPluginId != id { hiddenInstalledIDs.remove(id) }
-            reconcileInventory(ids: [id])
-        }
+    private func refreshAfterUninstall(_ id: String) async {
+        await availability.refresh()
+        if manager.pendingUninstallPluginId != id { hiddenInstalledIDs.remove(id) }
+        reconcileInventory(ids: [id])
     }
 }
 
@@ -541,7 +563,7 @@ private struct PluginPendingUninstallOverlay: View {
 
     var body: some View {
         Group {
-            if let id = manager.pendingUninstallPluginId {
+            if let id = manager.pendingUninstallPluginId, manager.pendingUninstallDeadline != nil {
                 PluginUninstallUndoBar(name: manager.managementDisplayName(for: id),
                                        deadline: manager.pendingUninstallDeadline, undo: undo)
                     .id(id)
@@ -550,6 +572,6 @@ private struct PluginPendingUninstallOverlay: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(animation, value: manager.pendingUninstallPluginId)
+        .animation(animation, value: manager.pendingUninstallDeadline)
     }
 }

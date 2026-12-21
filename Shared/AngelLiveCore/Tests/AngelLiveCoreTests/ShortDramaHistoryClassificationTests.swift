@@ -5,6 +5,63 @@ import Testing
 @Suite("History classification batches")
 @MainActor
 struct ShortDramaHistoryClassificationTests {
+    @Test("Async loads reuse a supplied snapshot, refresh on demand and clear it for empty history")
+    func asyncClassification() async {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var lookups: [String] = []
+        let store = ShortDramaProgressStore(directory: root, write: { _, _ in }, resolveHistoryPlugin: { room in
+            lookups.append(room.id)
+            return room.liveType == "drama-alias" ? "source-a" : nil
+        })
+        let drama = room("same", "drama-alias")
+        let live = room("same", "live-alias")
+        let rooms = [drama, live]
+        let snapshot = await store.historyClassificationAsync(for: rooms)
+        #expect(store.liveHistory(from: rooms, classification: snapshot) == [live])
+        #expect(lookups == rooms.map(\.id))
+
+        await store.loadHistoryAsync(legacyRooms: rooms, classification: snapshot)
+        #expect(store.liveHistory(from: rooms, classification: store.latestHistoryClassification) == [live])
+        #expect(lookups == rooms.map(\.id))
+        await store.loadHistoryAsync()
+        #expect(store.liveHistory(from: rooms, classification: store.latestHistoryClassification) == rooms)
+        #expect(lookups == rooms.map(\.id))
+
+        await store.loadHistoryAsync(legacyRooms: [drama])
+        #expect(store.liveHistory(from: rooms, classification: store.latestHistoryClassification) == [live])
+        #expect(lookups == rooms.map(\.id) + [drama.id])
+    }
+
+    @Test("A superseded load cannot replace the classification of a newer refresh")
+    func supersededRefresh() async {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = room("previous", "drama-alias")
+        let second = room("current", "drama-alias")
+        var startNewerRefresh: (() -> Void)?
+        let store = ShortDramaProgressStore(directory: root, write: { _, _ in }, resolveHistoryPlugin: { room in
+            if room == first { startNewerRefresh?() }
+            return "source-a"
+        })
+        startNewerRefresh = { [weak store] in store?.loadHistory(legacyRooms: [second]) }
+        await store.loadHistoryAsync(legacyRooms: [first])
+        #expect(store.liveHistory(from: [first, second], classification: store.latestHistoryClassification) == [first])
+    }
+
+    @Test("A cancelled refresh preserves the previous classification")
+    func cancelledRefresh() async {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drama = room("drama", "drama-alias")
+        let store = ShortDramaProgressStore(directory: root, write: { _, _ in }, resolveHistoryPlugin: { _ in "source-a" })
+        await store.loadHistoryAsync(legacyRooms: [drama])
+        let refresh = Task { @MainActor in await store.loadHistoryAsync() }
+        refresh.cancel()
+        await refresh.value
+        #expect(store.liveHistory(from: [drama], classification: store.latestHistoryClassification).isEmpty)
+    }
+
     @Test("Live history switch candidates retain current order and exclude drama duplicates")
     func liveHistorySwitchCandidates() {
         let store = ShortDramaProgressStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))

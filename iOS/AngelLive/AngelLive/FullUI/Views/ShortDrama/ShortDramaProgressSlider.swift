@@ -137,6 +137,10 @@ final class ShortDramaAccessibleSlider: UIControl {
     var onCommit: ((Double) -> Void)?
     var onCancel: (() -> Void)?
 
+    override var isEnabled: Bool {
+        didSet { if isEnabled != oldValue { setNeedsDisplay() } }
+    }
+
     private(set) var isEditing = false {
         didSet {
             thumb.isHidden = !isEditing
@@ -176,6 +180,8 @@ final class ShortDramaAccessibleSlider: UIControl {
     }
 
     func updateRange(_ range: ClosedRange<Double>, showsCompactTrack: Bool) {
+        guard minimumValue != range.lowerBound || maximumValue != range.upperBound
+            || self.showsCompactTrack != showsCompactTrack else { return }
         minimumValue = range.lowerBound
         maximumValue = range.upperBound
         self.showsCompactTrack = showsCompactTrack

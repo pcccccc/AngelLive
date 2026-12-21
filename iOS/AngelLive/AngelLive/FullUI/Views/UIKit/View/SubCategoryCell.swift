@@ -17,22 +17,19 @@ class SubCategoryCell: UICollectionViewCell {
 
     // MARK: - UI Components
 
-    // 背景模糊图片
+    private var iconURL: URL?
+    private var loadedIconSize: CGSize = .zero
+    private var loadedScale: CGFloat = 0
+
+    // 让预处理的小图透出系统底色，标题仍使用原有的语义文字色。
     private let backImageView: UIImageView = {
         let imageView = UIImageView()
         imageView.contentMode = .scaleAspectFill
+        imageView.alpha = 0.24
         imageView.layer.cornerRadius = 8
         imageView.clipsToBounds = true
         imageView.translatesAutoresizingMaskIntoConstraints = false
         return imageView
-    }()
-
-    // 模糊效果视图
-    private let blurEffectView: UIVisualEffectView = {
-        let blurEffect = UIBlurEffect(style: .systemMaterial)
-        let effectView = UIVisualEffectView(effect: blurEffect)
-        effectView.translatesAutoresizingMaskIntoConstraints = false
-        return effectView
     }()
 
     private let imageView: UIImageView = {
@@ -74,9 +71,7 @@ class SubCategoryCell: UICollectionViewCell {
         contentView.layer.cornerRadius = 8
         contentView.clipsToBounds = true
 
-        // 添加背景图片和模糊效果
         contentView.addSubview(backImageView)
-        backImageView.addSubview(blurEffectView)
 
         // 添加前景图片和标题
         contentView.addSubview(imageView)
@@ -88,12 +83,6 @@ class SubCategoryCell: UICollectionViewCell {
             backImageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             backImageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             backImageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            // 模糊效果覆盖背景图片
-            blurEffectView.topAnchor.constraint(equalTo: backImageView.topAnchor),
-            blurEffectView.leadingAnchor.constraint(equalTo: backImageView.leadingAnchor),
-            blurEffectView.trailingAnchor.constraint(equalTo: backImageView.trailingAnchor),
-            blurEffectView.bottomAnchor.constraint(equalTo: backImageView.bottomAnchor),
 
             // 前景图片
             imageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
@@ -111,20 +100,53 @@ class SubCategoryCell: UICollectionViewCell {
 
     // MARK: - Public Methods
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        resetImages()
+        titleLabel.text = nil
+    }
+
+    private func resetImages() {
+        iconURL = nil
+        loadedIconSize = .zero
+        for view in [imageView, backImageView] {
+            view.kf.cancelDownloadTask()
+            // 清除请求标识，防止已在读取磁盘缓存的旧图覆盖复用后的本地图标。
+            view.kf.setImage(with: nil as URL?)
+        }
+    }
+
     func configure(with category: LiveCategoryModel, platformIcon: String) {
         titleLabel.text = category.title
-
-        // 加载图标
-        if !category.icon.isEmpty, let iconURL = URL(string: category.icon) {
-            // 前景图片
-            self.imageView.kf.setImage(with: iconURL)
-            // 背景模糊图片
-            self.backImageView.kf.setImage(with: iconURL)
+        if iconURL != nil { resetImages() }
+        if !category.icon.isEmpty, let url = URL(string: category.icon) {
+            iconURL = url
+            setNeedsLayout()
         } else {
             // 没有分类图标时使用平台图标
             let platformImage = UIImage(named: platformIcon)
-            self.imageView.image = platformImage
-            self.backImageView.image = platformImage
+            imageView.image = platformImage
+            backImageView.image = platformImage
         }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = imageView.bounds.size
+        let scale = traitCollection.displayScale
+        guard let iconURL, size.width > 0, size.height > 0, scale > 0,
+              size != loadedIconSize || scale != loadedScale else { return }
+        loadedIconSize = size
+        loadedScale = scale
+
+        // UIKit 的 Kingfisher 默认异步读取磁盘。以实际布局尺寸处理前景，背景只需小图。
+        let options: KingfisherOptionsInfo = [.backgroundDecode, .scaleFactor(scale)]
+        imageView.kf.setImage(
+            with: iconURL,
+            options: options + [.processor(DownsamplingImageProcessor(size: size))]
+        )
+        let backdrop = DownsamplingImageProcessor(size: CGSize(width: 24, height: 24))
+            |> BlurImageProcessor(blurRadius: 4)
+        backImageView.kf.setImage(with: iconURL, options: options + [.processor(backdrop)])
     }
 }

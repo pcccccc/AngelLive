@@ -46,30 +46,20 @@ struct OpenSourceListView: View {
         .navigationTitle("开源许可")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            loadAcknowledgements()
+            await loadAcknowledgements()
         }
     }
 
-    private func loadAcknowledgements() {
+    private func loadAcknowledgements() async {
         isLoading = true
         errorMessage = nil
-
-        // 尝试从 Bundle 中加载 Package.resolved 文件
-        guard let url = Bundle.main.url(forResource: "Package", withExtension: "resolved") else {
-            errorMessage = "找不到 Package.resolved 文件"
-            isLoading = false
-            return
-        }
-
         do {
-            let data = try Data(contentsOf: url)
-            let decoder = AcknowPackageDecoder()
-            let list = try decoder.decode(from: data)
-            acknowList = list
-            isLoading = false
+            acknowList = try await OpenSourceAcknowledgementsLoader.load(bundle: .main)
         } catch {
-            errorMessage = "解析失败: \(error.localizedDescription)"
-            isLoading = false
+            guard !Task.isCancelled else { return }
+            errorMessage = (error as? CocoaError)?.code == .fileReadNoSuchFile
+                ? "找不到 Package.resolved 文件" : "解析失败: \(error.localizedDescription)"
         }
+        isLoading = false
     }
 }

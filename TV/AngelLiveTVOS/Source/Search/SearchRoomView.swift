@@ -538,7 +538,6 @@ struct SearchRoomView: View {
     private struct RemoteInputCode: View {
         let service: RemoteInputService
         @Environment(\.scenePhase) private var scenePhase
-        @State private var code: (url: URL, image: SwiftUI.Image?)?
 
         private var remoteInputURL: URL? {
             let address = service.localIPAddress
@@ -549,14 +548,17 @@ struct SearchRoomView: View {
         var body: some View {
             let url = remoteInputURL
             VStack(spacing: 16) {
-                if let url, let code, code.url == url {
-                    if let image = code.image {
-                        image.tvFullUIQRCode()
-                            .accessibilityLabel("手机输入二维码")
-                            .accessibilityIdentifier("tv.search.scan.qr")
-                    } else {
-                        Text("无法生成二维码，请在手机浏览器中打开下方地址。")
-                            .frame(minHeight: 304)
+                if let url {
+                    TVQRCodeContent(payload: url.absoluteString) { image in
+                        if let image {
+                            image
+                                .accessibilityLabel("手机输入二维码")
+                                .accessibilityIdentifier("tv.search.scan.qr")
+                        } else {
+                            Text("无法生成二维码，请在手机浏览器中打开下方地址。")
+                                .tvReadableCopy(maxWidth: 304, centered: true)
+                                .frame(minHeight: 304)
+                        }
                     }
                     Text(verbatim: url.absoluteString)
                         .font(TVFullUIType.cardMeta)
@@ -564,7 +566,7 @@ struct SearchRoomView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                         .frame(maxWidth: 304)
-                } else if service.isStarting || url != nil {
+                } else if service.isStarting {
                     ProgressView("正在准备扫码输入…")
                         .frame(minHeight: 304)
                 } else {
@@ -589,12 +591,6 @@ struct SearchRoomView: View {
             .frame(width: 304)
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { service.refreshNetworkAddressIfNeeded() }
-            }
-            .onChange(of: url, initial: true) { _, url in
-                // 仅在地址变化时生成，避免移动焦点或键入时重绘、地址与图像错配。
-                guard let url else { code = nil; return }
-                let image = TVURLQRCode.makeImage(for: url).map { SwiftUI.Image(uiImage: $0) }
-                code = (url, image)
             }
         }
     }

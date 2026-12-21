@@ -421,11 +421,7 @@ private extension ErrorView {
         Group {
             if let qrCodeURL = qrCodeURL, !qrCodeURL.isEmpty {
                 VStack(spacing: 12) {
-                    Image(uiImage: QRCodeGenerator.generateQRCode(from: qrCodeURL))
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 180, height: 180)
+                    FullUIQRCodeImage(payload: qrCodeURL, side: 180)
                         .padding()
                         .background(.background)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))

@@ -70,25 +70,55 @@ struct VodArtwork: View {
     let path: String?
     let symbol: String
     var contentMode: SwiftUI.ContentMode = .fill
+    @Environment(\.displayScale) private var displayScale
+    @State private var thumbnail: (url: URL, image: CGImage)?
+
+    private struct LocalRequest: Equatable {
+        let url: URL
+        let maxPixelSize: Int
+    }
 
     var body: some View {
-        Color.secondary.opacity(0.12)
-            .overlay {
-                if let path, let url = URL(string: path) {
-                    if url.isFileURL, let image = UIImage(contentsOfFile: url.path) {
-                        Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
-                    } else {
-                        KFImage(url)
+        GeometryReader { geometry in
+            let size = geometry.size
+            let url = path.flatMap { URL(string: $0) }
+            let request = url.flatMap { url -> LocalRequest? in
+                guard url.isFileURL, size.width > 0, size.height > 0 else { return nil }
+                let pixels = Int((max(size.width, size.height) * displayScale).rounded(.up))
+                return LocalRequest(url: url, maxPixelSize: pixels)
+            }
+            Color.secondary.opacity(0.12)
+                .overlay {
+                    if let url, !url.isFileURL, size.width > 0, size.height > 0 {
+                        KFImage.fullUIPlayerThumbnail(url: url, size: size, displayScale: displayScale,
+                                                      fillsSlot: contentMode == .fill)
                             .placeholder { placeholder }
                             .resizable()
                             .aspectRatio(contentMode: contentMode)
+                    } else if let thumbnail, thumbnail.url == request?.url {
+                        Image(decorative: thumbnail.image, scale: displayScale)
+                            .resizable()
+                            .aspectRatio(contentMode: contentMode)
+                    } else {
+                        placeholder
                     }
-                } else {
-                    placeholder
                 }
-            }
-            .clipped()
-            .accessibilityHidden(true)
+                .task(id: request) {
+                    guard let request else {
+                        thumbnail = nil
+                        return
+                    }
+                    // Recheck the file on reappearance even if the URL has not changed.
+                    let image = await LocalArtworkImageLoader.shared.thumbnail(
+                        for: request.url, maxPixelSize: request.maxPixelSize
+                    )
+                    guard !Task.isCancelled else { return }
+                    thumbnail = image.map { (request.url, $0) }
+                }
+                .onDisappear { thumbnail = nil }
+        }
+        .clipped()
+        .accessibilityHidden(true)
     }
 
     private var placeholder: some View {

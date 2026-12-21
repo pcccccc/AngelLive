@@ -71,7 +71,7 @@ struct PlatformAccountLoginView: View {
                         }
                     } label: {
                         HStack(spacing: 12) {
-                            platformIcon(entry: entry)
+                            PlatformAccountIcon(entry: entry)
                                 .frame(width: 24, height: 24)
                                 .frame(width: 32)
 
@@ -225,16 +225,40 @@ struct PlatformAccountLoginView: View {
     private func loginMethodDescription(for entry: LoginPlatformEntry) -> String {
         entry.methods(for: .iOS).map(\.iOSDisplayTitle).joined(separator: " / ")
     }
+}
 
-    @ViewBuilder
-    private func platformIcon(entry: LoginPlatformEntry) -> some View {
-        if let liveType = LiveType(rawValue: entry.liveType),
-           let image = PlatformIconProvider.pluginManagementImage(for: liveType) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-        } else {
-            FullUISettingRowKubaiIcon(.globe, palette: .skyCyan, size: 24, frameWidth: 24)
+private struct PlatformAccountIcon: View {
+    let entry: LoginPlatformEntry
+    @Environment(PluginAvailabilityService.self) private var availability
+    @Environment(\.displayScale) private var displayScale
+    @State private var loaded: (request: Request, image: UIImage)?
+
+    private struct Request: Equatable {
+        let entry: LoginPlatformEntry
+        let catalogRevision: UInt
+        let displayScale: CGFloat
+    }
+
+    var body: some View {
+        let request = Request(entry: entry, catalogRevision: availability.catalogRevision, displayScale: displayScale)
+        Group {
+            if let loaded, loaded.request == request {
+                Image(uiImage: loaded.image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                FullUISettingRowKubaiIcon(.globe, palette: .skyCyan, size: 24, frameWidth: 24)
+            }
+        }
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            guard let liveType = LiveType(rawValue: request.entry.liveType) else {
+                loaded = nil
+                return
+            }
+            let image = await PlatformIconProvider.accountImage(for: liveType, displayScale: request.displayScale)
+            guard !Task.isCancelled, request.catalogRevision == availability.catalogRevision else { return }
+            loaded = image.map { (request, $0) }
         }
     }
 }

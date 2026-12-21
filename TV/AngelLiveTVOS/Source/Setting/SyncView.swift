@@ -46,7 +46,7 @@ struct SyncView: View {
                     }
             }
         }
-        .tvFullUIBackCommand(enabled: usesFullUI && !qrCodeStore.currentState.0) { dismiss() }
+        .tvFullUIBackCommand(enabled: usesFullUI && !qrCodeStore.isConfirming) { dismiss() }
         .task { await qrCodeStore.setupSyncServer() }
         .onDisappear { qrCodeStore.stopSyncServer() }
     }

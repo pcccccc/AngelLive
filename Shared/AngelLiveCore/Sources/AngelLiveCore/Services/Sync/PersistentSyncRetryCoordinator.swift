@@ -103,14 +103,16 @@ protocol PersistentSyncRetryExecuting: Sendable {
 
 struct LivePersistentSyncRetryExecutor: PersistentSyncRetryExecuting {
     func currentAccountScope() async throws -> String {
-        // Creating CKContainer can synchronously require an entitled host process.
-        // Keep coordinator construction side-effect free and touch CloudKit only
-        // when account scope is actually requested by an enabled sync flow.
+        try await Self.cloudContainer().userRecordID().recordName
+    }
+
+    /// CKContainer can trap before returning an error in an unsigned macOS process.
+    /// Only call this factory when a sync operation actually needs the container.
+    static func cloudContainer() throws -> CKContainer {
         #if os(macOS)
-        guard Self.hasCloudKitContainerEntitlement else { throw CKError(.notAuthenticated) }
+        guard hasCloudKitContainerEntitlement else { throw CKError(.missingEntitlement) }
         #endif
-        let container = CKContainer(identifier: CloudKitPlaylistStore.containerIdentifier)
-        return try await container.userRecordID().recordName
+        return CKContainer(identifier: CloudKitPlaylistStore.containerIdentifier)
     }
 
     #if os(macOS)
@@ -120,10 +122,15 @@ struct LivePersistentSyncRetryExecutor: PersistentSyncRetryExecuting {
                   task,
                   "com.apple.developer.icloud-container-identifiers" as CFString,
                   nil
+              ) as? [String],
+              let services = SecTaskCopyValueForEntitlement(
+                  task,
+                  "com.apple.developer.icloud-services" as CFString,
+                  nil
               ) as? [String] else {
             return false
         }
-        return identifiers.contains(CloudKitPlaylistStore.containerIdentifier)
+        return services.contains("CloudKit") && identifiers.contains(CloudKitPlaylistStore.containerIdentifier)
     }
     #endif
 

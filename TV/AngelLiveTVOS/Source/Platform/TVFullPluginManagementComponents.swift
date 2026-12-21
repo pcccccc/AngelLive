@@ -493,7 +493,6 @@ private struct TVPluginGridCard: View {
     let focus: FocusState<TVFullPluginFocus?>.Binding
     let open: () -> Void
     let action: () -> Void
-    @Environment(\.colorSchemeContrast) private var contrast
 
     private enum Status {
         case active(TVPluginInstallationActivity)
@@ -515,51 +514,20 @@ private struct TVPluginGridCard: View {
     }
 
     private var focusID: TVFullPluginFocus { installed ? .installed(pluginID) : .available(pluginID) }
-    private var focused: Bool { focus.wrappedValue == focusID }
-    private var ink: Color { focused ? TVFullUISurface.focusForeground : .white }
-    private var muted: Color { contrast == .increased ? ink : ink.opacity(focused ? 0.58 : 0.50) }
-    private var updateColor: Color { focused ? TVPluginStatusColor.focusedUpdate : TVPluginStatusColor.amber }
-    private var loginColor: Color { focused ? TVPluginStatusColor.focusedLogin : TVPluginStatusColor.amber }
-    private var successColor: Color { focused ? TVPluginStatusColor.focusedSuccess : TVPluginStatusColor.success }
-    private var failureColor: Color { focused ? TVPluginStatusColor.focusedFailure : TVPluginStatusColor.failure }
 
     var body: some View {
         let entry = manager.latestDisplayItem(for: pluginID) ?? manager.remotePlugins.first { $0.id == pluginID }
         let name = host == nil ? (entry?.displayName ?? pluginID) : manager.managementDisplayName(for: pluginID)
         let status = self.status(for: entry)
-        let subtitle = caption(for: status)
         Button {
             switch status {
             case .active, .failed: action()
             default: open()
             }
         } label: {
-            HStack(spacing: 16) {
+            CardLabel(name: name, installed: installed, status: status) {
                 artwork(name: name, remote: entry?.item)
-                    .frame(width: TVPluginLayout.iconSide, height: TVPluginLayout.iconSide)
-                    .clipShape(RoundedRectangle(cornerRadius: TVPluginLayout.iconRadius, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(name)
-                        .font(TVFullUIType.cardTitle)
-                        .foregroundStyle(ink)
-                    subtitle
-                        .font(status.captionFont)
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.85)
-                        .truncationMode(.middle)
-                }
-                .lineLimit(1)
-                .frame(height: TVPluginLayout.iconSide, alignment: .center)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if status.showsIndicator {
-                    indicator(for: status)
-                        .frame(width: 28, height: 28)
-                        .accessibilityHidden(true)
-                }
             }
-            .padding(22)
-            .frame(width: TVPluginLayout.cardWidth, height: TVPluginLayout.cardHeight)
         }
         .buttonStyle(TVPluginButtonStyle(cornerRadius: 24, focusScale: 1.04))
         .focusEffectDisabled()
@@ -570,8 +538,6 @@ private struct TVPluginGridCard: View {
             }
         }
         .accessibilityIdentifier("plugins.item.\(pluginID)")
-        .accessibilityLabel(name)
-        .accessibilityValue(accessibleStatus(status, subtitle: subtitle))
         .accessibilityHint(hint(for: status))
     }
 
@@ -608,56 +574,6 @@ private struct TVPluginGridCard: View {
         return .current(version)
     }
 
-    private func caption(for status: Status) -> Text {
-        switch status {
-        case .active(let activity):
-            return Text(activity.title).foregroundStyle(contrast == .increased ? ink : ink.opacity(0.72))
-        case .failed:
-            return Text(installed ? "更新失败 · 点击重试" : "安装失败 · 点击重试").foregroundStyle(failureColor)
-        case .complete:
-            return Text("已完成").foregroundStyle(successColor)
-        case .update(let versions):
-            return Text(versions).foregroundStyle(updateColor)
-        case .available(let version, requiresLogin: true):
-            let suffix = Text(version.isEmpty ? "需登录" : " · 需登录").foregroundStyle(loginColor)
-            return Text("\(Text(version).foregroundStyle(muted))\(suffix)")
-        case .available(let version, requiresLogin: false), .current(let version):
-            return Text(version).foregroundStyle(muted)
-        }
-    }
-
-    @ViewBuilder
-    private func indicator(for status: Status) -> some View {
-        switch status {
-        case .active(.queued):
-            Image(systemName: "clock").font(.system(size: 24)).foregroundStyle(ink)
-        case .active(let activity):
-            TVPluginInstallationRing(activity: activity).frame(width: 26, height: 26)
-        case .failed:
-            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 26)).foregroundStyle(failureColor)
-        case .complete:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 26)).foregroundStyle(successColor)
-        case .update:
-            Image(systemName: "arrow.up.circle.fill").font(.system(size: 24)).foregroundStyle(updateColor)
-        case .available:
-            Image(systemName: "arrow.down.circle")
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(focused || contrast == .increased ? ink : ink.opacity(0.45))
-        case .current:
-            EmptyView()
-        }
-    }
-
-    private func accessibleStatus(_ status: Status, subtitle: Text) -> Text {
-        switch status {
-        case .current: Text("已安装，\(subtitle)")
-        case .available: Text("可安装，\(subtitle)")
-        case .update: Text("有更新，\(subtitle)")
-        case .failed: Text(installed ? "更新失败" : "安装失败")
-        case .active, .complete: subtitle
-        }
-    }
-
     private func hint(for status: Status) -> String {
         switch status {
         case .active(.queued): return "取消此插件的排队任务"
@@ -666,6 +582,105 @@ private struct TVPluginGridCard: View {
         default:
             if host != nil { return "查看插件详情" }
             return installed || showsCompletion ? "" : "安装插件"
+        }
+    }
+
+    private struct CardLabel<Artwork: View>: View {
+        let name: String
+        let installed: Bool
+        let status: Status
+        @ViewBuilder var artwork: Artwork
+        @Environment(\.isFocused) private var focused
+        @Environment(\.colorSchemeContrast) private var contrast
+
+        private var ink: Color { focused ? TVFullUISurface.focusForeground : .white }
+        private var muted: Color { contrast == .increased ? ink : ink.opacity(focused ? 0.58 : 0.50) }
+        private var updateColor: Color { focused ? TVPluginStatusColor.focusedUpdate : TVPluginStatusColor.amber }
+        private var loginColor: Color { focused ? TVPluginStatusColor.focusedLogin : TVPluginStatusColor.amber }
+        private var successColor: Color { focused ? TVPluginStatusColor.focusedSuccess : TVPluginStatusColor.success }
+        private var failureColor: Color { focused ? TVPluginStatusColor.focusedFailure : TVPluginStatusColor.failure }
+
+        var body: some View {
+            let subtitle = caption(for: status)
+            HStack(spacing: 16) {
+                artwork
+                    .frame(width: TVPluginLayout.iconSide, height: TVPluginLayout.iconSide)
+                    .clipShape(RoundedRectangle(cornerRadius: TVPluginLayout.iconRadius, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name)
+                        .font(TVFullUIType.cardTitle)
+                        .foregroundStyle(ink)
+                    subtitle
+                        .font(status.captionFont)
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.85)
+                        .truncationMode(.middle)
+                }
+                .lineLimit(1)
+                .frame(height: TVPluginLayout.iconSide, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if status.showsIndicator {
+                    indicator(for: status)
+                        .frame(width: 28, height: 28)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(22)
+            .frame(width: TVPluginLayout.cardWidth, height: TVPluginLayout.cardHeight)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
+            .accessibilityValue(accessibleStatus(status, subtitle: subtitle))
+        }
+
+        private func caption(for status: Status) -> Text {
+            switch status {
+            case .active(let activity):
+                return Text(activity.title).foregroundStyle(contrast == .increased ? ink : ink.opacity(0.72))
+            case .failed:
+                return Text(installed ? "更新失败 · 点击重试" : "安装失败 · 点击重试").foregroundStyle(failureColor)
+            case .complete:
+                return Text("已完成").foregroundStyle(successColor)
+            case .update(let versions):
+                return Text(versions).foregroundStyle(updateColor)
+            case .available(let version, requiresLogin: true):
+                let suffix = Text(version.isEmpty ? "需登录" : " · 需登录").foregroundStyle(loginColor)
+                return Text("\(Text(version).foregroundStyle(muted))\(suffix)")
+            case .available(let version, requiresLogin: false), .current(let version):
+                return Text(version).foregroundStyle(muted)
+            }
+        }
+
+        @ViewBuilder
+        private func indicator(for status: Status) -> some View {
+            switch status {
+            case .active(.queued):
+                Image(systemName: "clock").font(.system(size: 24)).foregroundStyle(ink)
+            case .active(let activity):
+                TVPluginInstallationRing(activity: activity).frame(width: 26, height: 26)
+            case .failed:
+                Image(systemName: "exclamationmark.circle.fill").font(.system(size: 26)).foregroundStyle(failureColor)
+            case .complete:
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 26)).foregroundStyle(successColor)
+            case .update:
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 24)).foregroundStyle(updateColor)
+            case .available:
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(focused || contrast == .increased ? ink : ink.opacity(0.45))
+            case .current:
+                EmptyView()
+            }
+        }
+
+        private func accessibleStatus(_ status: Status, subtitle: Text) -> Text {
+            switch status {
+            case .current: Text("已安装，\(subtitle)")
+            case .available: Text("可安装，\(subtitle)")
+            case .update: Text("有更新，\(subtitle)")
+            case .failed: Text(installed ? "更新失败" : "安装失败")
+            case .active, .complete: subtitle
+            }
         }
     }
 }
@@ -681,10 +696,12 @@ private struct TVPluginInstalledArtwork: View {
 
     var body: some View {
         icon
-            .task(id: [pluginID, String(revision), String(Double(displayScale))]) {
+            .task(id: [pluginID, String(revision), String(Double(displayScale)), remote?.tvosIcon ?? ""]) {
                 let slot = CGSize(width: TVPluginLayout.iconSide, height: TVPluginLayout.iconSide)
-                image = TVPlatformIconProvider.managementImage(
-                    pluginID: pluginID, targetSize: slot, displayScale: displayScale, remote: remote)
+                let local = await TVPlatformIconProvider.loadManagementImage(
+                    pluginID: pluginID, targetSize: slot, displayScale: displayScale, revision: revision, remote: remote)
+                guard !Task.isCancelled else { return }
+                image = local
                 loaded = true
             }
     }

@@ -3,28 +3,49 @@ import AngelLiveCore
 
 // MARK: - m3u playlists
 
-/// 播放列表增删改后刷新平台目录（平台标签与网格依赖 catalogRevision）。
-@MainActor
-private func refreshPlatformCatalog(_ availability: PluginAvailabilityService) async {
-    await availability.checkAvailability()
-}
-
 /// 已安装插件平台的名称，播放列表不得与之重名。
-private func reservedPlatformNames() -> Set<String> {
+@concurrent
+private func reservedPlatformNames() async -> Set<String> {
     Set(LiveParseJSPlatformManager.availablePlatforms
         .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
         .map(\.displayName))
 }
 
+@concurrent
+private func fetchPlaylistIconFile(_ instance: PlaylistInstance) async -> URL? {
+    guard let iconURL = instance.iconURL, await PlaylistIconCache.fetch(iconURL: iconURL),
+          !Task.isCancelled else { return nil }
+    return PlaylistIconCache.cachedFileURL(for: instance)
+}
+
+private struct PlaylistIconFile: Equatable {
+    let url: URL
+    let revision: UInt
+}
+
 private struct PlaylistIconView: View {
     let name: String
-    let fileURL: URL?
+    let file: PlaylistIconFile?
     var size: CGFloat = 28
+    @Environment(PluginAvailabilityService.self) private var availability
+    @Environment(\.displayScale) private var displayScale
+    @State private var loaded: (request: Request, image: CGImage)?
+
+    private struct Request: Equatable {
+        let file: PlaylistIconFile?
+        let maxPixelSize: Int
+        let catalogRevision: UInt
+    }
 
     var body: some View {
+        let request = Request(
+            file: file,
+            maxPixelSize: Int((size * displayScale).rounded(.up)),
+            catalogRevision: availability.catalogRevision
+        )
         Group {
-            if let fileURL, let image = UIImage(contentsOfFile: fileURL.path) {
-                Image(uiImage: image)
+            if let loaded, loaded.request == request {
+                Image(decorative: loaded.image, scale: displayScale)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
             } else {
@@ -38,6 +59,18 @@ private struct PlaylistIconView: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
         .accessibilityHidden(true)
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            guard let file = request.file else {
+                loaded = nil
+                return
+            }
+            let image = await LocalArtworkImageLoader.shared.thumbnail(
+                for: file.url, maxPixelSize: request.maxPixelSize
+            )
+            guard !Task.isCancelled, request.catalogRevision == availability.catalogRevision else { return }
+            loaded = image.map { (request, $0) }
+        }
     }
 }
 
@@ -103,14 +136,13 @@ struct PlaylistEditorView: View {
         case edit(PlaylistInstance)
     }
 
-    enum IconState: Equatable {
-        case none, loading, loaded, failed
+    private enum IconState {
+        case none, loading, loaded(PlaylistIconFile), failed
     }
 
     let mode: Mode
     var onFinished: () -> Void = {}
 
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(PluginSourceManager.self) private var pluginSourceManager
     @Environment(\.dismiss) private var dismiss
 
@@ -121,6 +153,7 @@ struct PlaylistEditorView: View {
     @State private var previewError: String?
     @State private var isLoadingPreview = false
     @State private var iconState: IconState = .none
+    @State private var iconRevision: UInt = 0
     @State private var isSaving = false
     @State private var isRefreshing = false
     @State private var saveError: String?
@@ -169,10 +202,9 @@ struct PlaylistEditorView: View {
             && (!sourceChanged || preview != nil)
     }
 
-    private var iconFileURL: URL? {
-        guard !trimmedIcon.isEmpty, iconState == .loaded else { return nil }
-        let probe = PlaylistInstance(name: trimmedName, iconURL: trimmedIcon, sourceURL: trimmedSource)
-        return PlaylistIconCache.cachedFileURL(for: probe)
+    private var iconFile: PlaylistIconFile? {
+        guard !trimmedIcon.isEmpty, case .loaded(let file) = iconState else { return nil }
+        return file
     }
 
     var body: some View {
@@ -180,7 +212,7 @@ struct PlaylistEditorView: View {
             Section {
                 PlaylistIconHeader(
                     name: trimmedName.isEmpty ? (preview?.title ?? "播放列表") : trimmedName,
-                    iconFileURL: iconFileURL,
+                    iconFile: iconFile,
                     summary: previewSummary,
                     isLoading: isLoadingPreview
                 )
@@ -257,7 +289,7 @@ struct PlaylistEditorView: View {
                 }
 
                 Section {
-                    PluginInlineRemoval(title: "删除播放列表", message: "将删除「\(editingInstance.name)」，相关收藏和观看历史将无法播放。", confirmationTitle: "删除", disabled: isSaving, remove: delete)
+                    PluginInlineRemoval(title: "删除播放列表", message: "将删除「\(editingInstance.name)」，相关收藏和观看历史将无法播放。", confirmationTitle: "删除", disabled: isSaving || isRefreshing, remove: delete)
                 } footer: {
                     Text("删除后，该平台下的收藏和观看历史将无法播放。")
                 }
@@ -340,53 +372,62 @@ struct PlaylistEditorView: View {
     }
 
     private func loadIcon() async {
-        guard !trimmedIcon.isEmpty else {
+        guard !Task.isCancelled else { return }
+        let requestedIcon = trimmedIcon
+        guard !requestedIcon.isEmpty else {
             iconState = .none
             return
         }
         iconState = .loading
         try? await Task.sleep(for: .milliseconds(500))
-        guard !Task.isCancelled else { return }
-        let requestedIcon = trimmedIcon
-        let fetched = await PlaylistIconCache.fetch(iconURL: requestedIcon)
         guard !Task.isCancelled, requestedIcon == trimmedIcon else { return }
-        iconState = fetched ? .loaded : .failed
+        let probe = PlaylistInstance(name: trimmedName, iconURL: requestedIcon, sourceURL: trimmedSource)
+        let fileURL = await fetchPlaylistIconFile(probe)
+        guard !Task.isCancelled, requestedIcon == trimmedIcon else { return }
+        guard let fileURL else {
+            iconState = .failed
+            return
+        }
+        // The cache can replace an icon without changing its file URL.
+        iconRevision &+= 1
+        iconState = .loaded(PlaylistIconFile(url: fileURL, revision: iconRevision))
     }
 
     private func save() {
-        guard canSave, pluginSourceManager.commitPendingUninstall() else { return }
+        guard canSave else { return }
+        // Keep the validated preview and the submitted URL together across both awaits.
+        let submitted = (name: trimmedName, icon: trimmedIcon, source: trimmedSource)
+        let submittedPreview = sourceChanged ? preview : nil
         saveError = nil
         isSaving = true
         actionTask = Task {
             defer { isSaving = false }
-            if sourceChanged, preview == nil {
-                await loadPreview()
-                guard preview != nil else { return }
-            }
+            guard await commitPendingUninstall(), !Task.isCancelled else { return }
+            let reservedNames = await reservedPlatformNames()
             guard !Task.isCancelled else { return }
             do {
                 let store = PlaylistInstanceStore.shared
                 let instance: PlaylistInstance
                 if let editingInstance {
-                    instance = try store.update(
+                    instance = try await store.updateAsync(
                         id: editingInstance.id,
-                        name: trimmedName,
-                        iconURL: trimmedIcon,
-                        sourceURL: trimmedSource,
-                        reservedNames: reservedPlatformNames()
+                        name: submitted.name,
+                        iconURL: submitted.icon,
+                        sourceURL: submitted.source,
+                        reservedNames: reservedNames
                     )
                 } else {
-                    instance = try store.add(
-                        name: trimmedName,
-                        iconURL: trimmedIcon,
-                        sourceURL: trimmedSource,
-                        reservedNames: reservedPlatformNames()
+                    instance = try await store.addAsync(
+                        name: submitted.name,
+                        iconURL: submitted.icon,
+                        sourceURL: submitted.source,
+                        reservedNames: reservedNames
                     )
                 }
-                if sourceChanged, let preview {
-                    await PlaylistPlatformService.shared.seed(preview, for: instance)
+                if let submittedPreview {
+                    await PlaylistPlatformService.shared.seed(submittedPreview, for: instance)
                 }
-                await refreshPlatformCatalog(pluginAvailability)
+                // ContentView refreshes the catalog from the store's change notification.
                 guard !Task.isCancelled else { return }
                 onFinished()
                 dismiss()
@@ -397,10 +438,11 @@ struct PlaylistEditorView: View {
     }
 
     private func refresh(_ instance: PlaylistInstance) {
-        guard !isRefreshing, !isSaving, pluginSourceManager.commitPendingUninstall() else { return }
+        guard !isRefreshing, !isSaving else { return }
         isRefreshing = true
         actionTask = Task {
             defer { isRefreshing = false }
+            guard await commitPendingUninstall(), !Task.isCancelled else { return }
             do {
                 _ = try await PlaylistPlatformService.shared.refresh(instanceID: instance.id)
                 guard !Task.isCancelled else { return }
@@ -416,12 +458,14 @@ struct PlaylistEditorView: View {
     }
 
     private func delete() {
-        guard let editingInstance, pluginSourceManager.commitPendingUninstall() else { return }
+        guard let editingInstance, !isSaving, !isRefreshing else { return }
+        isSaving = true
         actionTask = Task {
+            defer { isSaving = false }
+            guard await commitPendingUninstall(), !Task.isCancelled else { return }
             do {
-                try PlaylistInstanceStore.shared.remove(id: editingInstance.id)
+                try await PlaylistInstanceStore.shared.removeAsync(id: editingInstance.id)
                 await PlaylistPlatformService.shared.removeCache(instanceID: editingInstance.id)
-                await refreshPlatformCatalog(pluginAvailability)
                 guard !Task.isCancelled else { return }
                 dismiss()
             } catch {
@@ -429,17 +473,25 @@ struct PlaylistEditorView: View {
             }
         }
     }
+
+    private func commitPendingUninstall() async -> Bool {
+        guard await pluginSourceManager.commitPendingUninstallAsync() else {
+            if !Task.isCancelled { saveError = pluginSourceManager.errorMessage ?? "未能完成之前的卸载，请重试。" }
+            return false
+        }
+        return true
+    }
 }
 
 private struct PlaylistIconHeader: View {
     let name: String
-    let iconFileURL: URL?
+    let iconFile: PlaylistIconFile?
     let summary: String
     let isLoading: Bool
 
     var body: some View {
         HStack(spacing: 12) {
-            PlaylistIconView(name: name, fileURL: iconFileURL, size: 44)
+            PlaylistIconView(name: name, file: iconFile, size: 44)
             VStack(alignment: .leading, spacing: 4) {
                 Text(name)
                     .font(.headline)

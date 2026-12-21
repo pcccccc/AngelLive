@@ -94,14 +94,15 @@ struct PluginSourceAddView: View {
         guard !processing, !manager.isManagementBusy else { return }
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { fail("请先输入来源地址或兑换码。"); return }
-        guard manager.commitPendingUninstall() else {
-            fail(manager.errorMessage ?? "未能完成之前的卸载，请重试。")
-            return
-        }
         inputFocused = false
         processing = true; completed = false; localError = nil
         addTask = Task {
             defer { processing = false }
+            guard await manager.commitPendingUninstallAsync() else {
+                if !Task.isCancelled { fail(manager.errorMessage ?? "未能完成之前的卸载，请重试。") }
+                return
+            }
+            guard !Task.isCancelled, !manager.isManagementBusy else { return }
             let result = await manager.addSourceOrDetectPlaylist(value)
             guard !Task.isCancelled else { return }
             switch result {

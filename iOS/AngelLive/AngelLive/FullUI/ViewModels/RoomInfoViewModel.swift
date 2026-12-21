@@ -41,6 +41,28 @@ private enum PlayerConstants {
     static let defaultUserAgent = "libmpv"
 }
 
+/// A published window can replace every visible row while the reader is scrolling.
+/// Keep the position independently of the capped row count and of message timestamps.
+struct LiveChatHistory {
+    private(set) var generation = UUID()
+    private(set) var endIndex = 0
+    private(set) var rows: [ChatMessage] = []
+
+    mutating func removeAll(keepingCapacity: Bool = false) {
+        generation = UUID()
+        endIndex = 0
+        rows.removeAll(keepingCapacity: keepingCapacity)
+    }
+
+    fileprivate mutating func append(_ batch: [ChatMessage]) {
+        let capacity = PlayerConstants.maxDanmuMessageCount
+        endIndex += batch.count
+        let incoming = batch.suffix(capacity)
+        rows.removeFirst(max(0, rows.count + incoming.count - capacity))
+        rows.append(contentsOf: incoming)
+    }
+}
+
 @Observable
 final class RoomInfoViewModel {
     let subtitlePlayback = LiveSubtitlePlaybackState()
@@ -240,7 +262,14 @@ final class RoomInfoViewModel {
 
     // 弹幕相关属性
     private let danmakuSession = DanmakuSessionCoordinator()
-    var danmuMessages: [ChatMessage] = []
+    var danmuMessages = LiveChatHistory() {
+        didSet {
+            // A manual clear also discards arrivals waiting for their first publication.
+            if danmuMessages.rows.isEmpty { cancelChatBatch() }
+        }
+    }
+    @ObservationIgnored private var pendingChatMessages: [ChatMessage] = []
+    @ObservationIgnored private var chatBatchTask: Task<Void, Never>?
     private(set) var danmakuConnectionStatus: DanmakuConnectionStatus?
     private(set) var danmakuConnectionIssue: String?
     private var danmakuFailureReason: String?
@@ -1040,6 +1069,7 @@ final class RoomInfoViewModel {
         // §6.2 清空去突发缓冲,避免陈旧弹幕在切房/断流后继续飞出
         danmuShootScheduler.reset()
         danmakuTranslationPipeline.reset()
+        cancelChatBatch(keepPending: preservingIntent)
 
         updateDanmakuConnectionStatus(nil)
     }
@@ -1071,7 +1101,7 @@ final class RoomInfoViewModel {
     func pauseDanmuUpdatesForBackground() {
         interruptPlaybackDiagnostics()
         danmuConnectionIntent.suspend()
-        suspendDanmakuTranslationForBackground()
+        isDanmakuTranslationSuspended = true
         disconnectSocket(preservingIntent: true)
     }
 
@@ -1080,20 +1110,10 @@ final class RoomInfoViewModel {
     func resumeDanmuUpdatesIfNeeded() {
         guard !playbackDiagnosticsEnded else { return }
         playbackDiagnosticsSuspended = false
-        resumeDanmakuTranslationAfterBackground()
+        isDanmakuTranslationSuspended = false
+        if chatBatchTask == nil { publishChatBatch() }
         guard danmuConnectionIntent.resume() else { return }
         getDanmuInfo()
-    }
-
-    @MainActor
-    private func suspendDanmakuTranslationForBackground() {
-        isDanmakuTranslationSuspended = true
-        danmakuTranslationPipeline.reset()
-    }
-
-    @MainActor
-    private func resumeDanmakuTranslationAfterBackground() {
-        isDanmakuTranslationSuspended = false
     }
 
     /// 刷新当前播放流
@@ -1152,15 +1172,34 @@ final class RoomInfoViewModel {
         appendDanmuMessage(message)
     }
     
-    /// 统一的消息追加方法，自动管理消息数量
-    /// 优化：在追加前检查容量，避免数组频繁扩容和移除操作
+    /// Only the list and vertical bubbles are batched. The overlay has its own scheduler.
     @MainActor
     private func appendDanmuMessage(_ message: ChatMessage) {
-        // 如果已满，先移除最旧的消息
-        if danmuMessages.count >= PlayerConstants.maxDanmuMessageCount {
-            danmuMessages.removeFirst()
+        // Compact a burst by whole windows instead of shifting every subsequent arrival.
+        let capacity = PlayerConstants.maxDanmuMessageCount
+        if pendingChatMessages.count == capacity * 2 { pendingChatMessages.removeFirst(capacity) }
+        pendingChatMessages.append(message)
+        guard chatBatchTask == nil, !isDanmakuTranslationSuspended else { return }
+        chatBatchTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.chatBatchTask = nil
+            self.publishChatBatch()
         }
-        danmuMessages.append(message)
+    }
+
+    @MainActor
+    private func publishChatBatch() {
+        guard !pendingChatMessages.isEmpty else { return }
+        danmuMessages.append(pendingChatMessages)
+        pendingChatMessages.removeAll(keepingCapacity: true)
+    }
+
+    @MainActor
+    private func cancelChatBatch(keepPending: Bool = false) {
+        chatBatchTask?.cancel()
+        chatBatchTask = nil
+        if !keepPending { pendingChatMessages.removeAll() }
     }
 }
 
@@ -1197,20 +1236,15 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
     }
 
     func webSocketDidReceiveMessage(_ message: DanmakuDisplayMessage) {
-        // 屏蔽词作用于 text:图片弹幕的 text 是降级文案,语义与纯文本弹幕一致
-        let originalText = message.text
-        guard !danmuSettings.shouldBlockDanmu(originalText) else { return }
-        if isDanmakuTranslationSuspended {
-            deliverDanmakuMessage(message)
-            return
-        }
-        danmakuTranslationPipeline.enqueue(message, onNativeTranslationFailure: { [weak self] _ in
-            self?.addSystemMessage("原生翻译不可用，可在翻译与字幕设置中配置大模型。")
-        }) { [weak self] translatedMessage in
-            guard let self,
-                  !self.danmuSettings.shouldBlockDanmu(originalText)
-            else { return }
-            self.deliverDanmakuMessage(translatedMessage)
+        danmakuTranslationPipeline.ingest(
+            message,
+            danmuSettings: danmuSettings,
+            isTranslationSuspended: isDanmakuTranslationSuspended,
+            onNativeTranslationFailure: { [weak self] _ in
+                self?.addSystemMessage("原生翻译不可用，可在翻译与字幕设置中配置大模型。")
+            }
+        ) { [weak self] translatedMessage in
+            self?.deliverDanmakuMessage(translatedMessage)
         }
     }
 

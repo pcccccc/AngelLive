@@ -19,6 +19,14 @@ class PlatformViewModel {
 
     init() {}
 
+    // The TV model uses local asset names. Match Core's stable order for unranked platforms.
+    func orderedPlatforms(in store: PlatformAppearanceStore) -> [Platformdescription] {
+        let ids = store.orderedPluginIds
+        guard !ids.isEmpty else { return platformInfo }
+        let ranks = Dictionary(ids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        return platformInfo.sorted { ranks[$0.pluginId, default: .max] < ranks[$1.pluginId, default: .max] }
+    }
+
     private func normalizedDescription(_ description: String?, liveType: LiveType) -> String {
         let normalized = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !normalized.isEmpty {
@@ -70,16 +78,39 @@ struct Platformdescription: Identifiable {
 }
 
 enum TVPlatformIconProvider {
-    private static let installedCardIconPrefix = "assets/tv_"
     private static let installedTabIconPrefix = "assets/live_card_"
-    private static let imageCache = NSCache<NSString, UIImage>()
+    private static let legacyImageCache = NSCache<NSString, UIImage>()
 
-    /// FullUI management compares decoded pixels without changing other icon caches.
-    static func managementImage(
-        pluginID: String, targetSize: CGSize, displayScale: CGFloat, remote: LiveParseRemotePluginItem? = nil
-    ) -> UIImage? {
-        managementResourceImage(pluginID: pluginID, names: managementIconNames(pluginID: pluginID, remote: remote),
-            targetSize: targetSize, displayScale: displayScale)
+    // FullUI requests share the same in-flight scan and cache missing artwork until a catalog refresh.
+    private final class CachedIcon {
+        let image: UIImage?
+        init(_ image: UIImage?) { self.image = image }
+    }
+
+    private static let icons: NSCache<NSString, CachedIcon> = {
+        let cache = NSCache<NSString, CachedIcon>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 16 * 1_024 * 1_024
+        return cache
+    }()
+    private static var loads: [String: Task<UIImage?, Never>] = [:]
+
+    private static func loadInstalledIcon(
+        key: String, revision: UInt, load: @escaping @MainActor () async -> UIImage?
+    ) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        let key = "\(revision)|\(key)"
+        if let cached = icons.object(forKey: key as NSString) { return cached.image }
+        if let task = loads[key] { return await task.value }
+        let task = Task {
+            let image = await load()
+            let cost = image?.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+            icons.setObject(CachedIcon(image), forKey: key as NSString, cost: cost)
+            loads[key] = nil
+            return image
+        }
+        loads[key] = task
+        return await task.value
     }
 
     static func loadManagementImage(
@@ -87,16 +118,15 @@ enum TVPlatformIconProvider {
     ) async -> UIImage? {
         let names = managementIconNames(pluginID: pluginID, remote: remote)
         let targetPixels = CGSize(width: targetSize.width * displayScale, height: targetSize.height * displayScale)
-        let key = "management|\(revision)|\(targetPixels)|\(names)" as NSString
-        if let cached = imageCache.object(forKey: key) { return cached }
-        let bitmap = await managementBitmap(pluginID: pluginID, names: names, targetPixels: targetPixels)
-        guard !Task.isCancelled else { return nil }
-        if let bitmap {
-            let image = UIImage(cgImage: bitmap)
-            imageCache.setObject(image, forKey: key)
-            return image
+        let key = "management|\(targetPixels)|\(names)"
+        return await loadInstalledIcon(key: key, revision: revision) {
+            if let bitmap = await installedBitmap(
+                pluginID: pluginID, revision: revision, names: names, targetPixels: targetPixels
+            ) {
+                return UIImage(cgImage: bitmap)
+            }
+            return managementAssetImage(names: names, targetPixels: targetPixels)
         }
-        return managementAssetImage(names: names, targetPixels: targetPixels)
     }
 
     /// Shelf background color sampled from the icon. Cached per plugin and catalog revision.
@@ -107,30 +137,13 @@ enum TVPlatformIconProvider {
         return UIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
     }
 
-    private static func managementResourceImage(
-        pluginID: String, names: [String], targetSize: CGSize, displayScale: CGFloat
-    ) -> UIImage? {
-        let targetPixels = CGSize(width: targetSize.width * displayScale, height: targetSize.height * displayScale)
-        for version in managementVersions(pluginID: pluginID) {
-            let images = names.compactMap { name -> UIImage? in
-                guard let url = managementResourceURL(name: name, version: version) else { return nil }
-                let key = url.path as NSString
-                if let cached = imageCache.object(forKey: key) { return cached }
-                guard let image = UIImage(contentsOfFile: url.path) else { return nil }
-                imageCache.setObject(image, forKey: key)
-                return image
-            }
-            if let image = selectManagementImage(images, targetPixels: targetPixels, bitmap: \.cgImage) { return image }
-        }
-        return managementAssetImage(names: names, targetPixels: targetPixels)
-    }
-
     @concurrent
-    nonisolated private static func managementBitmap(
-        pluginID: String, names: [String], targetPixels: CGSize
+    nonisolated private static func installedBitmap(
+        pluginID: String, revision: UInt, names: [String], targetPixels: CGSize
     ) async -> CGImage? {
         let decodeOptions = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        for version in managementVersions(pluginID: pluginID) {
+        let directories = await versionIndex.directories(for: pluginID, revision: revision)
+        for version in directories {
             guard !Task.isCancelled else { return nil }
             let images = names.compactMap { name -> CGImage? in
                 guard let url = managementResourceURL(name: name, version: version),
@@ -154,9 +167,24 @@ enum TVPlatformIconProvider {
         ] + [remote?.tvosIcon].compactMap { $0 }
     }
 
-    nonisolated private static func managementVersions(pluginID: String) -> [URL] {
-        LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginID)
-            .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
+    nonisolated private static let versionIndex = InstalledVersionIndex()
+
+    // Card, detail and player slots have different pixel requirements but share the same directory listing.
+    private actor InstalledVersionIndex {
+        private var catalogRevision: UInt?
+        private var versions: [String: [URL]] = [:]
+
+        func directories(for pluginID: String, revision: UInt) -> [URL] {
+            if catalogRevision != revision {
+                versions.removeAll(keepingCapacity: true)
+                catalogRevision = revision
+            }
+            if let cached = versions[pluginID] { return cached }
+            let urls = LiveParsePlugins.shared.storage.listInstalledVersions(pluginId: pluginID)
+                .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
+            versions[pluginID] = urls
+            return urls
+        }
     }
 
     nonisolated private static func managementResourceURL(name: String, version: URL) -> URL? {
@@ -196,8 +224,40 @@ enum TVPlatformIconProvider {
         return smallestCovering?.element ?? largest?.element
     }
 
-    /// 播放列表平台：用户设置并已缓存到本地的图标。
-    static func playlistIcon(for liveType: LiveType) -> UIImage? {
+    static func loadTabImage(for liveType: LiveType, revision: UInt) async -> UIImage? {
+        if PlaylistPlatformIdentity.isPlaylist(liveType) {
+            guard let bitmap = await playlistBitmap(for: liveType), !Task.isCancelled else { return nil }
+            return UIImage(cgImage: bitmap)
+        }
+        return await loadInstalledIcon(key: "tab|\(liveType.rawValue)", revision: revision) {
+            guard let platform = await installedPlatform(for: liveType) else { return nil }
+            let name = installedTabIconPrefix + platform.pluginId + ".png"
+            if let bitmap = await installedBitmap(
+                pluginID: platform.pluginId, revision: revision, names: [name], targetPixels: .zero
+            ) {
+                return UIImage(cgImage: bitmap)
+            }
+            return UIImage(named: "live_card_\(platform.pluginId)")
+        }
+    }
+
+    @concurrent
+    private static func installedPlatform(for liveType: LiveType) async -> LiveParseJSPlatform? {
+        SandboxPluginCatalog.platform(for: liveType)
+    }
+
+    @concurrent
+    private static func playlistBitmap(for liveType: LiveType) async -> CGImage? {
+        let store = PlaylistInstanceStore.shared
+        await store.warmUp()
+        guard !Task.isCancelled, let instance = store.instance(for: liveType),
+              let url = PlaylistIconCache.cachedFileURL(for: instance) else { return nil }
+        // The player drawer displays a 40 pt badge at up to 2x.
+        return await LocalArtworkImageLoader.shared.thumbnail(for: url, maxPixelSize: 80)
+    }
+
+    /// The legacy sidebar and player still require synchronous images.
+    private static func legacyPlaylistIcon(for liveType: LiveType) -> UIImage? {
         guard let instance = PlaylistInstanceStore.shared.instance(for: liveType),
               let fileURL = PlaylistIconCache.cachedFileURL(for: instance) else {
             return nil
@@ -208,14 +268,14 @@ enum TVPlatformIconProvider {
     /// 获取平台 tab 尺寸图标（用于账号管理等列表）
     static func tabImage(for liveType: LiveType) -> UIImage? {
         if PlaylistPlatformIdentity.isPlaylist(liveType) {
-            return playlistIcon(for: liveType)
+            return legacyPlaylistIcon(for: liveType)
         }
         guard let platform = SandboxPluginCatalog.platform(for: liveType) else {
             return nil
         }
         let pluginId = platform.pluginId
 
-        if let installedImage = loadInstalledIcon(
+        if let installedImage = legacyInstalledIcon(
             pluginId: pluginId,
             fileNames: [installedTabIconPrefix + pluginId]
         ) {
@@ -225,35 +285,7 @@ enum TVPlatformIconProvider {
         return UIImage(named: "live_card_\(pluginId)")
     }
 
-    static func bigCardImage(for platform: Platformdescription, isDarkMode: Bool) -> UIImage? {
-        let primaryName = installedCardIconPrefix + platform.pluginId + (isDarkMode ? "_big_dark" : "_big")
-        let fallbackName = installedCardIconPrefix + platform.pluginId + (isDarkMode ? "_big" : "_big_dark")
-
-        if let image = loadInstalledIcon(
-            pluginId: platform.pluginId,
-            fileNames: [primaryName, fallbackName]
-        ) {
-            return image
-        }
-
-        return UIImage(named: platform.bigPic)
-    }
-
-    static func smallCardImage(for platform: Platformdescription, isDarkMode: Bool) -> UIImage? {
-        let primaryName = installedCardIconPrefix + platform.pluginId + (isDarkMode ? "_small_dark" : "_small")
-        let fallbackName = installedCardIconPrefix + platform.pluginId + (isDarkMode ? "_small" : "_small_dark")
-
-        if let image = loadInstalledIcon(
-            pluginId: platform.pluginId,
-            fileNames: [primaryName, fallbackName]
-        ) {
-            return image
-        }
-
-        return UIImage(named: platform.smallPic)
-    }
-
-    private static func loadInstalledIcon(pluginId: String, fileNames: [String]) -> UIImage? {
+    private static func legacyInstalledIcon(pluginId: String, fileNames: [String]) -> UIImage? {
         let storage = LiveParsePlugins.shared.storage
         let versionDirs = storage.listInstalledVersions(pluginId: pluginId)
             .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
@@ -261,7 +293,7 @@ enum TVPlatformIconProvider {
         for versionDir in versionDirs {
             for fileName in fileNames {
                 let cacheKey = "\(pluginId)::\(fileName)" as NSString
-                if let cached = imageCache.object(forKey: cacheKey) {
+                if let cached = legacyImageCache.object(forKey: cacheKey) {
                     return cached
                 }
 
@@ -271,7 +303,7 @@ enum TVPlatformIconProvider {
 
                 if FileManager.default.fileExists(atPath: iconURL.path),
                    let image = UIImage(contentsOfFile: iconURL.path) {
-                    imageCache.setObject(image, forKey: cacheKey)
+                    legacyImageCache.setObject(image, forKey: cacheKey)
                     return image
                 }
             }

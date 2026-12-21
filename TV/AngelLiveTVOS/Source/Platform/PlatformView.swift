@@ -64,7 +64,6 @@ struct TVFullPlatformGrid: View {
     @State private var drawer: Drawer?
     @State private var returnFocus: FocusTarget?
     @State private var playlistArtworkRevision: UInt = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.platformAppearanceLibrary) private var library
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
@@ -88,7 +87,7 @@ struct TVFullPlatformGrid: View {
     private let horizontalInset = TVFullUILayout.horizontalSafeArea
 
     var body: some View {
-        let ordered = store.snapshot.ordered(platforms.platformInfo, id: \.pluginId)
+        let ordered = platforms.orderedPlatforms(in: store)
         GeometryReader { geometry in
             grid(ordered, topInset: max(0, TVFullUILayout.verticalSafeArea - geometry.safeAreaInsets.top))
         }
@@ -147,25 +146,13 @@ struct TVFullPlatformGrid: View {
                 ForEach(ordered) { platform in
                     let appearance = snapshot.appearance(for: platform.pluginId)
                     let target = FocusTarget.card(platform.pluginId)
-                    Button {
+                    TVPlatformGridButton(
+                        platform: platform, appearance: appearance, snapshot: snapshot,
+                        catalogRevision: artworkRevision(for: platform), usesSolidBackground: usesSolidBackground
+                    ) {
                         if drawer == nil { open(platform) }
-                    } label: {
-                        PlatformAppearanceCard(
-                            pluginID: platform.pluginId, title: platform.title, liveType: platform.liveType,
-                            appearance: appearance, snapshot: snapshot, idiom: .tv,
-                            defaultBackground: .shared("platform-bg"),
-                            catalogRevision: artworkRevision(for: platform),
-                            isFocused: focus == target,
-                            tvFocusOverlay: { context in
-                                focusDescription(platform, context: context, titleVisibility: appearance.titleVisibility)
-                            }
-                        )
                     }
-                    .buttonStyle(.card)
-                    .focusEffectDisabled(reduceMotion)
-                    .buttonBorderShape(.roundedRectangle(radius: snapshot.cardCornerRadius(for: .tv)))
                     .focused($focus, equals: target)
-                    .zIndex(focus == target ? 1 : 0)
                     .contextMenu {
                         if store.isReady, drawer == nil {
                             PlatformAppearanceCardActions(pluginID: platform.pluginId, orderedIDs: order) {
@@ -185,11 +172,71 @@ struct TVFullPlatformGrid: View {
         .scrollClipDisabled()
     }
 
-    private func focusDescription(
-        _ platform: Platformdescription,
-        context: PlatformAppearanceFocusOverlayContext,
-        titleVisibility: PlatformTitleVisibility
-    ) -> some View {
+    private func artworkRevision(for platform: Platformdescription) -> UInt {
+        let revision = catalogRevision
+        return PlaylistPlatformIdentity.isPlaylist(platform.liveType) ? revision &+ playlistArtworkRevision : revision
+    }
+
+    private func openDrawer(_ drawer: Drawer, from target: FocusTarget) {
+        guard self.drawer == nil else { return }
+        returnFocus = target
+        setDrawer(drawer)
+    }
+
+    // Only the cover itself is instantaneous. Its contents own both transitions.
+    private func setDrawer(_ value: Drawer?) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { drawer = value }
+    }
+}
+
+private struct TVPlatformGridButton: View {
+    let platform: Platformdescription
+    let appearance: PlatformCardAppearanceOverride
+    let snapshot: PlatformAppearanceSnapshot
+    let catalogRevision: UInt
+    let usesSolidBackground: Bool
+    let open: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var raised = false
+
+    var body: some View {
+        Button(action: open) {
+            TVPlatformGridLabel(
+                platform: platform, appearance: appearance, snapshot: snapshot, catalogRevision: catalogRevision,
+                usesSolidBackground: usesSolidBackground, raised: $raised
+            )
+        }
+        .buttonStyle(.card)
+        .focusEffectDisabled(reduceMotion)
+        .buttonBorderShape(.roundedRectangle(radius: snapshot.cardCornerRadius(for: .tv)))
+        .zIndex(raised ? 1 : 0)
+    }
+}
+
+private struct TVPlatformGridLabel: View {
+    let platform: Platformdescription
+    let appearance: PlatformCardAppearanceOverride
+    let snapshot: PlatformAppearanceSnapshot
+    let catalogRevision: UInt
+    let usesSolidBackground: Bool
+    @Binding var raised: Bool
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        PlatformAppearanceCard(
+            pluginID: platform.pluginId, title: platform.title, liveType: platform.liveType,
+            appearance: appearance, snapshot: snapshot, idiom: .tv,
+            defaultBackground: .shared("platform-bg"),
+            catalogRevision: catalogRevision, isFocused: isFocused,
+            tvFocusOverlay: focusDescription
+        )
+        // Only this button needs the lift order. Siblings never observe the grid's current focus.
+        .onChange(of: isFocused, initial: true) { _, focused in raised = focused }
+    }
+
+    private func focusDescription(_ context: PlatformAppearanceFocusOverlayContext) -> some View {
         GeometryReader { proxy in
             let height = proxy.size.height
             // The five-column compact preset can be shorter than the 180 pt custom minimum.
@@ -225,7 +272,7 @@ struct TVFullPlatformGrid: View {
                 Spacer(minLength: 16)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    if titleVisibility != .hidden {
+                    if appearance.titleVisibility != .hidden {
                         Text(verbatim: platform.title)
                             .font(.system(size: 30, weight: .bold))
                             .foregroundStyle(.white)
@@ -248,24 +295,6 @@ struct TVFullPlatformGrid: View {
                         ? AnyShapeStyle(Color("sl-background", bundle: nil)) : AnyShapeStyle(.thinMaterial))
         }
         .environment(\.colorScheme, .dark)
-    }
-
-    private func artworkRevision(for platform: Platformdescription) -> UInt {
-        let revision = catalogRevision
-        return PlaylistPlatformIdentity.isPlaylist(platform.liveType) ? revision &+ playlistArtworkRevision : revision
-    }
-
-    private func openDrawer(_ drawer: Drawer, from target: FocusTarget) {
-        guard self.drawer == nil else { return }
-        returnFocus = target
-        setDrawer(drawer)
-    }
-
-    // Only the cover itself is instantaneous. Its contents own both transitions.
-    private func setDrawer(_ value: Drawer?) {
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { drawer = value }
     }
 }
 

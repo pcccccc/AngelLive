@@ -37,6 +37,87 @@ private final class ControlledSleep {
 @MainActor
 @Suite("Deferred plugin uninstall")
 struct PluginDeferredUninstallTests {
+    @Test("an async replacement and a manual flush share the same removal", .timeLimit(.minutes(1)))
+    func asynchronousReplacement() async {
+        let clock = ControlledSleep()
+        let disk = ControlledSleep()
+        var removed: [String] = []
+        let state = PluginDeferredUninstall(
+            delay: .seconds(6),
+            uninstallAsync: { id in
+                await disk.sleep(.zero)
+                removed.append(id)
+            },
+            sleep: { await clock.sleep($0) }
+        )
+        #expect(await state.stageUninstallAsync(pluginId: "source-a"))
+        await clock.waitForCount(1)
+        let deadline = state.pendingUninstallDeadline
+        #expect(await state.stageUninstallAsync(pluginId: "source-a"))
+        #expect(!state.commitPendingUninstall())
+        #expect(!state.stageUninstall(pluginId: "source-b"))
+        #expect(state.pendingUninstallDeadline == deadline)
+        let replacement = Task { await state.stageUninstallAsync(pluginId: "source-b") }
+        await disk.waitForCount(1)
+        #expect(state.pendingUninstallPluginId == "source-a")
+        #expect(state.pendingUninstallDeadline == nil)
+        #expect(clock.durations == [.seconds(6)])
+        let release = Task { await disk.releaseFirst() }
+        #expect(await state.commitPendingUninstallAsync())
+        await release.value
+        #expect(await replacement.value)
+        await clock.waitForCount(2)
+        await clock.releaseFirst()
+        #expect(clock.durations == [.seconds(6), .seconds(6)])
+        #expect(state.pendingUninstallPluginId == "source-b")
+        #expect(state.pendingUninstallDeadline != nil)
+        #expect(removed == ["source-a"])
+        await clock.releaseFirst()
+        await disk.waitForCount(2)
+        await disk.releaseFirst()
+        #expect(await state.commitPendingUninstallAsync())
+        #expect(state.pendingUninstallPluginId == nil)
+        #expect(removed == ["source-a", "source-b"])
+    }
+
+    @Test("a replacement that became busy during the prior removal is rejected", .timeLimit(.minutes(1)))
+    func rechecksEligibilityAfterAwait() async {
+        let clock = ControlledSleep()
+        let disk = ControlledSleep()
+        let state = PluginDeferredUninstall(
+            canUninstall: { id in id == "source-a" || disk.durations.isEmpty },
+            uninstallAsync: { _ in await disk.sleep(.zero) },
+            sleep: { await clock.sleep($0) }
+        )
+        #expect(await state.stageUninstallAsync(pluginId: "source-a"))
+        await clock.waitForCount(1)
+        let replacement = Task { await state.stageUninstallAsync(pluginId: "source-b") }
+        await disk.waitForCount(1)
+        await disk.releaseFirst()
+        #expect(await !replacement.value)
+        await clock.releaseFirst()
+        #expect(state.pendingUninstallPluginId == nil)
+        #expect(clock.durations == [.seconds(5)])
+    }
+
+    @Test("a failed asynchronous commit stops replacement without calling the synchronous path")
+    func asynchronousReplacementFailure() async {
+        let clock = ControlledSleep()
+        var attempts: [String] = []
+        let state = PluginDeferredUninstall(
+            canUninstall: { _ in true },
+            uninstall: { _ in Issue.record("Unexpected synchronous removal"); return true },
+            uninstallAsync: { attempts.append($0); return false },
+            sleep: { await clock.sleep($0) }
+        )
+        #expect(await state.stageUninstallAsync(pluginId: "source-a"))
+        await clock.waitForCount(1)
+        #expect(await !state.stageUninstallAsync(pluginId: "source-b"))
+        await clock.releaseFirst()
+        #expect(attempts == ["source-a"])
+        #expect(state.pendingUninstallPluginId == nil)
+    }
+
     @Test("timer awaits the asynchronous uninstall before clearing the pending ID", .timeLimit(.minutes(1)))
     func asynchronousDelayedCommit() async {
         let clock = ControlledSleep()

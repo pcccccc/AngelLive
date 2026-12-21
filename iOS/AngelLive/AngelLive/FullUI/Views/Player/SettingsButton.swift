@@ -58,17 +58,7 @@ struct SettingsButton: View {
             .frame(width: FullUIPlayerChrome.controlSize, height: FullUIPlayerChrome.controlSize)
             .contentShape(Rectangle())
             .overlay {
-                if timerManager.isTimerActive {
-                    Text(timerManager.formattedTime)
-                        .font(.system(size: 8, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
-                        .background(.red, in: Capsule())
-                        .offset(y: -18)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+                PlaybackTimerBadge(timer: timerManager)
             }
     }
 
@@ -83,8 +73,8 @@ struct SettingsButton: View {
                         Button("弹幕设置", systemImage: "captions.bubble") { perform(.danmaku) }
                     }
                     Button("字幕与翻译", systemImage: "captions.bubble.fill") { perform(.subtitles) }
-                    Button(timerManager.isTimerActive ? "定时关闭 (\(timerManager.formattedTime))" : "定时关闭", systemImage: "timer") {
-                        perform(.timer)
+                    PlaybackTimerMenuItem(timer: timerManager) { title in
+                        Button(title, systemImage: "timer") { perform(.timer) }
                     }
                 }
                 if viewModel.canUseAirPlay || viewModel.dlnaCastResource != nil {
@@ -195,6 +185,33 @@ struct SettingsButton: View {
     }
 }
 
+private struct PlaybackTimerBadge: View {
+    let timer: TimerManager
+
+    var body: some View {
+        if timer.isTimerActive {
+            Text(timer.formattedTime)
+                .font(.system(size: 8, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(.red, in: Capsule())
+                .offset(y: -18)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct PlaybackTimerMenuItem<Content: View>: View {
+    let timer: TimerManager
+    let content: (String) -> Content
+
+    var body: some View {
+        content(timer.isTimerActive ? "定时关闭 (\(timer.formattedTime))" : "定时关闭")
+    }
+}
+
 struct FullUIPlaybackMenu: View {
     @Environment(RoomInfoViewModel.self) private var viewModel
     @State private var showCastOptions = false
@@ -247,8 +264,8 @@ struct FullUIPlaybackMenu: View {
                         menuRow("弹幕", icon: .messageSquareText) { state.select(.danmaku) }
                     }
                     menuRow("字幕与翻译", icon: .subtitles) { state.select(.subtitles) }
-                    menuRow(timer.isTimerActive ? "定时关闭 (\(timer.formattedTime))" : "定时关闭", icon: .timer) {
-                        state.select(.timer)
+                    PlaybackTimerMenuItem(timer: timer) { title in
+                        menuRow(title, icon: .timer) { state.select(.timer) }
                     }
                 }
                 if hasCastOptions {

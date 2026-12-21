@@ -12,7 +12,6 @@ import AngelLiveDependencies
 import Kingfisher
 
 struct SettingView: View {
-    @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @State private var generalSetting = GeneralSettingModel()
     @State private var cacheSizeText: String = "计算中..."
     @State private var isClearingCache = false
@@ -46,7 +45,9 @@ struct SettingView: View {
                 }
                 .fullUITabBarHidden()
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { isFullUI ? $0.size.width.rounded() : 0 } action: { width in
+                if contentWidth != width { contentWidth = width }
+            }
             .listStyle(.insetGrouped)
             .environment(\.defaultMinListRowHeight, 44)
             .fullUITabBarVisibilityRoot()
@@ -634,10 +635,14 @@ struct TranslationSettingView: View {
             defer { isSaving = false }
 
             do {
-                try settings.saveCloudConfiguration(baseURL: baseURL, model: model, apiKey: apiKey)
-                baseURL = settings.cloudBaseURL
-                model = settings.cloudModel
-                apiKey = ""
+                let submitted = (baseURL: baseURL, model: model, apiKey: apiKey)
+                try await settings.saveCloudConfigurationAsync(
+                    baseURL: submitted.baseURL, model: submitted.model, apiKey: submitted.apiKey
+                )
+                guard !Task.isCancelled else { return }
+                if baseURL == submitted.baseURL { baseURL = settings.cloudBaseURL }
+                if model == submitted.model { model = settings.cloudModel }
+                if apiKey == submitted.apiKey { apiKey = "" }
             } catch {
                 guard !Task.isCancelled else { return }
                 inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -657,7 +662,7 @@ struct TranslationSettingView: View {
             defer { isDeletingKey = false }
 
             do {
-                try settings.deleteAPIKey()
+                try await settings.deleteAPIKeyAsync()
             } catch {
                 guard !Task.isCancelled else { return }
                 inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

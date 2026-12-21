@@ -6,180 +6,252 @@
 //  使用独立的 CKRecord 类型 "stream_bookmarks"，与现有 favorite_streamers 分开。
 //
 
-import Foundation
 import CloudKit
+import Foundation
 import Observation
 
-private enum CloudStreamBookmarkFields {
-    static let recordType = "stream_bookmarks"
-    static let bookmarkId = "bookmark_id"
-    static let title = "title"
-    static let url = "url"
-    static let addedAt = "added_at"
-    static let lastPlayedAt = "last_played_at"
-    static let containerIdentifier = "iCloud.icloud.dev.igod.simplelive"
+private struct BookmarkChange: Codable {
+    enum State: String, Codable {
+        case localOnly, pending, uploaded
+    }
+
+    var revision = UUID()
+    var state = State.localOnly
 }
 
-/// 网页链接书签服务(视图模型)。@Observable 状态(bookmarks/isLoading/syncError)必须在
-/// 主线程变更 —— 否则后台线程改状态会经 SwiftUI 观察驱动 UIKit 在非主线程更新,触发
-/// libdispatch 主队列断言崩溃。做法与 AppFavoriteModel 一致:类不加 @MainActor(保持可在
-/// 任意上下文构造,如 tvOS AppState 的存储属性),改在**会改状态的方法**上标 @MainActor;
-/// CloudKit I/O 为普通 async,由 @MainActor 方法 await,自然运行在主线程外。
+private struct BookmarkSnapshot: Codable {
+    var bookmarks: [StreamBookmark]
+    var owner: String?
+    // No duplicate URLs in the journal. A pending ID absent from bookmarks is a deletion.
+    var pending: [String: BookmarkChange]
+    var legacyNames: [String: Set<String>]?
+
+    static func decode(_ data: Data) throws -> Self {
+        let decoder = JSONDecoder()
+        do {
+            return try decoder.decode(Self.self, from: data)
+        } catch DecodingError.typeMismatch(_, let context) where context.codingPath.isEmpty {
+            // Older caches did not distinguish offline edits from a successful download.
+            // Keep unverified entries local until matched remotely or explicitly edited.
+            let legacy = try decoder.decode([StreamBookmark].self, from: data)
+            var pending: [String: BookmarkChange] = [:]
+            let bookmarks = legacy.filter { pending.updateValue(BookmarkChange(), forKey: $0.id) == nil }
+            return Self(bookmarks: bookmarks, owner: nil, pending: pending)
+        }
+    }
+}
+
+/// Construction stays nonisolated for host state initializers. Only the main actor publishes changes.
 @Observable
 public final class StreamBookmarkService {
-
     public private(set) var bookmarks: [StreamBookmark] = []
     public private(set) var isLoading: Bool = false
     public private(set) var syncError: String?
 
-    // 本地缓存 key
-    @ObservationIgnored
-    private let cacheKey = "AngelLive.StreamBookmarks.Cache"
+    private static let cacheKey = "AngelLive.StreamBookmarks.Cache"
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let cloud: any StreamBookmarkCloud
+    @ObservationIgnored private var owner: String?
+    @ObservationIgnored private var pending: [String: BookmarkChange] = [:]
+    @ObservationIgnored private var legacyNames: [String: Set<String>] = [:]
+    @ObservationIgnored private var writes: [String: Task<Void, Error>] = [:]
+    @ObservationIgnored private var protectedDuringFetch = Set<String>()
 
-    public init() {
-        loadFromCache()
+    public convenience init() {
+        self.init(defaults: .standard, cloud: CloudKitStreamBookmarkStore())
     }
 
-    // MARK: - 本地缓存
-
-    private func loadFromCache() {
-        guard let data = UserDefaults.standard.data(forKey: cacheKey),
-              let decoded = try? JSONDecoder().decode([StreamBookmark].self, from: data) else {
-            return
+    init(defaults: UserDefaults, cloud: any StreamBookmarkCloud) {
+        self.defaults = defaults
+        self.cloud = cloud
+        guard let data = defaults.data(forKey: Self.cacheKey) else { return }
+        do {
+            let snapshot = try BookmarkSnapshot.decode(data)
+            bookmarks = snapshot.bookmarks
+            owner = snapshot.owner
+            pending = snapshot.pending
+            legacyNames = snapshot.legacyNames ?? [:]
+        } catch {
+            syncError = SyncError.from(error).displayText
         }
-        bookmarks = decoded
     }
 
-    private func saveToCache() {
-        guard let encoded = try? JSONEncoder().encode(bookmarks) else { return }
-        UserDefaults.standard.set(encoded, forKey: cacheKey)
+    @MainActor
+    private func persist() throws {
+        let snapshot = BookmarkSnapshot(bookmarks: bookmarks, owner: owner, pending: pending, legacyNames: legacyNames)
+        defaults.set(try JSONEncoder().encode(snapshot), forKey: Self.cacheKey)
     }
-
-    // MARK: - CRUD 操作
 
     @MainActor
     public func add(title: String, url: String) async {
         let bookmark = StreamBookmark(title: title, url: url)
         bookmarks.insert(bookmark, at: 0)
-        saveToCache()
-
-        // 同步到 CloudKit
-        do {
-            try await Self.saveToCloud(bookmark)
-            syncError = nil
-        } catch {
-            syncError = FavoriteService.formatErrorCode(error: error)
-        }
+        await recordChange(id: bookmark.id)
     }
 
     @MainActor
     public func remove(_ bookmark: StreamBookmark) async {
         bookmarks.removeAll { $0.id == bookmark.id }
-        saveToCache()
-
-        do {
-            try await Self.deleteFromCloud(bookmark)
-            syncError = nil
-        } catch {
-            syncError = FavoriteService.formatErrorCode(error: error)
-        }
+        await recordChange(id: bookmark.id)
     }
 
     @MainActor
     public func update(_ bookmark: StreamBookmark) async {
-        if let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }) {
-            bookmarks[index] = bookmark
-            saveToCache()
+        guard let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }) else { return }
+        bookmarks[index] = bookmark
+        await recordChange(id: bookmark.id)
+    }
 
-            do {
-                try await Self.updateInCloud(bookmark)
-                syncError = nil
-            } catch {
-                syncError = FavoriteService.formatErrorCode(error: error)
+    @MainActor
+    public func updateLastPlayed(_ bookmark: StreamBookmark) async {
+        guard var updated = bookmarks.first(where: { $0.id == bookmark.id }) else { return }
+        updated.lastPlayedAt = Date()
+        await update(updated)
+    }
+
+    @MainActor
+    private func verifiedOwner() async throws -> String {
+        let scope = try await cloud.accountScope()
+        guard owner == nil || owner == scope else { throw CKError(.permissionFailure) }
+        owner = scope
+        return scope
+    }
+
+    private static func cloudError(_ error: Error) -> String? {
+        if (error as? CKError)?.code == .missingEntitlement { return nil }
+        return SyncError.from(error).displayText
+    }
+
+    private var hasUnsentChanges: Bool {
+        pending.values.contains { $0.state != .uploaded }
+    }
+
+    @MainActor
+    private func recordChange(id: String) async {
+        let change = BookmarkChange()
+        let previousOwner = owner
+        pending[id] = change
+        if isLoading { protectedDuringFetch.insert(id) }
+        do {
+            // Persist before looking up iCloud. Never assign an unverifiable edit to a later login.
+            try persist()
+            let scope = try await verifiedOwner()
+            guard pending[id]?.revision == change.revision else { return }
+            pending[id]?.state = .pending
+            try persist()
+            try await upload(id: id, revision: change.revision, owner: scope)
+            if !hasUnsentChanges { syncError = nil }
+        } catch {
+            guard pending[id]?.revision == change.revision else { return }
+            syncError = Self.cloudError(error)
+            // A transient lookup failure is safe to retry only for the already bound account.
+            if previousOwner != nil, pending[id]?.state == .localOnly, SyncError.from(error).isRetryable {
+                pending[id]?.state = .pending
+                do { try persist() } catch { syncError = SyncError.from(error).displayText }
             }
         }
     }
 
     @MainActor
-    public func updateLastPlayed(_ bookmark: StreamBookmark) async {
-        var updated = bookmark
-        updated.lastPlayedAt = Date()
-        await update(updated)
+    private func upload(id: String, revision: UUID, owner: String) async throws {
+        // Serialize only writes to the same logical bookmark. An old receipt cannot clear a newer intent.
+        let previous = writes[id]
+        let bookmark = bookmarks.first { $0.id == id }
+        let task = Task { @MainActor [cloud] in
+            _ = await previous?.result
+            if let bookmark {
+                try await cloud.upsert(bookmark, owner: owner)
+            } else {
+                let indexed = try await cloud.legacyRecordNames(id: id, owner: owner)
+                guard self.pending[id]?.revision == revision else { return }
+                if !indexed.isSubset(of: self.legacyNames[id] ?? []) {
+                    self.legacyNames[id, default: []].formUnion(indexed)
+                    try self.persist()
+                }
+                let known = self.legacyNames[id] ?? []
+                try await cloud.remove(id: id, owner: owner, legacyNames: known)
+                // A simultaneous full fetch may have discovered another copy while deletion ran.
+                guard known == (self.legacyNames[id] ?? []) else { throw CKError(.partialFailure) }
+            }
+        }
+        writes[id] = task
+        defer { if writes[id] == task { writes[id] = nil } }
+        try await task.value
+        guard pending[id]?.revision == revision else { return }
+        pending[id]?.state = .uploaded
+        try persist()
     }
 
-    /// 从 CloudKit 同步到本地
     @MainActor
     public func syncFromCloud() async {
+        guard !isLoading else { return }
         isLoading = true
-        defer { isLoading = false }
+        protectedDuringFetch = Set(pending.compactMap { $0.value.state == .uploaded ? nil : $0.key })
+        defer {
+            protectedDuringFetch.removeAll()
+            isLoading = false
+        }
 
+        let retries = pending.filter { $0.value.state == .pending && writes[$0.key] == nil }
+        var confirmations = [String: StreamBookmark?]()
+        for (id, change) in pending where change.state == .uploaded {
+            confirmations.updateValue(nil, forKey: id)
+        }
+        for bookmark in bookmarks where pending[bookmark.id]?.state == .uploaded {
+            confirmations[bookmark.id] = bookmark
+        }
         do {
-            let cloudBookmarks = try await Self.fetchAllFromCloud()
-            bookmarks = cloudBookmarks.sorted { $0.addedAt > $1.addedAt }
-            saveToCache()
-            syncError = nil
+            let scope = try await verifiedOwner()
+            let remote = try await cloud.fetchAll(owner: scope, confirming: confirmations)
+            _ = try await verifiedOwner()
+            try Task.checkCancellation()
+
+            // A successful write during this query is still newer than the query's snapshot.
+            for id in confirmations.keys where !protectedDuringFetch.contains(id) && !remote.stale.contains(id) {
+                pending[id] = nil
+            }
+            var merged = remote.bookmarks.filter { !protectedDuringFetch.contains($0.key) }
+            for bookmark in bookmarks where protectedDuringFetch.contains(bookmark.id) {
+                if pending[bookmark.id]?.state == .localOnly,
+                   let match = remote.bookmarks[bookmark.id], Self.matchesLegacy(bookmark, match) {
+                    pending[bookmark.id] = nil
+                }
+                merged[bookmark.id] = bookmark
+            }
+            for (id, names) in remote.legacyNames {
+                if protectedDuringFetch.contains(id), merged[id] == nil, pending[id]?.state == .uploaded,
+                   !names.isSubset(of: legacyNames[id] ?? []) {
+                    pending[id]?.state = .pending
+                }
+                legacyNames[id, default: []].formUnion(names)
+            }
+            legacyNames = legacyNames.filter { merged[$0.key] != nil || pending[$0.key] != nil }
+            bookmarks = merged.values.sorted { ($0.addedAt, $0.id) > ($1.addedAt, $1.id) }
+            try persist()
+
+            for (id, change) in retries where pending[id]?.revision == change.revision {
+                try Task.checkCancellation()
+                do {
+                    try await upload(id: id, revision: change.revision, owner: scope)
+                } catch {
+                    syncError = Self.cloudError(error)
+                }
+            }
+            if !hasUnsentChanges { syncError = nil }
+        } catch is CancellationError {
+            return
         } catch {
-            syncError = FavoriteService.formatErrorCode(error: error)
+            syncError = Self.cloudError(error)
         }
     }
 
-    // MARK: - CloudKit 操作
-
-    /// 每次现构造 CKContainer,不依赖任何实例状态,故与下面四个 I/O 方法一并声明为 static。
-    /// 这样 @MainActor 方法 await 它们时无需把非 Sendable 的 self 跨隔离域传递。
-    private static var database: CKDatabase {
-        CKContainer(identifier: CloudStreamBookmarkFields.containerIdentifier).privateCloudDatabase
-    }
-
-    private static func saveToCloud(_ bookmark: StreamBookmark) async throws {
-        let record = CKRecord(recordType: CloudStreamBookmarkFields.recordType)
-        record.setValue(bookmark.id, forKey: CloudStreamBookmarkFields.bookmarkId)
-        record.setValue(bookmark.title, forKey: CloudStreamBookmarkFields.title)
-        record.setValue(bookmark.url, forKey: CloudStreamBookmarkFields.url)
-        record.setValue(bookmark.addedAt, forKey: CloudStreamBookmarkFields.addedAt)
-        if let lastPlayed = bookmark.lastPlayedAt {
-            record.setValue(lastPlayed, forKey: CloudStreamBookmarkFields.lastPlayedAt)
+    private static func matchesLegacy(_ local: StreamBookmark, _ remote: StreamBookmark) -> Bool {
+        // CloudKit dates can lose sub-millisecond precision in transit.
+        guard local.title == remote.title, local.url == remote.url else { return false }
+        switch (local.lastPlayedAt, remote.lastPlayedAt) {
+        case (nil, nil): return true
+        case (let lhs?, let rhs?): return abs(lhs.timeIntervalSince(rhs)) < 0.001
+        default: return false
         }
-        _ = try await database.save(record)
-    }
-
-    private static func deleteFromCloud(_ bookmark: StreamBookmark) async throws {
-        let predicate = NSPredicate(format: "%K = %@", CloudStreamBookmarkFields.bookmarkId, bookmark.id)
-        let query = CKQuery(recordType: CloudStreamBookmarkFields.recordType, predicate: predicate)
-        let results = try await database.records(matching: query)
-        for record in results.matchResults.compactMap({ try? $0.1.get() }) {
-            try await database.deleteRecord(withID: record.recordID)
-        }
-    }
-
-    private static func updateInCloud(_ bookmark: StreamBookmark) async throws {
-        // 先删除旧记录，再保存新记录
-        try await deleteFromCloud(bookmark)
-        try await saveToCloud(bookmark)
-    }
-
-    private static func fetchAllFromCloud() async throws -> [StreamBookmark] {
-        let query = CKQuery(recordType: CloudStreamBookmarkFields.recordType, predicate: NSPredicate(value: true))
-        let results = try await database.records(matching: query, resultsLimit: 99999)
-
-        var temp: [StreamBookmark] = []
-        var seenIds: Set<String> = []
-
-        for record in results.matchResults.compactMap({ try? $0.1.get() }) {
-            let bookmarkId = record.value(forKey: CloudStreamBookmarkFields.bookmarkId) as? String ?? UUID().uuidString
-            guard !seenIds.contains(bookmarkId) else { continue }
-            seenIds.insert(bookmarkId)
-
-            let bookmark = StreamBookmark(
-                id: bookmarkId,
-                title: record.value(forKey: CloudStreamBookmarkFields.title) as? String ?? "",
-                url: record.value(forKey: CloudStreamBookmarkFields.url) as? String ?? "",
-                addedAt: record.value(forKey: CloudStreamBookmarkFields.addedAt) as? Date ?? Date(),
-                lastPlayedAt: record.value(forKey: CloudStreamBookmarkFields.lastPlayedAt) as? Date
-            )
-            temp.append(bookmark)
-        }
-
-        return temp
     }
 }

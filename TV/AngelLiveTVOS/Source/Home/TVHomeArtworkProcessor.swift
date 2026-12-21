@@ -102,7 +102,33 @@ nonisolated struct TVHomeArtworkCacheSerializer: CacheSerializer {
     static let shared = TVHomeArtworkCacheSerializer()
 
     func data(with image: UIImage, original: Data?) -> Data? {
-        FormatIndicatedCacheSerializer.png.data(with: image, original: nil)
+        guard let bitmap = image.cgImage, Self.isOpaque(bitmap) else { return image.pngData() }
+        return image.jpegData(compressionQuality: 0.90)
+    }
+
+    private static func isOpaque(_ image: CGImage) -> Bool {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return true
+        default:
+            break
+        }
+
+        // 增强输出固定为 RGBA8。用单通道检查实际透明度，忽略行尾的对齐字节。
+        let width = image.width, height = image.height
+        guard let mask = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                   bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                   bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
+              let bytes = mask.data else { return false }
+        mask.setBlendMode(.copy)
+        mask.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let opaqueRow = [UInt8](repeating: 255, count: width)
+        return withExtendedLifetime(mask) {
+            for row in 0..<height {
+                if memcmp(bytes.advanced(by: row * mask.bytesPerRow), opaqueRow, width) != 0 { return false }
+            }
+            return true
+        }
     }
 
     func image(with data: Data, options: KingfisherParsedOptionsInfo) -> UIImage? {

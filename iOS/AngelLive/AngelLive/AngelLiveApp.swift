@@ -18,9 +18,7 @@ extension KFImage {
         return KFImage.url(url, cacheKey: key)
             .setProcessor(DownsamplingImageProcessor(size: size))
             .scaleFactor(displayScale)
-            .backgroundDecode()
-            .loadDiskFileSynchronously(false)
-            .cancelOnDisappear(true)
+            .visibleContentLoadingPolicy()
     }
 }
 
@@ -42,8 +40,8 @@ struct AngelLiveApp: App {
     var body: some Scene {
         WindowGroup {
             switch launch {
-            case .production(let models):
-                ProductionAppRoot(models: models)
+            case .production(let preparation):
+                ProductionAppRoot(preparation: preparation)
             #if DEBUG
             case .appearance:
                 PlatformAppearanceDemoRoot { page, width in
@@ -127,15 +125,38 @@ private struct AppearanceInspectionSettings: View {
 #endif
 
 /// One instance belongs to App state; each window keeps its original scene-local history.
+@MainActor
 private final class ProductionAppModels {
     let playerManager = PlayerCoordinatorManager()
     let welcomeManager = WelcomeManager()
     let favoriteViewModel = AppFavoriteModel()
     let pluginAvailability = PluginAvailabilityService(managesAPICredentialPolicy: true)
+
+    static func prepare() async -> ProductionAppModels {
+        // The policy initializer reads the revision-keyed catalog synchronously.
+        // Populate it before mounting either mode or starting credential requests.
+        let plugins = await IOSPluginCatalog.installedPlugins()
+        let models = ProductionAppModels()
+        let isFullUI = models.pluginAvailability.hasAvailablePlugins
+        PlaybackAudioSessionCoordinator.shared.configureForLaunch(
+            isFullUI: isFullUI,
+            mixWithOthers: isFullUI && PlayerSettingModel().mixWithOtherAudio
+        )
+        models.favoriteViewModel.updateFavoriteRefreshCatalog(plugins)
+        Task { await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch() }
+        return models
+    }
+}
+
+nonisolated enum IOSPluginCatalog {
+    @concurrent
+    static func installedPlugins() async -> [String: SandboxPluginMetadata] {
+        SandboxPluginCatalog.installedPluginMap()
+    }
 }
 
 private enum AppLaunch {
-    case production(ProductionAppModels)
+    case production(Task<ProductionAppModels, Never>)
     #if DEBUG
     case appearance
     case history(UITestHistoryContext)
@@ -165,15 +186,27 @@ private enum AppLaunch {
             return .invalid
         }
         #endif
-        return .production(ProductionAppModels())
+        return .production(Task { await ProductionAppModels.prepare() })
     }()
 }
 
 private struct ProductionAppRoot: View {
-    let models: ProductionAppModels
+    let preparation: Task<ProductionAppModels, Never>
+    @State private var models: ProductionAppModels?
+    @State private var launchURL: URL?
 
     var body: some View {
-        AngelLiveSceneView()
+        if let models {
+            content(models)
+        } else {
+            Color.clear
+                .onOpenURL { launchURL = $0 }
+                .task { models = await preparation.value }
+        }
+    }
+
+    private func content(_ models: ProductionAppModels) -> some View {
+        AngelLiveSceneView(launchURL: $launchURL)
             .environment(models.favoriteViewModel)
             .developerModeConsoleOverlay()
             .environment(models.pluginAvailability)
@@ -202,11 +235,56 @@ private struct ProductionAppRoot: View {
 
 /// 每个窗口独立持有历史模型，并在 ContentView 的 presentation / navigation 边界外注入。
 private struct AngelLiveSceneView: View {
+    @Binding var launchURL: URL?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(PluginAvailabilityService.self) private var availability
     @State private var historyModel = HistoryModel()
 
     var body: some View {
-        ContentView()
+        ContentView(launchURL: $launchURL)
             .environment(historyModel)
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background, availability.hasAvailablePlugins {
+                    FullUIBackgroundSave().start(history: historyModel)
+                }
+            }
+            .onChange(of: availability.hasAvailablePlugins) { previous, current in
+                if previous && !current { FullUIBackgroundSave().start(history: historyModel) }
+            }
+    }
+}
+
+@MainActor
+private final class FullUIBackgroundSave {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    private var work: Task<Void, Never>?
+
+    func start(history: HistoryModel) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "FullUI.Save") { [weak self] in
+            self?.work?.cancel()
+            self?.finish()
+        }
+        work = Task {
+            defer { finish() }
+            await history.flush()
+            guard !Task.isCancelled else { return }
+            do { try await ShortDramaProgressStore.shared.flushPendingWrites() }
+            catch { Logger.warning("短剧进度写入失败", category: .app) }
+            guard !Task.isCancelled else { return }
+            do { try await VodProgressStore.shared.flushPendingWrites() }
+            catch { Logger.warning("点播进度写入失败", category: .app) }
+            guard !Task.isCancelled else { return }
+            do { try await PlatformAppearanceStore.shared.flush() }
+            catch { Logger.warning("平台外观写入失败", category: .app) }
+        }
+    }
+
+    private func finish() {
+        work = nil
+        guard identifier != .invalid else { return }
+        let completed = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(completed)
     }
 }
 
@@ -233,7 +311,12 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         }
         #if canImport(KSPlayer)
         if VodDemoWork.isEnabled {
-            configureAudioSessionForPlayback()
+            Task {
+                let isFullUI = !(await IOSPluginCatalog.installedPlugins()).isEmpty
+                PlaybackAudioSessionCoordinator.shared.configureForLaunch(
+                    isFullUI: isFullUI, mixWithOthers: isFullUI && PlayerSettingModel().mixWithOtherAudio
+                )
+            }
             configurePlayerOrientations()
             return true
         }
@@ -244,20 +327,14 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         Task { await PlaylistSyncService.shared.start() }
         Task { await PlatformAppearanceSyncService.shared.start() }
         BugsnagBootstrap.start(platform: .iOS)
-        // 仅预配置播放类别，避免应用启动时立刻打断其他 App 的音频。
-        configureAudioSessionForPlayback()
         configureImageCache()
-        #if DEBUG
-        logPluginInstallLocation()
-        #endif
 
-        Task {
-            await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch()
-        }
-
-        // 将 KSPlayer 日志同时打印到 Xcode 控制台和 App 内开发者控制台
         KSOptions.logger = KSPlayerConsoleBridge()
+        #if DEBUG
         KSOptions.logLevel = .debug
+        #else
+        KSOptions.logLevel = .error
+        #endif
         KSOptions.hudLog = false
         configurePlayerOrientations()
         return true
@@ -281,21 +358,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         cache.memoryStorage.config.expiration = .seconds(300)
         // 启动后异步清理过期文件,不阻塞主线程
         cache.cleanExpiredDiskCache()
-    }
-
-    /// 预配置音频会话类别，真正播放时再由系统激活会话。
-    private func configureAudioSessionForPlayback() {
-        let isFullUI = !SandboxPluginCatalog.installedPluginMap().isEmpty
-        PlaybackAudioSessionCoordinator.shared.configureForLaunch(
-            isFullUI: isFullUI,
-            mixWithOthers: isFullUI && PlayerSettingModel().mixWithOtherAudio
-        )
-    }
-
-    private func logPluginInstallLocation() {
-        let storage = LiveParsePlugins.shared.storage
-        Logger.debug("[iOS] 插件根目录: \(storage.pluginsRootDirectory.path)", category: .app)
-        Logger.debug("[iOS] 插件状态文件: \(storage.stateFileURL.path)", category: .app)
     }
 
     // MARK: - Orientation Support

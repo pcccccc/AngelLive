@@ -104,9 +104,13 @@ final class HistoryListViewController: UIViewController {
         }
     }
 
-    func reloadData(liveRooms: [LiveModel]) {
-        self.liveRooms = liveRooms
-        pages.values.forEach { $0.reloadData(liveRooms: liveRooms) }
+    func updateLiveRooms(_ rooms: [LiveModel]) {
+        liveRooms = rooms
+        pages[0]?.updateLiveRooms(rooms)
+    }
+
+    func reloadShortDrama() {
+        pages[1]?.reloadShortDrama()
     }
 }
 
@@ -148,7 +152,8 @@ final class HistoryContentListViewController: UIViewController {
 
     private var liveRooms: [LiveModel]
 
-    private var itemCount: Int { isShortDrama ? progressStore.historyEntries.count : liveRooms.count }
+    private var historyEntries: [ShortDramaHistoryEntry]
+    private var itemCount: Int { isShortDrama ? historyEntries.count : liveRooms.count }
     private let navigationState: LiveRoomNavigationState
     private let namespace: Namespace.ID
     private weak var favoriteModel: AppFavoriteModel?
@@ -182,6 +187,7 @@ final class HistoryContentListViewController: UIViewController {
         self.liveRooms = liveRooms
         self.isShortDrama = isShortDrama
         self.progressStore = progressStore
+        self.historyEntries = isShortDrama ? progressStore.historyEntries : []
         self.navigationState = navigationState
         self.namespace = namespace
         self.favoriteModel = favoriteModel
@@ -249,8 +255,15 @@ final class HistoryContentListViewController: UIViewController {
 
     // MARK: - Data
 
-    func reloadData(liveRooms: [LiveModel]) {
-        self.liveRooms = liveRooms
+    func updateLiveRooms(_ rooms: [LiveModel]) {
+        // A context-menu deletion can already have updated this page locally.
+        guard !liveRooms.matchesRoomListContent(rooms) else { return }
+        liveRooms = rooms
+        updateViewState()
+    }
+
+    func reloadShortDrama() {
+        historyEntries = progressStore.historyEntries
         updateViewState()
     }
 
@@ -328,7 +341,7 @@ extension HistoryContentListViewController: UICollectionViewDataSource {
         guard indexPath.item < itemCount, let favoriteModel else { return cell }
         let cardWidth = gridLayout.metrics.itemWidth
         if isShortDrama {
-            let entry = progressStore.historyEntries[indexPath.item]
+            let entry = historyEntries[indexPath.item]
             cell.accessibilityIdentifier = "history.item.drama.\(entry.key.pluginID).\(entry.key.roomID)"
             cell.configure(with: entry.historyDisplayRoom, favoriteModel: favoriteModel,
                            navigationState: navigationState, namespace: namespace,
@@ -355,8 +368,8 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         defer { collectionView.deselectItem(at: indexPath, animated: true) }
         if isShortDrama {
-            guard indexPath.item < progressStore.historyEntries.count else { return }
-            let entry = progressStore.historyEntries[indexPath.item]
+            guard indexPath.item < historyEntries.count else { return }
+            let entry = historyEntries[indexPath.item]
             guard let room = entry.room else {
                 let alert = UIAlertController(title: "暂时无法播放", message: "此短剧的插件尚未安装或不可用。安装对应插件后可继续观看，观看进度仍会保留。", preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "好的", style: .default))
@@ -410,14 +423,13 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
     ) -> UIContextMenuConfiguration? {
         let menu = RoomOriginalLinkMenu(displayScale: collectionView.traitCollection.displayScale)
         if isShortDrama {
-            guard indexPath.item < progressStore.historyEntries.count else { return nil }
-            let entry = progressStore.historyEntries[indexPath.item]
+            guard indexPath.item < historyEntries.count else { return nil }
+            let entry = historyEntries[indexPath.item]
             return menu.configuration(for: entry.room, toastPresenter: toastPresenter) { [weak self] in
                 [UIAction(title: "删除记录", image: menu.actionImage(.trash), attributes: .destructive) { _ in
                     guard let self else { return }
                     do {
                         try self.progressStore.removeHistory(for: entry.key)
-                        self.updateViewState()
                     } catch {
                         self.toastPresenter?(menu.toast(.circleAlert, message: "删除记录失败，请重试"))
                     }
@@ -434,8 +446,7 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
             var actions: [UIAction] = []
 
             if let favoriteModel {
-                let isFavorited = Self.isFavorited(room: room, in: favoriteModel)
-                if isFavorited {
+                if favoriteModel.isFavorited(room: room) {
                     actions.append(UIAction(
                         title: "取消收藏",
                         image: menu.actionImage(.heart),
@@ -485,15 +496,6 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
         }
     }
 
-    /// 与 LiveRoomCardContextMenu 一致，优先按 (liveType, userId) 匹配，空 userId 退回 roomId。
-    private static func isFavorited(room: LiveModel, in favoriteModel: AppFavoriteModel) -> Bool {
-        favoriteModel.roomList.contains { item in
-            if !room.userId.isEmpty, !item.userId.isEmpty {
-                return item.liveType == room.liveType && item.userId == room.userId
-            }
-            return item.liveType == room.liveType && item.roomId == room.roomId
-        }
-    }
 }
 
 // MARK: - UICollectionViewDelegateFlowLayout

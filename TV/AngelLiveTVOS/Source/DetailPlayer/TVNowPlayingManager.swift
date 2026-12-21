@@ -66,6 +66,10 @@ enum TVNowPlayingManager {
         if changedArtwork {
             artworkTask?.cancel()
             artworkTask = nil
+            if let url = item?.artworkURL, url.isFileURL {
+                // Revalidate a replaced local image through the thumbnail loader.
+                cache.removeObject(forKey: url as NSURL)
+            }
         }
         guard let item else {
             anchor = nil
@@ -85,17 +89,26 @@ enum TVNowPlayingManager {
         guard changedArtwork, let url = item.artworkURL, cache.object(forKey: url as NSURL) == nil else { return }
         artworkTask = Task {
             guard await canLoadArtwork(url), !Task.isCancelled else { return }
-            let processor = DownsamplingImageProcessor(size: CGSize(width: 512, height: 512))
-            guard let result = try? await KingfisherManager.shared.retrieveImage(with: url, options: [
-                .processor(processor), .scaleFactor(1), .onlyLoadFirstFrame, .cacheMemoryOnly
-            ]), !Task.isCancelled, owner == surfaceID, let latest = current,
+            let image: UIImage
+            if url.isFileURL {
+                guard let thumbnail = await LocalArtworkImageLoader.shared.thumbnail(for: url, maxPixelSize: 512) else { return }
+                image = UIImage(cgImage: thumbnail)
+            } else {
+                let processor = DownsamplingImageProcessor(size: CGSize(width: 512, height: 512))
+                guard let result = try? await KingfisherManager.shared.retrieveImage(with: url, options: [
+                    .processor(processor), .scaleFactor(1), .onlyLoadFirstFrame, .cacheMemoryOnly
+                ]) else { return }
+                image = result.image
+            }
+            guard !Task.isCancelled, owner == surfaceID, let latest = current,
                   latest.source == item.source, latest.artworkURL == url else { return }
-            cache.setObject(makeArtwork(from: result.image), forKey: url as NSURL)
+            cache.setObject(makeArtwork(from: image), forKey: url as NSURL)
             publish(latest)
         }
     }
 
-    private static func canLoadArtwork(_ url: URL) async -> Bool {
+    @concurrent
+    private nonisolated static func canLoadArtwork(_ url: URL) async -> Bool {
         #if DEBUG
         // 本地点播演示的剧照由宿主生成，只允许读取该次演示的目录。
         if url.isFileURL, VodDemoWork.isEnabled,

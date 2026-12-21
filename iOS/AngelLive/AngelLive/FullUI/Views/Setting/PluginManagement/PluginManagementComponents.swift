@@ -2,6 +2,7 @@ import SwiftUI
 import SharedAssets
 import UIKit
 import AngelLiveCore
+import AngelLiveDependencies
 import Combine
 import Kingfisher
 import Observation
@@ -312,20 +313,12 @@ struct PluginManagementIcon: View {
     @State private var localIcon: LocalIcon?
     @State private var failedRemoteIcon: URL?
 
-    private final class LocalIcon {
+    private struct LocalIcon {
+        let key: String
         let image: UIImage?
-
-        init(_ image: UIImage?) { self.image = image }
     }
 
-    private static let localCache: NSCache<NSString, LocalIcon> = {
-        let cache = NSCache<NSString, LocalIcon>()
-        cache.countLimit = 128
-        cache.totalCostLimit = 16 * 1024 * 1024
-        return cache
-    }()
-
-    private var localCacheKey: String {
+    private var localRequestKey: String {
         "\(availability.catalogRevision):\(size):\(displayScale):\(pluginID)"
     }
 
@@ -337,17 +330,17 @@ struct PluginManagementIcon: View {
 
     var body: some View {
         ZStack {
-            if let image = localIcon?.image {
+            if localIcon?.key == localRequestKey, let image = localIcon?.image {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(width: size, height: size)
-            } else if localIcon == nil {
+            } else if localIcon?.key != localRequestKey {
                 placeholder
             } else if let remoteURL {
                 KFImage(remoteURL)
                     .setProcessor(DownsamplingImageProcessor(size: CGSize(width: size, height: size)))
                     .scaleFactor(displayScale)
                     .cacheMemoryOnly()
-                    .cancelOnDisappear(true)
+                    .visibleContentLoadingPolicy()
                     .placeholder {
                         if failedRemoteIcon == remoteURL { monogram } else { placeholder }
                     }
@@ -364,22 +357,13 @@ struct PluginManagementIcon: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * PluginManagementLayout.iconRadius / PluginManagementLayout.iconSize, style: .continuous))
         .accessibilityHidden(true)
-        .task(id: localCacheKey) {
-            guard !Task.isCancelled else { return }
-            let key = localCacheKey as NSString
-            if let cached = Self.localCache.object(forKey: key) {
-                localIcon = cached
-                return
-            }
+        .task(id: localRequestKey) {
+            let key = localRequestKey
             let image = await PlatformIconProvider.pluginManagementImage(
                 pluginID: pluginID, targetSide: size, displayScale: displayScale
             )
             guard !Task.isCancelled else { return }
-            let bitmap = image?.cgImage
-            let local = LocalIcon(bitmap == nil ? nil : image)
-            let cost = bitmap.map { $0.bytesPerRow * $0.height } ?? 0
-            Self.localCache.setObject(local, forKey: key, cost: cost)
-            localIcon = local
+            localIcon = LocalIcon(key: key, image: image)
         }
     }
 

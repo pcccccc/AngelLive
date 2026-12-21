@@ -311,6 +311,14 @@ actor DanmakuTranslationBroker {
 }
 
 @MainActor
+protocol DanmakuKeywordFiltering: AnyObject {
+    var blockedKeywordsVersion: UInt64 { get }
+    func shouldBlockDanmu(_ text: String) -> Bool
+}
+
+extension DanmuSettingModel: DanmakuKeywordFiltering {}
+
+@MainActor
 public final class DanmakuTranslationPipeline {
     private struct TranslationPlan: Sendable {
         let message: DanmakuDisplayMessage
@@ -391,17 +399,62 @@ public final class DanmakuTranslationPipeline {
         observedRevision = settings.revision
     }
 
+    /// Feed both chat and overlay consumers. Overlay visibility belongs to the host.
+    /// Call reset() when changing rooms to retire pending deliveries.
+    public func ingest(
+        _ message: DanmakuDisplayMessage,
+        danmuSettings: DanmuSettingModel,
+        isTranslationSuspended: Bool = false,
+        onNativeTranslationFailure: (@MainActor (RoomTranslationError) -> Void)? = nil,
+        deliver: @escaping @MainActor (DanmakuDisplayMessage) -> Void
+    ) {
+        ingest(message, filter: danmuSettings, isTranslationSuspended: isTranslationSuspended,
+               onNativeTranslationFailure: onNativeTranslationFailure, deliver: deliver)
+    }
+
+    func ingest(
+        _ message: DanmakuDisplayMessage,
+        filter: any DanmakuKeywordFiltering,
+        isTranslationSuspended: Bool = false,
+        onNativeTranslationFailure: (@MainActor (RoomTranslationError) -> Void)? = nil,
+        deliver: @escaping @MainActor (DanmakuDisplayMessage) -> Void
+    ) {
+        let originalText = message.text
+        let blockVersion = filter.blockedKeywordsVersion
+        guard !filter.shouldBlockDanmu(originalText) else { return }
+        let roomGeneration = generation
+        func stillAllowed() -> Bool {
+            blockVersion == filter.blockedKeywordsVersion || !filter.shouldBlockDanmu(originalText)
+        }
+        guard settings.isDanmakuEnabled, !isTranslationSuspended else {
+            // Flushing older originals can call into the host and change the
+            // room or its filters. The usual disabled path has no queue work.
+            if observedRevision != settings.revision {
+                reconcileConfiguration()
+                guard generation == roomGeneration, stillAllowed() else { return }
+            }
+            deliver(message)
+            return
+        }
+        enqueue(message, onNativeTranslationFailure: onNativeTranslationFailure) { [weak self] translated in
+            guard self?.generation == roomGeneration, stillAllowed() else { return }
+            deliver(translated)
+        }
+    }
+
     public func enqueue(
         _ message: DanmakuDisplayMessage,
         onNativeTranslationFailure: (@MainActor (RoomTranslationError) -> Void)? = nil,
         deliver: @escaping @MainActor (DanmakuDisplayMessage) -> Void
     ) {
+        let currentGeneration = generation
         reconcileConfiguration()
         makeRoomForNextMessage()
+        // Either drain can call back into the host and synchronously change rooms.
+        guard currentGeneration == generation else { return }
 
         let sequence = nextSequence
         nextSequence &+= 1
-        let currentGeneration = generation
         let revision = settings.revision
 
         guard settings.isDanmakuEnabled else {

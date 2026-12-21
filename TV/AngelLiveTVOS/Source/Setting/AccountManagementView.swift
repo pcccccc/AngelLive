@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import CoreImage.CIFilterBuiltins
 import AngelLiveCore
 import AngelLiveDependencies
 
@@ -719,8 +718,7 @@ private struct TVPlatformLoginQRCodePageView: View {
         GeometryReader { geometry in
             ScrollView {
                 HStack(spacing: 88) {
-                    Image(uiImage: qrCodeImage(presentation))
-                        .tvFullUIQRCode(size: 340)
+                    challengeCode(presentation)
                         .accessibilityLabel("\(entry.displayName) 登录二维码")
 
                     VStack(alignment: .leading, spacing: 24) {
@@ -855,28 +853,43 @@ private struct TVPlatformLoginQRCodePageView: View {
         onBack()
     }
 
-    private func qrCodeImage(_ presentation: LoginChallengePresentation) -> UIImage {
-        if let data = presentation.qrImageData, let image = UIImage(data: data) {
-            return image
+    @ViewBuilder
+    private func challengeCode(_ presentation: LoginChallengePresentation) -> some View {
+        if usesFullUI {
+            TVLoginQRCode(payload: presentation.qrContent, suppliedData: presentation.qrImageData)
+        } else {
+            let supplied = presentation.qrImageData.flatMap { UIImage(data: $0) }
+            Image(uiImage: supplied ?? Common.generateQRCode(from: presentation.qrContent))
+                .tvFullUIQRCode(size: 340)
         }
-        return TVLoginQRCodeGenerator.generate(from: presentation.qrContent)
     }
 }
 
-private enum TVLoginQRCodeGenerator {
-    static func generate(from string: String) -> UIImage {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        filter.correctionLevel = "M"
-        let output = filter.outputImage?.transformed(
-            by: CGAffineTransform(scaleX: 10, y: 10)
-        )
-        let context = CIContext()
-        guard let output,
-              let cgImage = context.createCGImage(output, from: output.extent) else {
-            return UIImage(systemName: "xmark.circle") ?? UIImage()
+private struct TVLoginQRCode: View {
+    let payload: String
+    let suppliedData: Data?
+    @State private var supplied: (data: Data, image: UIImage?)?
+
+    var body: some View {
+        if let suppliedData, supplied?.data != suppliedData {
+            ProgressView()
+                .frame(width: 376, height: 376)
+                .task(id: suppliedData) {
+                    let image = await Self.decode(suppliedData)
+                    guard !Task.isCancelled else { return }
+                    supplied = (suppliedData, image)
+                }
+        } else if suppliedData != nil, let image = supplied?.image {
+            // 插件提供的图片保留原有 340pt 图面与两侧各 18pt 静区。
+            Image(uiImage: image).tvFullUIQRCode(size: 340)
+        } else {
+            TVRenderedQRCode(payload: payload, side: 376)
         }
-        return UIImage(cgImage: cgImage)
+    }
+
+    @concurrent
+    nonisolated private static func decode(_ data: Data) async -> UIImage? {
+        UIImage(data: data)
     }
 }
 
@@ -1023,9 +1036,14 @@ struct PlatformManualInputPageView: View {
         return VStack(spacing: 16) {
             Spacer()
             if service.isRunning && !service.localIPAddress.isEmpty {
-                Image(uiImage: Common.generateQRCode(from: url))
-                    .tvFullUIQRCode()
-                    .accessibilityLabel("在手机上输入登录信息")
+                Group {
+                    if usesFullUI {
+                        TVRenderedQRCode(payload: url)
+                    } else {
+                        Image(uiImage: Common.generateQRCode(from: url)).tvFullUIQRCode()
+                    }
+                }
+                .accessibilityLabel("在手机上输入登录信息")
 
                 Text("扫码用手机输入")
                     .font(.headline)

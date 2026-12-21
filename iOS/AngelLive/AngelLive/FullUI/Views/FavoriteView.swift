@@ -17,9 +17,7 @@ struct FavoriteView: View {
     let embeddedInNavigationStack: Bool
     @State private var searchText = ""
     @State private var showsCloudSyncDetails = false
-    @State private var pullDistance: CGFloat = 0
-    @State private var isPullRefreshing = false
-    @State private var refreshCycle = 0
+    @State private var refreshState = LiquidRefreshState()
     /// 共享导航状态 - 在 PiP 背景/前台切换时保持稳定
     @State private var navigationState = LiveRoomNavigationState()
     /// 共享命名空间 - 用于 zoom 过渡动画
@@ -35,9 +33,8 @@ struct FavoriteView: View {
         playerPresentation
             .overlay(alignment: .top) {
                 LiquidRefreshIndicator(
-                    pullDistance: pullDistance,
-                    isRefreshing: isPullRefreshing || viewModel.isFavoriteStatusRefreshing,
-                    refreshCycle: refreshCycle,
+                    state: refreshState,
+                    isStatusRefreshing: viewModel.isFavoriteStatusRefreshing,
                     accessibilityTitle: "正在刷新收藏"
                 )
             }
@@ -47,7 +44,7 @@ struct FavoriteView: View {
             }
             .onDisappear {
                 FavoriteView.lastLeaveTimestamp = Date()
-                pullDistance = 0
+                refreshState.updatePullDistance(0)
             }
     }
 
@@ -74,11 +71,8 @@ struct FavoriteView: View {
             searchText: searchText,
             navigationState: navigationState,
             namespace: roomTransitionNamespace,
-            onPullDistanceChange: { pullDistance = $0 },
-            onRefreshChange: { refreshing in
-                if refreshing { refreshCycle += 1 }
-                isPullRefreshing = refreshing
-            }
+            onPullDistanceChange: refreshState.updatePullDistance,
+            onRefreshChange: refreshState.setRefreshing
         )
         // 安全区域处理 - 同时支持 TabBar 透视和大标题动画
         .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 0) }

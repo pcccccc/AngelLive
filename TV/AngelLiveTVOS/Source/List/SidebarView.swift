@@ -149,10 +149,34 @@ struct SidebarView: View {
         _ title: String, icon: String = "", target: FocusableField, selected: Bool,
         expanded: Bool? = nil, action: @escaping () -> Void
     ) -> some View {
-        let isParent = expanded != nil
-        let hasRemoteIcon = icon.hasPrefix("http")
-        let focused = focusState == target
-        return Button(action: action) {
+        Button(action: action) {
+            CategoryLabel(title: title, icon: icon, selected: selected, expanded: expanded)
+        }
+        .buttonStyle(TVSettingButtonStyle())
+        .focusEffectDisabled()
+        .focused($focusState, equals: target)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(target)
+        .task(id: pendingMenuFocus == target) {
+            // 深处的子项要等滚动后实际挂载，不能按固定延迟猜测焦点时机。
+            guard !Task.isCancelled, liveViewModel.isSidebarExpanded, pendingMenuFocus == target else { return }
+            pendingMenuFocus = nil
+            focusState = target
+        }
+    }
+
+    private struct CategoryLabel: View {
+        let title: String
+        let icon: String
+        let selected: Bool
+        let expanded: Bool?
+        @Environment(\.isFocused) private var focused
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            let isParent = expanded != nil
+            let hasRemoteIcon = icon.hasPrefix("http")
             HStack(spacing: 12) {
                 if hasRemoteIcon {
                     let size: CGFloat = isParent ? 36 : 34
@@ -186,20 +210,8 @@ struct SidebarView: View {
             .padding(.vertical, hasRemoteIcon ? (isParent ? 15 : 12) : (isParent ? 16 : 13))
             .frame(maxWidth: .infinity, minHeight: isParent ? 66 : (hasRemoteIcon ? 58 : 56), alignment: .leading)
             .tvFullUIRowSurface(isFocused: focused, isSelected: selected, cornerRadius: 18)
-        }
-        .buttonStyle(TVSettingButtonStyle())
-        .focusEffectDisabled()
-        .scaleEffect(focused && !reduceMotion ? 1.01 : 1)
-        .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
-        .focused($focusState, equals: target)
-        .accessibilityLabel(Text(verbatim: title))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .id(target)
-        .task(id: pendingMenuFocus == target) {
-            // 深处的子项要等滚动后实际挂载，不能按固定延迟猜测焦点时机。
-            guard !Task.isCancelled, liveViewModel.isSidebarExpanded, pendingMenuFocus == target else { return }
-            pendingMenuFocus = nil
-            focusState = target
+            .scaleEffect(focused && !reduceMotion ? 1.01 : 1)
+            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
         }
     }
 

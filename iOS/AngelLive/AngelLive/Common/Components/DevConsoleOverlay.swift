@@ -23,15 +23,19 @@ final class DevConsoleWindowManager {
 
     private var overlayWindow: DevConsolePassthroughWindow?
     private var presentsFullUI = false
+    private var developerModeEnabled = false
     private weak var fullUIWindowContext: FullUIWindowContext?
 
     private init() {
         NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
-            object: nil,
+            object: UserDefaults.shared,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.syncVisibility() }
+            MainActor.assumeIsolated {
+                guard let self, self.developerModeEnabled != UserDefaults.shared.bool(forKey: GeneralSettingModel.globalDeveloperMode) else { return }
+                self.syncVisibility()
+            }
         }
     }
 
@@ -48,8 +52,8 @@ final class DevConsoleWindowManager {
     }
 
     private func syncVisibility() {
-        let enabled = UserDefaults.shared.bool(forKey: GeneralSettingModel.globalDeveloperMode)
-        if enabled {
+        developerModeEnabled = UserDefaults.shared.bool(forKey: GeneralSettingModel.globalDeveloperMode)
+        if developerModeEnabled {
             show()
         } else {
             hide()

@@ -68,7 +68,6 @@ class RoomListViewController: UIViewController {
     private var errorHostingController: UIHostingController<AnyView>?
     private var emptyHostingController: UIHostingController<AnyView>?
     private var skeletonHostingController: UIHostingController<RoomListSkeletonGrid>?
-    private var displayedRoomSignature: [String] = []
     private var displayedLoadingMore = false
     private var displayedEmptyRetrying: Bool?
     private var displayedErrorSignature: String?
@@ -291,25 +290,27 @@ class RoomListViewController: UIViewController {
             hideErrorView()
             collectionView.isHidden = false
             let nextRooms = viewModel.rooms(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex)
-            let signature = nextRooms.map { "\($0.id)|\($0.roomTitle)|\($0.roomCover)" }
-            let contentChanged = signature != displayedRoomSignature || isLoadingMore != displayedLoadingMore
+            let contentChanged = !rooms.matchesRoomListContent(nextRooms)
+            let footerChanged = isLoadingMore != displayedLoadingMore
             rooms = nextRooms
-            displayedRoomSignature = signature
             displayedLoadingMore = isLoadingMore
-            guard contentChanged else { return }
-            collectionView.reloadData()
-            collectionView.layoutIfNeeded()
+            if contentChanged {
+                collectionView.reloadData()
+            } else if footerChanged {
+                let context = UICollectionViewFlowLayoutInvalidationContext()
+                context.invalidateFlowLayoutDelegateMetrics = true
+                context.invalidateFlowLayoutAttributes = true
+                collectionView.collectionViewLayout.invalidateLayout(with: context)
+            }
         case .skeleton:
             rooms = []
-            displayedRoomSignature = []
             displayedLoadingMore = false
             hideEmptyView()
             hideErrorView()
             collectionView.isHidden = true
-            showSkeleton()
+            if skeletonHostingController == nil { showSkeleton() }
         case .empty:
             rooms = []
-            displayedRoomSignature = []
             displayedLoadingMore = false
             hideSkeleton()
             hideErrorView()
@@ -317,7 +318,6 @@ class RoomListViewController: UIViewController {
             showPlatformEmpty(isRetrying: isRetrying)
         case .failure:
             rooms = []
-            displayedRoomSignature = []
             displayedLoadingMore = false
             hideSkeleton()
             hideEmptyView()
@@ -330,16 +330,20 @@ class RoomListViewController: UIViewController {
 
     func updateStaticRooms(_ rooms: [LiveModel]) {
         guard usesStaticRooms else { return }
-        guard self.rooms != rooms else { return }
+        guard !self.rooms.matchesRoomListContent(rooms) else { return }
         self.rooms = rooms
         updateStaticViewState()
     }
 
     func refreshLayoutForCurrentBounds() {
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
-
-        guard gridLayout.metrics.itemWidth > 0 else { return }
+        if collectionView.bounds.size != view.bounds.size {
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        }
+        // JX can attach a populated page without registering any visible cells.
+        // Keep its tap recovery, skipping the forced pass for a settled grid.
+        guard !collectionView.isHidden, !rooms.isEmpty, gridLayout.metrics.itemWidth > 0,
+              collectionView.visibleCells.isEmpty else { return }
         collectionView.collectionViewLayout.invalidateLayout()
         collectionView.setNeedsLayout()
         collectionView.layoutIfNeeded()
@@ -352,7 +356,6 @@ class RoomListViewController: UIViewController {
         guard rooms.isEmpty else {
             collectionView.isHidden = false
             collectionView.reloadData()
-            collectionView.layoutIfNeeded()
             return
         }
 
@@ -646,9 +649,8 @@ extension RoomListViewController: UICollectionViewDelegate {
 
         return menu.configuration(for: room, toastPresenter: toastPresenter) { [weak self] in
             guard let favoriteModel = self?.favoriteModel else { return [] }
-            let isFavorited = Self.isFavorited(room: room, in: favoriteModel)
             let action: UIAction
-            if isFavorited {
+            if favoriteModel.isFavorited(room: room) {
                 action = UIAction(
                     title: "取消收藏",
                     image: menu.actionImage(.heart),
@@ -688,15 +690,6 @@ extension RoomListViewController: UICollectionViewDelegate {
         }
     }
 
-    /// 与 LiveRoomCardContextMenu 一致，优先按 (liveType, userId) 匹配，空 userId 退回 roomId。
-    private static func isFavorited(room: LiveModel, in favoriteModel: AppFavoriteModel) -> Bool {
-        favoriteModel.roomList.contains { item in
-            if !room.userId.isEmpty, !item.userId.isEmpty {
-                return item.liveType == room.liveType && item.userId == room.userId
-            }
-            return item.liveType == room.liveType && item.roomId == room.roomId
-        }
-    }
 }
 
 // MARK: - 房间、历史与收藏共用的网格布局

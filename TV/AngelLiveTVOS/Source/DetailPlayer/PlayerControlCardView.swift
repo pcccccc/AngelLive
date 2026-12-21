@@ -13,7 +13,6 @@ struct PlayerControlCardView: View {
     
     @Environment(PlayerControlCardViewModel.self) var playControlCardViewModel
     @Environment(\.usesFullUI) private var usesFullUI
-    @Environment(\.displayScale) private var displayScale
     @FocusState var topState: PlayControlTopField?
     let changeRoom: (LiveModel) -> Void
     let drawerFocus: FocusState<PlayControlTopField?>.Binding
@@ -26,14 +25,6 @@ struct PlayerControlCardView: View {
     ], startPoint: .bottom, endPoint: .top)
     
     var body: some View {
-        if usesFullUI {
-            fullUICard
-        } else {
-            legacyCard
-        }
-    }
-
-    private var legacyCard: some View {
         VStack {
             Button {
                 changeRoom(playControlCardViewModel.liveModel)
@@ -162,15 +153,26 @@ struct PlayerControlCardView: View {
         
     }
 
+}
+
+struct TVRelatedRoomCard: View {
+    let room: LiveModel
+    let index: Int
+    let section: Int
+    let changeRoom: (LiveModel) -> Void
+    let drawerFocus: FocusState<PlayControlTopField?>.Binding
+
+    @Environment(AppState.self) private var appViewModel
+    @Environment(\.displayScale) private var displayScale
+    @State private var focused = false
+    @State private var platformImage: (request: IconRequest, image: UIImage)?
     @ScaledMetric(relativeTo: .body) private var authorSize: CGFloat = 23
     @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 25
     @State private var resolvedState: String?
     @State private var checkingState = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var fullUICard: some View {
-        let index = playControlCardViewModel.cardIndex
-        let focused = drawerFocus.wrappedValue == .list(index)
+    var body: some View {
         let room = drawerRoom
         let width: CGFloat = 336
         let size = CGSize(width: width, height: TVFullUILayout.roomCoverHeight(for: width))
@@ -190,12 +192,13 @@ struct PlayerControlCardView: View {
                             shape.strokeBorder(.white, lineWidth: 3)
                         }
                     }
+                    .modifier(CoverFocusObserver(focused: $focused))
             }
             .buttonStyle(.card)
             .focusEffectDisabled(reduceMotion)
             .focused(drawerFocus, equals: .list(index))
             .onMoveCommand { direction in
-                if direction == .up { drawerFocus.wrappedValue = .section(playControlCardViewModel.selectIndex) }
+                if direction == .up { drawerFocus.wrappedValue = .section(section) }
             }
             .accessibilityLabel(Text(verbatim: "\(room.roomTitle.orDash)，\(room.userName.orDash)"))
             .accessibilityValue(checkingState ? "正在获取直播状态" : room.liveStateFormat())
@@ -236,9 +239,23 @@ struct PlayerControlCardView: View {
     }
 
     private var drawerRoom: LiveModel {
-        var room = playControlCardViewModel.liveModel
+        var room = self.room
         if let resolvedState { room.liveState = resolvedState }
         return room
+    }
+
+    private struct CoverFocusObserver: ViewModifier {
+        @Environment(\.isFocused) private var isFocused
+        @Binding var focused: Bool
+
+        func body(content: Content) -> some View {
+            content.onChange(of: isFocused, initial: true) { _, value in focused = value }
+        }
+    }
+
+    private struct IconRequest: Equatable {
+        let liveType: LiveType
+        let revision: UInt
     }
 
     private func needsStatus(_ room: LiveModel) -> Bool {
@@ -247,10 +264,11 @@ struct PlayerControlCardView: View {
     }
 
     @ViewBuilder private func coverBadges(_ room: LiveModel) -> some View {
-        if playControlCardViewModel.selectIndex != 2 {
+        if section != 2 {
+            let request = IconRequest(liveType: room.liveType, revision: appViewModel.pluginAvailability.catalogRevision)
             HStack(spacing: 8) {
-                if let image = TVPlatformIconProvider.tabImage(for: room.liveType) {
-                    Image(uiImage: image)
+                if let platformImage, platformImage.request == request {
+                    Image(uiImage: platformImage.image)
                         .resizable()
                         .scaledToFit()
                         .frame(width: 40, height: 40)
@@ -275,6 +293,11 @@ struct PlayerControlCardView: View {
             }
             .padding(10)
             .allowsHitTesting(false)
+            .task(id: request) {
+                let image = await TVPlatformIconProvider.loadTabImage(for: request.liveType, revision: request.revision)
+                guard !Task.isCancelled else { return }
+                platformImage = image.map { (request, $0) }
+            }
         }
     }
 

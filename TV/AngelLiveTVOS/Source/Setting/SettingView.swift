@@ -178,6 +178,7 @@ struct SettingView: View {
     @State private var playlistArtworkRevision: UInt = 0
     @FocusState private var focusedIndex: Int?
     @State private var previewIndex: Int?
+    @State private var licenseSummary = "正在读取开源许可…"
     @State private var cacheSizeText: String = "计算中..."
     @State private var isClearingCache = false
     @State private var showClearCacheConfirm = false
@@ -309,7 +310,7 @@ struct SettingView: View {
     private var activePreviewIndex: Int {
         if let selectedIndex { return selectedIndex }
         if let fullScreenIndex { return fullScreenIndex }
-        if let index = focusedIndex ?? previewIndex, shouldShowMenuItem(index) { return index }
+        if let index = previewIndex, shouldShowMenuItem(index) { return index }
         return preferredMenuIndex
     }
 
@@ -326,9 +327,6 @@ struct SettingView: View {
                 }
             }
             .defaultFocus($focusedIndex, preferredMenuIndex)
-            .onChange(of: focusedIndex) { _, index in
-                if let index, selectedIndex == nil, fullScreenIndex == nil { previewIndex = index }
-            }
             .onAppear {
                 // 从半屏子页返回时菜单会重新挂载，先让原入口回到可见区域。
                 guard lastFocusedIndex != nil, fullScreenIndex == nil else { return }
@@ -340,10 +338,9 @@ struct SettingView: View {
     }
 
     private func fullUIMenuRow(_ index: Int) -> some View {
-        let focused = focusedIndex == index
-        let status = rowStatus(for: index)
-        return Button {
+        Button {
             lastFocusedIndex = focusedIndex ?? index
+            previewIndex = index
             if index == 7 {
                 showClearCacheConfirm = true
             } else if halfScreenIndices.contains(index) {
@@ -352,17 +349,39 @@ struct SettingView: View {
                 fullScreenIndex = index
             }
         } label: {
+            MenuRowLabel(index: index, title: fullUITitle(for: index), status: rowStatus(for: index),
+                         isClearingCache: index == 7 && isClearingCache) {
+                guard focusedIndex == index, selectedIndex == nil, fullScreenIndex == nil else { return }
+                previewIndex = index
+            }
+        }
+        .buttonStyle(TVSettingButtonStyle())
+        .focusEffectDisabled()
+        .focused($focusedIndex, equals: index)
+        .disabled(index == 7 && isClearingCache)
+        .accessibilityHint(previewExplanation(for: index))
+    }
+
+    private struct MenuRowLabel: View {
+        let index: Int
+        let title: String
+        let status: String?
+        let isClearingCache: Bool
+        let preview: () -> Void
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
             TVSettingRowSurface(title: HStack(spacing: 16) {
-                if let entry = Self.menuIcons[index] {
+                if let entry = SettingView.menuIcons[index] {
                     FullUISettingRowKubaiIcon(
                         entry.icon, palette: entry.palette, size: 28, frameWidth: 36, isActive: focused
                     )
                     .environment(\.colorScheme, focused ? .light : .dark)
                 }
-                Text(fullUITitle(for: index))
-            }, fieldIsFocused: focused) { isFocused in
+                Text(title)
+            }) { isFocused in
                 HStack(spacing: 12) {
-                    if index == 7 && isClearingCache { ProgressView() }
+                    if isClearingCache { ProgressView() }
                     if let status {
                         Text(status)
                             .font(TVFullUIType.cardMeta)
@@ -378,12 +397,14 @@ struct SettingView: View {
                 }
                 .foregroundStyle(isFocused ? TVFullUISurface.focusForeground : .white.opacity(0.66))
             }
+            .task(id: focused) {
+                guard focused else { return }
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                preview()
+            }
         }
-        .buttonStyle(TVSettingButtonStyle())
-        .focusEffectDisabled()
-        .focused($focusedIndex, equals: index)
-        .disabled(index == 7 && isClearingCache)
-        .accessibilityHint(previewExplanation(for: index))
     }
 
     private func restoreFullUIScreenFocus() {
@@ -416,6 +437,16 @@ struct SettingView: View {
             TVSettingsMenuPreview(title: title, explanation: explanation, summary: Text(previewSummary(for: index))) {
                 if let entry = Self.menuIcons[index] {
                     FullUISettingRowKubaiIcon(entry.icon, palette: entry.palette, size: 128, frameWidth: 128)
+                }
+            }
+            .task(id: index) {
+                guard index == 6 else { return }
+                do {
+                    let packages = try await OpenSourceAcknowledgementsLoader.load(bundle: .main)
+                    licenseSummary = "\(packages.acknowledgements.count) 个开源组件"
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    licenseSummary = "无法读取开源许可"
                 }
             }
         }
@@ -466,9 +497,7 @@ struct SettingView: View {
         case 5:
             let rooms = appViewModel.historyViewModel.watchList.count
             return rooms == 0 ? "直播 · 短剧 · 点播" : "最近访问 \(rooms) 个房间"
-        case 6:
-            guard let packages = OpenSourceListView.fullUIPackages else { return "无法读取开源许可" }
-            return "\(packages.acknowledgements.count) 个开源组件"
+        case 6: return licenseSummary
         case 8:
             let info = Bundle.main.infoDictionary
             let version = info?["CFBundleShortVersionString"] as? String ?? ""
@@ -798,11 +827,16 @@ struct SettingView: View {
 
     private func clearAllCaches() async {
         await MainActor.run { isClearingCache = true }
-        let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(
-            imageCache: Self.kingfisherBridge,
-            // tvOS 清理后立即同步到 App Group,让 TopShelf 看到的也是清理后的状态
-            extraWork: { PluginAppGroupSync.syncToAppGroup() }
-        )
+        let total: Int64
+        if usesFullUI {
+            total = await CacheMaintenanceService.purgeAllAndAwaitSettled(imageCache: Self.kingfisherBridge)
+            await PluginAppGroupSync.syncToAppGroupAsync()
+        } else {
+            total = await CacheMaintenanceService.purgeAllAndAwaitSettled(
+                imageCache: Self.kingfisherBridge,
+                extraWork: { PluginAppGroupSync.syncToAppGroup() }
+            )
+        }
         await MainActor.run {
             cacheSizeText = CacheMaintenanceService.formatBytes(total)
             isClearingCache = false
@@ -839,8 +873,8 @@ private protocol TVRoomTranslationSettings: AnyObject {
     var cloudBaseURL: String { get }
     var cloudModel: String { get }
     var hasAPIKey: Bool { get }
-    func saveCloudConfiguration(baseURL: String, model: String, apiKey: String) throws
-    func deleteAPIKey() throws
+    func saveCloudConfigurationAsync(baseURL: String, model: String, apiKey: String) async throws
+    func deleteAPIKeyAsync() async throws
 }
 
 @MainActor
@@ -877,7 +911,6 @@ struct TranslationSettingView: View {
     @State private var settings: any TVRoomTranslationSettings
     @State private var translationService: any TVRoomTranslationService
     @State private var inputSessionID = UUID()
-    @State private var inputQRImage: UIImage?
     @State private var isInputActive = false
     @State private var isVisible = false
     @State private var showsSpeechResources = false
@@ -1042,21 +1075,22 @@ struct TranslationSettingView: View {
     }
 
     private var cloudConfiguration: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let inputURL = isInputActive ? remoteInputService?.translationInputURL(id: inputSessionID) : nil
+        return VStack(alignment: .leading, spacing: 16) {
             Text("大模型翻译")
                 .font(TVFullUIType.panelSection)
                 .accessibilityAddTraits(.isHeader)
             explanation("Apple TV 不支持系统翻译。请使用支持 Chat Completions 的服务，API 地址通常以 /v1 结尾。")
 
             HStack(alignment: .center, spacing: 28) {
-                if usesFullUI, let remoteInputService {
-                    remoteInputCode(remoteInputService)
+                if usesFullUI, remoteInputService != nil {
+                    remoteInputCode(inputURL)
                 }
                 configurationFields
             }
             .id(Field.baseURL)
 
-            if usesFullUI && inputQRImage != nil {
+            if usesFullUI && inputURL != nil {
                 explanation("手机扫码填写。内容在局域网内以明文传输，请仅在可信网络中使用，并在电视上核对后保存。")
             }
             if receivedRemoteInput {
@@ -1091,24 +1125,19 @@ struct TranslationSettingView: View {
         .focusSection()
     }
 
-    private func remoteInputCode(_ service: RemoteInputService) -> some View {
-        let url = service.translationInputURL(id: inputSessionID)
-        return Group {
-            if let inputQRImage {
-                Image(uiImage: inputQRImage)
-                    .tvFullUIQRCode()
-                    .accessibilityLabel("手机扫码填写翻译配置")
-                    .accessibilityIdentifier("tv.settings.translation.qr")
-            } else {
-                Text("扫码暂不可用，请检查局域网连接或直接在电视上输入。")
-                    .font(TVFullUIType.cardMeta)
-                    .foregroundStyle(.secondary)
-                    .tvReadableCopy(maxWidth: 304, centered: true)
-                    .frame(width: 304, height: 304)
-            }
-        }
-        .onChange(of: url, initial: true) { _, newURL in
-            inputQRImage = newURL.flatMap { TVURLQRCode.makeImage(for: $0) }
+    @ViewBuilder
+    private func remoteInputCode(_ url: URL?) -> some View {
+        let unavailable: LocalizedStringKey = "扫码暂不可用，请检查局域网连接或直接在电视上输入。"
+        if let url {
+            TVRenderedQRCode(payload: url.absoluteString, failureMessage: unavailable)
+                .accessibilityLabel("手机扫码填写翻译配置")
+                .accessibilityIdentifier("tv.settings.translation.qr")
+        } else {
+            Text(unavailable)
+                .font(TVFullUIType.cardMeta)
+                .foregroundStyle(.secondary)
+                .tvReadableCopy(maxWidth: 304, centered: true)
+                .frame(width: 304, height: 304)
         }
     }
 
@@ -1133,7 +1162,7 @@ struct TranslationSettingView: View {
 
     private func editableDraft(_ draft: Binding<String>) -> Binding<String> {
         Binding(get: { draft.wrappedValue }, set: { value in
-            guard value != draft.wrappedValue else { return }
+            guard !isBusy, value != draft.wrappedValue else { return }
             draft.wrappedValue = value
             receivedRemoteInput = false
             if inlineMessage != nil || testResult != nil || translationService.lastErrorMessage != nil {
@@ -1210,22 +1239,23 @@ struct TranslationSettingView: View {
         guard isInputActive else { return }
         isInputActive = false
         remoteInputService?.endTranslationInput(id: inputSessionID)
-        inputQRImage = nil
     }
 
     private func saveConfiguration() {
         guard !isBusy else { return }
         resetTranslationFeedback()
         isSaving = true
-        defer { isSaving = false }
-        do {
-            try settings.saveCloudConfiguration(baseURL: baseURL, model: model, apiKey: apiKey)
-            baseURL = settings.cloudBaseURL
-            model = settings.cloudModel
-            apiKey = ""
-            receivedRemoteInput = false
-        } catch {
-            inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        Task { [address = baseURL, modelName = model, key = apiKey] in
+            defer { isSaving = false }
+            do {
+                try await settings.saveCloudConfigurationAsync(baseURL: address, model: modelName, apiKey: key)
+                baseURL = settings.cloudBaseURL
+                model = settings.cloudModel
+                apiKey = ""
+                receivedRemoteInput = false
+            } catch {
+                inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 
@@ -1233,13 +1263,15 @@ struct TranslationSettingView: View {
         guard !isBusy else { return }
         resetTranslationFeedback()
         isDeletingKey = true
-        defer { isDeletingKey = false }
-        do {
-            try settings.deleteAPIKey()
-            apiKey = ""
-            receivedRemoteInput = false
-        } catch {
-            inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        Task {
+            defer { isDeletingKey = false }
+            do {
+                try await settings.deleteAPIKeyAsync()
+                apiKey = ""
+                receivedRemoteInput = false
+            } catch {
+                inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 
@@ -1298,7 +1330,7 @@ final class TVUIAuditTranslationFixture: TVRoomTranslationSettings, TVRoomTransl
     private(set) var hasAPIKey = true
     var lastErrorMessage: String? { nil }
 
-    func saveCloudConfiguration(baseURL: String, model: String, apiKey: String) throws {
+    func saveCloudConfigurationAsync(baseURL: String, model: String, apiKey: String) async throws {
         let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: address),
               components.scheme?.lowercased() == "https",
@@ -1318,7 +1350,7 @@ final class TVUIAuditTranslationFixture: TVRoomTranslationSettings, TVRoomTransl
         hasAPIKey = true
     }
 
-    func deleteAPIKey() throws { hasAPIKey = false }
+    func deleteAPIKeyAsync() async throws { hasAPIKey = false }
 
     func clearError() {}
 

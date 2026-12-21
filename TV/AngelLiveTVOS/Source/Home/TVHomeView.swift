@@ -289,6 +289,12 @@ private extension TVHomeView {
         var seen = Set<URL>()
         for step in [-1, 1] {
             let entry = entries[(index + step + entries.count) % entries.count]
+            if enhancesArtwork {
+                if let url = TVHomeArtworkFilter.artworkURL(for: entry), seen.insert(url).inserted {
+                    urls.append(url)
+                }
+                continue
+            }
             var candidates = [entry.banner.imageURL].compactMap { $0 }
             if case .room(let room) = entry.banner.target,
                let cover = URL(string: room.roomCover), !room.roomCover.isEmpty {
@@ -671,34 +677,44 @@ private struct TVHomeHeroArtwork: View {
         ZStack {
             TVHomeHeroArtworkPlaceholder()
 
-            if let roomCoverURL {
-                artworkImage(roomCoverURL)
-                    .resizable()
-                    .scaledToFill()
-                    .transition(.identity)
-            }
-
-            if let imageURL = entry?.banner.imageURL {
-                artworkImage(imageURL)
-                    .placeholder { Color.clear }
-                    .resizable()
-                    .scaledToFill()
-                    .transition(.identity)
+            if let processor {
+                if let entry, let url = TVHomeArtworkFilter.artworkURL(for: entry) {
+                    artworkImage(url, processor: processor)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.identity)
+                }
+            } else {
+                if let roomCoverURL {
+                    KFImage(roomCoverURL)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.identity)
+                }
+                if let imageURL = entry?.banner.imageURL {
+                    KFImage(imageURL)
+                        .placeholder { Color.clear }
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.identity)
+                }
             }
         }
         .clipped()
         .accessibilityHidden(true)
     }
 
-    private func artworkImage(_ url: URL) -> KFImage {
+    private func artworkImage(_ url: URL, processor: TVHomeArtworkProcessor) -> KFImage {
         let image = KFImage(url)
-        guard let processor else { return image }
+        let fallback = roomCoverURL.flatMap { $0 == url ? nil : $0 }
         image.options.onlyLoadFirstFrame = true
         return image
+            .alternativeSources(fallback.map { [.network($0)] })
             .setProcessor(processor)
             .serialize(by: TVHomeArtworkCacheSerializer.shared)
             .scaleFactor(1)
             .cacheOriginalImage()
+            .visibleContentLoadingPolicy()
     }
 }
 

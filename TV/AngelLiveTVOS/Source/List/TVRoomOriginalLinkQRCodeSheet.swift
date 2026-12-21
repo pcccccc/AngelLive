@@ -6,30 +6,31 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
     let room: LiveModel
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @FocusState private var closeFocused: Bool
     @State private var backSource = UUID()
-    @State private var phase: Phase
+    @State private var result: (request: Request, phase: Phase)?
+
+    private struct Request: Equatable {
+        let room: LiveModel
+        let userID: String
+        let pixelSize: Int
+    }
 
     private enum Phase {
         case loading
         case ready(URL, UIImage)
         case failed(LocalizedStringKey)
-
-        static func resolved(_ url: URL?) -> Self {
-            guard let url else { return .failed("当前资源未提供原链接") }
-            guard let image = TVURLQRCode.makeImage(for: url) else { return .failed("无法生成原链接二维码") }
-            return .ready(url, image)
-        }
     }
 
-    init(room: LiveModel) {
-        self.room = room
-        if !PlaylistPlatformIdentity.isPlaylist(room.liveType),
-           let url = PlatformHostBehavior.externalRoomURL(for: room.liveType, roomId: room.roomId, userId: room.userId) {
-            _phase = State(initialValue: .resolved(url))
-        } else {
-            _phase = State(initialValue: .loading)
-        }
+    private var request: Request {
+        // LiveModel 的相等性只包含平台和房间，原链接还可能使用用户 ID。
+        Request(room: room, userID: room.userId, pixelSize: Int((304 * displayScale).rounded()))
+    }
+
+    private var phase: Phase {
+        guard let result, result.request == request else { return .loading }
+        return result.phase
     }
 
     var body: some View {
@@ -61,11 +62,17 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
             TVBackCommandInput.beginModal(backSource) { close() }
         }
         .onDisappear { TVBackCommandInput.endModal(backSource) }
-        .task(id: room.id) {
-            guard case .loading = phase else { return }
-            let url = await PlatformHostBehavior.resolveOriginalRoomURL(for: room)
+        .task(id: request) { [request] in
+            guard result?.request != request else { return }
+            let url = await PlatformHostBehavior.resolveOriginalRoomURL(for: request.room)
             guard !Task.isCancelled else { return }
-            phase = .resolved(url)
+            guard let url else {
+                result = (request, .failed("当前资源未提供原链接"))
+                return
+            }
+            let image = await SharedQRCodeRenderer.uiImage(url.absoluteString, pixelSize: request.pixelSize)
+            guard !Task.isCancelled else { return }
+            result = (request, image.map { .ready(url, $0) } ?? .failed("无法生成原链接二维码"))
         }
     }
 
@@ -92,8 +99,7 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
     @ViewBuilder
     private var codePanel: some View {
         if case .ready(_, let image) = phase {
-            Image(uiImage: image)
-                .tvFullUIQRCode()
+            TVRenderedQRCodeImage(image: image)
                 .accessibilityLabel("原链接二维码")
         } else {
             Group {

@@ -6,60 +6,82 @@
 //  供 TopShelf 扩展访问。
 //
 
+import Darwin
 import Foundation
 import AngelLiveCore
 
-// 纯文件系统操作,不触碰任何 main-actor 状态;标 nonisolated 使其可以从
-// 缓存清理等后台 @Sendable 闭包中直接调用。
-nonisolated enum PluginAppGroupSync {
+actor PluginAppGroupSync {
+    private static let shared = PluginAppGroupSync()
+    private var revision: UInt64 = 0
+    private var worker: Task<Void, Never>?
 
-    static let appGroupIdentifier = "group.dev.idog.angellivetvos"
+    static func syncToAppGroupAsync() async {
+        await shared.requestSync()
+    }
 
-    /// 将主 App 的插件和状态文件同步到 App Group 容器。
-    /// 直接读取 LiveParsePlugins.shared.storage 的实际路径（可能是 Application Support 或 Caches）。
-    /// 采用全量覆盖策略：删除旧的 App Group 插件目录，整体复制新的。
+    // The configuration screen also requests a sync from synchronous callbacks.
     static func syncToAppGroup() {
-        let fm = FileManager.default
+        Task { await syncToAppGroupAsync() }
+    }
 
-        guard let containerURL = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) else {
-            Logger.warning("[PluginSync] App Group container not available, skipping sync.", category: .sync)
+    private func requestSync() async {
+        revision &+= 1
+        if let worker {
+            await worker.value
             return
         }
+        let task = Task(priority: .utility) { await drain() }
+        worker = task
+        await task.value
+    }
 
-        let sourceLiveParseDir = LiveParsePlugins.shared.storage.baseDirectory
-        let sourcePluginsDir = sourceLiveParseDir.appendingPathComponent("plugins", isDirectory: true)
-
-        guard fm.fileExists(atPath: sourcePluginsDir.path) else {
-            Logger.debug("[PluginSync] No plugins directory at \(sourceLiveParseDir.path), nothing to sync.", category: .sync)
-            return
-        }
-
-        let destLiveParseDir = containerURL.appendingPathComponent("LiveParse", isDirectory: true)
-        let destPluginsDir = destLiveParseDir.appendingPathComponent("plugins", isDirectory: true)
-
-        do {
-            // 确保目标父目录存在
-            try fm.createDirectory(at: destLiveParseDir, withIntermediateDirectories: true)
-
-            // 同步 plugins 目录（整体替换）
-            if fm.fileExists(atPath: destPluginsDir.path) {
-                try fm.removeItem(at: destPluginsDir)
-            }
-            try fm.copyItem(at: sourcePluginsDir, to: destPluginsDir)
-
-            // 同步 state.json
-            let sourceState = sourceLiveParseDir.appendingPathComponent("state.json")
-            let destState = destLiveParseDir.appendingPathComponent("state.json")
-            if fm.fileExists(atPath: sourceState.path) {
-                if fm.fileExists(atPath: destState.path) {
-                    try fm.removeItem(at: destState)
+    private func drain() async {
+        defer { worker = nil }
+        repeat {
+            let requested = revision
+            do {
+                if let staged = try await Self.stage() {
+                    // After a swap this path holds the previous generation.
+                    defer { try? FileManager.default.removeItem(at: staged) }
+                    if requested == revision {
+                        let destination = staged.deletingLastPathComponent().appendingPathComponent("LiveParse", isDirectory: true)
+                        let flags = FileManager.default.fileExists(atPath: destination.path) ? RENAME_SWAP : RENAME_EXCL
+                        guard renamex_np(staged.path, destination.path, UInt32(flags)) == 0 else {
+                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                        }
+                    }
                 }
-                try fm.copyItem(at: sourceState, to: destState)
+            } catch {
+                Logger.warning("[PluginSync] Failed to publish plugin directory.", category: .sync)
             }
+            if requested == revision { return }
+        } while true
+    }
 
-            Logger.debug("[PluginSync] Successfully synced plugins to App Group container.", category: .sync)
+    // Keep the actor free to coalesce mutations while copying. Nothing beneath
+    // the published path changes until both the packages and state are ready.
+    @concurrent
+    private static func stage() async throws -> URL? {
+        let fm = FileManager.default
+        guard let container = fm.containerURL(
+            forSecurityApplicationGroupIdentifier: TopShelfSnapshotStore.appGroupIdentifier
+        ) else {
+            Logger.warning("[PluginSync] App Group unavailable.", category: .sync)
+            return nil
+        }
+        let source = LiveParsePlugins.shared.storage
+        guard fm.fileExists(atPath: source.pluginsRootDirectory.path) else { return nil }
+        let staged = container.appendingPathComponent(".LiveParse-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staged, withIntermediateDirectories: false)
+        do {
+            try fm.copyItem(at: source.pluginsRootDirectory, to: staged.appendingPathComponent("plugins", isDirectory: true))
+            if fm.fileExists(atPath: source.stateFileURL.path) {
+                try fm.copyItem(at: source.stateFileURL, to: staged.appendingPathComponent("state.json"))
+            }
+            return staged
         } catch {
-            Logger.warning("[PluginSync] Sync failed: \(error)", category: .sync)
+            try? fm.removeItem(at: staged)
+            throw error
         }
     }
 }

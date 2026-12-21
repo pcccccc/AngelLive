@@ -7,14 +7,28 @@ protocol RoomTranslationSecretStorage {
     @MainActor func readForWarmup() async throws -> Data?
     func write(_ data: Data) throws
     func delete() throws
+    @MainActor func writeAsync(_ data: Data) async throws
+    @MainActor func deleteAsync() async throws
 }
 
 extension RoomTranslationSecretStorage {
     // In-memory stores used by the hosts' tests can be confined to the main actor.
     @MainActor func readForWarmup() async throws -> Data? { try read() }
+    @MainActor func writeAsync(_ data: Data) async throws { try write(data) }
+    @MainActor func deleteAsync() async throws { try delete() }
 }
 
-struct RoomTranslationKeychain: RoomTranslationSecretStorage {
+struct RoomTranslationKeychain: RoomTranslationSecretStorage, Sendable {
+    @concurrent func writeAsync(_ data: Data) async throws {
+        try Task.checkCancellation()
+        try write(data)
+    }
+
+    @concurrent func deleteAsync() async throws {
+        try Task.checkCancellation()
+        try delete()
+    }
+
     private let service = "com.angellive.room-title-translation"
     private let account = "openai-compatible.api-key"
 
@@ -142,6 +156,8 @@ public final class RoomTranslationSettings {
     private let defaults: UserDefaults
     private let secretStorage: any RoomTranslationSecretStorage
     @ObservationIgnored private var secretWarmup: Task<Void, Never>?
+    @ObservationIgnored private var isChangingSecret = false
+    @ObservationIgnored private var secretWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var cachedConfiguration: RoomTranslationCloudConfiguration?
     private var cloudConfigurationError: RoomTranslationError?
 
@@ -175,6 +191,47 @@ public final class RoomTranslationSettings {
     }
 
     public func saveCloudConfiguration(baseURL: String, model: String, apiKey: String) throws {
+        guard !isChangingSecret else { throw RoomTranslationError.busy }
+        let change = try prepareChange(baseURL: baseURL, model: model, apiKey: apiKey)
+        if let secret = change.secret {
+            do {
+                try secretStorage.write(secret)
+            } catch {
+                throw RoomTranslationError.secureStorage
+            }
+        }
+        publish(change.configuration)
+    }
+
+    public func saveCloudConfigurationAsync(baseURL: String, model: String, apiKey: String) async throws {
+        await beginSecretChange()
+        defer { endSecretChange() }
+        try Task.checkCancellation()
+        // A replacement can supersede a cold read. Only a same-endpoint edit
+        // without a replacement needs the result of that read.
+        if secretWarmup != nil, apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           try Self.normalizedBaseURL(baseURL) == cloudBaseURL {
+            await secretWarmup?.value
+            try Task.checkCancellation()
+        }
+        let change = try prepareChange(baseURL: baseURL, model: model, apiKey: apiKey)
+        if let secret = change.secret {
+            do {
+                try await secretStorage.writeAsync(secret)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw RoomTranslationError.secureStorage
+            }
+        }
+        // Once storage has committed, cancellation must not split the key
+        // from its endpoint or leave consumers on the previous revision.
+        publish(change.configuration)
+    }
+
+    private func prepareChange(
+        baseURL: String, model: String, apiKey: String
+    ) throws -> (configuration: RoomTranslationCloudConfiguration, secret: Data?) {
         let normalizedURL = try Self.normalizedBaseURL(baseURL)
         let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedModel.isEmpty else { throw RoomTranslationError.invalidModel }
@@ -188,23 +245,23 @@ public final class RoomTranslationSettings {
         guard let committedKey else { throw cloudConfigurationError ?? RoomTranslationError.apiKeyRequired }
         guard let url = URL(string: normalizedURL) else { throw RoomTranslationError.invalidBaseURL }
 
-        // Persisting a replacement secret is the commit point for an endpoint
-        // change. The old secret can therefore never be paired with the new URL.
-        if !candidateKey.isEmpty {
-            let record = SecretRecord(endpoint: normalizedURL, apiKey: candidateKey)
-            do {
-                try secretStorage.write(JSONEncoder().encode(record))
-            } catch {
-                throw RoomTranslationError.secureStorage
-            }
+        let configuration = (url, normalizedModel, committedKey)
+        if candidateKey.isEmpty { return (configuration, nil) }
+        do {
+            let secret = try JSONEncoder().encode(SecretRecord(endpoint: normalizedURL, apiKey: candidateKey))
+            return (configuration, secret)
+        } catch {
+            throw RoomTranslationError.secureStorage
         }
+    }
 
+    private func publish(_ configuration: RoomTranslationCloudConfiguration) {
         secretWarmup?.cancel()
         secretWarmup = nil
-        cachedConfiguration = (url, normalizedModel, committedKey)
+        cachedConfiguration = configuration
         cloudConfigurationError = nil
-        cloudBaseURL = normalizedURL
-        cloudModel = normalizedModel
+        cloudBaseURL = configuration.baseURL.absoluteString
+        cloudModel = configuration.model
         hasAPIKey = true
         defaults.set(cloudBaseURL, forKey: Keys.cloudBaseURL)
         defaults.set(cloudModel, forKey: Keys.cloudModel)
@@ -212,7 +269,38 @@ public final class RoomTranslationSettings {
     }
 
     public func deleteAPIKey() throws {
+        guard !isChangingSecret else { throw RoomTranslationError.busy }
         try secretStorage.delete()
+        publishDeletion()
+    }
+
+    public func deleteAPIKeyAsync() async throws {
+        await beginSecretChange()
+        defer { endSecretChange() }
+        try Task.checkCancellation()
+        try await secretStorage.deleteAsync()
+        publishDeletion()
+    }
+
+    // Serialize the entire storage-to-publication interval, including actor
+    // reentrancy. Legacy synchronous callers cannot wait on the main actor.
+    private func beginSecretChange() async {
+        if isChangingSecret {
+            await withCheckedContinuation { secretWaiters.append($0) }
+        } else {
+            isChangingSecret = true
+        }
+    }
+
+    private func endSecretChange() {
+        if secretWaiters.isEmpty {
+            isChangingSecret = false
+        } else {
+            secretWaiters.removeFirst().resume()
+        }
+    }
+
+    private func publishDeletion() {
         secretWarmup?.cancel()
         secretWarmup = nil
         cachedConfiguration = nil
@@ -235,8 +323,10 @@ public final class RoomTranslationSettings {
     }
 
     public func reloadAPIKey() async {
+        await beginSecretChange()
         startSecretWarmup()
         advanceRevision()
+        endSecretChange()
         await secretWarmup?.value
     }
 

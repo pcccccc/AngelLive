@@ -53,6 +53,7 @@ struct PlayerControlView: View {
     @State var sectionList: [LiveModel] = []
     @State var selectIndex = 0
     @State private var relatedSections: [TVRelatedRoomSection] = []
+    @State private var relatedRoomsRequest: UUID?
     @State private var showStatisticsPanel = false
     @State private var showQualityPanel = false
     @State private var qualityLoginReturnTarget: TVQualitySelectionPanel.QualityIdentity?
@@ -222,6 +223,7 @@ struct PlayerControlView: View {
                     Spacer()
                 }
             }else {
+                let showsTips = roomInfoViewModel.showTips && (!usesFullUI || (!hasOpenPanel && !showsFullUIBottomControls))
                 VStack {
                     HStack {
                         Spacer()
@@ -233,12 +235,12 @@ struct PlayerControlView: View {
                             Image(systemName: "chevron.compact.down")
                                 .foregroundStyle(.white)
                         }
-                        .shimmering(active: !usesFullUI || !reduceMotion)
+                        .shimmering(active: !usesFullUI || (showsTips && scenePhase == .active && !reduceMotion))
                         Spacer()
                     }
                     Spacer()
                 }
-                .opacity(roomInfoViewModel.showTips && (!usesFullUI || (!hasOpenPanel && !showsFullUIBottomControls)) ? 1 : 0)
+                .opacity(showsTips ? 1 : 0)
 //可以放个播放按钮
                 if !usesFullUI, roomInfoModel.showDanmuSettingView == true {
                     GeometryReader { geometry in
@@ -608,7 +610,14 @@ struct PlayerControlView: View {
             if !visible { timeline.cancelScrubbing() }
         }
         .onChange(of: hasOpenPanel || timeline.target != nil, initial: true) { _, visible in
-            if usesFullUI { onPanelVisibilityChange(visible) }
+            if usesFullUI {
+                if visible { relatedRoomsRequest = nil }
+                onPanelVisibilityChange(visible)
+            }
+        }
+        .task(id: relatedRoomsRequest) { [request = relatedRoomsRequest] in
+            guard usesFullUI, let request else { return }
+            await openRelatedRoomsDrawer(request: request)
         }
         .task(id: roomInfoViewModel.showTop) {
             guard usesFullUI, roomInfoViewModel.showTop else { return }
@@ -623,7 +632,12 @@ struct PlayerControlView: View {
         }
         .onChange(of: timeline.target != nil) { _, _ in hideGeneration = UUID() }
         .onChange(of: roomInfoViewModel.currentPlayURL) { if usesFullUI { timeline.reset() } }
-        .onChange(of: roomInfoViewModel.currentRoom.id) { if usesFullUI { timeline.reset() } }
+        .onChange(of: roomInfoViewModel.currentRoom.id) {
+            if usesFullUI {
+                relatedRoomsRequest = nil
+                timeline.reset()
+            }
+        }
         .task(id: showsFullUIBottomControls && roomInfoViewModel.isOnDemand ? roomInfoViewModel.currentPlayURL : nil) {
             guard showsFullUIBottomControls, roomInfoViewModel.isOnDemand, roomInfoViewModel.currentPlayURL != nil else { return }
             while !Task.isCancelled {
@@ -633,6 +647,7 @@ struct PlayerControlView: View {
         }
         .onDisappear {
             if usesFullUI {
+                relatedRoomsRequest = nil
                 timeline.reset()
                 onPanelVisibilityChange(false)
                 onBottomControlVisibilityChange(false)
@@ -1057,7 +1072,8 @@ struct PlayerControlView: View {
         if usesFullUI {
             if let section = relatedSections.first(where: { $0.id == selectIndex }) {
                 ForEach(section.rooms.tvIndexedRooms, id: \.element.id) { index, room in
-                    relatedRoomCard(room, at: index)
+                    TVRelatedRoomCard(room: room, index: index, section: section.id,
+                                      changeRoom: changeRoom, drawerFocus: $topState)
                 }
             }
         } else {
@@ -1074,6 +1090,10 @@ struct PlayerControlView: View {
 
     private func handleBackCommand() {
         guard !fullUIAccountRecoveryIsActive else { return }
+        if usesFullUI, relatedRoomsRequest != nil {
+            relatedRoomsRequest = nil
+            return
+        }
         if showSubtitleLanguages {
             showSubtitleLanguages = false
             return
@@ -1414,22 +1434,9 @@ struct PlayerControlView: View {
 
     private func showRelatedRoomsPanel() {
         if usesFullUI {
-            guard !hasOpenPanel else { return }
+            guard !hasOpenPanel, relatedRoomsRequest == nil else { return }
             hideGeneration = UUID()
-            let sections = availableRelatedSections()
-            guard let initial = sections.first(where: { $0.id == preferredTopSectionIndex() }) ?? sections.first else {
-                roomInfoViewModel.showToast(false, title: "暂无关联房间")
-                return
-            }
-            logNavigation("openRelatedRooms")
-            if roomInfoViewModel.showControl {
-                roomInfoViewModel.lastOptionState = resolvedVisibleControlFocus(from: state)
-            }
-            relatedSections = sections
-            selectIndex = initial.id
-            withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) {
-                roomInfoViewModel.showTop = true
-            }
+            relatedRoomsRequest = UUID()
             return
         }
         logNavigation("openRelatedRooms")
@@ -1446,6 +1453,27 @@ struct PlayerControlView: View {
         }
     }
 
+    private func openRelatedRoomsDrawer(request: UUID) async {
+        let current = roomInfoViewModel.currentRoom
+        let sections = await availableRelatedSections()
+        guard !Task.isCancelled, relatedRoomsRequest == request else { return }
+        relatedRoomsRequest = nil
+        guard current == roomInfoViewModel.currentRoom, !hasOpenPanel, scenePhase == .active else { return }
+        guard let initial = sections.first(where: { $0.id == preferredTopSectionIndex() }) ?? sections.first else {
+            roomInfoViewModel.showToast(false, title: "暂无关联房间")
+            return
+        }
+        logNavigation("openRelatedRooms")
+        if roomInfoViewModel.showControl {
+            roomInfoViewModel.lastOptionState = resolvedVisibleControlFocus(from: state)
+        }
+        relatedSections = sections
+        selectIndex = initial.id
+        withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) {
+            roomInfoViewModel.showTop = true
+        }
+    }
+
     private func closeRelatedRoomsDrawer() {
         topState = nil
         withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion)) {
@@ -1453,19 +1481,19 @@ struct PlayerControlView: View {
         }
     }
 
-    private func availableRelatedSections() -> [TVRelatedRoomSection] {
+    private func availableRelatedSections() async -> [TVRelatedRoomSection] {
         #if DEBUG
         if roomInfoViewModel.isTVUIAuditFixture { return [] }
         #endif
         let current = roomInfoViewModel.currentRoom
         let history = appViewModel.historyViewModel.watchList
         let store = ShortDramaProgressStore.shared
-        store.loadHistory()
-        let liveHistory = store.liveHistory(from: history, classification: store.historyClassification(for: history))
-        let favorites = RoomSwitchCandidates.rooms(
-            for: .favorite, currentRoom: current, favorites: appViewModel.favoriteViewModel.roomList,
-            history: [], category: [], includesOnDemand: true
-        )
+        let classification = await store.historyClassificationAsync(for: history)
+        guard !Task.isCancelled else { return [] }
+        if !history.isEmpty { await store.loadHistoryAsync(classification: classification) }
+        guard !Task.isCancelled else { return [] }
+        let liveHistory = store.liveHistory(from: history, classification: classification)
+        let favorites = await Self.favoriteCandidates(current: current, rooms: appViewModel.favoriteViewModel.roomList)
         let recent = RoomSwitchCandidates.rooms(
             for: .history, currentRoom: current, favorites: [], history: liveHistory, category: []
         )
@@ -1478,6 +1506,13 @@ struct PlayerControlView: View {
             TVRelatedRoomSection(id: 1, title: "历史", rooms: recent),
             TVRelatedRoomSection(id: 2, title: "分区", rooms: category)
         ].filter { !$0.rooms.isEmpty }
+    }
+
+    // Favorites may need manifest resolution for on-demand rooms.
+    @concurrent
+    private nonisolated static func favoriteCandidates(current: LiveModel, rooms: [LiveModel]) async -> [LiveModel] {
+        RoomSwitchCandidates.rooms(for: .favorite, currentRoom: current, favorites: rooms,
+                                   history: [], category: [], includesOnDemand: true)
     }
 
     /// 顶部面板是否显示「收藏」Tab。本地优先(Core 模型):有本地收藏就显示,不依赖 iCloud 是否就绪。
@@ -1597,7 +1632,7 @@ struct PlayerControlView: View {
         #endif
         let requestedRoom = roomInfoViewModel.currentRoom
         roomInfoViewModel.currentRoomLikeLoading = true
-        let isAdding = !appViewModel.favoriteViewModel.roomList.contains(requestedRoom)
+        let isAdding = !appViewModel.favoriteViewModel.isFavorited(room: requestedRoom)
         Task { @MainActor in
             // 换台后仍完成原房间的收藏操作，但不给新房间写入状态或提示。
             @MainActor func isCurrentRoom() -> Bool { roomInfoViewModel.currentRoom == requestedRoom }
@@ -1615,7 +1650,9 @@ struct PlayerControlView: View {
                 } else {
                     try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: room)
                 }
-                TopShelfManager.notifyContentChanged()
+                if appViewModel.pluginAvailability.hasAvailablePlugins {
+                    TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+                }
                 guard isCurrentRoom() else { return }
                 roomInfoViewModel.currentRoomIsLiked = isAdding
                 roomInfoViewModel.showToast(true, title: isAdding ? "收藏成功" : "取消收藏成功")

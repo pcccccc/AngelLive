@@ -114,9 +114,12 @@ public struct PlatformAppearanceCard<FocusOverlay: View>: View {
                     content
                         .blur(radius: isFocused ? 10 : 0)
                         .opacity(isFocused ? 0 : 1)
-                    tvFocusOverlay(focusOverlayContext)
-                        .opacity(isFocused ? 1 : 0)
-                        .allowsHitTesting(false)
+                    if isFocused {
+                        tvFocusOverlay(focusOverlayContext)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                            .zIndex(1)
+                    }
                 } else {
                     backdrop.blur(radius: isFocused ? 8 : 0)
                     content

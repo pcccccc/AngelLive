@@ -25,7 +25,7 @@ struct TVVodPlayerView: View {
     @State private var rate: Float = 1
     @State private var pictureMode: TVPlayerAspectMode = .fit
     @State private var sleepTimer: TVPlaybackSleepTimer?
-    @State private var clock = PlaybackClock()
+    @State private var clock = TVPlaybackClock()
     @State private var preview = SeekPreviewModel()
     @State private var seek: Seek?
     @State private var seekTask: Task<Void, Never>?
@@ -37,7 +37,7 @@ struct TVVodPlayerView: View {
     @State private var panel: TVVodSelectionPanel.Kind?
     @State private var panelPage: TVEpisodePanelPage = .main
     @State private var panelSourceControl: Control = .settings
-    @State private var countdown = 8
+    @State private var countdown = CreditsCountdown()
     @State private var creditsHeight: CGFloat = 0
     @State private var resumeAfterSuspension: Bool?
     @State private var didExit = false
@@ -56,20 +56,24 @@ struct TVVodPlayerView: View {
         }
     }
 
-    @Observable
-    fileprivate final class PlaybackClock {
-        var position = 0.0
-        var duration = 0.0
+    /// The offer is temporarily hidden during a seek, a drawer or suspension.
+    /// Keep its remaining time across those interruptions, but only redraw the card.
+    @MainActor @Observable
+    fileprivate final class CreditsCountdown {
+        var remaining = 8
     }
 
-    /// Observe elapsed time below the player root so a clock tick doesn't recreate
-    /// the surface configuration or the currently focused drawer.
-    private struct PlaybackMetadata: ViewModifier {
-        let clock: PlaybackClock
-        let item: @MainActor (Double, Double) -> TVNowPlayingManager.Item?
+    private struct CreditsCard<Actions: View>: View {
+        let next: VodEpisode
+        let countdown: CreditsCountdown
+        @ViewBuilder let actions: () -> Actions
 
-        func body(content: Content) -> some View {
-            content.tvNowPlaying(item(clock.duration, clock.position))
+        var body: some View {
+            MediaUpNextCard(episodeTitle: next.tvVodTitle, countdown: countdown.remaining) {
+                TVVodArtwork(path: next.stillURL)
+            } actions: {
+                actions()
+            }
         }
     }
 
@@ -105,7 +109,7 @@ struct TVVodPlayerView: View {
         playbackStatus.isPlaying && !model.hasFinished
     }
     private var canSeek: Bool {
-        clock.duration > 0 && seek == nil && controller.isSeekable(for: model.playback?.id)
+        clock.hasDuration && seek == nil && controller.isSeekable(for: model.playback?.id)
     }
     private var scrubTarget: Double? { seek?.previews == true ? seek?.target : nil }
     private var overlayHold: Bool { panel != nil || seek != nil || scenePhase != .active }
@@ -137,7 +141,7 @@ struct TVVodPlayerView: View {
 
     var body: some View {
         playerLifecycle
-            .modifier(PlaybackMetadata(clock: clock, item: nowPlaying))
+            .modifier(TVPlaybackMetadata(clock: clock, item: nowPlaying))
             .tvFullUIBackCommand(enabled: !didExit, perform: handleBack)
             .onPlayPauseCommand {
                 if panel == nil, !didExit { togglePlayback() }
@@ -313,7 +317,7 @@ struct TVVodPlayerView: View {
             .opacity(scrubTarget == nil ? 1 : 0)
             .disabled(scrubTarget != nil)
             .accessibilityHidden(scrubTarget != nil)
-            if clock.duration > 0 {
+            if clock.hasDuration {
                 timeline
                     .padding(.bottom, TVPlayerTimeline.bottomInset)
             }
@@ -401,8 +405,8 @@ struct TVVodPlayerView: View {
     }
 
     private var timeline: some View {
-        TimelineButton(clock: clock, target: scrubTarget, cues: cueTimes, focus: $focus,
-                       disabled: !canSeek && seek == nil) {
+        TVPlaybackTimelineButton(clock: clock, scrubTarget: { scrubTarget }, cues: cueTimes, focus: $focus,
+                                 item: .timeline, disabled: !canSeek && seek == nil) {
             if let target = scrubTarget { finishSeek(target) }
         }
         .accessibilityHint(scrubTarget == nil ? "左右调整进度" : "按选择键确认，按菜单键取消")
@@ -426,28 +430,6 @@ struct TVVodPlayerView: View {
                 else if countdownOffer != nil { focus = .playNext }
             @unknown default: break
             }
-        }
-    }
-
-    private struct TimelineButton: View {
-        let clock: PlaybackClock
-        let target: Double?
-        let cues: [Double]
-        let focus: FocusState<Control?>.Binding
-        let disabled: Bool
-        let action: () -> Void
-
-        var body: some View {
-            Button(action: action) {
-                TVPlayerTimeline(elapsed: clock.position, duration: clock.duration, target: target,
-                                 isFocused: focus.wrappedValue == .timeline, cues: cues)
-            }
-            .buttonStyle(TVFullUIHiddenControlButtonStyle())
-            .focused(focus, equals: .timeline)
-            .focusSection()
-            .disabled(disabled)
-            .accessibilityLabel("播放进度")
-            .accessibilityValue("\(tvPlayerTimeLabel(target ?? clock.position))，总时长 \(tvPlayerTimeLabel(clock.duration))")
         }
     }
 
@@ -482,10 +464,7 @@ struct TVVodPlayerView: View {
     }
 
     private func creditsCard(_ offer: VodCreditsOffer) -> some View {
-        let next = offer.nextEpisode
-        return MediaUpNextCard(episodeTitle: next.tvVodTitle, countdown: countdown) {
-            TVVodArtwork(path: next.stillURL)
-        } actions: {
+        CreditsCard(next: offer.nextEpisode, countdown: countdown) {
             Button(action: advance) { Label("立即播放下一集", systemImage: "play.fill") }
                 .buttonStyle(TVVodPillStyle(selected: true))
                 .focusEffectDisabled()
@@ -612,10 +591,10 @@ struct TVVodPlayerView: View {
 
     private func countDown() async {
         guard let offer = countdownOffer else { return }
-        while countdown > 0 {
+        while countdown.remaining > 0 {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, countdownOffer == offer else { return }
-            countdown -= 1
+            countdown.remaining -= 1
         }
         guard !Task.isCancelled, countdownOffer == offer else { return }
         advance()
@@ -635,15 +614,15 @@ struct TVVodPlayerView: View {
                 clock.position = sample.current
                 if clock.duration != sample.duration { clock.duration = sample.duration }
                 model.recordProgress(id: id, position: sample.current, duration: sample.duration)
-                if let start = model.playback?.creditsMarker?.start, sample.current < start { countdown = 8 }
+                if let start = model.playback?.creditsMarker?.start, sample.current < start { countdown.remaining = 8 }
             }
             try? await Task.sleep(for: .milliseconds(250))
         }
     }
 
     private func playbackChanged() {
-        clock = PlaybackClock()
-        countdown = 8
+        clock = TVPlaybackClock()
+        countdown.remaining = 8
         seekTask?.cancel()
         seekTask = nil
         seek = nil
@@ -653,7 +632,8 @@ struct TVVodPlayerView: View {
     }
 
     private func refreshPlaybackStatus() {
-        playbackStatus = controller.playbackStatus(for: model.playback?.id)
+        let status = controller.playbackStatus(for: model.playback?.id)
+        if playbackStatus != status { playbackStatus = status }
     }
 
     private func togglePlayback() {
@@ -765,7 +745,7 @@ struct TVVodPlayerView: View {
             guard !Task.isCancelled, !didExit, model.playback?.id == id else { return }
             self.seek = nil
             clock.position = succeeded ? target ?? seek.origin : seek.origin
-            if let start = model.playback?.creditsMarker?.start, clock.position < start { countdown = 8 }
+            if let start = model.playback?.creditsMarker?.start, clock.position < start { countdown.remaining = 8 }
             if target != nil && !succeeded { showNotice("暂时无法跳转") }
             if resumes, scenePhase == .active, !model.hasFinished { controller.play() }
             if returningToControls { focus = lastBottomControl }
@@ -808,6 +788,10 @@ struct TVVodPlayerView: View {
         preview.cancel()
         saveProgress()
         model.cancel()
+        Task {
+            do { try await VodProgressStore.shared.flushPendingWrites() }
+            catch { Logger.warning("点播播放进度写入失败", category: .player) }
+        }
         controller.stop()
         playbackSession.invalidate()
     }

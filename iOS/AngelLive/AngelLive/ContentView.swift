@@ -30,6 +30,13 @@ private extension EnvironmentValues {
 }
 
 struct ContentView: View {
+    @Binding private var launchURL: URL?
+    @State private var homePlatformOptions: [HomePlatformOption] = []
+
+    init(launchURL: Binding<URL?> = .constant(nil)) {
+        _launchURL = launchURL
+    }
+
     @State private var selectedTab: TabSelection = {
         guard AppConstants.Device.isIPad else { return .home }
         let stored = UserDefaults.shared.string(forKey: HomePagePreference.storageKey)
@@ -122,19 +129,6 @@ struct ContentView: View {
         favoriteViewModel.syncStatus
     }
 
-    private var homePlatformOptions: [HomePlatformOption] {
-        platformViewModel.platformInfo.compactMap { platform in
-            guard PlatformCapability.supports(.homeFeed, for: platform.liveType) else {
-                return nil
-            }
-            return HomePlatformOption(
-                pluginId: platform.pluginId,
-                displayName: platform.title,
-                liveType: platform.liveType
-            )
-        }
-    }
-
     /// FullUI 中只有确认所有插件都不支持 homeFeed 时才回退到收藏。
     /// 不覆盖持久化偏好，以便以后安装支持推荐页的插件后恢复用户原选择。
     private var effectiveHomePagePreference: HomePagePreference {
@@ -201,6 +195,7 @@ struct ContentView: View {
         if pluginAvailability.hasAvailablePlugins {
             HomeTabContextMenuInstaller(
                 options: homePlatformOptions,
+                catalogRevision: pluginAvailability.catalogRevision,
                 recommendationsAvailable: recommendationsAvailableForMenu,
                 selectedPreference: effectiveHomePagePreference,
                 selectedPluginId: selectedHomePluginId,
@@ -251,7 +246,9 @@ struct ContentView: View {
         .platformAPICredentialLifecycle(enabled: pluginAvailability.hasAvailablePlugins)
         .roomTitleTranslationHost(enabled: pluginAvailability.hasAvailablePlugins)
         .supportDiagnosticsHost(enabled: pluginAvailability.hasAvailablePlugins)
-        .onGeometryChange(for: CGFloat.self) { usesFullUI ? $0.size.width : 0 } action: { themeGridWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { usesFullUI ? $0.size.width.rounded() : 0 } action: { width in
+            if themeGridWidth != width { themeGridWidth = width }
+        }
         .platformAppearanceThemes(
             themeFlow, platforms: platformViewModel.platformInfo, idiom: themeIdiom,
             defaultBackground: .shared("platform-bg"), catalogRevision: pluginAvailability.catalogRevision,
@@ -308,9 +305,11 @@ struct ContentView: View {
 
             // 启动时拉取 key 映射（后台静默，不阻塞 UI）
             Task { await PluginSourceKeyService.shared.fetchKeys() }
+            if let url = launchURL {
+                launchURL = nil
+                openURL(url)
+            }
             await pluginAvailability.checkAvailability()
-            platformViewModel.refreshPlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
-            updateHomeRecommendationAvailability()
 
             // 无本地插件时，检查 CloudKit 是否有已保存的插件源
             if !pluginAvailability.hasAvailablePlugins {
@@ -319,42 +318,26 @@ struct ContentView: View {
             }
         }
         .task(id: pluginAvailability.hasCheckedAvailability, priority: .utility) {
-            let availability = pluginAvailability
-            let manager = pluginSourceManager
-            guard availability.hasCheckedAvailability, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
-
-            // 让首页和收藏先渲染，再检查插件更新。
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
-            await manager.refreshAvailableUpdates()
-            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.isManagementBusy else { return }
-
-            let updatableIds = availability.installedPluginIds.filter { manager.canAttemptSilentUpdate(for: $0) }
-            guard !updatableIds.isEmpty else { return }
-            presentToast(ToastValue(
-                icon: FullUIKubaiLineTemplateImages.shared.image(
-                    .rotateCw, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
-                ),
-                message: "有 \(updatableIds.count) 个插件需要更新，正在更新..."
-            ))
-            let successCount = await manager.updateAllPlugins(
-                pluginIds: updatableIds, allowInteractiveConsent: false
+            await PluginSilentStartupUpdater.run(
+                availability: pluginAvailability,
+                manager: pluginSourceManager,
+                onStart: { count in
+                    presentToast(ToastValue(
+                        icon: FullUIKubaiLineTemplateImages.shared.image(
+                            .rotateCw, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
+                        ),
+                        message: "有 \(count) 个插件需要更新，正在更新..."
+                    ))
+                },
+                onSuccess: { count in
+                    presentToast(ToastValue(
+                        icon: FullUIKubaiLineTemplateImages.shared.image(
+                            .circleCheck, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
+                        ),
+                        message: "\(count) 个插件已更新完成"
+                    ))
+                }
             )
-            let succeededIds = manager.updateBatch.succeededPluginIds
-            let failedIds = manager.updateBatch.failedPluginIds
-            if failedIds.isEmpty { manager.updateBatch.clearResult() }
-
-            if !succeededIds.isEmpty {
-                await availability.refreshAfterPluginUpdates(updatedPluginIds: succeededIds)
-                updateHomeRecommendationAvailability()
-                guard !Task.isCancelled else { return }
-                presentToast(ToastValue(
-                    icon: FullUIKubaiLineTemplateImages.shared.image(
-                        .circleCheck, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
-                    ),
-                    message: "\(successCount) 个插件已更新完成"
-                ))
-            }
         }
         .alert("发现 iCloud 订阅源", isPresented: $showPluginSyncPrompt) {
             Button("查看插件") {
@@ -377,48 +360,30 @@ struct ContentView: View {
             .environment(pluginInstallation)
             .environment(consentService)
         }
-        .onOpenURL { url in
-            if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension,
-               pluginAvailability.hasAvailablePlugins {
-                themeFlow.open(url)
-                return
-            }
-            guard let link = AngelLiveDeepLink.parse(url) else { return }
-            handleDeepLink(link)
+        .onOpenURL(perform: openURL)
+        .onChange(of: pluginAvailability.installedPluginIds) { _, newIds in
+            if newIds.isEmpty, selectedTab == .search { selectedTab = .home }
         }
-        // 插件状态变化时刷新平台列表
-        .onChange(of: pluginAvailability.installedPluginIds) { oldIds, newIds in
-            platformViewModel.refreshPlatforms(installedPluginIds: newIds)
-            updateHomeRecommendationAvailability()
-            // 从无插件变为有插件时，主动触发收藏同步
-            if oldIds.isEmpty && !newIds.isEmpty {
-                Task {
-                    await favoriteViewModel.syncWithActor()
-                }
-            }
-            if newIds.isEmpty, selectedTab == .search {
-                selectedTab = .home
-            }
-        }
-        // 原地升级不会改变 pluginId 列表。以目录修订号重建平台元数据和
-        // homeFeed 能力，避免长按 Tab 菜单继续使用更新前的能力快照。
-        // 播放列表增删改(含 iCloud 同步带来的变更)后重建平台目录。
         .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
-            Task { @MainActor in await pluginAvailability.checkAvailability() }
+            Task { await pluginAvailability.checkAvailability() }
         }
-        .onChange(of: pluginAvailability.catalogRevision) { _, _ in
-            let catalogChanged = favoriteViewModel.updateFavoriteRefreshCatalog(SandboxPluginCatalog.installedPluginMap())
-            if catalogChanged, pluginAvailability.hasAvailablePlugins {
-                Task { await favoriteViewModel.syncWithActor() }
-            }
-            platformViewModel.refreshPlatforms(
-                installedPluginIds: pluginAvailability.installedPluginIds
-            )
+        // Every availability check advances this revision, including in-place upgrades.
+        .task(id: pluginAvailability.catalogRevision) {
+            guard pluginAvailability.hasCheckedAvailability else { return }
+            let revision = pluginAvailability.catalogRevision
+            let ids = pluginAvailability.installedPluginIds
+            let snapshot = await Self.readCatalog(installedIDs: ids)
+            guard !Task.isCancelled, revision == pluginAvailability.catalogRevision else { return }
+            let changed = favoriteViewModel.updateFavoriteRefreshCatalog(snapshot.plugins)
+            platformViewModel.platformInfo = snapshot.platforms
+            homePlatformOptions = snapshot.options
             updateHomeRecommendationAvailability()
-        }
-        .onChange(of: pluginAvailability.isChecking) { _, isChecking in
-            if !isChecking {
-                updateHomeRecommendationAvailability()
+            if !selectedHomePluginId.isEmpty,
+               !snapshot.options.contains(where: { $0.pluginId == selectedHomePluginId }) {
+                selectedHomePluginId = ""
+            }
+            if changed, pluginAvailability.hasAvailablePlugins {
+                await favoriteViewModel.syncWithActor()
             }
         }
         .fullUINavigationStyle(enabled: pluginAvailability.hasAvailablePlugins)
@@ -429,18 +394,38 @@ struct ContentView: View {
                !newPlatforms.contains(where: { $0.pluginId == pluginId }) {
                 selectedTab = .home
             }
-
-            if !selectedHomePluginId.isEmpty,
-               !newPlatforms.contains(where: {
-                   $0.pluginId == selectedHomePluginId
-                       && PlatformCapability.supports(.homeFeed, for: $0.liveType)
-               }) {
-                selectedHomePluginId = ""
-            }
         }
     }
 
+    private nonisolated struct CatalogSnapshot {
+        let plugins: [String: SandboxPluginMetadata]
+        let platforms: [Platformdescription]
+        let options: [HomePlatformOption]
+    }
+
+    @concurrent
+    nonisolated private static func readCatalog(installedIDs: [String]) async -> sending CatalogSnapshot {
+        let plugins = SandboxPluginCatalog.installedPluginMap()
+        let catalog = PlatformViewModel()
+        catalog.refreshPlatforms(installedPluginIds: installedIDs)
+        let options = catalog.platformInfo.compactMap { platform -> HomePlatformOption? in
+            guard PlatformCapability.supports(.homeFeed, for: platform.liveType) else { return nil }
+            return HomePlatformOption(pluginId: platform.pluginId, displayName: platform.title, liveType: platform.liveType)
+        }
+        return CatalogSnapshot(plugins: plugins, platforms: catalog.platformInfo, options: options)
+    }
+
     // MARK: - Deep Link Handling
+
+    private func openURL(_ url: URL) {
+        if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension,
+           pluginAvailability.hasAvailablePlugins {
+            themeFlow.open(url)
+            return
+        }
+        guard let link = AngelLiveDeepLink.parse(url) else { return }
+        handleDeepLink(link)
+    }
 
     @MainActor
     private func handleDeepLink(_ link: AngelLiveDeepLink) {
@@ -478,18 +463,7 @@ struct ContentView: View {
             }
             return
         }
-        guard pluginAvailability.hasCheckedAvailability else {
-            homeRecommendationAvailability = .unconfirmed
-            return
-        }
-
-        let supportsRecommendations = SandboxPluginCatalog
-            .availablePlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
-            .contains { platform in
-                PlatformCapability.supports(.homeFeed, for: platform.liveType)
-            }
-
-        homeRecommendationAvailability = supportsRecommendations ? .available : .unavailable
+        homeRecommendationAvailability = homePlatformOptions.isEmpty ? .unavailable : .available
         if AppConstants.Device.isIPad,
            homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: selectedTab == .home) {
             selectedTab = .favorites

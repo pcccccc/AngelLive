@@ -12,24 +12,26 @@ private final class PluginSourceRemovalOperation {
     func remove(
         _ url: String,
         includesPlugins: Bool,
-        removalAnimation: Animation?,
         manager: PluginSourceManager,
         availability: PluginAvailabilityService,
         onError: @escaping @MainActor @Sendable () -> Void = {},
         finished: @escaping @MainActor @Sendable () -> Void
     ) {
-        guard !isRemoving, !manager.isManagementBusy, manager.commitPendingUninstall() else { return }
+        guard !isRemoving, !manager.isManagementBusy else { return }
         isRemoving = true
-        manager.errorMessage = nil
-        if let removalAnimation {
-            withAnimation(removalAnimation) {
-                manager.removeSource(url, includesAssociatedPlugins: includesPlugins)
-            }
-        } else {
-            manager.removeSource(url, includesAssociatedPlugins: includesPlugins)
-        }
         task = Task {
             defer { isRemoving = false; task = nil }
+            guard await manager.commitPendingUninstallAsync() else {
+                onError()
+                return
+            }
+            guard !manager.isManagementBusy, manager.sourceURLs.contains(url) else { return }
+            manager.errorMessage = nil
+            if includesPlugins {
+                await manager.removeSourceAndAssociatedPlugins(url)
+            } else {
+                manager.removeSource(url)
+            }
             // Removal is already persisted; reconcile availability even if the page closes.
             await availability.refresh()
             guard !Task.isCancelled else { return }
@@ -283,6 +285,7 @@ struct PluginSourceListView: View {
             .padding(.horizontal, PluginManagementLayout.pageInset)
             .padding(.top, PluginManagementLayout.itemSpacing)
             .padding(.bottom, 24)
+            .animation(removalOperation.isRemoving ? deleteAnimation : nil, value: manager.sourceURLs)
         }
         .pluginSourceScrollSwipeContainer()
         .background(PluginManagementLayout.pageBackground.ignoresSafeArea())
@@ -585,7 +588,6 @@ struct PluginSourceListView: View {
         removalOperation.remove(
             url,
             includesPlugins: includesPlugins,
-            removalAnimation: deleteAnimation,
             manager: manager,
             availability: availability,
             onError: {
@@ -661,9 +663,6 @@ private struct PluginSourceDetailView: View {
     }
     private var cancelAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.22, extraBounce: 0)
-    }
-    private var deleteAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.18) : .snappy(duration: 0.28, extraBounce: 0)
     }
 
     var body: some View {
@@ -747,7 +746,6 @@ private struct PluginSourceDetailView: View {
                                 removalOperation.remove(
                                     sourceURL,
                                     includesPlugins: removeExclusivePlugins,
-                                    removalAnimation: deleteAnimation,
                                     manager: manager,
                                     availability: availability,
                                     onError: {
@@ -805,10 +803,11 @@ private struct PluginSourceDetailView: View {
 
     private func refresh() {
         guard !manager.isManagementBusy, !refreshing, !removalOperation.isRemoving else { return }
-        guard manager.commitPendingUninstall() else { return }
         refreshing = true
         refreshTask = Task {
             defer { refreshing = false }
+            guard await manager.commitPendingUninstallAsync(), !Task.isCancelled,
+                  !manager.isManagementBusy, manager.sourceURLs.contains(sourceURL) else { return }
             _ = await manager.refreshSource(sourceURL)
             guard !Task.isCancelled else { return }
             await manager.refreshCatalogFromLoadedSources()

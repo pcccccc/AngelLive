@@ -1,11 +1,31 @@
 import SwiftUI
 import UIKit
 
+/// Only the pull artwork and the stretchable banner observe the distance.
+@MainActor
+@Observable
+final class LiquidRefreshState {
+    private(set) var pullDistance: CGFloat = 0
+    private(set) var isRefreshing = false
+    private(set) var refreshCycle = 0
+
+    func updatePullDistance(_ contentTop: CGFloat) {
+        let distance = max(contentTop, 0)
+        guard distance != pullDistance, distance == 0 || abs(distance - pullDistance) >= 0.5 else { return }
+        pullDistance = distance
+    }
+
+    func setRefreshing(_ refreshing: Bool) {
+        guard refreshing != isRefreshing else { return }
+        if refreshing { refreshCycle += 1 }
+        isRefreshing = refreshing
+    }
+}
+
 /// FullUI-only presentation. Native scroll views own the refresh threshold.
 struct LiquidRefreshIndicator: View {
-    let pullDistance: CGFloat
-    let isRefreshing: Bool
-    var refreshCycle: Int = 0
+    let state: LiquidRefreshState
+    var isStatusRefreshing = false
     var accessibilityTitle = "正在刷新"
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,9 +38,10 @@ struct LiquidRefreshIndicator: View {
     @State private var observedCycle: Int?
     @State private var pullState = LiquidRefreshPullState()
 
-    private var progress: CGFloat { min(max((pullDistance - 8) / 100, 0), 1) }
-
     var body: some View {
+        let pullDistance = state.pullDistance
+        let isRefreshing = state.isRefreshing || isStatusRefreshing
+        let refreshCycle = state.refreshCycle
         Color.clear
             .frame(height: 120)
             .background(LiquidRefreshAnchorProbe(anchor: $anchor))
@@ -60,7 +81,7 @@ struct LiquidRefreshIndicator: View {
                 let newCycle = observedCycle != nil && observedCycle != refreshCycle
                 observedCycle = refreshCycle
                 if isRefreshing || newCycle {
-                    initialPull = pullState.isHovering ? 1 : progress
+                    initialPull = pullState.isHovering ? 1 : min(max((pullDistance - 8) / 100, 0), 1)
                     pullState.consume()
                     completedAt = nil
                     startedAt = .now
@@ -254,7 +275,6 @@ private struct LiquidRefreshAnchorProbe: UIViewRepresentable {
         view.publish = { value in
             if anchor != value { anchor = value }
         }
-        view.scheduleMeasurement()
     }
 
     static func dismantleUIView(_ view: ProbeView, coordinator: ()) {
@@ -265,9 +285,11 @@ private struct LiquidRefreshAnchorProbe: UIViewRepresentable {
     final class ProbeView: UIView {
         var publish: ((LiquidRefreshAnchor) -> Void)?
         var pending: Task<Void, Never>?
+        private var lastAnchor: LiquidRefreshAnchor?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            lastAnchor = nil
             scheduleMeasurement()
         }
 
@@ -281,15 +303,22 @@ private struct LiquidRefreshAnchorProbe: UIViewRepresentable {
             scheduleMeasurement()
         }
 
-        func scheduleMeasurement() {
-            pending?.cancel()
+        private var currentAnchor: LiquidRefreshAnchor? {
+            guard window != nil, bounds.width > 0 else { return nil }
+            let safeFrame = safeAreaLayoutGuide.layoutFrame
+            guard safeFrame.width > 0 else { return nil }
+            return LiquidRefreshAnchor(point: CGPoint(x: safeFrame.midX, y: safeFrame.minY + 8), attached: false)
+        }
+
+        private func scheduleMeasurement() {
+            guard pending == nil, let currentAnchor, currentAnchor != lastAnchor else { return }
             pending = Task { @MainActor [weak self] in
                 await Task.yield()
-                guard !Task.isCancelled, let self, window != nil, bounds.width > 0 else { return }
-                let safeFrame = safeAreaLayoutGuide.layoutFrame
-                guard safeFrame.width > 0 else { return }
-                let point = CGPoint(x: safeFrame.midX, y: safeFrame.minY + 8)
-                publish?(LiquidRefreshAnchor(point: point, attached: false))
+                guard let self else { return }
+                pending = nil
+                guard !Task.isCancelled, let anchor = self.currentAnchor, anchor != lastAnchor else { return }
+                lastAnchor = anchor
+                publish?(anchor)
             }
         }
     }

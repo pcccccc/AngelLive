@@ -41,6 +41,7 @@ struct SyncView: View {
     @State private var showExporter = false
     @State private var pendingExportDocument: FavoriteBackupDocument?
     @State private var pendingExportFilename: String = ""
+    @State private var exportTask: Task<Void, Never>?
     @State private var showImporter = false
     @State private var importReport: FavoriteImportReport?
     @State private var showImportResult = false
@@ -86,6 +87,8 @@ struct SyncView: View {
             await loadCloudPluginSourceCount()
         }
         .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
             lanSendTask?.cancel()
             lanSendTask = nil
             sendingDeviceID = nil
@@ -282,7 +285,7 @@ struct SyncView: View {
 
             HStack(spacing: AppConstants.Spacing.md) {
                 SyncStatTile(
-                    value: "\(favoriteModel.roomList.count)",
+                    value: "\(favoriteModel.favoriteKeys.count)",
                     title: "收藏主播",
                     color: AppConstants.Colors.link,
                     usesMonospacedDigits: isFullUI
@@ -312,7 +315,7 @@ struct SyncView: View {
                         Image(systemName: "clock.fill")
                             .foregroundStyle(AppConstants.Colors.secondaryText)
                     }
-                    Text("上次同步：\(formatDate(lastSync))")
+                    Text("上次同步：\(Self.syncDateFormatter.string(from: lastSync))")
                         .font(.caption)
                         .foregroundStyle(AppConstants.Colors.secondaryText)
                 }
@@ -507,7 +510,7 @@ struct SyncView: View {
             Divider()
 
             Button {
-                guard !favoriteModel.roomList.isEmpty else {
+                guard !favoriteModel.favoriteKeys.isEmpty else {
                     sendResult = "当前没有收藏可导出"
                     sendSuccess = false
                     return
@@ -517,7 +520,7 @@ struct SyncView: View {
                 ICloudSyncActionRow(
                     title: "导出收藏到文件",
                     subtitle: "选择 Angel Live 完整或 Simple Live 精简格式",
-                    isLoading: false,
+                    isLoading: exportTask != nil,
                     systemImage: "square.and.arrow.up",
                     tint: Color.indigo,
                     kubaiIcon: isFullUI ? .archiveUp : nil,
@@ -525,7 +528,7 @@ struct SyncView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(favoriteModel.roomList.isEmpty)
+            .disabled(favoriteModel.favoriteKeys.isEmpty || exportTask != nil)
 
             Button {
                 showImporter = true
@@ -1015,28 +1018,38 @@ struct SyncView: View {
         }
     }
 
-    private func formatDate(_ date: Date) -> String {
+    private static let syncDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
-    }
+        return formatter
+    }()
 
     // MARK: - 收藏备份
 
     private func prepareExport(format: FavoriteBackupFormat) {
-        do {
-            let data = try FavoriteBackupService.export(
-                rooms: favoriteModel.roomList,
-                format: format,
-                deviceName: currentDeviceName()
-            )
-            pendingExportDocument = FavoriteBackupDocument(data: data)
-            pendingExportFilename = makeBackupFilename(format: format)
-            showExporter = true
-        } catch {
-            sendResult = "导出失败：\(error.localizedDescription)"
-            sendSuccess = false
+        guard exportTask == nil else { return }
+        let rooms = favoriteModel.roomList
+        let deviceName = currentDeviceName()
+        exportTask = Task {
+            defer { if !Task.isCancelled { exportTask = nil } }
+            do {
+                let data = try await Self.encodeBackup(rooms: rooms, format: format, deviceName: deviceName)
+                guard !Task.isCancelled else { return }
+                pendingExportDocument = FavoriteBackupDocument(data: data)
+                pendingExportFilename = makeBackupFilename(format: format)
+                showExporter = true
+            } catch {
+                guard !Task.isCancelled else { return }
+                sendResult = "导出失败：\(error.localizedDescription)"
+                sendSuccess = false
+            }
         }
+    }
+
+    @concurrent
+    private static func encodeBackup(rooms: [LiveModel], format: FavoriteBackupFormat, deviceName: String) async throws -> Data {
+        try Task.checkCancellation()
+        return try FavoriteBackupService.export(rooms: rooms, format: format, deviceName: deviceName)
     }
 
     private func makeBackupFilename(format: FavoriteBackupFormat) -> String {
@@ -1052,18 +1065,22 @@ struct SyncView: View {
         }
     }
 
-    private func handleImportPickedFile(_ url: URL) async {
-        isImporting = true
-        defer { isImporting = false }
-
+    @concurrent
+    private static func readBackup(_ url: URL) async throws -> Data {
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
             if scoped { url.stopAccessingSecurityScopedResource() }
         }
+        return try Data(contentsOf: url)
+    }
+
+    private func handleImportPickedFile(_ url: URL) async {
+        isImporting = true
+        defer { isImporting = false }
 
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try await Self.readBackup(url)
         } catch {
             importErrorMessage = "读取文件失败：\(error.localizedDescription)"
             return

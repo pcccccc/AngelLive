@@ -22,6 +22,7 @@ struct TVQualitySelectionPanel: View {
     @FocusState private var focusedItem: FocusItem?
     @State private var expandedSections: Set<Int> = []
     @State private var pendingFocus: FocusItem?
+    @State private var qualityTitles = TVFullUIArrayProjection(TVQualitySelectionPanel.makeQualityTitles)
 
     struct QualityIdentity: Equatable {
         let cdn: String
@@ -144,8 +145,9 @@ struct TVQualitySelectionPanel: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 24) {
                     if let playArgs = viewModel.currentRoomPlayArgs {
+                        let titles = usesFullUI ? qualityTitles.values(for: playArgs) : nil
                         ForEach(Array(playArgs.enumerated()), id: \.offset) { cdnIndex, cdn in
-                            cdnSection(cdnIndex: cdnIndex, cdn: cdn, playArgs: playArgs)
+                            cdnSection(cdnIndex: cdnIndex, cdn: cdn, playArgs: playArgs, titles: titles?[cdnIndex])
                         }
                     }
                     if usesFullUI, viewModel.currentRoomPlayArgs?.isEmpty != false {
@@ -203,7 +205,8 @@ struct TVQualitySelectionPanel: View {
     // MARK: - CDN Section
 
     @ViewBuilder
-    private func cdnSection(cdnIndex: Int, cdn: LiveQualityModel, playArgs: [LiveQualityModel]) -> some View {
+    private func cdnSection(cdnIndex: Int, cdn: LiveQualityModel, playArgs: [LiveQualityModel],
+                            titles: [String]?) -> some View {
         let isExpanded = expandedSections.contains(cdnIndex)
         let isCurrentCdn = viewModel.currentCdnIndex == cdnIndex
         let headerFocused = focusedItem == .cdnHeader(cdnIndex)
@@ -261,7 +264,8 @@ struct TVQualitySelectionPanel: View {
                                 )
                             }
                         } label: {
-                            qualityLabel(quality, in: playArgs, selected: selected, focused: isFocused)
+                            qualityLabel(quality, in: playArgs, title: titles?[urlIndex],
+                                         selected: selected, focused: isFocused)
                         }
                         .buttonStyle(TVQualityItemButtonStyle(isFocused: isFocused, reduceMotion: reducesPanelMotion))
                         .focused($focusedItem, equals: item)
@@ -297,11 +301,11 @@ struct TVQualitySelectionPanel: View {
     }
 
     @ViewBuilder
-    private func qualityLabel(_ quality: LiveQualityDetail, in playArgs: [LiveQualityModel],
+    private func qualityLabel(_ quality: LiveQualityDetail, in playArgs: [LiveQualityModel], title: String?,
                               selected: Bool, focused: Bool) -> some View {
         let label = HStack(spacing: 14) {
-            if usesFullUI {
-                Text(PlaybackDisplay.qualityTitle(quality, in: playArgs))
+            if let title {
+                Text(title)
                     .font(.system(size: 28, weight: selected || focused ? .semibold : .regular))
                     .lineLimit(2)
             } else {
@@ -411,6 +415,30 @@ struct TVQualitySelectionPanel: View {
     }
 
     // MARK: - Helpers
+
+    // Only duplicate titles with distinct stream types get a suffix, across all lines.
+    private static func makeQualityTitles(_ lines: [LiveQualityModel]) -> [[String]] {
+        var titleCounts: [String: Int] = [:]
+        var titlesByType: [String: Set<String>] = [:]
+        for line in lines {
+            for quality in line.qualitys {
+                let title = quality.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { continue }
+                let type = RoomPlaybackResolver.streamTypeIdentifier(for: quality)
+                if titlesByType[type, default: []].insert(title).inserted {
+                    titleCounts[title, default: 0] += 1
+                }
+            }
+        }
+        return lines.map { line in
+            line.qualitys.map { quality in
+                let title = quality.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { return PlaybackDisplay.qualityTitle(quality, in: nil) }
+                guard titleCounts[title, default: 0] > 1 else { return title }
+                return "\(title) \(RoomPlaybackResolver.streamTypeDisplayName(for: quality))"
+            }
+        }
+    }
 
     private var normalizedQualityTitle: String? {
         let trimmed = (usesFullUI ? viewModel.fullUIQualityTitle : viewModel.currentPlayQualityString)

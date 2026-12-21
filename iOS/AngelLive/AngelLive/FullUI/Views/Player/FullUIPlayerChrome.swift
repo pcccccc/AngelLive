@@ -1,4 +1,5 @@
 import AngelLiveCore
+import AngelLiveDependencies
 import ImageIO
 import Kingfisher
 import SharedAssets
@@ -201,15 +202,25 @@ func fullUIPlayerTime(_ time: Double) -> String {
 private nonisolated struct FullUIPlayerThumbnailProcessor: ImageProcessor {
     let pixels: CGSize
     let fillsSlot: Bool
+    var preservesAnimation = false
 
-    var identifier: String { "FullUIPlayerThumbnail(\(pixels),fill:\(fillsSlot))" }
+    var identifier: String {
+        let kind = preservesAnimation ? "FullUIPlayerAvatar" : "FullUIPlayerThumbnail"
+        return "\(kind)(\(pixels),fill:\(fillsSlot))"
+    }
 
     func process(item: ImageProcessItem, options: KingfisherParsedOptionsInfo) -> UIImage? {
         switch item {
         case .data(let data):
+            // The downsampler reads only the first frame. Let AnimatedImageView scale GIF frames.
+            if preservesAnimation, data.kf.imageFormat == .GIF {
+                return DefaultImageProcessor.default.process(item: item, options: options)
+            }
             let target = sourceSize(for: data).map(targetSize) ?? pixels
-            return DownsamplingImageProcessor(size: target).process(item: item, options: options)
+            let points = CGSize(width: target.width / options.scaleFactor, height: target.height / options.scaleFactor)
+            return DownsamplingImageProcessor(size: points).process(item: item, options: options)
         case .image(let cached):
+            if preservesAnimation, cached.kf.frameSource != nil || cached.images != nil { return cached }
             // On an original-cache hit the downsampler would first encode the entire UIImage as PNG.
             let frame = cached.images?.first ?? cached
             let source = CGSize(width: frame.size.width * frame.scale, height: frame.size.height * frame.scale)
@@ -255,11 +266,25 @@ extension KFImage {
         image.options.onlyLoadFirstFrame = true
         return image
             .setProcessor(FullUIPlayerThumbnailProcessor(pixels: pixels, fillsSlot: fillsSlot))
-            .scaleFactor(1)
+            .scaleFactor(displayScale)
             .serialize(by: FormatIndicatedCacheSerializer.png)
             .cacheOriginalImage()
-            .backgroundDecode()
-            .loadDiskFileSynchronously(false)
+            .visibleContentLoadingPolicy()
+    }
+}
+
+extension KFAnimatedImage {
+    func fullUIPlayerAvatar(diameter: CGFloat, displayScale: CGFloat) -> Self {
+        let pixels = ceil(diameter * displayScale)
+        return setProcessor(FullUIPlayerThumbnailProcessor(
+            pixels: CGSize(width: pixels, height: pixels), fillsSlot: true, preservesAnimation: true
+        ))
+        .scaleFactor(displayScale)
+        .visibleContentLoadingPolicy()
+        .configure { view in
+            view.framePreloadCount = 2
+            view.needsPrescaling = true
+        }
     }
 }
 

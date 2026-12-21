@@ -7,6 +7,7 @@
 
 import Foundation
 import Observation
+import os
 
 // MARK: - HTTP 子请求记录
 
@@ -282,22 +283,180 @@ public final class PluginConsoleService: @unchecked Sendable {
     private static let minimumRetainedBodyBytes = 4 * 1_024
 
     @MainActor private(set) var entriesRevision: UInt64 = 0
-    @MainActor public private(set) var entries: [PluginConsoleEntry] = [] {
-        didSet { entriesRevision &+= 1 }
-    }
-    @MainActor public private(set) var diagnosticEntries: [PluginConsoleEntry] = []
+    @MainActor @ObservationIgnored private var consoleBuffer: [PluginConsoleEntry] = []
+    @MainActor @ObservationIgnored private var consoleSlots: [UUID: Int] = [:]
+    @MainActor @ObservationIgnored private var nextSlot = 0
+    @MainActor @ObservationIgnored private var diagnosticBuffer = DiagnosticBuffer()
 
-    /// 诊断 session 会由 FullUI 显式开启。锁只保护这个很小的跨隔离状态；
-    /// entries 仍只允许主 actor 读写。
-    @ObservationIgnored private let diagnosticStateLock = NSLock()
-    @ObservationIgnored private var storedDiagnosticSessionID: UUID?
+    /// Only readers materialize the newest-first array. The ring never shares
+    /// its storage with a UI snapshot, even when a filter retains one.
+    @MainActor public var entries: [PluginConsoleEntry] {
+        _ = entriesRevision
+        var snapshot: [PluginConsoleEntry] = []
+        snapshot.reserveCapacity(consoleBuffer.count)
+        snapshot.append(contentsOf: consoleBuffer[..<nextSlot].reversed())
+        snapshot.append(contentsOf: consoleBuffer[nextSlot...].reversed())
+        return snapshot
+    }
+
+    @MainActor public var diagnosticEntries: [PluginConsoleEntry] {
+        _ = entriesRevision
+        return diagnosticBuffer.newestFirst.map { diagnosticBuffer[$0] }
+    }
+
+    /// Physical slots stay stable during player bursts. Arrival order, including
+    /// ties in timestamps, is materialized only for snapshots and priority scans.
+    private struct DiagnosticBuffer {
+        private(set) var entries: [PluginConsoleEntry] = []
+        private(set) var bodyBytes = 0
+        private var arrival: [UInt64] = []
+        private var nextArrival: UInt64 = 0
+        private var successes = PlayerSlots()
+        private var failures = PlayerSlots()
+
+        private struct PlayerSlots {
+            private var slots = Array(repeating: 0, count: maxDiagnosticPlayerLogEntriesPerSession)
+            private var head = 0
+            private(set) var count = 0
+
+            mutating func append(_ slot: Int) {
+                slots[(head + count) % slots.count] = slot
+                count += 1
+            }
+
+            mutating func removeFirst() -> Int {
+                let slot = slots[head]
+                head = (head + 1) % slots.count
+                count -= 1
+                return slot
+            }
+        }
+
+        func newer(_ lhs: Int, _ rhs: Int) -> Bool { arrival[lhs] > arrival[rhs] }
+        var newestFirst: [Int] { entries.indices.sorted(by: newer) }
+
+        subscript(slot: Int) -> PluginConsoleEntry {
+            get { entries[slot] }
+            _modify {
+                let bytes = entryBodyByteCount(entries[slot])
+                let player = entries[slot].kind == .playerLog
+                let failed = player && isEntryFailure(entries[slot])
+                defer {
+                    bodyBytes += entryBodyByteCount(entries[slot]) - bytes
+                    // A legacy status, exception or HTTP update can change the
+                    // priority of an already queued player event.
+                    if player, failed != isEntryFailure(entries[slot]) {
+                        successes = PlayerSlots()
+                        failures = PlayerSlots()
+                        for index in newestFirst.reversed() where entries[index].kind == .playerLog {
+                            queue(index, failed: isEntryFailure(entries[index]))
+                        }
+                    }
+                }
+                yield &entries[slot]
+            }
+        }
+
+        private mutating func queue(_ slot: Int, failed: Bool) {
+            if failed { failures.append(slot) } else { successes.append(slot) }
+        }
+
+        /// Returns the omitted player event, which can be the incoming success
+        /// when every retained player event is a failure.
+        mutating func insert(_ entry: PluginConsoleEntry) -> PluginConsoleEntry? {
+            if entries.isEmpty {
+                let capacity = maxDiagnosticInvocationEntriesPerSession + maxDiagnosticPlayerLogEntriesPerSession
+                    + maxDiagnosticHighFrequencyEntriesPerSession + 1
+                entries.reserveCapacity(capacity)
+                arrival.reserveCapacity(capacity)
+            }
+            var slot = entries.count
+            if entry.kind == .playerLog {
+                let failed = isEntryFailure(entry)
+                if successes.count + failures.count == maxDiagnosticPlayerLogEntriesPerSession {
+                    if successes.count > 0 {
+                        slot = successes.removeFirst()
+                    } else if failed {
+                        slot = failures.removeFirst()
+                    } else {
+                        return entry
+                    }
+                }
+                queue(slot, failed: failed)
+            }
+            var omitted: PluginConsoleEntry?
+            if slot == entries.count {
+                entries.append(entry)
+                arrival.append(nextArrival)
+            } else {
+                omitted = entries[slot]
+                bodyBytes -= entryBodyByteCount(entries[slot])
+                entries[slot] = entry
+                arrival[slot] = nextArrival
+            }
+            nextArrival &+= 1
+            bodyBytes += entryBodyByteCount(entry)
+            return omitted
+        }
+
+        mutating func removeNonPlayer(at slot: Int) -> PluginConsoleEntry {
+            // The last slot is the same-kind append that caused this eviction.
+            // Swapping just those slots leaves both player queues valid.
+            entries.swapAt(slot, entries.count - 1)
+            arrival.swapAt(slot, arrival.count - 1)
+            arrival.removeLast()
+            let removed = entries.removeLast()
+            bodyBytes -= entryBodyByteCount(removed)
+            return removed
+        }
+    }
+
+    private struct RecordingState {
+        var sessionID: UUID?
+        var developerMode = false
+        var preferenceRevision: UInt64 = 0
+    }
+
+    // Player callbacks may run on any thread. The lock protects only the gate
+    // and session identity. Defaults reads and all entry mutations stay outside.
+    @ObservationIgnored private let recording = OSAllocatedUnfairLock(initialState: RecordingState())
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var preferencesObserver: NSObjectProtocol?
     @MainActor @ObservationIgnored private var omissionSummaries: [UUID: PluginConsoleOmissionSummary] = [:]
     @MainActor @ObservationIgnored private var pendingBodyUpdates: [BodyUpdateKey: UUID] = [:]
 
-    init() {}
+    init(defaults: UserDefaults = .shared) {
+        self.defaults = defaults
+        // Another UserDefaults instance can write the same suite.
+        preferencesObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.refreshDeveloperMode()
+        }
+        refreshDeveloperMode()
+    }
+
+    deinit {
+        if let preferencesObserver { NotificationCenter.default.removeObserver(preferencesObserver) }
+    }
+
+    private func refreshDeveloperMode() {
+        let revision = recording.withLock {
+            $0.preferenceRevision &+= 1
+            return $0.preferenceRevision
+        }
+        let enabled = isDeveloperModeEnabled
+        recording.withLock {
+            if $0.preferenceRevision == revision { $0.developerMode = enabled }
+        }
+    }
+
+    public nonisolated var shouldAcceptExternalPlayerLogs: Bool {
+        recording.withLock { $0.sessionID != nil || $0.developerMode }
+    }
 
     public var diagnosticSessionID: UUID? {
-        diagnosticStateLock.withLock { storedDiagnosticSessionID }
+        recording.withLock { $0.sessionID }
     }
 
     public var isDiagnosticRecording: Bool {
@@ -307,12 +466,11 @@ public final class PluginConsoleService: @unchecked Sendable {
     @MainActor
     public func setDiagnosticSessionID(_ sessionID: UUID?) {
         if let sessionID {
-            diagnosticEntries.removeAll(keepingCapacity: true)
+            diagnosticBuffer = DiagnosticBuffer()
             omissionSummaries[sessionID] = PluginConsoleOmissionSummary()
         }
-        diagnosticStateLock.withLock {
-            storedDiagnosticSessionID = sessionID
-        }
+        recording.withLock { $0.sessionID = sessionID }
+        if sessionID != nil { entriesRevision &+= 1 }
     }
 
     @MainActor
@@ -340,6 +498,37 @@ public final class PluginConsoleService: @unchecked Sendable {
             diagnosticSessionID: capturedSessionID,
             operationID: operationID
         )
+        insert(entry)
+        return entry.id
+    }
+
+    /// For an event captured before an actor hop, pass its original session ID
+    /// (including nil) and set captureCurrentDiagnosticSession to false.
+    @MainActor @discardableResult
+    public func recordCompletedLog(
+        tag: String,
+        method: String,
+        status: PluginConsoleEntryStatus,
+        kind: PluginConsoleEntryKind = .playerLog,
+        timestamp: Date = Date(),
+        diagnosticSessionID: UUID? = nil,
+        captureCurrentDiagnosticSession: Bool = true,
+        requestBody: String? = nil,
+        responseBody: String? = nil,
+        errorMessage: String? = nil,
+        duration: TimeInterval? = nil
+    ) -> UUID {
+        let sessionID = captureCurrentDiagnosticSession
+            ? diagnosticSessionID ?? self.diagnosticSessionID
+            : diagnosticSessionID
+        var entry = PluginConsoleEntry(
+            tag: tag, method: method, status: status, kind: kind,
+            timestamp: timestamp, diagnosticSessionID: sessionID
+        )
+        let request = BodyUpdate.request(requestBody)
+        let response = BodyUpdate.status(status, duration, responseBody, errorMessage)
+        (sessionID == nil ? request : request.sanitized()).apply(to: &entry)
+        (sessionID == nil ? response : response.sanitized()).apply(to: &entry)
         insert(entry)
         return entry.id
     }
@@ -455,8 +644,8 @@ public final class PluginConsoleService: @unchecked Sendable {
 
     @MainActor
     public func invocationContext(for id: UUID) -> PluginConsoleInvocationContext? {
-        guard let entry = entries.first(where: { $0.id == id })
-            ?? diagnosticEntries.first(where: { $0.id == id }) else { return nil }
+        guard let entry = consoleSlots[id].map({ consoleBuffer[$0] })
+            ?? diagnosticBuffer.entries.first(where: { $0.id == id }) else { return nil }
         return PluginConsoleInvocationContext(
             entryID: entry.id,
             pluginVersion: entry.pluginVersion,
@@ -476,14 +665,14 @@ public final class PluginConsoleService: @unchecked Sendable {
         if context.association == .exact, let parentEntryID = context.parentEntryID {
             var foundParent = false
             var consoleIndex: Int?
-            if let index = entries.firstIndex(where: { $0.id == parentEntryID }) {
-                appendHTTPRecord(record, to: &entries[index], recordOmission: false)
+            if let index = consoleSlots[parentEntryID] {
+                appendHTTPRecord(record, to: &consoleBuffer[index], recordOmission: false)
                 consoleIndex = index
                 foundParent = true
             }
             if let index = activeDiagnosticEntryIndex(id: parentEntryID) {
-                appendHTTPRecord(record, to: &diagnosticEntries[index], recordOmission: true)
-                if let sessionID = diagnosticEntries[index].diagnosticSessionID {
+                appendHTTPRecord(record, to: &diagnosticBuffer[index], recordOmission: true)
+                if let sessionID = diagnosticBuffer[index].diagnosticSessionID {
                     enforceDiagnosticHTTPRecordLimit(sessionID: sessionID)
                     enforceDiagnosticBodyLimit(sessionID: sessionID)
                 }
@@ -498,7 +687,10 @@ public final class PluginConsoleService: @unchecked Sendable {
                     httpRecordCount: 1
                 )
             }
-            if foundParent { return }
+            if foundParent {
+                entriesRevision &+= 1
+                return
+            }
         }
 
         let status: PluginConsoleEntryStatus
@@ -551,42 +743,57 @@ public final class PluginConsoleService: @unchecked Sendable {
     }
 
     var isDeveloperModeEnabled: Bool {
-        UserDefaults.shared.bool(forKey: GeneralSettingModel.globalDeveloperMode)
+        defaults.bool(forKey: GeneralSettingModel.globalDeveloperMode)
     }
 
     @MainActor
     public func clear() {
         pendingBodyUpdates.removeAll()
-        entries.removeAll()
-        diagnosticEntries.removeAll()
+        consoleBuffer.removeAll()
+        consoleSlots.removeAll()
+        nextSlot = 0
+        diagnosticBuffer = DiagnosticBuffer()
         omissionSummaries.removeAll()
+        entriesRevision &+= 1
     }
 
     @MainActor
     private func insert(_ entry: PluginConsoleEntry) {
-        entries.insert(entry, at: 0)
+        if consoleBuffer.isEmpty {
+            consoleBuffer.reserveCapacity(Self.maxEntries)
+            consoleSlots.reserveCapacity(Self.maxEntries)
+        }
+        if consoleBuffer.count == Self.maxEntries {
+            consoleSlots.removeValue(forKey: consoleBuffer[nextSlot].id)
+            consoleBuffer[nextSlot] = entry
+        } else {
+            consoleBuffer.append(entry)
+        }
+        consoleSlots[entry.id] = nextSlot
+        nextSlot = (nextSlot + 1) % Self.maxEntries
         if let sessionID = entry.diagnosticSessionID,
            sessionID == diagnosticSessionID {
-            diagnosticEntries.insert(entry, at: 0)
-            enforceDiagnosticEntryLimit(kind: entry.kind, sessionID: sessionID)
-            enforceDiagnosticHTTPRecordLimit(sessionID: sessionID)
+            if let omitted = diagnosticBuffer.insert(entry) { recordDiagnosticOmission(omitted) }
+            if entry.kind != .playerLog {
+                enforceDiagnosticEntryLimit(kind: entry.kind, sessionID: sessionID)
+            }
+            if !entry.httpRecords.isEmpty { enforceDiagnosticHTTPRecordLimit(sessionID: sessionID) }
             enforceDiagnosticBodyLimit(sessionID: sessionID)
         }
-        if entries.count > Self.maxEntries {
-            entries.removeLast(entries.count - Self.maxEntries)
-        }
+        entriesRevision &+= 1
     }
 
     @MainActor
     private func updateEntry(id: UUID, mutation: (inout PluginConsoleEntry) -> Void) {
         var consoleIndex: Int?
-        if let index = entries.firstIndex(where: { $0.id == id }) {
-            mutation(&entries[index])
+        if let index = consoleSlots[id] {
+            mutation(&consoleBuffer[index])
             consoleIndex = index
         }
-        if let index = activeDiagnosticEntryIndex(id: id) {
-            let sessionID = diagnosticEntries[index].diagnosticSessionID
-            mutation(&diagnosticEntries[index])
+        let diagnosticIndex = activeDiagnosticEntryIndex(id: id)
+        if let index = diagnosticIndex {
+            let sessionID = diagnosticBuffer[index].diagnosticSessionID
+            mutation(&diagnosticBuffer[index])
             if let sessionID {
                 enforceDiagnosticBodyLimit(sessionID: sessionID)
             }
@@ -599,12 +806,13 @@ public final class PluginConsoleService: @unchecked Sendable {
                 sessionID: sessionID
             )
         }
+        if consoleIndex != nil || diagnosticIndex != nil { entriesRevision &+= 1 }
     }
 
     @MainActor
     private func activeDiagnosticEntryIndex(id: UUID) -> Int? {
-        guard let index = diagnosticEntries.firstIndex(where: { $0.id == id }),
-              diagnosticEntries[index].diagnosticSessionID == diagnosticSessionID else {
+        guard let index = diagnosticBuffer.entries.firstIndex(where: { $0.id == id }),
+              diagnosticBuffer[index].diagnosticSessionID == diagnosticSessionID else {
             return nil
         }
         return index
@@ -614,9 +822,9 @@ public final class PluginConsoleService: @unchecked Sendable {
     private func activeOmittedDiagnosticSessionID(
         forConsoleEntryAt index: Int
     ) -> UUID? {
-        guard let sessionID = entries[index].diagnosticSessionID,
+        guard let sessionID = consoleBuffer[index].diagnosticSessionID,
               sessionID == diagnosticSessionID,
-              !diagnosticEntries.contains(where: { $0.id == entries[index].id }) else {
+              !diagnosticBuffer.entries.contains(where: { $0.id == consoleBuffer[index].id }) else {
             return nil
         }
         return sessionID
@@ -628,13 +836,13 @@ public final class PluginConsoleService: @unchecked Sendable {
         sessionID: UUID,
         httpRecordCount: Int = 0
     ) {
-        let omittedBodyBytes = entryBodyByteCount(entries[index])
+        let omittedBodyBytes = Self.entryBodyByteCount(consoleBuffer[index])
         var summary = omissionSummaries[sessionID] ?? PluginConsoleOmissionSummary()
         summary.httpRecordCount += httpRecordCount
         if omittedBodyBytes > 0 {
             summary.bodyTruncationCount += 1
             summary.bodyOmittedByteCount += omittedBodyBytes
-            compactConsoleEntry(id: entries[index].id)
+            compactConsoleEntry(id: consoleBuffer[index].id)
         }
         omissionSummaries[sessionID] = summary
     }
@@ -663,26 +871,23 @@ public final class PluginConsoleService: @unchecked Sendable {
         case .invocation:
             limit = Self.maxDiagnosticInvocationEntriesPerSession
         case .playerLog:
-            limit = Self.maxDiagnosticPlayerLogEntriesPerSession
+            return // DiagnosticBuffer enforces the player partition during insertion.
         case .highFrequency:
             limit = Self.maxDiagnosticHighFrequencyEntriesPerSession
         }
 
-        var matchingIndices = diagnosticEntries.indices.filter {
-            diagnosticEntries[$0].diagnosticSessionID == sessionID
-                && diagnosticEntries[$0].kind == kind
+        let matchingIndices = diagnosticBuffer.entries.indices.filter {
+            diagnosticBuffer[$0].diagnosticSessionID == sessionID
+                && diagnosticBuffer[$0].kind == kind
         }
-        while matchingIndices.count > limit {
+        // insert(_:) adds one record to one partition at a time.
+        if matchingIndices.count > limit {
             let removalIndex = diagnosticEntryEvictionIndex(
                 kind: kind,
-                matchingIndices: matchingIndices
+                matchingIndices: matchingIndices.sorted(by: diagnosticBuffer.newer)
             )
-            let removed = diagnosticEntries.remove(at: removalIndex)
+            let removed = diagnosticBuffer.removeNonPlayer(at: removalIndex)
             recordDiagnosticOmission(removed)
-            matchingIndices = diagnosticEntries.indices.filter {
-                diagnosticEntries[$0].diagnosticSessionID == sessionID
-                    && diagnosticEntries[$0].kind == kind
-            }
         }
     }
 
@@ -700,12 +905,12 @@ public final class PluginConsoleService: @unchecked Sendable {
             preferredIndices = matchingIndices[...]
         }
         if let index = preferredIndices.last(where: {
-            !Self.isEntryFailure(diagnosticEntries[$0])
+            !Self.isEntryFailure(diagnosticBuffer[$0])
         }) {
             return index
         }
         if let index = matchingIndices.last(where: {
-            !Self.isEntryFailure(diagnosticEntries[$0])
+            !Self.isEntryFailure(diagnosticBuffer[$0])
         }) {
             return index
         }
@@ -721,16 +926,16 @@ public final class PluginConsoleService: @unchecked Sendable {
 
     @MainActor
     private func enforceDiagnosticHTTPRecordLimit(sessionID: UUID) {
-        var recordCount = diagnosticEntries.lazy
+        var recordCount = diagnosticBuffer.entries.lazy
             .filter { $0.diagnosticSessionID == sessionID }
             .reduce(0) { $0 + $1.httpRecords.count }
         while recordCount > Self.maxDiagnosticHTTPRecordsPerSession {
             guard let location = diagnosticHTTPRecordEvictionLocation(sessionID: sessionID) else {
                 break
             }
-            let removed = diagnosticEntries[location.entry]
+            let removed = diagnosticBuffer[location.entry]
                 .httpRecords.remove(at: location.record)
-            diagnosticEntries[location.entry].omittedHTTPRecordCount += 1
+            diagnosticBuffer[location.entry].omittedHTTPRecordCount += 1
             removeConsoleHTTPRecord(id: removed.id)
             var summary = omissionSummaries[sessionID] ?? PluginConsoleOmissionSummary()
             summary.httpRecordCount += 1
@@ -749,8 +954,8 @@ public final class PluginConsoleService: @unchecked Sendable {
             let value: PluginConsoleHTTPRecord
         }
         var records: [RecordLocation] = []
-        for entryIndex in diagnosticEntries.indices {
-            let entry = diagnosticEntries[entryIndex]
+        for entryIndex in diagnosticBuffer.newestFirst {
+            let entry = diagnosticBuffer[entryIndex]
             guard entry.diagnosticSessionID == sessionID else { continue }
             for recordIndex in entry.httpRecords.indices {
                 records.append(RecordLocation(
@@ -782,12 +987,12 @@ public final class PluginConsoleService: @unchecked Sendable {
 
     @MainActor
     private func removeConsoleHTTPRecord(id: UUID) {
-        for entryIndex in entries.indices {
-            guard let recordIndex = entries[entryIndex].httpRecords.firstIndex(where: {
+        for entryIndex in consoleBuffer.indices {
+            guard let recordIndex = consoleBuffer[entryIndex].httpRecords.firstIndex(where: {
                 $0.id == id
             }) else { continue }
-            entries[entryIndex].httpRecords.remove(at: recordIndex)
-            entries[entryIndex].omittedHTTPRecordCount += 1
+            consoleBuffer[entryIndex].httpRecords.remove(at: recordIndex)
+            consoleBuffer[entryIndex].omittedHTTPRecordCount += 1
             return
         }
     }
@@ -807,9 +1012,8 @@ public final class PluginConsoleService: @unchecked Sendable {
 
     @MainActor
     private func enforceDiagnosticBodyLimit(sessionID: UUID) {
-        var total = diagnosticBodyByteCount(sessionID: sessionID)
-        while total > Self.maxDiagnosticBodyBytesPerSession {
-            let overage = total - Self.maxDiagnosticBodyBytesPerSession
+        while diagnosticBuffer.bodyBytes > Self.maxDiagnosticBodyBytesPerSession {
+            let overage = diagnosticBuffer.bodyBytes - Self.maxDiagnosticBodyBytesPerSession
             guard let candidate = diagnosticBodyCandidates(sessionID: sessionID)
                 .filter({ $0.byteCount > Self.minimumRetainedBodyBytes })
                 .min(by: { lhs, rhs in
@@ -830,24 +1034,7 @@ public final class PluginConsoleService: @unchecked Sendable {
             summary.bodyTruncationCount += 1
             summary.bodyOmittedByteCount += omitted
             omissionSummaries[sessionID] = summary
-            total -= omitted
         }
-    }
-
-    @MainActor
-    private func diagnosticBodyByteCount(sessionID: UUID) -> Int {
-        diagnosticEntries.lazy
-            .filter { $0.diagnosticSessionID == sessionID }
-            .reduce(0) { total, entry in
-                total
-                    + (entry.requestBody?.utf8.count ?? 0)
-                    + (entry.responseBody?.utf8.count ?? 0)
-                    + entry.httpRecords.reduce(0) { httpTotal, record in
-                        httpTotal
-                            + (record.body?.utf8.count ?? 0)
-                            + (record.responseBody?.utf8.count ?? 0)
-                    }
-            }
     }
 
     @MainActor
@@ -855,8 +1042,8 @@ public final class PluginConsoleService: @unchecked Sendable {
         sessionID: UUID
     ) -> [DiagnosticBodyCandidate] {
         var candidates: [DiagnosticBodyCandidate] = []
-        for entryIndex in diagnosticEntries.indices {
-            let entry = diagnosticEntries[entryIndex]
+        for entryIndex in diagnosticBuffer.newestFirst {
+            let entry = diagnosticBuffer[entryIndex]
             guard entry.diagnosticSessionID == sessionID else { continue }
             let nonInvocationPriority = entry.kind == .invocation ? 1 : 0
             if let request = entry.requestBody {
@@ -908,41 +1095,41 @@ public final class PluginConsoleService: @unchecked Sendable {
 
         switch location {
         case .entryRequest(let entryIndex):
-            guard let text = diagnosticEntries[entryIndex].requestBody else { return 0 }
+            guard let text = diagnosticBuffer[entryIndex].requestBody else { return 0 }
             let result = truncated(text)
-            diagnosticEntries[entryIndex].requestBody = result.value
+            diagnosticBuffer[entryIndex].requestBody = result.value
             mirrorEntryBody(
-                id: diagnosticEntries[entryIndex].id,
+                id: diagnosticBuffer[entryIndex].id,
                 requestBody: result.value
             )
             return result.omitted
         case .entryResponse(let entryIndex):
-            guard let text = diagnosticEntries[entryIndex].responseBody else { return 0 }
+            guard let text = diagnosticBuffer[entryIndex].responseBody else { return 0 }
             let result = truncated(text)
-            diagnosticEntries[entryIndex].responseBody = result.value
+            diagnosticBuffer[entryIndex].responseBody = result.value
             mirrorEntryBody(
-                id: diagnosticEntries[entryIndex].id,
+                id: diagnosticBuffer[entryIndex].id,
                 responseBody: result.value
             )
             return result.omitted
         case .httpRequest(let entryIndex, let recordIndex):
-            guard let text = diagnosticEntries[entryIndex].httpRecords[recordIndex].body else {
+            guard let text = diagnosticBuffer[entryIndex].httpRecords[recordIndex].body else {
                 return 0
             }
             let result = truncated(text)
-            let recordID = diagnosticEntries[entryIndex].httpRecords[recordIndex].id
-            diagnosticEntries[entryIndex].httpRecords[recordIndex].body = result.value
-            diagnosticEntries[entryIndex].httpRecords[recordIndex].bodyWasTruncated = true
+            let recordID = diagnosticBuffer[entryIndex].httpRecords[recordIndex].id
+            diagnosticBuffer[entryIndex].httpRecords[recordIndex].body = result.value
+            diagnosticBuffer[entryIndex].httpRecords[recordIndex].bodyWasTruncated = true
             mirrorHTTPBody(id: recordID, requestBody: result.value)
             return result.omitted
         case .httpResponse(let entryIndex, let recordIndex):
-            guard let text = diagnosticEntries[entryIndex].httpRecords[recordIndex].responseBody else {
+            guard let text = diagnosticBuffer[entryIndex].httpRecords[recordIndex].responseBody else {
                 return 0
             }
             let result = truncated(text)
-            let recordID = diagnosticEntries[entryIndex].httpRecords[recordIndex].id
-            diagnosticEntries[entryIndex].httpRecords[recordIndex].responseBody = result.value
-            diagnosticEntries[entryIndex].httpRecords[recordIndex].responseBodyWasTruncated = true
+            let recordID = diagnosticBuffer[entryIndex].httpRecords[recordIndex].id
+            diagnosticBuffer[entryIndex].httpRecords[recordIndex].responseBody = result.value
+            diagnosticBuffer[entryIndex].httpRecords[recordIndex].responseBodyWasTruncated = true
             mirrorHTTPBody(id: recordID, responseBody: result.value)
             return result.omitted
         }
@@ -954,9 +1141,9 @@ public final class PluginConsoleService: @unchecked Sendable {
         requestBody: String? = nil,
         responseBody: String? = nil
     ) {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        if let requestBody { entries[index].requestBody = requestBody }
-        if let responseBody { entries[index].responseBody = responseBody }
+        guard let index = consoleSlots[id] else { return }
+        if let requestBody { consoleBuffer[index].requestBody = requestBody }
+        if let responseBody { consoleBuffer[index].responseBody = responseBody }
     }
 
     @MainActor
@@ -965,17 +1152,17 @@ public final class PluginConsoleService: @unchecked Sendable {
         requestBody: String? = nil,
         responseBody: String? = nil
     ) {
-        for entryIndex in entries.indices {
-            guard let recordIndex = entries[entryIndex].httpRecords.firstIndex(where: {
+        for entryIndex in consoleBuffer.indices {
+            guard let recordIndex = consoleBuffer[entryIndex].httpRecords.firstIndex(where: {
                 $0.id == id
             }) else { continue }
             if let requestBody {
-                entries[entryIndex].httpRecords[recordIndex].body = requestBody
-                entries[entryIndex].httpRecords[recordIndex].bodyWasTruncated = true
+                consoleBuffer[entryIndex].httpRecords[recordIndex].body = requestBody
+                consoleBuffer[entryIndex].httpRecords[recordIndex].bodyWasTruncated = true
             }
             if let responseBody {
-                entries[entryIndex].httpRecords[recordIndex].responseBody = responseBody
-                entries[entryIndex].httpRecords[recordIndex].responseBodyWasTruncated = true
+                consoleBuffer[entryIndex].httpRecords[recordIndex].responseBody = responseBody
+                consoleBuffer[entryIndex].httpRecords[recordIndex].responseBodyWasTruncated = true
             }
             return
         }
@@ -993,7 +1180,7 @@ public final class PluginConsoleService: @unchecked Sendable {
         case .highFrequency:
             summary.highFrequencyEntryCount += 1
         }
-        let omittedBodyBytes = entryBodyByteCount(entry)
+        let omittedBodyBytes = Self.entryBodyByteCount(entry)
         if omittedBodyBytes > 0 {
             summary.bodyTruncationCount += 1
             summary.bodyOmittedByteCount += omittedBodyBytes
@@ -1003,7 +1190,7 @@ public final class PluginConsoleService: @unchecked Sendable {
         omissionSummaries[sessionID] = summary
     }
 
-    private func entryBodyByteCount(_ entry: PluginConsoleEntry) -> Int {
+    private static func entryBodyByteCount(_ entry: PluginConsoleEntry) -> Int {
         (entry.requestBody?.utf8.count ?? 0)
             + (entry.responseBody?.utf8.count ?? 0)
             + entry.httpRecords.reduce(0) { total, record in
@@ -1015,14 +1202,14 @@ public final class PluginConsoleService: @unchecked Sendable {
 
     @MainActor
     private func compactConsoleEntry(id: UUID) {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        entries[index].requestBody = nil
-        entries[index].responseBody = nil
-        for recordIndex in entries[index].httpRecords.indices {
-            entries[index].httpRecords[recordIndex].body = nil
-            entries[index].httpRecords[recordIndex].bodyWasTruncated = true
-            entries[index].httpRecords[recordIndex].responseBody = nil
-            entries[index].httpRecords[recordIndex].responseBodyWasTruncated = true
+        guard let index = consoleSlots[id] else { return }
+        consoleBuffer[index].requestBody = nil
+        consoleBuffer[index].responseBody = nil
+        for recordIndex in consoleBuffer[index].httpRecords.indices {
+            consoleBuffer[index].httpRecords[recordIndex].body = nil
+            consoleBuffer[index].httpRecords[recordIndex].bodyWasTruncated = true
+            consoleBuffer[index].httpRecords[recordIndex].responseBody = nil
+            consoleBuffer[index].httpRecords[recordIndex].responseBodyWasTruncated = true
         }
     }
 }

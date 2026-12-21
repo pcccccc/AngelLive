@@ -321,9 +321,9 @@ final class RoomInfoViewModel {
         self.playerOption = option
         self.currentRoom = currentRoom
         self.appViewModel = appViewModel
-        let list = appViewModel.favoriteViewModel.roomList
         self.currentRoomIsLiked = appViewModel.pluginAvailability.hasAvailablePlugins
-            ? list.contains(currentRoom) : list.contains { $0.roomId == currentRoom.roomId }
+            ? appViewModel.favoriteViewModel.isFavorited(room: currentRoom)
+            : appViewModel.favoriteViewModel.roomList.contains { $0.roomId == currentRoom.roomId }
         self.roomType = roomType
         self.danmakuTranslationPipeline = DanmakuTranslationPipeline()
         getPlayArgs()
@@ -979,6 +979,7 @@ final class RoomInfoViewModel {
         // §6.2 清空去突发缓冲,避免陈旧弹幕在切房/断流后继续飞出
         danmuShootScheduler.reset()
         danmakuTranslationPipeline?.reset()
+        if usesFullUI { danmuCoordinator.invalidatePendingMessages() }
 
         danmuHintHideTask?.cancel()
         danmuHintHideTask = nil
@@ -1046,6 +1047,19 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
     func webSocketDidReceiveMessage(_ message: DanmakuDisplayMessage) {
         guard let danmakuTranslationPipeline else { return }
         let settings = appViewModel.danmuSettingsViewModel
+        if usesFullUI {
+            guard settings.showDanmu else { return }
+            danmakuTranslationPipeline.ingest(
+                message, danmuSettings: settings, isTranslationSuspended: isDanmakuTranslationSuspended,
+                onNativeTranslationFailure: { [weak self] _ in
+                    guard let self, self.appViewModel.pluginAvailability.hasAvailablePlugins else { return }
+                    self.showDanmuHint("原生翻译不可用，可在翻译与字幕设置中配置大模型。")
+                }
+            ) { [weak self] message in
+                self?.deliverDanmakuMessage(message)
+            }
+            return
+        }
         let originalText = message.text
         guard settings.showDanmu, !settings.shouldBlockDanmu(originalText) else { return }
         if isDanmakuTranslationSuspended {
@@ -1070,8 +1084,8 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
         let showColorDanmu = settings.showColorDanmu
         let alpha = settings.danmuAlpha
         let font = CGFloat(settings.danmuFontSize)
-        danmuShootScheduler.enqueue { [danmuCoordinator] in
-            danmuCoordinator.shoot(message, showColorDanmu: showColorDanmu, alpha: alpha, font: font)
+        danmuShootScheduler.enqueue { [danmuCoordinator, usesFullUI] in
+            danmuCoordinator.shoot(message, showColorDanmu: showColorDanmu, alpha: alpha, font: font, usesFullUI: usesFullUI)
         }
     }
     
@@ -1202,7 +1216,7 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
             currentPlayQualityString = "清晰度"
             currentPlayQualityQn = 0
             pendingLoginRequest = nil
-            currentRoomIsLiked = appViewModel.favoriteViewModel.roomList.contains(liveModel)
+            currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: liveModel)
             currentRoomLikeLoading = false
             showToast = false
         }

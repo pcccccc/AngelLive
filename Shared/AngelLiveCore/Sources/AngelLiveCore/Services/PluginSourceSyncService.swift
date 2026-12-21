@@ -14,7 +14,6 @@ import Observation
 // MARK: - CloudKit 配置
 
 private enum CloudPluginSourceFields {
-    static let containerIdentifier = "iCloud.icloud.dev.igod.simplelive"
     static let recordType = "plugin_sources"
     static let urlsField = "urls"
     static let updatedAtField = "updated_at"
@@ -98,8 +97,7 @@ public final class PluginSourceSyncService {
         sourceURLs: [String],
         shouldContinue: (@Sendable () throws -> Bool)? = nil
     ) async throws {
-        let container = CKContainer(identifier: CloudPluginSourceFields.containerIdentifier)
-        let database = container.privateCloudDatabase
+        let database = try LivePersistentSyncRetryExecutor.cloudContainer().privateCloudDatabase
         let recordID = CKRecord.ID(recordName: CloudPluginSourceFields.fixedRecordName)
 
         if sourceURLs.isEmpty {
@@ -139,14 +137,9 @@ public final class PluginSourceSyncService {
             return
         }
 
-        let container = CKContainer(identifier: CloudPluginSourceFields.containerIdentifier)
-        let database = container.privateCloudDatabase
-        let recordID = CKRecord.ID(recordName: CloudPluginSourceFields.fixedRecordName)
-
         do {
-            let record = try await database.record(for: recordID)
-            guard let urls = record[CloudPluginSourceFields.urlsField] as? [String],
-                  !urls.isEmpty else {
+            let urls = try await Self.fetchSourceURLs()
+            guard !userDismissedPrompt, !urls.isEmpty else {
                 hasSyncedSources = false
                 syncedSourceURLs = []
                 return
@@ -159,6 +152,13 @@ public final class PluginSourceSyncService {
             hasSyncedSources = false
             syncedSourceURLs = []
         }
+    }
+
+    private static func fetchSourceURLs() async throws -> [String] {
+        let database = try LivePersistentSyncRetryExecutor.cloudContainer().privateCloudDatabase
+        let recordID = CKRecord.ID(recordName: CloudPluginSourceFields.fixedRecordName)
+        let record = try await database.record(for: recordID)
+        return record[CloudPluginSourceFields.urlsField] as? [String] ?? []
     }
 
     // MARK: - 一键安装

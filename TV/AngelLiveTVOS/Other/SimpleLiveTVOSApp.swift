@@ -81,8 +81,7 @@ extension KFImage {
             .scaleFactor(displayScale)
             .serialize(by: TVImageCacheSerializer.thumbnail)
             .cacheOriginalImage()
-            .backgroundDecode()
-            .loadDiskFileSynchronously(false)
+            .visibleContentLoadingPolicy()
     }
 }
 
@@ -159,7 +158,7 @@ struct SimpleLiveTVOSApp: App {
         Task { await PlaylistSyncService.shared.start() }
         Task { await PlatformAppearanceSyncService.shared.start() }
         // 启动时将 Caches 中的插件同步到 App Group 容器（供 TopShelf 使用）
-        PluginAppGroupSync.syncToAppGroup()
+        Task(priority: .utility) { await PluginAppGroupSync.syncToAppGroupAsync() }
 
         KSOptions.logLevel = .error
         KSOptions.hudLog = false

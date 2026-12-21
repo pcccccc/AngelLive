@@ -16,18 +16,14 @@ struct StreamerInfoView: View {
     @Environment(RoomInfoViewModel.self) private var viewModel
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.presentToast) private var presentToast
+    @Environment(\.displayScale) private var displayScale
     @State private var isFavoriteAnimating = false
     @State private var showStreamerInfo = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 判断是否已收藏
     private var isFavorited: Bool {
-        favoriteModel.roomList.contains(where: { room in
-            if !viewModel.currentRoom.userId.isEmpty, !room.userId.isEmpty {
-                return room.liveType == viewModel.currentRoom.liveType && room.userId == viewModel.currentRoom.userId
-            }
-            return room.liveType == viewModel.currentRoom.liveType && room.roomId == viewModel.currentRoom.roomId
-        })
+        favoriteModel.isFavorited(room: viewModel.currentRoom)
     }
 
     var body: some View {
@@ -49,9 +45,7 @@ struct StreamerInfoView: View {
                         if !viewModel.currentRoom.userHeadImg.isEmpty,
                            let avatarURL = URL(string: viewModel.currentRoom.userHeadImg) {
                             KFAnimatedImage(avatarURL)
-                                .configure { view in
-                                    view.framePreloadCount = 2
-                                }
+                                .fullUIPlayerAvatar(diameter: 40, displayScale: displayScale)
                                 .placeholder {
                                     avatarFallback
                                 }

@@ -26,17 +26,14 @@ struct ShortDramaPlayerView: View {
         allowsAudioMixing: true
     )
     @State private var isPlaying = false
-    @State private var currentTime = 0.0
-    @State private var duration = 0.0
+    @State private var timeline = ShortDramaTimeline()
     @State private var videoNaturalSize: CGSize?
-    @State private var seekValue = 0.0
     @State private var isSeeking = false
     @State private var seekPlaybackID: UUID?
     @State private var resumeAfterSeek = false
     @State private var seekOriginTime = 0.0
     @State private var seekRequestID = UUID()
     @State private var seekCommitInFlight = false
-    @State private var seekPreview = SeekPreviewModel()
     @State private var orientation: ShortDramaOrientationController
     @State private var controlsVisible = true
     @State private var isLocked = false
@@ -245,7 +242,7 @@ struct ShortDramaPlayerView: View {
                 isSeeking = false
                 seekCommitInFlight = false
                 seekPlaybackID = nil
-                seekPreview.cancel()
+                timeline.preview.cancel()
                 videoNaturalSize = nil
                 showControls()
             }
@@ -261,7 +258,7 @@ struct ShortDramaPlayerView: View {
             persistCurrentProgress()
             isLeavingPage = true
             seekRequestID = UUID()
-            seekPreview.cancel()
+            timeline.preview.cancel()
             orientation.restore()
             panelAnimationToken = UUID()
             panelTransitioning = false
@@ -350,8 +347,7 @@ struct ShortDramaPlayerView: View {
 
             ZStack {
                 if isScrubbing {
-                    FullUIPlayerSeekReadout(time: seekValue, duration: duration, preview: seekPreview.state,
-                                            isHorizontalVideo: isHorizontalVideo)
+                    ShortDramaSeekReadout(timeline: timeline, isHorizontalVideo: isHorizontalVideo)
                         .transition(.opacity)
                 }
             }
@@ -953,115 +949,12 @@ struct ShortDramaPlayerView: View {
     }
 
     private func progressControl(portraitGeometry: GeometryProxy? = nil) -> some View {
-        let landscape = portraitGeometry == nil
-        let showsProgress = controlsAvailable && (controlsVisible || !landscape)
-        let showsProgressControls = showsProgress && controlsVisible
-        let visibilityAnimation: Animation? = !landscape && reduceMotion
-            ? nil : FullUIPlayerChrome.visibilityAnimation(showsProgressControls, reduceMotion: reduceMotion)
-
-        let slider = ShortDramaProgressSlider(
-            value: $seekValue,
-            range: 0...max(duration, 1),
-            isEnabled: canInteractWithProgress,
-            accessibilityLabel: "播放进度",
-            accessibilityValue: "\(fullUIPlayerTime(isSeeking ? seekValue : currentTime)) / \(fullUIPlayerTime(duration))",
-            onEditingChanged: { editing in
-                if editing { beginSeek() }
-            },
-            onCommit: commitSeek,
-            showsCompactTrack: !controlsVisible && !landscape,
-            onCancel: cancelSeek
+        ShortDramaProgressControl(
+            timeline: timeline, portraitGeometry: portraitGeometry,
+            controlsAvailable: controlsAvailable, controlsVisible: controlsVisible,
+            canInteractWithProgress: canInteractWithProgress, isSeeking: isSeeking, isScrubbing: isScrubbing,
+            beginSeek: beginSeek, updatePreview: updateSeekPreview, commitSeek: commitSeek, cancelSeek: cancelSeek
         )
-        .frame(maxWidth: .infinity)
-
-        return Group {
-            if let geometry = portraitGeometry {
-                let safeArea = geometry.safeAreaInsets
-                let fullSize = CGSize(
-                    width: geometry.size.width + safeArea.leading + safeArea.trailing,
-                    height: ShortDramaProgressSlider.hitHeight
-                )
-                PortraitProgressLayout(size: fullSize, safeArea: safeArea, controlsVisibility: controlsVisible ? 1 : 0) {
-                    progressTime(currentTime)
-                        .opacity(controlsVisible ? 1 : 0)
-                    slider
-                    progressTime(duration)
-                        .opacity(controlsVisible ? 1 : 0)
-                }
-                // Expand the GeometryReader's safe-area width to the full viewport.
-                .padding(EdgeInsets(
-                    top: 0, leading: -safeArea.leading, bottom: 0, trailing: -safeArea.trailing
-                ))
-            } else {
-                HStack(spacing: 8) {
-                    progressTime(currentTime)
-                    slider
-                    progressTime(duration)
-                }
-            }
-        }
-        .frame(height: ShortDramaProgressSlider.hitHeight)
-        .opacity(showsProgress ? 1 : 0)
-        .allowsHitTesting(canInteractWithProgress)
-        .accessibilityHidden(!canInteractWithProgress)
-        .animation(visibilityAnimation, value: showsProgressControls)
-        .onChange(of: currentTime) { _, newValue in
-            if !isSeeking { seekValue = min(max(newValue, 0), max(duration, 1)) }
-        }
-        .onChange(of: seekValue) { _, value in
-            if isSeeking, !seekCommitInFlight, let playback = model.playback {
-                seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: value)
-            }
-        }
-    }
-
-    private struct PortraitProgressLayout: Layout {
-        private static let edgeInset: CGFloat = 16
-        private static let labelSpacing: CGFloat = 8
-
-        let size: CGSize
-        let safeArea: EdgeInsets
-        var controlsVisibility: CGFloat
-
-        var animatableData: CGFloat {
-            get { controlsVisibility }
-            set { controlsVisibility = newValue }
-        }
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            size
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            let leading = safeArea.leading + Self.edgeInset
-            let trailing = safeArea.trailing + Self.edgeInset
-            let start = subviews[0]
-            let end = subviews[2]
-            let startWidth = start.sizeThatFits(.unspecified).width
-            let endWidth = end.sizeThatFits(.unspecified).width
-            let trackStart = bounds.minX + (leading + startWidth + Self.labelSpacing) * controlsVisibility
-            let trackEnd = bounds.maxX - (trailing + endWidth + Self.labelSpacing) * controlsVisibility
-
-            start.place(
-                at: CGPoint(x: bounds.minX + leading, y: bounds.midY), anchor: .leading, proposal: .unspecified
-            )
-            subviews[1].place(
-                at: CGPoint(x: trackStart, y: bounds.midY),
-                anchor: .leading,
-                proposal: ProposedViewSize(width: max(0, trackEnd - trackStart), height: bounds.height)
-            )
-            end.place(
-                at: CGPoint(x: bounds.maxX - trailing, y: bounds.midY), anchor: .trailing, proposal: .unspecified
-            )
-        }
-    }
-
-    private func progressTime(_ time: Double) -> some View {
-        FullUIPlayerTimeLabel(time: time)
-            .opacity(isScrubbing ? 0 : 1)
-            .animation(FullUIPlayerChrome.visibilityAnimation(!isScrubbing, reduceMotion: reduceMotion), value: isScrubbing)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
     @ViewBuilder private var episodeMetadata: some View {
@@ -1177,7 +1070,7 @@ struct ShortDramaPlayerView: View {
     }
 
     private var canSeek: Bool {
-        !seekCommitInFlight && duration.isFinite && duration > 0 && playerController.isSeekable(for: model.playback?.id)
+        !seekCommitInFlight && timeline.canSeek && playerController.isSeekable(for: model.playback?.id)
     }
 
     private var isHorizontalVideo: Bool {
@@ -1230,27 +1123,30 @@ struct ShortDramaPlayerView: View {
               model.beginScrubbing(playbackID: id) else { return }
         seekRequestID = UUID()
         seekPlaybackID = id
-        seekOriginTime = currentTime
+        seekOriginTime = timeline.currentTime
         resumeAfterSeek = playerController.wantsPlayback && !model.hasFinished
         isSeeking = true
         playerController.pause()
         showControls()
-        if let playback = model.playback {
-            seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: seekValue)
-        }
+        updateSeekPreview(timeline.seekValue)
+    }
+
+    private func updateSeekPreview(_ value: Double) {
+        guard isScrubbing, let playback = model.playback, seekPlaybackID == playback.id else { return }
+        timeline.preview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: value)
     }
 
     private func commitSeek(_ value: Double) {
         // Accessibility adjustments commit directly without a touch-down event.
         if !isSeeking { beginSeek() }
         guard isSeeking, !seekCommitInFlight, let id = seekPlaybackID else { return }
-        let target = min(max(value, 0), duration)
-        let sampledDuration = duration
+        let sampledDuration = timeline.duration
+        let target = min(max(value, 0), sampledDuration)
         let shouldResume = resumeAfterSeek
         let token = seekRequestID
         seekCommitInFlight = true
-        seekValue = target
-        seekPreview.endScrubbing()
+        timeline.seekValue = target
+        timeline.preview.endScrubbing()
         Task { @MainActor in
             let succeeded = await playerController.seek(to: target, playbackID: id)
             guard !isLeavingPage, seekRequestID == token, model.playback?.id == id else { return }
@@ -1268,8 +1164,13 @@ struct ShortDramaPlayerView: View {
             seekCommitInFlight = false
             isSeeking = false
             seekPlaybackID = nil
-            if succeeded { currentTime = target; seekValue = target }
-            else { seekValue = currentTime; showBoundary("未能调整播放进度，请重试") }
+            if succeeded {
+                timeline.currentTime = target
+                timeline.seekValue = target
+            } else {
+                timeline.seekValue = timeline.currentTime
+                showBoundary("未能调整播放进度，请重试")
+            }
             if canResume, scenePhase == .active, !model.hasFinished, panel == nil {
                 playerController.play()
             }
@@ -1285,14 +1186,14 @@ struct ShortDramaPlayerView: View {
         seekCommitInFlight = true
         isSeeking = false
         seekPlaybackID = nil
-        seekValue = seekOriginTime
-        seekPreview.endScrubbing()
+        timeline.seekValue = seekOriginTime
+        timeline.preview.endScrubbing()
         Task { @MainActor in
             guard !isLeavingPage, seekRequestID == token, model.playback?.id == id else { return }
             if scenePhase == .active { wasPlayingBeforeBackground = false }
             playerController.setDesiredPlayback(shouldResume && scenePhase == .active, applyImmediately: false)
             await model.completeScrubbing(
-                playbackID: id, targetTime: nil, duration: duration,
+                playbackID: id, targetTime: nil, duration: timeline.duration,
                 seekSucceeded: false, resumePlayback: shouldResume
             )
             guard !isLeavingPage, seekRequestID == token else { return }
@@ -1669,9 +1570,7 @@ struct ShortDramaPlayerView: View {
 
     private func observePlaybackTime(isActive: Bool) async {
         guard isActive, let id = model.playback?.id else {
-            currentTime = 0
-            duration = 0
-            seekValue = 0
+            timeline.reset()
             isPlaying = false
             return
         }
@@ -1689,13 +1588,15 @@ struct ShortDramaPlayerView: View {
                 let validDuration = sample.duration.isFinite && sample.duration > 0 ? sample.duration : 0
                 let validCurrent = model.hasFinished ? validDuration
                     : (sample.current.isFinite ? max(sample.current, 0) : 0)
-                duration = validDuration
-                currentTime = validDuration > 0 ? min(validCurrent, validDuration) : validCurrent
-                if !isSeeking { seekValue = min(currentTime, max(validDuration, 1)) }
+                if timeline.duration != validDuration { timeline.duration = validDuration }
+                timeline.currentTime = validDuration > 0 ? min(validCurrent, validDuration) : validCurrent
                 if !isSeeking {
+                    timeline.seekValue = min(timeline.currentTime, max(validDuration, 1))
                     model.recordProgress(id: id, position: sample.current, duration: sample.duration)
                 }
             }
+            let seekable = timeline.duration > 0 && playerController.isSeekable(for: id)
+            if timeline.canSeek != seekable { timeline.canSeek = seekable }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
     }
@@ -1790,6 +1691,157 @@ private struct ShortDramaEpisodeSwipeGestureState: Equatable {
     static let zero = Self()
 }
 
+@MainActor
+@Observable
+private final class ShortDramaTimeline {
+    var currentTime = 0.0
+    var duration = 0.0
+    var seekValue = 0.0
+    var canSeek = false
+    let preview = SeekPreviewModel()
+
+    func reset() {
+        currentTime = 0
+        duration = 0
+        seekValue = 0
+        canSeek = false
+    }
+}
+
+private struct ShortDramaSeekReadout: View {
+    let timeline: ShortDramaTimeline
+    let isHorizontalVideo: Bool
+
+    var body: some View {
+        FullUIPlayerSeekReadout(time: timeline.seekValue, duration: timeline.duration,
+                                preview: timeline.preview.state, isHorizontalVideo: isHorizontalVideo)
+    }
+}
+
+private struct ShortDramaProgressControl: View {
+    let timeline: ShortDramaTimeline
+    let portraitGeometry: GeometryProxy?
+    let controlsAvailable: Bool
+    let controlsVisible: Bool
+    let canInteractWithProgress: Bool
+    let isSeeking: Bool
+    let isScrubbing: Bool
+    let beginSeek: () -> Void
+    let updatePreview: (Double) -> Void
+    let commitSeek: (Double) -> Void
+    let cancelSeek: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        @Bindable var timeline = timeline
+        let landscape = portraitGeometry == nil
+        let showsProgress = controlsAvailable && (controlsVisible || !landscape)
+        let showsProgressControls = showsProgress && controlsVisible
+        let visibilityAnimation: Animation? = !landscape && reduceMotion
+            ? nil : FullUIPlayerChrome.visibilityAnimation(showsProgressControls, reduceMotion: reduceMotion)
+
+        let displayedTime = isSeeking ? timeline.seekValue : timeline.currentTime
+        let slider = ShortDramaProgressSlider(
+            value: $timeline.seekValue,
+            range: 0...max(timeline.duration, 1),
+            isEnabled: canInteractWithProgress,
+            accessibilityLabel: "播放进度",
+            accessibilityValue: "\(fullUIPlayerTime(displayedTime)) / \(fullUIPlayerTime(timeline.duration))",
+            onEditingChanged: { editing in
+                if editing { beginSeek() }
+            },
+            onCommit: commitSeek,
+            showsCompactTrack: !controlsVisible && !landscape,
+            onCancel: cancelSeek
+        )
+        .frame(maxWidth: .infinity)
+
+        Group {
+            if let geometry = portraitGeometry {
+                let safeArea = geometry.safeAreaInsets
+                let fullSize = CGSize(
+                    width: geometry.size.width + safeArea.leading + safeArea.trailing,
+                    height: ShortDramaProgressSlider.hitHeight
+                )
+                PortraitProgressLayout(size: fullSize, safeArea: safeArea, controlsVisibility: controlsVisible ? 1 : 0) {
+                    progressTime(timeline.currentTime)
+                        .opacity(controlsVisible ? 1 : 0)
+                    slider
+                    progressTime(timeline.duration)
+                        .opacity(controlsVisible ? 1 : 0)
+                }
+                // Expand the GeometryReader's safe-area width to the full viewport.
+                .padding(EdgeInsets(
+                    top: 0, leading: -safeArea.leading, bottom: 0, trailing: -safeArea.trailing
+                ))
+            } else {
+                HStack(spacing: 8) {
+                    progressTime(timeline.currentTime)
+                    slider
+                    progressTime(timeline.duration)
+                }
+            }
+        }
+        .frame(height: ShortDramaProgressSlider.hitHeight)
+        .opacity(showsProgress ? 1 : 0)
+        .allowsHitTesting(canInteractWithProgress)
+        .accessibilityHidden(!canInteractWithProgress)
+        .animation(visibilityAnimation, value: showsProgressControls)
+        .onChange(of: timeline.seekValue) { _, value in
+            if isScrubbing { updatePreview(value) }
+        }
+    }
+
+    private struct PortraitProgressLayout: Layout {
+        private static let edgeInset: CGFloat = 16
+        private static let labelSpacing: CGFloat = 8
+
+        let size: CGSize
+        let safeArea: EdgeInsets
+        var controlsVisibility: CGFloat
+
+        var animatableData: CGFloat {
+            get { controlsVisibility }
+            set { controlsVisibility = newValue }
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            size
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let leading = safeArea.leading + Self.edgeInset
+            let trailing = safeArea.trailing + Self.edgeInset
+            let start = subviews[0]
+            let end = subviews[2]
+            let startWidth = start.sizeThatFits(.unspecified).width
+            let endWidth = end.sizeThatFits(.unspecified).width
+            let trackStart = bounds.minX + (leading + startWidth + Self.labelSpacing) * controlsVisibility
+            let trackEnd = bounds.maxX - (trailing + endWidth + Self.labelSpacing) * controlsVisibility
+
+            start.place(
+                at: CGPoint(x: bounds.minX + leading, y: bounds.midY), anchor: .leading, proposal: .unspecified
+            )
+            subviews[1].place(
+                at: CGPoint(x: trackStart, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: max(0, trackEnd - trackStart), height: bounds.height)
+            )
+            end.place(
+                at: CGPoint(x: bounds.maxX - trailing, y: bounds.midY), anchor: .trailing, proposal: .unspecified
+            )
+        }
+    }
+
+    private func progressTime(_ time: Double) -> some View {
+        FullUIPlayerTimeLabel(time: time)
+            .opacity(isScrubbing ? 0 : 1)
+            .animation(FullUIPlayerChrome.visibilityAnimation(!isScrubbing, reduceMotion: reduceMotion), value: isScrubbing)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct ShortDramaPlayerSurface: View {
     let playback: ShortDramaPlayback
     let playbackRate: Float
@@ -1803,7 +1855,7 @@ private struct ShortDramaPlayerSurface: View {
 
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
     @State private var title = ""
-    @State private var options: KSOptions
+    @StateObject private var options: FullUIOnDemandPlayerOptions
     @State private var didReportReady = false
 
     init(
@@ -1827,25 +1879,17 @@ private struct ShortDramaPlayerSurface: View {
         self.onPlayingChanged = onPlayingChanged
         self.onVideoSize = onVideoSize
 
-        let options = PlayerOptions()
-        options.isAutoPlay = desiredPlayback && playback.resumePosition == nil
-        options.isLoopPlay = false
-        options.registerRemoteControll = false
-        options.startPlayRate = playbackRate
-        _options = State(initialValue: options)
-        _ = KSPlayerSessionConfigurator.apply(
-            quality: playback.quality,
-            to: options,
-            fallbackUserAgent: "libmpv",
-            liveReconnectPolicy: .applicationManaged
-        )
+        _options = StateObject(wrappedValue: FullUIOnDemandPlayerOptions(
+            quality: playback.quality, autoPlay: desiredPlayback && playback.resumePosition == nil,
+            rate: playbackRate, requiresAccurateSeek: false
+        ))
     }
 
     var body: some View {
         KSCorePlayerView(
             config: coordinator,
             url: playback.url,
-            options: options,
+            options: options.value,
             title: $title,
             subtitleDataSource: nil,
             onPlaybackStateChanged: handlePlayerState,

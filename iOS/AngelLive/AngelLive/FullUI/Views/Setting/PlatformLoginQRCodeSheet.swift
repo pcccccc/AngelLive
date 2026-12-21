@@ -7,7 +7,6 @@
 
 import SwiftUI
 import UIKit
-import CoreImage.CIFilterBuiltins
 import AngelLiveCore
 
 struct PlatformLoginSheet: View {
@@ -92,10 +91,9 @@ private struct PlatformLoginQRCodeSheet: View {
         switch service.state {
         case .idle, .creating:
             progressContent("正在创建二维码…")
-        case .presenting(let presentation):
-            challengeContent(presentation, scanned: false)
-        case .scanned(let presentation):
-            challengeContent(presentation, scanned: true)
+        case .presenting(let presentation), .scanned(let presentation):
+            let scanned = if case .scanned = service.state { true } else { false }
+            challengeContent(presentation, scanned: scanned)
         case .awaitingVerification(let presentation):
             verificationContent(presentation, isWorking: false)
         case .submittingVerification(let presentation):
@@ -228,11 +226,7 @@ private struct PlatformLoginQRCodeSheet: View {
     private func challengeContent(_ presentation: LoginChallengePresentation, scanned: Bool) -> some View {
         ScrollView {
             VStack(spacing: 20) {
-                Image(uiImage: qrCodeImage(presentation))
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 280, height: 280)
+                FullUIQRCodeImage(payload: presentation.qrContent, suppliedPNG: presentation.qrImageData, side: 280)
                     .padding(18)
                     .background(.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .accessibilityLabel("\(entry.displayName) 登录二维码")
@@ -348,29 +342,5 @@ private struct PlatformLoginQRCodeSheet: View {
         cancelBackgroundTimeout()
         service.cancel()
         dismiss()
-    }
-
-    private func qrCodeImage(_ presentation: LoginChallengePresentation) -> UIImage {
-        if let data = presentation.qrImageData, let image = UIImage(data: data) {
-            return image
-        }
-        return PlatformLoginQRCodeGenerator.generate(from: presentation.qrContent)
-    }
-}
-
-private enum PlatformLoginQRCodeGenerator {
-    static func generate(from string: String) -> UIImage {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        filter.correctionLevel = "M"
-        let output = filter.outputImage?.transformed(
-            by: CGAffineTransform(scaleX: 10, y: 10)
-        )
-        let context = CIContext()
-        guard let output,
-              let cgImage = context.createCGImage(output, from: output.extent) else {
-            return UIImage(systemName: "xmark.circle") ?? UIImage()
-        }
-        return UIImage(cgImage: cgImage)
     }
 }

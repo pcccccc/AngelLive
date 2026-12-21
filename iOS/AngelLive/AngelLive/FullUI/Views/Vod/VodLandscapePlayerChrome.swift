@@ -13,7 +13,7 @@ extension VodLandscapePlayerView {
                     controlStack(width: size.width, layout: layout)
                     centerOverlay
                     if drawer == nil {
-                        feedback
+                        VodLandscapeFeedback(boosted: boosted, adjustment: adjustment, notice: notice)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .padding(.top, layout.insets.top + FullUIPlayerChrome.controlSize + 8)
                     }
@@ -22,7 +22,7 @@ extension VodLandscapePlayerView {
                 if isLocked || showsChrome && model.playback != nil {
                     FullUILandscapePlayerLock(isLocked: isLocked) {
                         isLocked.toggle()
-                        adjustment = nil
+                        adjustment.clear()
                         showControls()
                     }
                     .position(x: layout.lockInset + FullUIPlayerChrome.controlSize / 2, y: size.height / 2)
@@ -53,8 +53,8 @@ extension VodLandscapePlayerView {
             if showsChrome || seek != nil {
                 VStack(spacing: 0) {
                     VodLandscapeProgressRow(
-                        clock: $clock, seek: $seek, cues: { Array(Set([introEnd, creditsStart].compactMap { $0 })) },
-                        canSeek: { canSeek }, onChange: trackSeek, onEnd: finishSeek
+                        clock: clock, seek: seek, cues: { Array(Set([introEnd, creditsStart].compactMap { $0 })) },
+                        canSeek: canSeek, onChange: trackSeek, onEnd: finishSeek
                     )
                     .modifier(VodChromeVisibility(isVisible: drawer == nil && hasPlayback))
                     bottomBar(hasPlayback: hasPlayback, hasEpisodeCatalog: hasEpisodeCatalog)
@@ -180,23 +180,7 @@ extension VodLandscapePlayerView {
     private var centerOverlay: some View {
         if drawer == nil {
             if let seek {
-                FullUIPlayerSeekReadout(time: seek.target, duration: seek.duration, preview: seekPreview.state,
-                                        isHorizontalVideo: true)
-                    .overlay(alignment: .bottom) {
-                        if seek.fromPicture {
-                            let delta = seek.target - seek.origin
-                            Text(seek.cancelling ? "松开取消跳转"
-                                 : "\(delta < 0 ? "−" : "+")\(fullUIPlayerTime(abs(delta))) · 上滑取消")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(seek.cancelling ? .red : .black.opacity(0.65), in: Capsule())
-                                .alignmentGuide(.bottom) { $0[.top] - 8 }
-                        }
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                VodLandscapeSeekReadout(seek: seek, preview: seekPreview)
             } else if let error = model.errorMessage {
                 VStack(spacing: 8) {
                     Text(verbatim: error).font(.subheadline)
@@ -258,39 +242,6 @@ extension VodLandscapePlayerView {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { creditsHeight = $0 }
     }
 
-    @ViewBuilder
-    private var feedback: some View {
-        if boosted {
-            feedbackPill("2.0× 倍速播放中")
-        } else if let adjustment {
-            HStack(spacing: 8) {
-                Image(systemName: adjustment.icon)
-                ProgressView(value: adjustment.value).tint(.white).frame(width: 72)
-            }
-            .font(.subheadline)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .foregroundStyle(.white)
-            .fullUIPlayerGlass(in: Capsule(), interactive: false)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(adjustment.title)
-            .accessibilityValue(adjustment.value.formatted(.percent.precision(.fractionLength(0))))
-            .allowsHitTesting(false)
-        } else if let notice {
-            feedbackPill(notice)
-        }
-    }
-
-    private func feedbackPill(_ message: String) -> some View {
-        Text(verbatim: message)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .fullUIPlayerGlass(in: Capsule(), interactive: false)
-            .allowsHitTesting(false)
-    }
-
     func drawerWidth(in geometry: GeometryProxy) -> CGFloat {
         let safeArea = geometry.safeAreaInsets
         let fullWidth = geometry.size.width + safeArea.leading + safeArea.trailing
@@ -329,11 +280,74 @@ extension VodLandscapePlayerView {
     }
 }
 
+private struct VodLandscapeSeekReadout: View {
+    let seek: VodLandscapePlayerView.SeekInteraction
+    let preview: SeekPreviewModel
+
+    var body: some View {
+        FullUIPlayerSeekReadout(time: seek.target, duration: seek.duration, preview: preview.state,
+                                isHorizontalVideo: true)
+            .overlay(alignment: .bottom) {
+                if seek.fromPicture {
+                    let delta = seek.target - seek.origin
+                    Text(seek.cancelling ? "松开取消跳转"
+                         : "\(delta < 0 ? "−" : "+")\(fullUIPlayerTime(abs(delta))) · 上滑取消")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(seek.cancelling ? .red : .black.opacity(0.65), in: Capsule())
+                        .alignmentGuide(.bottom) { $0[.top] - 8 }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct VodLandscapeFeedback: View {
+    let boosted: Bool
+    let adjustment: VodLandscapePlayerView.AdjustmentFeedback
+    let notice: String?
+
+    var body: some View {
+        if boosted {
+            feedbackPill("2.0× 倍速播放中")
+        } else if let adjustment = adjustment.value {
+            HStack(spacing: 8) {
+                Image(systemName: adjustment.icon)
+                ProgressView(value: adjustment.value).tint(.white).frame(width: 72)
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .foregroundStyle(.white)
+            .fullUIPlayerGlass(in: Capsule(), interactive: false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(adjustment.title)
+            .accessibilityValue(adjustment.value.formatted(.percent.precision(.fractionLength(0))))
+            .allowsHitTesting(false)
+        } else if let notice {
+            feedbackPill(notice)
+        }
+    }
+
+    private func feedbackPill(_ message: String) -> some View {
+        Text(verbatim: message)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .fullUIPlayerGlass(in: Capsule(), interactive: false)
+            .allowsHitTesting(false)
+    }
+}
+
 private struct VodLandscapeProgressRow: View {
-    @Binding var clock: VodLandscapePlayerView.PlaybackClock
-    @Binding var seek: VodLandscapePlayerView.SeekInteraction?
+    let clock: VodLandscapePlayerView.PlaybackClock
+    let seek: VodLandscapePlayerView.SeekInteraction?
     let cues: () -> [Double]
-    let canSeek: () -> Bool
+    let canSeek: Bool
     let onChange: (Double) -> Void
     let onEnd: (Double?) -> Void
 
@@ -344,7 +358,7 @@ private struct VodLandscapeProgressRow: View {
                 .offset(y: VodProgressTrack.baselineOffset)
                 .accessibilityHidden(true)
             VodProgressTrack(time: time, duration: clock.duration, cues: cues(),
-                             isScrubbing: seek != nil, isEnabled: canSeek() && seek?.fromPicture != true,
+                             isScrubbing: seek != nil, isEnabled: canSeek && seek?.fromPicture != true,
                              onChange: onChange, onEnd: onEnd)
             FullUIPlayerTimeLabel(time: clock.duration)
                 .offset(y: VodProgressTrack.baselineOffset)

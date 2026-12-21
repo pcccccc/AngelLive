@@ -77,9 +77,10 @@ struct ContentView: View {
 
             // 本地缓存可在完整同步前恢复 Top Shelf；空缓存不应覆盖已有共享快照。
             if appViewModel.favoriteViewModel.roomList.isEmpty {
-                let cachedFavorites =  await FavoriteLocalStore.shared.load()
+                let version = appViewModel.favoriteViewModel.listVersion
+                let cachedFavorites = await FavoriteLocalStore.shared.load()
                 guard !Task.isCancelled, presentsFullUI, scenePhase == .active else { return }
-                if !cachedFavorites.isEmpty {
+                if version == appViewModel.favoriteViewModel.listVersion, !cachedFavorites.isEmpty {
                     TopShelfManager.publish(favorites: cachedFavorites)
                 }
             } else {
@@ -92,8 +93,11 @@ struct ContentView: View {
             TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
         }
         .onChange(of: scenePhase) { _, newPhase in
-            guard presentsFullUI, hasLoadedTopShelfFavorites else { return }
-            guard newPhase == .inactive || newPhase == .background else { return }
+            guard presentsFullUI else { return }
+            if newPhase == .background {
+                Task { await flushPendingWrites() }
+            }
+            guard hasLoadedTopShelfFavorites, newPhase == .inactive || newPhase == .background else { return }
             TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
         }
         .onChange(of: presentsFullUI) { wasFullUI, isFullUI in
@@ -138,34 +142,14 @@ struct ContentView: View {
             }
         }
         .task(id: appViewModel.pluginAvailability.hasCheckedAvailability, priority: .utility) {
-            let availability = appViewModel.pluginAvailability
-            let manager = appViewModel.pluginSourceManager
-            guard availability.hasCheckedAvailability, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
-
-            // 让首页和收藏先渲染，再检查插件更新。
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
-            await manager.refreshAvailableUpdates()
-            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.isManagementBusy else { return }
-
-            let updatableIds = availability.installedPluginIds.filter { manager.canAttemptSilentUpdate(for: $0) }
-            guard !updatableIds.isEmpty else { return }
-            presentUpdateToast(success: true, title: "有 \(updatableIds.count) 个插件需要更新，正在更新...")
-            let successCount = await manager.updateAllPlugins(
-                pluginIds: updatableIds, allowInteractiveConsent: false
+            await PluginSilentStartupUpdater.run(
+                availability: appViewModel.pluginAvailability,
+                manager: appViewModel.pluginSourceManager,
+                onStart: { presentUpdateToast(success: true, title: "有 \($0) 个插件需要更新，正在更新...") },
+                onRefresh: { Task { await PluginAppGroupSync.syncToAppGroupAsync() } },
+                onSuccess: { presentUpdateToast(success: true, title: "\($0) 个插件已更新完成") },
+                onFailure: { presentUpdateToast(success: false, title: "插件更新失败") }
             )
-            let succeededIds = manager.updateBatch.succeededPluginIds
-            let failedIds = manager.updateBatch.failedPluginIds
-            if failedIds.isEmpty { manager.updateBatch.clearResult() }
-
-            if !succeededIds.isEmpty {
-                await availability.refreshAfterPluginUpdates(updatedPluginIds: succeededIds)
-                if !Task.isCancelled {
-                    presentUpdateToast(success: true, title: "\(successCount) 个插件已更新完成")
-                }
-            } else if !failedIds.isEmpty, !Task.isCancelled {
-                presentUpdateToast(success: false, title: "插件更新失败")
-            }
         }
         .alert("检测到云端插件", isPresented: $showPluginSyncPrompt) {
             Button("一键安装") {
@@ -365,6 +349,16 @@ struct ContentView: View {
                 .tag(3)
                 .environment(appViewModel)
         }
+    }
+
+    private func flushPendingWrites() async {
+        await appViewModel.historyViewModel.flush()
+        do { try await PlatformAppearanceStore.shared.flush() }
+        catch { Logger.warning("Failed to flush platform appearance.", category: .app) }
+        do { try await ShortDramaProgressStore.shared.flushPendingWrites() }
+        catch { Logger.warning("Failed to flush short drama progress.", category: .app) }
+        do { try await VodProgressStore.shared.flushPendingWrites() }
+        catch { Logger.warning("Failed to flush on-demand progress.", category: .app) }
     }
 
     private var updateToastLabel: some View {

@@ -15,8 +15,7 @@ struct FavoriteMainView: View {
     @Environment(AppState.self) private var appViewModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var timer: Timer?
-    @State private var second = 0
+    @State private var inactiveSince: ContinuousClock.Instant?
     @State private var firstLoad = true
     @State private var isVisible = false
     @State private var isManualRefreshRunning = false
@@ -89,7 +88,6 @@ struct FavoriteMainView: View {
         .onChange(of: favorites.listVersion) { _, _ in
             // 慢请求在前台预算结束后仍会回写，播放列表也要跟随这些增量结果。
             liveViewModel.roomList = favorites.roomList
-            TopShelfManager.notifyContentChanged()
         }
         .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.favoriteRefresh)) { _ in
             // currentRoom 在卡片聚焦时就已赋值，不能用来判断播放器是否覆盖了列表。
@@ -97,11 +95,13 @@ struct FavoriteMainView: View {
             getViewStateAndFavoriteList(manual: true)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .inactive && isVisible && coveredRooms == nil {
-                startTimer()
-            } else if phase == .active {
-                stopTimer()
-                if second > 300 && canRefresh { getViewStateAndFavoriteList() }
+            if phase == .active {
+                defer { inactiveSince = nil }
+                if let inactiveSince, inactiveSince.duration(to: .now) > .seconds(300), canRefresh {
+                    getViewStateAndFavoriteList()
+                }
+            } else if inactiveSince == nil, isVisible, coveredRooms == nil {
+                inactiveSince = .now
             }
         }
         .onAppear {
@@ -114,7 +114,7 @@ struct FavoriteMainView: View {
         }
         .onDisappear {
             isVisible = false
-            stopTimer()
+            inactiveSince = nil
         }
     }
 
@@ -286,22 +286,10 @@ struct FavoriteMainView: View {
                 await favorites.syncWithActor()
             }
             liveViewModel.roomList = favorites.roomList
-            second = 0
-            TopShelfManager.notifyContentChanged()
+            if appViewModel.pluginAvailability.hasAvailablePlugins {
+                TopShelfManager.publish(favorites: favorites.roomList)
+            }
         }
-    }
-
-    private func startTimer() {
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            // scheduledTimer 在当前主 RunLoop 注册，回调始终在主线程。
-            MainActor.assumeIsolated { second += 1 }
-        }
-    }
-
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
     }
 }
 

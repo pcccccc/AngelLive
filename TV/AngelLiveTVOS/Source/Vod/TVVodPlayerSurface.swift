@@ -18,7 +18,7 @@ struct TVVodPlayerSurface: View {
     let onState: () -> Void
 
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
-    @State private var options: KSOptions
+    @StateObject private var configuration: TVEpisodePlayerConfiguration
 
     init(playback: VodResolvedPlayback, model: VodPlaybackModel, controller: KSOnDemandPlayerController,
          playbackSession: KSPlayerPlaybackSession, rate: Float, pictureMode: TVPlayerAspectMode,
@@ -33,20 +33,14 @@ struct TVVodPlayerSurface: View {
         self.subtitleBottomOffset = subtitleBottomOffset
         self.shouldPlay = shouldPlay
         self.onState = onState
-        let options = PlayerOptions()
-        options.syncSystemRate = SettingStore().syncSystemRate
-        options.isAutoPlay = shouldPlay && playback.resumePosition == nil
-        options.isLoopPlay = false
-        options.registerRemoteControll = false
-        options.isAccurateSeek = true
-        options.startPlayRate = rate
-        _ = KSPlayerSessionConfigurator.apply(quality: playback.quality, to: options, fallbackUserAgent: "libmpv",
-                                              liveReconnectPolicy: .applicationManaged)
-        _options = State(initialValue: options)
+        _configuration = StateObject(wrappedValue: TVEpisodePlayerConfiguration(
+            quality: playback.quality, rate: rate, autoplay: shouldPlay && playback.resumePosition == nil,
+            accurateSeek: true
+        ))
     }
 
     var body: some View {
-        KSVideoPlayer(coordinator: coordinator, url: playback.url, options: options)
+        KSVideoPlayer(coordinator: coordinator, url: playback.url, options: configuration.options)
             .onStateChanged(updateState)
             .onFinish(finish)
             .allowsHitTesting(false)
@@ -55,7 +49,7 @@ struct TVVodPlayerSurface: View {
                 guard model.playback?.id == playback.id else { return }
                 coordinator.playbackRate = rate
                 controller.attach(coordinator, playbackID: playback.id, url: playback.url,
-                                  subtitles: playback.subtitles, userAgent: options.userAgent,
+                                  subtitles: playback.subtitles, userAgent: configuration.options.userAgent,
                                   resumePosition: playback.resumePosition, desiredPlayback: shouldPlay)
                 if let layer = coordinator.playerLayer { updateState(layer, layer.state) }
             }

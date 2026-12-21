@@ -23,7 +23,7 @@ struct VerticalLiveControllerView: View {
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isIPadFullscreen) private var isIPadFullscreen: Binding<Bool>
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.presentToast) private var presentToast
     @Environment(\.verticalLiveControlsVisible) private var controlsVisible
     @Environment(\.verticalLiveControlPopupPresented) private var controlPopupPresented
@@ -40,12 +40,7 @@ struct VerticalLiveControllerView: View {
 
     /// 判断是否已收藏
     private var isFavorited: Bool {
-        favoriteModel.roomList.contains(where: { room in
-            if !viewModel.currentRoom.userId.isEmpty, !room.userId.isEmpty {
-                return room.liveType == viewModel.currentRoom.liveType && room.userId == viewModel.currentRoom.userId
-            }
-            return room.liveType == viewModel.currentRoom.liveType && room.roomId == viewModel.currentRoom.roomId
-        })
+        favoriteModel.isFavorited(room: viewModel.currentRoom)
     }
 
     init(
@@ -65,7 +60,7 @@ struct VerticalLiveControllerView: View {
                 ZStack {
                     topBar(availableWidth: geometry.size.width)
 
-                    bottomLeftArea(maximumWidth: max(0, geometry.size.width
+                    VerticalLiveChatOverlay(maximumWidth: max(0, geometry.size.width
                         - 2 * FullUIPlayerChrome.inset - railWidth - 8))
                         .allowsHitTesting(false)
 
@@ -180,28 +175,6 @@ struct VerticalLiveControllerView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    // MARK: - 左下角区域：弹幕气泡
-
-    private func bottomLeftArea(maximumWidth: CGFloat) -> some View {
-        let usesAvoidance = viewModel.danmuSettings.avoidanceMode != .off
-        let bubbleWidth = usesAvoidance ? maximumWidth * 0.85 : maximumWidth
-
-        return VStack {
-            Spacer()
-
-            VStack(alignment: .leading, spacing: 8) {
-                if scenePhase == .active {
-                    ForEach(viewModel.danmuMessages.suffix(usesAvoidance ? 3 : 6)) { message in
-                        ChatBubbleView(message: message, wrapsAllText: usesAvoidance)
-                    }
-                }
-            }
-            .frame(maxWidth: bubbleWidth, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, FullUIPlayerChrome.inset)
-        }
-    }
-
     // MARK: - Helper Methods
 
     private var avatar: some View {
@@ -209,7 +182,7 @@ struct VerticalLiveControllerView: View {
             if !viewModel.currentRoom.userHeadImg.isEmpty,
                let avatarURL = URL(string: viewModel.currentRoom.userHeadImg) {
                 KFAnimatedImage(avatarURL)
-                    .configure { view in view.framePreloadCount = 2 }
+                    .fullUIPlayerAvatar(diameter: Self.avatarSize, displayScale: displayScale)
                     .placeholder { verticalAvatarFallback }
                     .aspectRatio(contentMode: .fill)
             } else {
@@ -364,6 +337,32 @@ struct VerticalLiveControllerView: View {
     private func activatePlaybackSurface() -> Bool {
         guard let surfaceID = viewModel.playbackSurfaceID else { return false }
         return PlaybackSessionRegistry.shared.activate(surfaceID)
+    }
+}
+
+private struct VerticalLiveChatOverlay: View {
+    @Environment(RoomInfoViewModel.self) private var viewModel
+    @Environment(\.scenePhase) private var scenePhase
+    let maximumWidth: CGFloat
+
+    var body: some View {
+        let usesAvoidance = viewModel.danmuSettings.avoidanceMode != .off
+        let bubbleWidth = usesAvoidance ? maximumWidth * 0.85 : maximumWidth
+
+        VStack {
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 8) {
+                if scenePhase == .active {
+                    ForEach(viewModel.danmuMessages.rows.suffix(usesAvoidance ? 3 : 6)) { message in
+                        ChatBubbleView(message: message, wrapsAllText: usesAvoidance)
+                    }
+                }
+            }
+            .frame(maxWidth: bubbleWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, FullUIPlayerChrome.inset)
+        }
     }
 }
 

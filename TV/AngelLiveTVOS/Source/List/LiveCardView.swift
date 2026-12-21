@@ -862,7 +862,7 @@ private struct CardFavoriteMenuButton<OriginalLinkButton: View>: View {
 
     var body: some View {
         let favorites = appViewModel.favoriteViewModel
-        let isFavorite = favorites.indexOfFavorite(room, in: favorites.roomList) != nil
+        let isFavorite = favorites.isFavorited(room: room)
         let favoriteButton = Button(role: isFavorite ? .destructive : nil) {
             Task {
                 do {
@@ -879,7 +879,9 @@ private struct CardFavoriteMenuButton<OriginalLinkButton: View>: View {
                         try await favorites.addFavorite(room: favorite)
                     }
                     presentToast(true, isFavorite ? "取消收藏成功" : "收藏成功")
-                    TopShelfManager.notifyContentChanged()
+                    if appViewModel.pluginAvailability.hasAvailablePlugins {
+                        TopShelfManager.publish(favorites: favorites.roomList)
+                    }
                 } catch {
                     presentToast(false, FavoriteService.formatErrorCode(error: error))
                 }

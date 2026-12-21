@@ -1,5 +1,6 @@
 import SwiftUI
 #if canImport(KSPlayer)
+import AngelLiveCore
 import AngelLiveDependencies
 #endif
 
@@ -14,6 +15,81 @@ extension View {
 }
 
 #if canImport(KSPlayer)
+/// The surface's playback UUID owns these options. StateObject defers construction
+/// until SwiftUI mounts the surface, even when a parent rebuilds its view value.
+@MainActor
+final class TVEpisodePlayerConfiguration: ObservableObject {
+    let options = PlayerOptions()
+
+    init(quality: LiveQualityDetail, rate: Float, autoplay: Bool, accurateSeek: Bool) {
+        options.syncSystemRate = SettingStore().syncSystemRate
+        options.isAutoPlay = autoplay
+        options.isLoopPlay = false
+        options.registerRemoteControll = false
+        if accurateSeek { options.isAccurateSeek = true }
+        options.startPlayRate = rate
+        _ = KSPlayerSessionConfigurator.apply(quality: quality, to: options, fallbackUserAgent: "libmpv",
+                                              liveReconnectPolicy: .applicationManaged)
+    }
+}
+
+@MainActor
+@Observable
+final class TVPlaybackClock {
+    var position = 0.0
+    var duration = 0.0 {
+        didSet {
+            if (oldValue > 0) != (duration > 0) { hasDuration = duration > 0 }
+        }
+    }
+    private(set) var hasDuration = false
+
+    // The short-drama controls observe only transitions into and out of a
+    // preview. Repeated remote adjustments update the readout and the track.
+    var isSeeking = false
+    var resumeAfterSeek = false
+    var scrubTarget: Double? {
+        didSet {
+            if (oldValue == nil) != (scrubTarget == nil) { isScrubbing = scrubTarget != nil }
+        }
+    }
+    private(set) var isScrubbing = false
+}
+
+/// Only the metadata and timeline observe elapsed time, including with controls hidden.
+struct TVPlaybackMetadata: ViewModifier {
+    let clock: TVPlaybackClock
+    let item: @MainActor (Double, Double) -> TVNowPlayingManager.Item?
+
+    func body(content: Content) -> some View {
+        content.tvNowPlaying(item(clock.duration, clock.position))
+    }
+}
+
+struct TVPlaybackTimelineButton<Control: Hashable>: View {
+    let clock: TVPlaybackClock
+    let scrubTarget: @MainActor () -> Double?
+    var cues: [Double] = []
+    let focus: FocusState<Control?>.Binding
+    let item: Control
+    let disabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let target = scrubTarget()
+        Button(action: action) {
+            TVPlayerTimeline(elapsed: clock.position, duration: clock.duration, target: target,
+                             isFocused: focus.wrappedValue == item, cues: cues)
+        }
+        .buttonStyle(TVFullUIHiddenControlButtonStyle())
+        .focused(focus, equals: item)
+        .focusSection()
+        .disabled(disabled)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(tvPlayerTimeLabel(target ?? clock.position))，总时长 \(tvPlayerTimeLabel(clock.duration))")
+    }
+}
+
 struct TVPlayerTimeline: View {
     static let height = TVFullUILayout.minControlSize
     static let buttonGap: CGFloat = 13

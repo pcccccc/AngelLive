@@ -58,9 +58,7 @@ struct StreamerInfoSheet: View {
             // 主播头像
             if let avatarURL = URL(string: room.userHeadImg), !room.userHeadImg.isEmpty {
                 KFAnimatedImage(avatarURL)
-                    .configure { view in
-                        view.framePreloadCount = 2
-                    }
+                    .fullUIPlayerAvatar(diameter: 80, displayScale: displayScale)
                     .placeholder {
                         Circle()
                             .fill(.quaternary)

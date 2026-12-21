@@ -1,6 +1,5 @@
 #if canImport(KSPlayer)
 import AVFAudio
-import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -18,8 +17,8 @@ struct VodPlayerGestures: View {
 
     @Environment(\.fullUIWindowContext) private var windowContext
     @Environment(\.playerBackAction) private var backAction
-    @State private var systemVolume = MPVolumeView()
-    @State private var volumeObserver = VolumeButtonObserver()
+    @State private var systemVolume = HostedPlayerVolumeControl()
+    @State private var volumeObserver: VolumeButtonObserver?
     @State private var drag: Drag?
     @State private var boosting = false
     @GestureState private var hasDrag = false
@@ -87,7 +86,7 @@ struct VodPlayerGestures: View {
         .accessibilityHidden(true)
         .background(alignment: .topLeading) {
             if allowsAdjustments {
-                VolumeViewWrapper(volumeView: systemVolume)
+                HostedPlayerVolumeView(control: systemVolume)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
                     .allowsHitTesting(false)
@@ -96,8 +95,10 @@ struct VodPlayerGestures: View {
         .onChange(of: isEnabled && allowsAdjustments, initial: true) { _, listening in
             if listening {
                 let action = onAdjustment
-                volumeObserver.onChange = { value in action(.volume(Double(value))) }
-                volumeObserver.start()
+                let observer = volumeObserver ?? VolumeButtonObserver()
+                volumeObserver = observer
+                observer.onChange = { value in action(.volume(Double(value))) }
+                observer.start()
             } else {
                 stopObservingVolume()
             }
@@ -134,6 +135,7 @@ struct VodPlayerGestures: View {
                         if value.startLocation.x < size.width / 2, let screen = windowContext?.window?.windowScene?.screen {
                             drag = .brightness(screen.brightness)
                         } else if value.startLocation.x >= size.width / 2 {
+                            systemVolume.prepareVolumeSlider()
                             drag = .volume(AVAudioSession.sharedInstance().outputVolume)
                         }
                     } else if max(x, y) >= 24 {
@@ -149,7 +151,7 @@ struct VodPlayerGestures: View {
                     onAdjustment(.brightness(Double(brightness)))
                 case .volume(let initial):
                     let volume = min(max(initial - Float(value.translation.height / size.height), 0), 1)
-                    if let slider = systemVolume.subviews.compactMap({ $0 as? UISlider }).first {
+                    if let slider = systemVolume.slider {
                         slider.setValue(volume, animated: false)
                         slider.sendActions(for: .valueChanged)
                     }
@@ -177,8 +179,8 @@ struct VodPlayerGestures: View {
     }
 
     private func stopObservingVolume() {
-        volumeObserver.stop()
-        volumeObserver.onChange = nil
+        volumeObserver?.stop()
+        volumeObserver?.onChange = nil
     }
 }
 #endif

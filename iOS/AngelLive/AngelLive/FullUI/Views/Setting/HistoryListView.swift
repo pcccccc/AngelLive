@@ -10,6 +10,15 @@ import SharedAssets
 import AngelLiveCore
 import AngelLiveDependencies
 
+nonisolated private struct HistoryRefreshRequest: Equatable {
+    let rooms: [LiveModel]
+    let catalogRevision: UInt
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.catalogRevision == rhs.catalogRevision && lhs.rooms.matchesRoomListContent(rhs.rooms)
+    }
+}
+
 struct HistoryListView: View {
     @Environment(HistoryModel.self) private var historyModel
     @Environment(\.displayScale) private var displayScale
@@ -19,25 +28,27 @@ struct HistoryListView: View {
     @State private var progressStore: ShortDramaProgressStore
     @State private var historyError: String?
     @State private var liveRooms: [LiveModel] = []
-    @State private var classification: ShortDramaHistoryClassification?
+    @State private var classification: (request: HistoryRefreshRequest, snapshot: ShortDramaHistoryClassification)?
 
     init(progressStore: ShortDramaProgressStore = .shared, catalogRevision: UInt = 0) {
         _progressStore = State(initialValue: progressStore)
         self.catalogRevision = catalogRevision
     }
 
-    private func refreshHistory() {
-        let rooms = historyModel.watchList
-        let snapshot = progressStore.historyClassification(for: rooms)
-        classification = snapshot
-        progressStore.loadHistory(legacyRooms: rooms, classification: snapshot)
-        liveRooms = progressStore.liveHistory(from: rooms, classification: snapshot)
+    private func refreshHistory(_ request: HistoryRefreshRequest) async {
+        let snapshot = await progressStore.historyClassificationAsync(for: request.rooms)
+        guard !Task.isCancelled, request.rooms.matchesRoomListContent(historyModel.watchList) else { return }
+        await progressStore.loadHistoryAsync(legacyRooms: request.rooms, classification: snapshot)
+        guard !Task.isCancelled, request.rooms.matchesRoomListContent(historyModel.watchList) else { return }
+        classification = (request, snapshot)
+        refreshLiveRooms(for: request)
         historyError = progressStore.historyWarning
     }
 
-    private func refreshLiveRooms() {
-        guard let classification else { return }
-        liveRooms = progressStore.liveHistory(from: historyModel.watchList, classification: classification)
+    private func refreshLiveRooms(for request: HistoryRefreshRequest) {
+        guard let classification, classification.request == request else { return }
+        let rooms = progressStore.liveHistory(from: request.rooms, classification: classification.snapshot)
+        if !liveRooms.matchesRoomListContent(rooms) { liveRooms = rooms }
     }
 
     private var hasCurrentHistory: Bool {
@@ -75,12 +86,14 @@ struct HistoryListView: View {
 
     @ViewBuilder
     private var playerPresentation: some View {
+        let request = HistoryRefreshRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
         let baseView = HistoryListViewControllerWrapper(
             navigationState: navigationState,
             namespace: roomTransitionNamespace,
             progressStore: progressStore,
             liveRooms: liveRooms,
             historyEntries: progressStore.historyEntries,
+            catalogRevision: catalogRevision,
             selectedType: $selectedType,
             onOpenShortDrama: { room in
                 #if canImport(KSPlayer)
@@ -121,12 +134,10 @@ struct HistoryListView: View {
             Text(selectedType == 0 ? "确定要清空直播观看记录吗？" : "确定要清空短剧观看记录吗？续播进度仍会保留。")
         }
 
-        .onAppear {
-            refreshHistory()
+        .task(id: request) {
+            await refreshHistory(request)
         }
-        .onChange(of: historyModel.watchList) { _, _ in refreshHistory() }
-        .onChange(of: catalogRevision) { _, _ in refreshHistory() }
-        .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
+        .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms(for: request) }
         .onChange(of: progressStore.historyWarning) { _, warning in
             if let warning { historyError = warning }
         }
@@ -158,8 +169,25 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
     let progressStore: ShortDramaProgressStore
     let liveRooms: [LiveModel]
     let historyEntries: [ShortDramaHistoryEntry]
+    let catalogRevision: UInt
     @Binding var selectedType: Int
     let onOpenShortDrama: (LiveModel) -> Void
+
+    @MainActor final class Coordinator {
+        var liveRooms: [LiveModel]
+        var entries: [ShortDramaHistoryEntry]
+        var historyRevision: UInt
+        var catalogRevision: UInt
+
+        init(_ wrapper: HistoryListViewControllerWrapper) {
+            liveRooms = wrapper.liveRooms
+            entries = wrapper.historyEntries
+            historyRevision = wrapper.progressStore.historyRevision
+            catalogRevision = wrapper.catalogRevision
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIViewController(context: Context) -> HistoryListViewController {
         let vc = HistoryListViewController(
@@ -182,6 +210,24 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
         uiViewController.onOpenShortDrama = onOpenShortDrama
         // 避免后台状态触发 UICollectionView 更新导致 iOS 18 崩溃
         guard scenePhase == .active else { return }
-        uiViewController.reloadData(liveRooms: liveRooms)
+        let applied = context.coordinator
+        if !applied.liveRooms.matchesRoomListContent(liveRooms) {
+            applied.liveRooms = liveRooms
+            uiViewController.updateLiveRooms(liveRooms)
+        }
+        // The store patches ordinary progress samples without incrementing
+        // its structural revision. The catalog controls the current room mapping.
+        let revision = progressStore.historyRevision
+        let sameEntries = applied.entries.elementsEqual(historyEntries) { old, new in
+            old.key == new.key && old.title == new.title && old.coverURL == new.coverURL
+                && old.episodeNumber == new.episodeNumber && old.episodeTitle == new.episodeTitle
+                && old.completed == new.completed && floor(old.position) == floor(new.position)
+        }
+        if applied.historyRevision != revision || applied.catalogRevision != catalogRevision || !sameEntries {
+            applied.entries = historyEntries
+            applied.historyRevision = revision
+            applied.catalogRevision = catalogRevision
+            uiViewController.reloadShortDrama()
+        }
     }
 }

@@ -19,11 +19,6 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
     let onPullDistanceChange: (CGFloat) -> Void
     let onRefreshChange: (Bool) -> Void
 
-    /// 触发 SwiftUI 感知 viewModel 变化的计算属性
-    private var dataVersion: Int {
-        viewModel.listVersion
-    }
-
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
@@ -58,14 +53,12 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
         // 当应用在后台时跳过 UI 更新，避免 iOS 18 的 DiffableDataSource 崩溃
         guard scenePhase == .active else { return }
 
-        // 使用 dataVersion 确保 SwiftUI 感知到数据变化
-        _ = dataVersion
-
         let currentSignature = ViewStateSignature(
             isLoading: viewModel.isLoading,
             cloudReturnError: viewModel.cloudReturnError,
             cloudKitReady: viewModel.cloudKitReady,
             cloudKitStateString: viewModel.cloudKitStateString,
+            syncError: viewModel.lastSyncError,
             syncStatusID: syncStatusID(viewModel.syncStatus)
         )
         let currentListVersion = viewModel.listVersion
@@ -100,6 +93,7 @@ struct ViewStateSignature: Equatable {
     let cloudReturnError: Bool
     let cloudKitReady: Bool
     let cloudKitStateString: String
+    let syncError: SyncError?
     let syncStatusID: Int
 }
 
@@ -132,7 +126,7 @@ extension FavoriteListViewControllerWrapper {
         }
 
         func reportPull(_ distance: CGFloat) {
-            guard abs(distance - lastPull) >= 0.5 else { return }
+            guard distance != lastPull, distance == 0 || abs(distance - lastPull) >= 0.5 else { return }
             lastPull = distance
             pullTask?.cancel()
             // Layout can synchronously invoke the scroll delegate during a

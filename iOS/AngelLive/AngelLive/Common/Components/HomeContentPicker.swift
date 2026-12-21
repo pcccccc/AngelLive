@@ -30,6 +30,8 @@ private struct HomeTabSwitchTip: Tip {
 /// 实际 Tab，所以 iOS 17+ 都统一走 UIKit 桥接路径。
 struct HomeTabContextMenuInstaller: UIViewRepresentable {
     let options: [HomePlatformOption]
+    let catalogRevision: UInt
+    @Environment(\.displayScale) private var displayScale
     let recommendationsAvailable: Bool
     let selectedPreference: HomePagePreference
     let selectedPluginId: String
@@ -68,6 +70,7 @@ struct HomeTabContextMenuInstaller: UIViewRepresentable {
             onSelectPlatform: onSelectPlatform
         )
 
+        coordinator.prepareIcons(options: options, revision: catalogRevision, displayScale: displayScale)
         coordinator.scheduleInstallation(from: uiView)
     }
 
@@ -107,7 +110,10 @@ extension HomeTabContextMenuInstaller {
     final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
         private static let menuConfigurationIdentifier = NSString(string: "home-tab-menu")
         // This installer is only mounted by the FullUI iPhone tab bar.
-        private static let tipsConfigured: Bool = {
+        private static let tipsConfigured = Task { await configureTips() }
+
+        @concurrent
+        nonisolated private static func configureTips() async -> Bool {
             do {
                 try Tips.configure()
                 return true
@@ -115,7 +121,17 @@ extension HomeTabContextMenuInstaller {
                 Logger.warning("首页操作提示初始化失败", category: .ui)
                 return false
             }
-        }()
+        }
+
+        private struct IconRequest: Equatable {
+            let options: [HomePlatformOption]
+            let revision: UInt
+            let displayScale: CGFloat
+        }
+
+        private var iconRequest: IconRequest?
+        private var iconTask: Task<Void, Never>?
+        private var icons: [HomePlatformOption: UIImage] = [:]
 
         var configuration: Configuration?
 
@@ -128,6 +144,23 @@ extension HomeTabContextMenuInstaller {
         private weak var tipPopover: TipUIPopoverViewController?
         private weak var tabBarController: UITabBarController?
         private var tipShouldDisplay = false
+
+        func prepareIcons(options: [HomePlatformOption], revision: UInt, displayScale: CGFloat) {
+            let request = IconRequest(options: options, revision: revision, displayScale: displayScale)
+            guard isActive, request != iconRequest else { return }
+            iconRequest = request
+            iconTask?.cancel()
+            icons.removeAll(keepingCapacity: true)
+            guard !options.isEmpty else { return }
+            iconTask = Task { [weak self] in
+                for option in options {
+                    guard !Task.isCancelled else { return }
+                    let image = await PlatformIconProvider.tabImage(for: option.liveType, displayScale: displayScale)
+                    guard !Task.isCancelled, self?.iconRequest == request else { return }
+                    self?.icons[option] = image
+                }
+            }
+        }
 
         func scheduleInstallation(from hostingView: UIView) {
             if configuration?.allowsTipPresentation != true {
@@ -174,6 +207,8 @@ extension HomeTabContextMenuInstaller {
 
         func deactivate() {
             isActive = false
+            iconTask?.cancel()
+            iconTask = nil
             tipObservationTask?.cancel()
             tipObservationTask = nil
             dismissTip()
@@ -188,7 +223,10 @@ extension HomeTabContextMenuInstaller {
             configurationForMenuAtLocation location: CGPoint
         ) -> UIContextMenuConfiguration? {
             guard configuration != nil else { return nil }
-            homeTip.invalidate(reason: .actionPerformed)
+            let tip = homeTip
+            Task {
+                if await Self.tipsConfigured.value { tip.invalidate(reason: .actionPerformed) }
+            }
             dismissTip()
             return UIContextMenuConfiguration(
                 identifier: Self.menuConfigurationIdentifier,
@@ -245,7 +283,7 @@ extension HomeTabContextMenuInstaller {
                 let platformActions = configuration.options.map { option in
                     UIAction(
                         title: option.displayName,
-                        image: Self.platformImage(for: option),
+                        image: icons[option] ?? FullUIKubaiLineTemplateImages.shared.uiImage(.tv, size: 19, strokeWidth: 2.0),
                         state: configuration.selectedPreference == .recommendations
                             && configuration.selectedPluginId == option.pluginId ? .on : .off
                     ) { [weak self] _ in
@@ -259,9 +297,10 @@ extension HomeTabContextMenuInstaller {
         }
 
         private func observeTipIfNeeded() {
-            guard tipObservationTask == nil, Self.tipsConfigured else { return }
+            guard tipObservationTask == nil else { return }
             let tip = homeTip
             tipObservationTask = Task { @MainActor [weak self] in
+                guard await Self.tipsConfigured.value, !Task.isCancelled else { return }
                 for await shouldDisplay in tip.shouldDisplayUpdates {
                     guard !Task.isCancelled, let self else { return }
                     self.tipShouldDisplay = shouldDisplay
@@ -329,11 +368,6 @@ extension HomeTabContextMenuInstaller {
             }
             interaction = nil
             installedItemView = nil
-        }
-
-        private static func platformImage(for option: HomePlatformOption) -> UIImage? {
-            PlatformIconProvider.tabImage(for: option.liveType)
-                ?? FullUIKubaiLineTemplateImages.shared.uiImage(.tv, size: 19, strokeWidth: 2.0)
         }
 
         private static func findTabBarController(from hostingView: UIView) -> UITabBarController? {

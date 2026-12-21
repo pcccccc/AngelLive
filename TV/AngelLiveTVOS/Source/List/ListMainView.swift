@@ -614,11 +614,17 @@ struct ListMainView: View {
     private var listContainerView: some View {
         ZStack(alignment: .leading) {
             // 菜单接到焦点之前保留原卡片，确保快速“左 → 返回”仍有命令接收者。
-            roomListView
-                .disabled(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
-                .accessibilityHidden(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
-                .blur(radius: liveViewModel.isSidebarExpanded ? 5 : 0)
-                .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: liveViewModel.isSidebarExpanded)
+            Group {
+                if usesFullUI {
+                    roomListView
+                } else {
+                    roomListView
+                        .blur(radius: liveViewModel.isSidebarExpanded ? 5 : 0)
+                        .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: liveViewModel.isSidebarExpanded)
+                }
+            }
+            .disabled(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
+            .accessibilityHidden(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
 
             if liveViewModel.isSidebarExpanded {
                 (usesFullUI ? TVFullUISurface.drawerScrim : Color.black.opacity(0.4))
@@ -629,7 +635,7 @@ struct ListMainView: View {
                         closeSidebar()
                     }
                     .accessibilityHidden(true)
-                    .transition(.opacity)
+                    .transition(usesFullUI ? .opacity.animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion)) : .opacity)
             }
 
             if liveViewModel.selectedCategory != nil {

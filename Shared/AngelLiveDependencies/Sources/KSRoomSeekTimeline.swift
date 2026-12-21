@@ -24,13 +24,19 @@ public final class KSRoomSeekTimeline {
     public func sample(_ layer: KSPlayerLayer?) {
         guard target == nil, !isCommitting else { return }
         guard let player = layer?.player, player.isReadyToPlay else {
-            canSeek = false
+            if canSeek { canSeek = false }
             return
         }
-        let maximum = player.duration
-        duration = maximum.isFinite ? max(0, maximum) : 0
-        elapsed = bounded(player.currentPlaybackTime)
-        canSeek = duration > 0 && player.seekable
+        applySample(duration: player.duration, elapsed: player.currentPlaybackTime, seekable: player.seekable)
+    }
+
+    func applySample(duration maximum: Double, elapsed time: Double, seekable: @autoclosure () -> Bool) {
+        let nextDuration = maximum.isFinite ? max(0, maximum) : 0
+        if duration != nextDuration { duration = nextDuration }
+        let nextElapsed = bounded(time)
+        if elapsed != nextElapsed { elapsed = nextElapsed }
+        let nextCanSeek = nextDuration > 0 && seekable()
+        if canSeek != nextCanSeek { canSeek = nextCanSeek }
     }
 
     public func beginScrubbing() {

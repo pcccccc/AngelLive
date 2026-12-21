@@ -105,6 +105,7 @@ struct DanmuView: UIViewRepresentable {
     func makeUIView(context: Context) -> DanmakuContainerView {
         let container = DanmakuContainerView(frame: .zero)
         let view = container.danmakuView
+        view.enableCellReusable = true
         view.playingSpeed = Float(speed)
         view.protectedZones = protectedZones
         view.play()
@@ -112,8 +113,6 @@ struct DanmuView: UIViewRepresentable {
 
         // 基础配置
         view.trackHeight = fontSize * 1.35
-
-
         return container
     }
 
@@ -131,6 +130,7 @@ struct DanmuView: UIViewRepresentable {
 
     static func dismantleUIView(_ container: DanmakuContainerView, coordinator: Coordinator) {
         if coordinator.uiView === container.danmakuView {
+            coordinator.clear()
             coordinator.uiView = nil
         }
     }
@@ -146,16 +146,24 @@ struct DanmuView: UIViewRepresentable {
         /// 发射弹幕。共享工厂负责图文片段取图、局部降级、布局模型和样式。
         @MainActor
         func shoot(_ message: DanmakuDisplayMessage, showColorDanmu: Bool = true, alpha: CGFloat = 1.0, font: CGFloat = 16) {
+            guard let uiView else { return }
+            if let model = DanmakuDisplayModelFactory.makeImmediateModelIfAvailable(
+                for: message, showColorDanmu: showColorDanmu, alpha: alpha, fontSize: font
+            ) {
+                uiView.shoot(danmaku: model)
+                return
+            }
+
             let token = generation
-            Task { @MainActor [weak self] in
+            Task { @MainActor [weak self, weak uiView] in
                 let model = await DanmakuDisplayModelFactory.makeModel(
                     for: message,
                     showColorDanmu: showColorDanmu,
                     alpha: alpha,
                     fontSize: font
                 )
-                guard let self, self.generation == token else { return }
-                self.uiView?.shoot(danmaku: model)
+                guard let self, self.generation == token, let uiView, self.uiView === uiView else { return }
+                uiView.shoot(danmaku: model)
             }
         }
 
@@ -197,9 +205,8 @@ final class DanmakuContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let frame = CGRect(origin: .zero, size: bounds.size)
-        guard danmakuView.frame != frame else { return }
-        danmakuView.frame = frame
+        guard danmakuView.bounds.size != bounds.size else { return }
+        danmakuView.frame = CGRect(origin: .zero, size: bounds.size)
         danmakuView.recalculateTracks()
     }
 }

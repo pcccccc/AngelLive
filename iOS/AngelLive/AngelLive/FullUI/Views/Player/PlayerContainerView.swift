@@ -290,10 +290,8 @@ struct PlayerContentView: View {
         }
         #if canImport(KSPlayer)
         .onReceive(videoGeometryTicks, perform: probePendingVideoSize)
-        .onReceive(playerCoordinator.timemodel.$currentTime) { _ in
-            if let layer = playerCoordinator.playerLayer {
-                updateDanmakuKSPresentation(from: layer)
-            }
+        .task(id: danmakuPresentationMediaID) {
+            await observeDanmakuPresentation()
         }
         #endif
         .roomPlayerSheet(isPresented: $showDanmakuSettings) {
@@ -658,6 +656,22 @@ struct PlayerContentView: View {
     private func probePendingVideoSize(on layer: KSPlayerLayer) {
         guard layer === playerCoordinator.playerLayer else { return }
         detectVideoSizeIfReady(expectedURL: layer.url)
+    }
+
+    private var danmakuPresentationMediaID: String? {
+        guard canShowDanmakuAvoidance, playerCoordinator.state == .bufferFinished else { return nil }
+        return danmakuMediaID
+    }
+
+    private func observeDanmakuPresentation() async {
+        // PiP restoration and window attachment can change local visibility
+        // without a new player state or geometry event.
+        guard let mediaID = danmakuPresentationMediaID else { return }
+        while !Task.isCancelled, danmakuPresentationMediaID == mediaID,
+              let layer = playerCoordinator.playerLayer, layer.url == viewModel.currentPlayURL {
+            updateDanmakuKSPresentation(from: layer)
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
     }
 
     private func updateDanmakuKSPresentation(from layer: KSPlayerLayer) {

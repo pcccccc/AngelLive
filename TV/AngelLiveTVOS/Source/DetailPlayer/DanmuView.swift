@@ -115,6 +115,7 @@ struct DanmuView: UIViewRepresentable {
             frame: .init(x: 0, y: 0, width: 1920, height: height)
         )
         let view = container.danmakuView
+        if usesFullUI { view.enableCellReusable = true }
         // 各端统一采用顶部首个安全轨道;此处显式设置以固定 tvOS 行为。
         view.floatingTrackPolicy = .topPriority
         view.playingSpeed = Float(appViewModel.danmuSettingsViewModel.danmuSpeed)
@@ -141,6 +142,11 @@ struct DanmuView: UIViewRepresentable {
 
     class Coordinator {
         var uiView: DanmakuView?
+        private var generation: UInt = 0
+
+        func invalidatePendingMessages() {
+            generation &+= 1
+        }
 
         func setup(view: DanmakuView) {
             self.uiView = view
@@ -148,15 +154,27 @@ struct DanmuView: UIViewRepresentable {
 
         /// 发射弹幕。共享工厂负责图文片段取图、局部降级、布局模型和样式。
         @MainActor
-        func shoot(_ message: DanmakuDisplayMessage, showColorDanmu: Bool, alpha: CGFloat, font: CGFloat) {
-            Task { @MainActor [weak self] in
+        func shoot(_ message: DanmakuDisplayMessage, showColorDanmu: Bool, alpha: CGFloat, font: CGFloat,
+                   usesFullUI: Bool) {
+            if usesFullUI, let model = DanmakuDisplayModelFactory.makeImmediateModelIfAvailable(
+                for: message, showColorDanmu: showColorDanmu, alpha: alpha, fontSize: font
+            ) {
+                uiView?.shoot(danmaku: model)
+                return
+            }
+            let requestGeneration = generation
+            Task { @MainActor [weak self, weak view = uiView] in
                 let model = await DanmakuDisplayModelFactory.makeModel(
                     for: message,
                     showColorDanmu: showColorDanmu,
                     alpha: alpha,
                     fontSize: font
                 )
-                self?.uiView?.shoot(danmaku: model)
+                guard let self else { return }
+                if usesFullUI {
+                    guard generation == requestGeneration, uiView === view else { return }
+                }
+                uiView?.shoot(danmaku: model)
             }
         }
 

@@ -50,12 +50,8 @@ struct TVShortDramaPlayerView: View {
     @State private var didLoadInitialCatalog = false
     @State private var isPreparing = true
     @State private var wantsPreparedPlayback = true
-    @State private var currentTime = 0.0
-    @State private var duration = 0.0
-    @State private var isSeeking = false
-    @State private var scrubTarget: Double?
+    @State private var clock = TVPlaybackClock()
     @State private var seekPreview = SeekPreviewModel()
-    @State private var resumeAfterSeek = false
     @State private var seekTask: Task<Void, Never>?
     @State private var showsFeedback = false
     @State private var feedbackMessage = ""
@@ -79,23 +75,23 @@ struct TVShortDramaPlayerView: View {
     var body: some View {
         playbackContent
             .onChange(of: scenePhase) { _, phase in updateScenePhase(phase) }
-            .tvNowPlaying(nowPlaying)
+            .modifier(TVPlaybackMetadata(clock: clock, item: nowPlaying))
             .tvFullUIBackCommand(perform: handleBackCommand)
             .onPlayPauseCommand {
                 guard panel == nil, !didCleanup else { return }
                 togglePlayback()
             }
             .tvSleepTimer($sleepTimer, allowsReminder: !didCleanup && panel == nil && !showsStatus
-                          && !isPreparing && !isSeeking && scenePhase == .active, onExpire: exit)
+                          && !isPreparing && !clock.isSeeking && scenePhase == .active, onExpire: exit)
             .onDisappear { cleanup() }
     }
 
-    private var nowPlaying: TVNowPlayingManager.Item? {
+    private func nowPlaying(duration: Double, elapsed: Double) -> TVNowPlayingManager.Item? {
         guard !didCleanup, let playback = model.playback, controller.playbackID == playback.id else { return nil }
-        let playing = isPlaying && controller.wantsPlayback && !isSeeking && !model.hasFinished && scenePhase == .active
+        let playing = isPlaying && controller.wantsPlayback && !clock.isSeeking && !model.hasFinished && scenePhase == .active
         return .episode(id: playback.id, title: room.roomTitle.isEmpty ? room.userName : room.roomTitle,
                         episode: model.selectedEpisode?.title ?? "", liveType: room.liveType,
-                        artworkURL: URL(string: room.roomCover), duration: duration, elapsed: currentTime,
+                        artworkURL: URL(string: room.roomCover), duration: duration, elapsed: elapsed,
                         rate: playing ? Double(playbackRate) : 0)
     }
 
@@ -136,10 +132,7 @@ struct TVShortDramaPlayerView: View {
                     } else if showsControls {
                         TVPlayerScrim()
                         controls
-                        if let scrubTarget {
-                            TVPlayerSeekReadout(time: scrubTarget, duration: duration, preview: seekPreview)
-                                .transition(.opacity)
-                        }
+                        SeekReadout(clock: clock, preview: seekPreview)
                     } else {
                         Button { revealControls() } label: {
                             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -169,6 +162,18 @@ struct TVShortDramaPlayerView: View {
         }
     }
 
+    private struct SeekReadout: View {
+        let clock: TVPlaybackClock
+        let preview: SeekPreviewModel
+
+        var body: some View {
+            if let target = clock.scrubTarget {
+                TVPlayerSeekReadout(time: target, duration: clock.duration, preview: preview)
+                    .transition(.opacity)
+            }
+        }
+    }
+
     private var playbackContent: some View {
         playbackLayout
             .ignoresSafeArea()
@@ -187,11 +192,8 @@ struct TVShortDramaPlayerView: View {
             .onChange(of: model.playback?.id) { _, _ in
                 seekTask?.cancel()
                 seekTask = nil
-                isSeeking = false
-                scrubTarget = nil
                 seekPreview.cancel()
-                currentTime = 0
-                duration = 0
+                clock = TVPlaybackClock()
                 isPlaying = false
                 isPreparing = true
                 if model.playback != nil {
@@ -229,7 +231,7 @@ struct TVShortDramaPlayerView: View {
             }
             .onChange(of: model.errorMessage) { _, message in
                 if message != nil {
-                    if scrubTarget != nil { finishSeek(at: nil) }
+                    if clock.isScrubbing { finishSeek(at: nil) }
                     revealControls()
                 }
             }
@@ -241,7 +243,7 @@ struct TVShortDramaPlayerView: View {
             .onChange(of: focusedControl) { previous, control in
                 if control == .progress, let previous, previous != .reveal, previous != .progress {
                     lastBottomControl = previous
-                } else if previous == .progress, control != nil, scrubTarget != nil {
+                } else if previous == .progress, control != nil, clock.isScrubbing {
                     finishSeek(at: nil)
                 }
                 if control != .reveal { scheduleHide() }
@@ -253,16 +255,16 @@ struct TVShortDramaPlayerView: View {
         if phase != .active {
             persistCurrentProgress()
             if !isSuspended {
-                resumeAfterBackground = isSeeking ? resumeAfterSeek : controller.wantsPlayback
+                resumeAfterBackground = clock.isSeeking ? clock.resumeAfterSeek : controller.wantsPlayback
                 isSuspended = true
             }
             controller.setDesiredPlayback(false)
-            if scrubTarget != nil { finishSeek(at: nil) }
+            if clock.isScrubbing { finishSeek(at: nil) }
             if phase == .background { seekPreview.cancel() }
             hideTask?.cancel()
         } else {
             isSuspended = false
-            if !isSeeking, !model.hasFinished {
+            if !clock.isSeeking, !model.hasFinished {
                 controller.setDesiredPlayback(resumeAfterBackground)
             }
             scheduleHide()
@@ -290,12 +292,12 @@ struct TVShortDramaPlayerView: View {
                     bottomControls
                 }
                 .padding(.vertical, TVFullUILayout.verticalSafeArea)
-                .opacity(scrubTarget == nil ? 1 : 0)
-                .disabled(scrubTarget != nil)
-                .accessibilityHidden(scrubTarget != nil)
-                .animation(visibilityAnimation, value: scrubTarget == nil)
+                .opacity(clock.isScrubbing ? 0 : 1)
+                .disabled(clock.isScrubbing)
+                .accessibilityHidden(clock.isScrubbing)
+                .animation(visibilityAnimation, value: clock.isScrubbing)
 
-                if duration > 0 {
+                if clock.hasDuration {
                     progressControl
                         .padding(.bottom, TVPlayerTimeline.bottomInset)
                 }
@@ -358,19 +360,11 @@ struct TVShortDramaPlayerView: View {
     }
 
     private var progressControl: some View {
-        Button {
-            if let scrubTarget { finishSeek(at: scrubTarget) }
-        } label: {
-            TVPlayerTimeline(elapsed: currentTime, duration: duration, target: scrubTarget,
-                             isFocused: focusedControl == .progress)
+        TVPlaybackTimelineButton(clock: clock, scrubTarget: { clock.scrubTarget }, focus: $focusedControl,
+                                 item: .progress, disabled: !clock.isSeeking && !canSeek) {
+            if let target = clock.scrubTarget { finishSeek(at: target) }
         }
-        .buttonStyle(TVFullUIHiddenControlButtonStyle())
-        .focused($focusedControl, equals: .progress)
-        .focusSection()
-        .disabled(!isSeeking && !canSeek)
-        .accessibilityLabel("播放进度")
-        .accessibilityValue("\(tvPlayerTimeLabel(scrubTarget ?? currentTime))，总时长\(tvPlayerTimeLabel(duration))")
-        .accessibilityHint(scrubTarget == nil ? "左右调整进度" : "按下选择键确认，按菜单键取消")
+        .accessibilityHint(clock.isScrubbing ? "按下选择键确认，按菜单键取消" : "左右调整进度")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: seek(15)
@@ -383,7 +377,7 @@ struct TVShortDramaPlayerView: View {
             case .left: beginAdjustingSeek(by: -15)
             case .right: beginAdjustingSeek(by: 15)
             case .down:
-                if let scrubTarget { finishSeek(at: scrubTarget, returnsToBottom: true) }
+                if let target = clock.scrubTarget { finishSeek(at: target, returnsToBottom: true) }
                 else { focusedControl = lastBottomControl }
             default: break
             }
@@ -432,39 +426,39 @@ struct TVShortDramaPlayerView: View {
     }
 
     private var canSeek: Bool {
-        !isSeeking && !model.isLoading && duration > 0 && controller.isSeekable(for: model.playback?.id)
+        !clock.isSeeking && !model.isLoading && clock.hasDuration && controller.isSeekable(for: model.playback?.id)
     }
 
     private func seek(_ delta: Double) {
-        if scrubTarget != nil {
+        if clock.isScrubbing {
             beginAdjustingSeek(by: delta)
         } else if startSeek() {
-            finishSeek(at: min(max(0, currentTime + delta), duration))
+            finishSeek(at: min(max(0, clock.position + delta), clock.duration))
         }
     }
 
     private func startSeek() -> Bool {
         guard canSeek, let id = model.playback?.id,
               model.beginScrubbing(playbackID: id) else { return false }
-        resumeAfterSeek = controller.wantsPlayback && !model.hasFinished
-        isSeeking = true
+        clock.resumeAfterSeek = controller.wantsPlayback && !model.hasFinished
+        clock.isSeeking = true
         controller.pause()
         hideTask?.cancel()
         return true
     }
 
     private func beginAdjustingSeek(by delta: Double) {
-        guard let playback = model.playback, scrubTarget != nil || startSeek() else { return }
-        let target = min(max(0, (scrubTarget ?? currentTime) + delta), duration)
-        scrubTarget = target
+        guard let playback = model.playback, clock.isScrubbing || startSeek() else { return }
+        let target = min(max(0, (clock.scrubTarget ?? clock.position) + delta), clock.duration)
+        clock.scrubTarget = target
         seekPreview.update(id: playback.id, url: playback.url, quality: playback.quality, targetTime: target)
     }
 
     private func finishSeek(at target: Double?, returnsToBottom: Bool = false) {
-        guard isSeeking, let id = model.playback?.id else { return }
-        let shouldResume = resumeAfterSeek
-        let sampledDuration = duration
-        scrubTarget = nil
+        guard clock.isSeeking, let id = model.playback?.id else { return }
+        let shouldResume = clock.resumeAfterSeek
+        let sampledDuration = clock.duration
+        clock.scrubTarget = nil
         seekPreview.endScrubbing()
         seekTask = Task { @MainActor in
             let succeeded: Bool
@@ -485,9 +479,9 @@ struct TVShortDramaPlayerView: View {
             )
             guard !Task.isCancelled, !didCleanup, model.playback?.id == id else { return }
             if model.hasFinished { controller.pause() }
-            isSeeking = false
+            clock.isSeeking = false
             if let target {
-                if succeeded { currentTime = target }
+                if succeeded { clock.position = target }
                 else { showFeedback("未能调整播放进度，请重试") }
             }
             if canResume, shouldPlayPreparedMedia, !model.hasFinished { controller.play() }
@@ -532,7 +526,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private func togglePlayback() {
-        guard !isSeeking else { return }
+        guard !clock.isSeeking else { return }
         if model.hasFinished, let id = model.selectedEpisodeID { selectEpisode(id); return }
         guard model.playback != nil || model.isLoading else { return }
         wantsPreparedPlayback = model.isLoading ? !wantsPreparedPlayback : !controller.wantsPlayback
@@ -555,7 +549,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private func presentPanel(_ kind: TVShortDramaPanelKind, from source: Control) {
-        guard !didCleanup, panel == nil, !isSeeking else { return }
+        guard !didCleanup, panel == nil, !clock.isSeeking else { return }
         panelPage = .main
         hideTask?.cancel()
         panelOperation?.cancel()
@@ -595,7 +589,7 @@ struct TVShortDramaPlayerView: View {
         guard !didCleanup else { return }
         if panel != nil, panelPage != .main { panelPage = .main }
         else if panel != nil { closePanel() }
-        else if scrubTarget != nil { finishSeek(at: nil) }
+        else if clock.isScrubbing { finishSeek(at: nil) }
         else if showsControls, !showsStatus, model.playback != nil { hideControls() }
         else { exit() }
     }
@@ -620,7 +614,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private var canAutoHide: Bool {
-        showsControls && panel == nil && !isPreparing && !isSeeking
+        showsControls && panel == nil && !isPreparing && !clock.isSeeking
             && focusedControl != nil && focusedControl != .progress && controller.wantsPlayback && !model.hasFinished
             && model.errorMessage == nil && model.playback != nil && scenePhase == .active && !voiceOverEnabled
     }
@@ -640,11 +634,13 @@ struct TVShortDramaPlayerView: View {
         while !Task.isCancelled, !didCleanup, id == model.playback?.id {
             controller.restoreIfPossible(model: model, onReady: playbackReady)
             let status = controller.playbackStatus(for: id)
-            isPlaying = status.isPlaying && !status.isPreparing
+            let playing = status.isPlaying && !status.isPreparing
+            if isPlaying != playing { isPlaying = playing }
             if let sample = controller.timeSample(for: id) {
-                currentTime = sample.current.isFinite ? max(0, sample.current) : 0
-                duration = sample.duration.isFinite ? max(0, sample.duration) : 0
-                if !isSeeking, let id {
+                clock.position = sample.current.isFinite ? max(0, sample.current) : 0
+                let duration = sample.duration.isFinite ? max(0, sample.duration) : 0
+                if clock.duration != duration { clock.duration = duration }
+                if !clock.isSeeking, let id {
                     model.playbackReady(id: id, duration: sample.duration)
                     model.recordProgress(id: id, position: sample.current, duration: sample.duration)
                 }
@@ -661,7 +657,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private func persistCurrentProgress() {
-        if !isSeeking, let id = model.playback?.id, let sample = controller.timeSample(for: id) {
+        if !clock.isSeeking, let id = model.playback?.id, let sample = controller.timeSample(for: id) {
             model.recordProgress(id: id, position: sample.current, duration: sample.duration)
         }
         model.flushProgress()
@@ -683,6 +679,10 @@ struct TVShortDramaPlayerView: View {
         operation?.cancel()
         panelOperation?.cancel()
         model.cancel()
+        Task {
+            do { try await ShortDramaProgressStore.shared.flushPendingWrites() }
+            catch { Logger.warning("短剧播放进度写入失败", category: .player) }
+        }
         controller.stop()
         playbackSession.invalidate(releasingResources: false)
     }
@@ -714,7 +714,8 @@ private struct TVShortDramaSelectionPanel: View, TVEpisodePanelRows {
     @State private var requestedFocus: Item?
     private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2, 3]
 
-    private var groups: [ShortDramaEpisodeGroup] { ShortDramaEpisodeGroup.make(from: model.episodes) }
+    @State private var episodeGroups = TVFullUIArrayProjection(ShortDramaEpisodeGroup.make)
+    private var groups: [ShortDramaEpisodeGroup] { episodeGroups.values(for: model.episodes) }
     private var selectedGroup: ShortDramaEpisodeGroup? {
         groups.first { $0.id == browseGroupID }
             ?? groups.first { $0.contains(episodeID: model.selectedEpisodeID) }
@@ -833,7 +834,7 @@ private struct TVShortDramaPlayerSurface: View {
     let onReady: (UUID) -> Void
     let onCompleted: () -> Void
     @StateObject private var coordinator = KSVideoPlayer.Coordinator()
-    @State private var options: KSOptions
+    @StateObject private var configuration: TVEpisodePlayerConfiguration
 
     init(playback: ShortDramaPlayback, rate: Float, pictureMode: TVPlayerAspectMode,
          desiredPlayback: Bool, model: ShortDramaPlaybackModel,
@@ -848,19 +849,14 @@ private struct TVShortDramaPlayerSurface: View {
         self.playbackSession = playbackSession
         self.onReady = onReady
         self.onCompleted = onCompleted
-        let options = PlayerOptions()
-        options.syncSystemRate = SettingStore().syncSystemRate
-        options.isAutoPlay = desiredPlayback && playback.resumePosition == nil
-        options.isLoopPlay = false
-        options.registerRemoteControll = false
-        options.startPlayRate = rate
-        _ = KSPlayerSessionConfigurator.apply(quality: playback.quality, to: options,
-                                             fallbackUserAgent: "libmpv", liveReconnectPolicy: .applicationManaged)
-        _options = State(initialValue: options)
+        _configuration = StateObject(wrappedValue: TVEpisodePlayerConfiguration(
+            quality: playback.quality, rate: rate, autoplay: desiredPlayback && playback.resumePosition == nil,
+            accurateSeek: false
+        ))
     }
 
     var body: some View {
-        KSVideoPlayer(coordinator: coordinator, url: playback.url, options: options)
+        KSVideoPlayer(coordinator: coordinator, url: playback.url, options: configuration.options)
             .onStateChanged { layer, state in
                 guard model.playback?.id == playback.id, controller.playbackID == playback.id,
                       layer === coordinator.playerLayer else { return }

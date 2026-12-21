@@ -20,6 +20,25 @@ nonisolated private struct TVDanmakuAvoidancePlayback: Equatable {
     let playerID: ObjectIdentifier?
 }
 
+/// Only the UIKit overlay consumes the frequently changing detection results.
+private struct TVDanmakuOverlayLayer: View {
+    let coordinator: DanmuView.Coordinator
+    let height: CGFloat
+    let bottomControlBand: CGFloat
+    let avoidance: DanmakuSmartAvoidanceController?
+    let input: DanmakuAvoidanceInput?
+    let origin: CGPoint
+
+    var body: some View {
+        DanmuView(
+            coordinator: coordinator,
+            height: height,
+            bottomControlBand: bottomControlBand,
+            protectedZonesInPlayer: input.flatMap { avoidance?.zones(for: $0) } ?? [],
+            danmakuOriginInPlayer: origin
+        )
+    }
+}
 
 struct DetailPlayerView: View {
 
@@ -252,7 +271,7 @@ struct DetailPlayerView: View {
                     authenticationRecovery = AuthenticationRecoveryRequest(pluginIDs: pluginIDs)
                 }
             )
-        } else if !usesFullUILiveLoading, roomInfoViewModel.currentPlayURL == nil {
+        } else if !usesFullUI, roomInfoViewModel.currentPlayURL == nil {
             ZStack {
                 KFImage(URL(string: roomInfoViewModel.currentRoom.roomCover))
                     .placeholder {
@@ -326,6 +345,15 @@ struct DetailPlayerView: View {
                 .animation(accessibilityReduceMotion || showsCover ? nil : .easeOut(duration: 0.18), value: showsCover)
                 .allowsHitTesting(false)
                 .zIndex(2.75)
+            } else if usesFullUI, url == nil {
+                ZStack {
+                    Color.black
+                    TVPlayerLoadingScreen.backdrop(
+                        url: URL(string: roomInfoViewModel.currentRoom.roomCover), size: size, showsPlaceholder: true
+                    )
+                    TVStreamLoadingOverlay(dynamicInfo: nil, stage: roomInfoViewModel.startupStage)
+                }
+                .clipped()
             }
             if url != nil, (!usesFullUILiveLoading || roomInfoViewModel.hasObservedPlaybackProgress), shouldShowStreamLoading {
                 TVStreamLoadingOverlay(
@@ -506,13 +534,14 @@ struct DetailPlayerView: View {
         }
         // Video and overlay share the viewport. UIKit applies window overscan inside this area.
         let origin = CGPoint(x: 0, y: bottomAligned ? availableSize.height - height : 0)
-        DanmuView(
+        TVDanmakuOverlayLayer(
             coordinator: roomInfoViewModel.danmuCoordinator,
             height: height,
-            bottomControlBand: usesFullUI && showsBottomControls && !roomInfoViewModel.isOnDemand
+            bottomControlBand: showsBottomControls && !roomInfoViewModel.isOnDemand
                 ? TVFullUIPlayerControlMetrics.bottomControlBand : 0,
-            protectedZonesInPlayer: avoidanceInput.flatMap { danmakuAvoidance?.zones(for: $0) } ?? [],
-            danmakuOriginInPlayer: origin
+            avoidance: danmakuAvoidance,
+            input: avoidanceInput,
+            origin: origin
         )
         .frame(width: availableSize.width, height: height)
         .frame(width: availableSize.width, height: availableSize.height, alignment: bottomAligned ? .bottom : .top)
@@ -658,21 +687,14 @@ private struct TVPlayerLoadingScreen: View {
     let room: LiveModel
     let stage: PlaybackStartupStage
     let dynamicInfo: DynamicInfo?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 Color.black
                 if !room.roomCover.isEmpty, let url = URL(string: room.roomCover) {
-                    KFImage.tvListThumbnail(url: url, size: CGSize(width: 480, height: 270),
-                                            displayScale: 1, blurRadius: 4.5)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
-                        .scaleEffect(1.04)
-                        .accessibilityHidden(true)
-                    Color.black.opacity(0.50)
+                    Self.backdrop(url: url, size: geometry.size)
                 }
 
                 VStack(spacing: 16) {
@@ -715,10 +737,34 @@ private struct TVPlayerLoadingScreen: View {
         .environment(\.colorScheme, .dark)
     }
 
+    static func backdrop(url: URL?, size: CGSize, showsPlaceholder: Bool = false) -> some View {
+        KFImage.tvListThumbnail(url: url, size: CGSize(width: 480, height: 270), displayScale: 1, blurRadius: 4.5)
+            .placeholder {
+                if showsPlaceholder {
+                    ZStack {
+                        Color.black
+                        Image("placeholder")
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .opacity(0.5)
+                    }
+                } else {
+                    Color.clear
+                }
+            }
+            .resizable()
+            .scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .clipped()
+            .scaleEffect(showsPlaceholder ? 1 : 1.04)
+            .overlay { Color.black.opacity(0.50) }
+            .accessibilityHidden(true)
+    }
+
     @ViewBuilder
     private var avatar: some View {
         if !room.userHeadImg.isEmpty, let url = URL(string: room.userHeadImg) {
-            KFImage(url)
+            KFImage.tvListThumbnail(url: url, size: CGSize(width: 120, height: 120), displayScale: displayScale)
                 .placeholder { avatarPlaceholder }
                 .resizable()
                 .scaledToFill()

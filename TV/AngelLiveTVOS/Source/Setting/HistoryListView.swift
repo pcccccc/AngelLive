@@ -148,6 +148,11 @@ private struct TVHistoryRefreshIdentity: Equatable {
     let roomIDs: [String]
 }
 
+private struct TVHistoryLoadRequest: Equatable {
+    let rooms: [LiveModel]
+    let catalogRevision: UInt
+}
+
 /// 菜单和焦点都按记录身份定位，避免删除或重排后下标指向另一张卡。
 private enum TVHistoryRecord {
     case live(String)
@@ -176,6 +181,7 @@ struct TVFullUIHistoryListView: View {
     private let vodProgressStore = VodProgressStore.shared
     @State private var liveRooms: [LiveModel] = []
     @State private var classification: ShortDramaHistoryClassification?
+    @State private var vodLoadTask: Task<Void, Never>?
     @State private var selectedKind: TVHistoryKind = .live
     @State private var showClearAlert = false
     @State private var feedbackMessage: String?
@@ -197,12 +203,23 @@ struct TVFullUIHistoryListView: View {
         ))
     }
 
-    private func refreshHistory() {
-        let rooms = appViewModel.historyViewModel.watchList
-        let snapshot = progressStore.historyClassification(for: rooms)
+    private var historyRequest: TVHistoryLoadRequest {
+        TVHistoryLoadRequest(
+            rooms: appViewModel.historyViewModel.watchList,
+            catalogRevision: appViewModel.pluginAvailability.catalogRevision
+        )
+    }
+
+    private func refreshHistory(_ request: TVHistoryLoadRequest) async {
+        // Keep the displayed rows until both classification and legacy migration agree on this catalog.
+        guard !Task.isCancelled, request == historyRequest else { return }
+        classification = nil
+        let snapshot = await progressStore.historyClassificationAsync(for: request.rooms)
+        guard !Task.isCancelled, request == historyRequest else { return }
+        await progressStore.loadHistoryAsync(legacyRooms: request.rooms, classification: snapshot)
+        guard !Task.isCancelled, request == historyRequest else { return }
         classification = snapshot
-        progressStore.loadHistory(legacyRooms: rooms, classification: snapshot)
-        liveRooms = progressStore.liveHistory(from: rooms, classification: snapshot)
+        refreshLiveRooms()
     }
 
     private func refreshLiveRooms() {
@@ -232,6 +249,7 @@ struct TVFullUIHistoryListView: View {
     }
 
     var body: some View {
+        let request = historyRequest
         historyPage
             .tvRoomCardFeedback(liveViewModel)
             .environment(liveViewModel)
@@ -239,13 +257,11 @@ struct TVFullUIHistoryListView: View {
             .defaultFocus($focus, .historyKind(selectedKind))
             .onAppear {
                 isVisible = true
-                refreshHistory()
-                if selectedKind == .vod { vodProgressStore.loadHistory() }
+                if selectedKind == .vod { loadVodHistory() }
             }
-            .onChange(of: appViewModel.historyViewModel.watchList) { _, _ in refreshHistory() }
+            .task(id: request) { await refreshHistory(request) }
             .onChange(of: appViewModel.pluginAvailability.catalogRevision) { _, _ in
                 pendingHistoryRemoval = nil
-                refreshHistory()
             }
             .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
             .task(id: TVHistoryRefreshIdentity(kind: selectedKind, roomIDs: liveRooms.map(\.id))) {
@@ -352,7 +368,8 @@ struct TVFullUIHistoryListView: View {
             ForEach(TVHistoryKind.allCases) { kind in
                 Button {
                     pendingHistoryRemoval = nil
-                    if kind == .vod { vodProgressStore.loadHistory() }
+                    vodLoadTask?.cancel()
+                    if kind == .vod { loadVodHistory() }
                     withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
                         selectedKind = kind
                     }
@@ -501,8 +518,19 @@ struct TVFullUIHistoryListView: View {
     }
 
     private func retryVodHistory() {
-        vodProgressStore.loadHistory()
-        if vodProgressStore.historyWarning == nil { focusSelectedKind() }
+        vodLoadTask?.cancel()
+        loadVodHistory(restoreFocus: true)
+    }
+
+    private func loadVodHistory(restoreFocus: Bool = false) {
+        vodLoadTask = Task {
+            await vodProgressStore.loadHistoryAsync()
+            guard !Task.isCancelled else { return }
+            vodLoadTask = nil
+            if restoreFocus, selectedKind == .vod, acceptsHistoryActions, vodProgressStore.historyWarning == nil {
+                focusSelectedKind()
+            }
+        }
     }
 
     private func openVod(_ entry: VodHistoryEntry) {
@@ -535,6 +563,8 @@ struct TVFullUIHistoryListView: View {
 
     private func leaveHistory() {
         isVisible = false
+        vodLoadTask?.cancel()
+        vodLoadTask = nil
         pendingHistoryRemoval = nil
     }
 
@@ -555,7 +585,8 @@ struct TVFullUIHistoryListView: View {
             switch record {
             case .live(let id):
                 appViewModel.historyViewModel.removeHistories(ids: [id])
-                refreshLiveRooms()
+                // Focus the surviving neighbor immediately, including during a catalog reclassification.
+                liveRooms.removeAll { $0.id == id }
             case .shortDrama(let key):
                 try progressStore.removeHistory(for: key)
             case .vod(let key):
@@ -578,7 +609,7 @@ struct TVFullUIHistoryListView: View {
             switch selectedKind {
             case .live:
                 appViewModel.historyViewModel.removeHistories(ids: Set(liveRooms.map(\.id)))
-                refreshLiveRooms()
+                liveRooms.removeAll()
             case .shortDrama:
                 try progressStore.clearHistory()
             case .vod:

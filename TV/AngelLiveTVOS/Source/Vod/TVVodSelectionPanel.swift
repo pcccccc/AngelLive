@@ -37,7 +37,7 @@ extension TVEpisodePanelRows {
                 if page == .main { filters() }
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 4, content: rows)
+                        LazyVStack(alignment: .leading, spacing: 4, content: rows)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .tvInnerGroupSurface(cornerRadius: 16)
@@ -132,8 +132,7 @@ extension TVEpisodePanelRows {
 
     func row<Label: View>(_ item: Item, selected: Bool = false, action: @escaping () -> Void,
                           @ViewBuilder label: () -> Label) -> some View {
-        let focused = panelFocus.wrappedValue == item
-        return Button(action: action) {
+        Button(action: action) {
             HStack(spacing: 14) {
                 label()
                 if selected {
@@ -143,18 +142,32 @@ extension TVEpisodePanelRows {
                         .accessibilityHidden(true)
                 }
             }
+        }
+        .buttonStyle(TVEpisodeRowStyle(selected: selected))
+        .focused(panelFocus, equals: item)
+        .focusEffectDisabled()
+        .id(item)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct TVEpisodeRowStyle: ButtonStyle {
+    let selected: Bool
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
             .font(.system(size: 28, weight: focused || selected ? .semibold : .regular))
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity, minHeight: TVFullUILayout.defaultControlHeight, alignment: .leading)
             .contentShape(Rectangle())
             .tvPanelRowHighlight(focused, isSelected: selected)
-        }
-        .buttonStyle(TVQualityItemButtonStyle(isFocused: focused, reduceMotion: reduceMotion))
-        .focused(panelFocus, equals: item)
-        .focusEffectDisabled()
-        .id(item)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+            .scaleEffect(!reduceMotion && focused ? 1.02 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.35)
+            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
     }
 }
 
@@ -204,18 +217,13 @@ struct TVVodSelectionPanel: View, TVEpisodePanelRows {
     @FocusState private var focus: Item?
     var panelFocus: FocusState<Item?>.Binding { $focus }
     @State private var seasonID: String?
+    @State private var groups: [TVVodEpisodeRange] = []
     @State private var groupIndex = 0
     @State private var requestedFocus: Item = .close
     @State private var didSelectFilter = false
 
     private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
     private var seasons: [VodSeason] { model.detail?.seasons ?? [] }
-    private var seasonEpisodes: [VodEpisode] {
-        guard let detail = model.detail else { return [] }
-        guard let seasonID else { return detail.episodes }
-        return detail.episodes.filter { $0.seasonID == seasonID }
-    }
-    private var groups: [TVVodEpisodeRange] { TVVodEpisodeRange.make(from: seasonEpisodes) }
     private var group: TVVodEpisodeRange? { groups.indices.contains(groupIndex) ? groups[groupIndex] : nil }
     private var hasSeasonPicker: Bool { model.detail?.hasExplicitSeasons == true && seasons.count > 1 }
 
@@ -290,7 +298,7 @@ struct TVVodSelectionPanel: View, TVEpisodePanelRows {
         case .seasons:
             ForEach(seasons) { season in
                 option(season.title, item: .season(season.id), selected: seasonID == season.id) {
-                    seasonID = season.id
+                    selectSeason(season.id)
                     groupIndex = 0
                     didSelectFilter = true
                     page = .main
@@ -394,10 +402,16 @@ struct TVVodSelectionPanel: View, TVEpisodePanelRows {
         }
     }
 
+    private func selectSeason(_ id: String?) {
+        seasonID = id
+        let episodes = model.detail?.episodes ?? []
+        groups = TVVodEpisodeRange.make(from: id.map { season in episodes.filter { $0.seasonID == season } } ?? episodes)
+    }
+
     private func prepare() {
         switch kind {
         case .episodes:
-            seasonID = model.selectedEpisode?.seasonID ?? seasons.first?.id
+            selectSeason(model.selectedEpisode?.seasonID ?? seasons.first?.id)
             groupIndex = groups.firstIndex { group in
                 group.episodes.contains { $0.id == model.selectedEpisodeID }
             } ?? 0

@@ -25,8 +25,6 @@ struct HomeView: View {
     @State private var viewModel = HomeViewModel()
     @State private var navigationState = LiveRoomNavigationState()
     @State private var homeNavigationModel = HomeNavigationModel()
-    @State private var isPullRefreshing = false
-    @State private var refreshCycle = 0
     @State private var credentialRevision = 0
     @Namespace private var roomTransitionNamespace
 
@@ -114,11 +112,7 @@ private extension HomeView {
                 )
                 .overlay(alignment: .top) {
                     if #available(iOS 26, *) {
-                        LiquidRefreshIndicator(
-                            pullDistance: homeNavigationModel.pullDistance,
-                            isRefreshing: isPullRefreshing,
-                            refreshCycle: refreshCycle
-                        )
+                        LiquidRefreshIndicator(state: homeNavigationModel.refreshState)
                     }
                 }
             }
@@ -139,13 +133,6 @@ private extension HomeView {
             .roomPlayerPushDestination(navigationState) { route in
                 playerDestination(route)
             }
-    }
-
-    var visibleSectionIDs: Set<String> {
-        Set(
-            viewModel.sectionEntries.map(HomeNavigationSectionID.plugin)
-                + (favoriteModel.roomList.isEmpty ? [] : [HomeNavigationSectionID.favorites])
-        )
     }
 
     func homeScrollView(containerSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
@@ -177,7 +164,7 @@ private extension HomeView {
                         entries: viewModel.bannerEntries,
                         containerSize: containerSize,
                         safeAreaInsets: safeAreaInsets,
-                        metrics: homeNavigationModel,
+                        refreshState: homeNavigationModel.refreshState,
                         onOpenRoom: { room, rooms in
                             openRoom(room, rooms: rooms, mode: .direct)
                         }
@@ -188,24 +175,14 @@ private extension HomeView {
                     HomeCompactHeader()
                 }
 
-                if !favoriteModel.roomList.isEmpty {
-                    HomeFavoriteSection(
-                        rooms: Array(favoriteModel.roomList.prefix(10)),
-                        isRefreshing: favoriteModel.isFavoriteStatusRefreshing,
-                        cardWidth: featuredCardWidth,
-                        safeAreaInsets: safeAreaInsets,
-                        namespace: roomTransitionNamespace,
-                        onSelect: { room in
-                            openRoom(room, mode: .local)
-                        }
-                    )
-                    .padding(.top, HomeNavigationMetrics.heroSectionSpacingAdjustment)
-                    .trackHomeNavigationSection(
-                        id: HomeNavigationSectionID.favorites,
-                        title: "我的收藏",
-                        onPositionChange: homeNavigationModel.updateSectionPosition
-                    )
-                }
+                HomeFavoriteSection(
+                    cardWidth: featuredCardWidth,
+                    safeAreaInsets: safeAreaInsets,
+                    namespace: roomTransitionNamespace,
+                    onSelect: { room in
+                        openRoom(room, mode: .local)
+                    }
+                )
 
                 if let firstPluginSection = viewModel.sectionEntries.first,
                    !firstPluginSection.section.items.isEmpty {
@@ -219,17 +196,7 @@ private extension HomeView {
                             openRoom(room, rooms: rooms, mode: .direct, transitionSourceID: sourceID)
                         }
                     )
-                    .padding(
-                        .top,
-                        favoriteModel.roomList.isEmpty
-                            ? HomeNavigationMetrics.heroSectionSpacingAdjustment
-                            : 0
-                    )
-                    .trackHomeNavigationSection(
-                        id: HomeNavigationSectionID.plugin(firstPluginSection),
-                        title: firstPluginSection.section.title,
-                        onPositionChange: homeNavigationModel.updateSectionPosition
-                    )
+                    .modifier(HomeAfterFavoritesPadding(whenEmpty: HomeNavigationMetrics.heroSectionSpacingAdjustment))
                 }
 
                 ForEach(viewModel.sectionEntries.dropFirst()) { entry in
@@ -243,11 +210,6 @@ private extension HomeView {
                             openRoom(room, rooms: rooms, mode: .direct, transitionSourceID: sourceID)
                         }
                     )
-                    .trackHomeNavigationSection(
-                        id: HomeNavigationSectionID.plugin(entry),
-                        title: entry.section.title,
-                        onPositionChange: homeNavigationModel.updateSectionPosition
-                    )
                 }
 
                 if isAwaitingFirstContent {
@@ -256,7 +218,7 @@ private extension HomeView {
                         compactCardWidth: compactCardWidth,
                         safeAreaInsets: safeAreaInsets
                     )
-                    .padding(.top, favoriteModel.roomList.isEmpty ? -44 : 0)
+                    .modifier(HomeAfterFavoritesPadding(whenEmpty: -44))
                 }
 
                 if viewModel.hasLoaded,
@@ -286,7 +248,7 @@ private extension HomeView {
             .background {
                 FullUIArcRefreshIndicator(
                     isEnabled: pluginAvailability.hasAvailablePlugins,
-                    isRefreshing: isPullRefreshing
+                    isRefreshing: homeNavigationModel.refreshState.isRefreshing
                 )
                 .frame(width: 0, height: 0)
             }
@@ -370,10 +332,10 @@ private extension HomeView {
 
     @MainActor
     func refreshAll() async {
-        guard !isPullRefreshing else { return }
-        isPullRefreshing = true
-        refreshCycle += 1
-        defer { isPullRefreshing = false }
+        let refreshState = homeNavigationModel.refreshState
+        guard !refreshState.isRefreshing else { return }
+        refreshState.setRefreshing(true)
+        defer { refreshState.setRefreshing(false) }
         let installedPluginIds = pluginAvailability.installedPluginIds
         let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
         guard !Task.isCancelled else { return }
@@ -401,7 +363,6 @@ private struct HomeFeedRefreshTrigger: Hashable {
 
 private enum HomeNavigationMetrics {
     static let barHeight: CGFloat = 44
-    static let fadeDistance: CGFloat = 96
     /// The stack contributes 28 points between the hero and its first rail.
     /// Pull back 20 so the title groups remain distinct without leaving a
     /// large empty band below the banner.
@@ -412,14 +373,6 @@ private enum HomeHeroLayout {
     static func cardHeight(for containerSize: CGSize) -> CGFloat {
         let preferredHeight = min(max(containerSize.width * 0.9, 336), 500)
         return min(preferredHeight, max(180, containerSize.height * 0.5))
-    }
-}
-
-private enum HomeNavigationSectionID {
-    static let favorites = "favorites"
-
-    static func plugin(_ entry: HomeSectionEntry) -> String {
-        "plugin:\(entry.pluginId):\(entry.id)"
     }
 }
 
@@ -532,44 +485,12 @@ private final class HomeScrollOffsetProbeView: UIView {
     }
 }
 
-private struct HomeNavigationSectionPosition: Equatable {
-    let id: String
-    let title: String
-    let minY: CGFloat
-}
-
 @MainActor
 @Observable
 private final class HomeNavigationModel {
     @ObservationIgnored let refreshGate = PullRefreshReleaseGate()
-    /// Travel from the feed's resting position: zero at rest, positive while
-    /// scrolled up. Measured against `adjustedContentInset` so the bar does not
-    /// flicker when the refresh control installs its own inset.
-    private(set) var scrollOffset: CGFloat = 0
+    let refreshState = LiquidRefreshState()
     private(set) var showsNavigationTitle = false
-
-    /// How far the first content item currently sits below the scroll view's
-    /// safe content edge. Strip UIKit's system adjustment from `-contentOffset.y`,
-    /// while preserving the refresh control's dynamic `contentInset` contribution.
-    /// This is zero at rest even when a bar or safe area contributes a top inset.
-    private(set) var contentTopOffset: CGFloat = 0
-
-    private(set) var sectionPositions: [String: HomeNavigationSectionPosition] = [:]
-
-    var progress: CGFloat {
-        min(max(scrollOffset / HomeNavigationMetrics.fadeDistance, 0), 1)
-    }
-
-    var pullDistance: CGFloat {
-        max(contentTopOffset, 0)
-    }
-
-    func title(visibleSectionIDs: Set<String>, activationY: CGFloat) -> String {
-        sectionPositions.values
-            .filter { visibleSectionIDs.contains($0.id) && $0.minY <= activationY }
-            .max(by: { $0.minY < $1.minY })?
-            .title ?? "首页"
-    }
 
     func updateScrollMetrics(offset: CGFloat, contentTop: CGFloat) {
         if showsNavigationTitle && offset < 0.5 {
@@ -577,36 +498,16 @@ private final class HomeNavigationModel {
         } else if !showsNavigationTitle && offset > 2 {
             showsNavigationTitle = true
         }
-        if abs(scrollOffset - offset) >= 0.5 {
-            scrollOffset = offset
-        }
-        if abs(contentTopOffset - contentTop) >= 0.5 {
-            contentTopOffset = contentTop
-        }
-    }
-
-    func updateSectionPosition(id: String, title: String, minY: CGFloat) {
-        let position = HomeNavigationSectionPosition(id: id, title: title, minY: minY)
-        guard let previous = sectionPositions[id] else {
-            sectionPositions[id] = position
-            return
-        }
-        guard previous.title != title || abs(previous.minY - minY) >= 4 else { return }
-        sectionPositions[id] = position
+        refreshState.updatePullDistance(contentTop)
     }
 }
 
-private extension View {
-    func trackHomeNavigationSection(
-        id: String,
-        title: String,
-        onPositionChange: @escaping (String, String, CGFloat) -> Void
-    ) -> some View {
-        onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.frame(in: .global).minY
-        } action: { minY in
-            onPositionChange(id, title, minY)
-        }
+private struct HomeAfterFavoritesPadding: ViewModifier {
+    @Environment(AppFavoriteModel.self) private var favoriteModel
+    let whenEmpty: CGFloat
+
+    func body(content: Content) -> some View {
+        content.padding(.top, favoriteModel.favoriteKeys.isEmpty ? whenEmpty : 0)
     }
 }
 
@@ -625,33 +526,36 @@ private struct HomeRoomPresentation: Identifiable {
 }
 
 private struct HomeFavoriteSection: View {
-    let rooms: [LiveModel]
-    let isRefreshing: Bool
+    @Environment(AppFavoriteModel.self) private var favoriteModel
     let cardWidth: CGFloat
     let safeAreaInsets: EdgeInsets
     let namespace: Namespace.ID
     let onSelect: (LiveModel) -> Void
 
     var body: some View {
-        HomeRoomSection(
-            title: "我的收藏",
-            subtitle: isRefreshing ? "状态更新中" : nil,
-            items: rooms.map { HomeRoomPresentation(room: $0) },
-            cardWidth: cardWidth,
-            safeAreaInsets: safeAreaInsets,
-            emptyMessage: "收藏常看的直播间，之后可以从这里快速进入",
-            emptySystemImage: "heart",
-            trailing: {
-                NavigationLink {
-                    FavoriteView(embeddedInNavigationStack: true)
-                        .toolbar(.visible, for: .navigationBar)
-                } label: {
-                    HomeSeeAllLabel()
-                }
-            },
-            onSelect: { item in onSelect(item.room) },
-            namespace: namespace
-        )
+        let rooms = favoriteModel.roomList.prefix(10)
+        if !rooms.isEmpty {
+            HomeRoomSection(
+                title: "我的收藏",
+                subtitle: favoriteModel.isFavoriteStatusRefreshing ? "状态更新中" : nil,
+                items: rooms.map { HomeRoomPresentation(room: $0) },
+                cardWidth: cardWidth,
+                safeAreaInsets: safeAreaInsets,
+                emptyMessage: "收藏常看的直播间，之后可以从这里快速进入",
+                emptySystemImage: "heart",
+                trailing: {
+                    NavigationLink {
+                        FavoriteView(embeddedInNavigationStack: true)
+                            .toolbar(.visible, for: .navigationBar)
+                    } label: {
+                        HomeSeeAllLabel()
+                    }
+                },
+                onSelect: { item in onSelect(item.room) },
+                namespace: namespace
+            )
+            .padding(.top, HomeNavigationMetrics.heroSectionSpacingAdjustment)
+        }
     }
 }
 
@@ -796,7 +700,7 @@ private struct HomeRoomSection<Trailing: View>: View {
                             // Lazy horizontal layout can size itself from a short
                             // first card. Keep room for the tallest measured card
                             // so longer titles and streamer names remain visible.
-                            measuredRailHeight = max(measuredRailHeight, height)
+                            if height > measuredRailHeight { measuredRailHeight = height }
                         }
                 }
             }
@@ -815,6 +719,17 @@ private struct HomeRoomSection<Trailing: View>: View {
     }
 
     private func roomButton(for item: HomeRoomPresentation) -> some View {
+        HomeRoomCardButton(item: item, cardWidth: cardWidth, namespace: namespace, onSelect: onSelect)
+    }
+}
+
+private struct HomeRoomCardButton: View {
+    let item: HomeRoomPresentation
+    let cardWidth: CGFloat
+    let namespace: Namespace.ID
+    let onSelect: (HomeRoomPresentation) -> Void
+
+    var body: some View {
         Button {
             onSelect(item)
         } label: {
@@ -923,7 +838,7 @@ private struct HomeHeroCarousel: View {
     let entries: [HomeBannerEntry]
     let containerSize: CGSize
     let safeAreaInsets: EdgeInsets
-    let metrics: HomeNavigationModel
+    let refreshState: LiquidRefreshState
     let onOpenRoom: (LiveModel, [LiveModel]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -957,7 +872,7 @@ private struct HomeHeroCarousel: View {
     }
 
     private var pullExtension: CGFloat {
-        reduceMotion ? 0 : metrics.pullDistance
+        reduceMotion ? 0 : refreshState.pullDistance
     }
 
     private var displayedCardHeight: CGFloat {
@@ -970,7 +885,7 @@ private struct HomeHeroCarousel: View {
     }
 
     private var isPulling: Bool {
-        metrics.pullDistance > 1
+        refreshState.pullDistance > 1
     }
 
     private var presentedEntries: [HomeBannerEntry] {
@@ -1315,8 +1230,7 @@ private struct HomeHeroCard: View {
             .frame(width: cardWidth, height: layout.height)
         return ZStack {
             if layout.usesAtmosphere {
-                HomeHeroAtmosphere(entry: entry, layout: layout, imageDecodeHeight: imageDecodeHeight,
-                                   imageOffset: imageOffset)
+                HomeHeroAtmosphere(entry: entry, layout: layout, imageOffset: imageOffset)
                     .padding(.leading, -layout.safeAreaInsets.leading)
                     .padding(.trailing, -layout.safeAreaInsets.trailing)
                     .frame(width: cardWidth, height: layout.height)
@@ -1490,64 +1404,32 @@ private struct HomeHeroArtworkLayout {
 private struct HomeHeroAtmosphere: View {
     let entry: HomeBannerEntry
     let layout: HomeHeroArtworkLayout
-    let imageDecodeHeight: CGFloat
     var imageOffset: CGFloat = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let width = layout.viewportWidth
-        let height = layout.height
-        let radius: CGFloat = 26
-        let bleed = 3 * radius
-        let leftInset = layoutDirection == .leftToRight ? layout.safeAreaInsets.leading : layout.safeAreaInsets.trailing
-        Canvas { context, _ in
-            guard let slice = context.resolveSymbol(id: 0) else { return }
-            // Reflect the finished viewport, including its wide wings, across its exact edges.
-            // Vertical reflections supply real pixels to the blur at the top and bottom.
-            for row in -1...1 {
-                for column in -1...1 {
-                    var tile = context
-                    tile.translateBy(x: bleed + leftInset + (CGFloat(column) + 0.5) * width,
-                                     y: bleed + (CGFloat(row) + 0.5) * height)
-                    tile.scaleBy(x: column == 0 ? 1 : -1, y: row == 0 ? 1 : -1)
-                    tile.draw(slice, at: .zero)
-                }
-            }
-        } symbols: {
-            viewportSlice.tag(0)
-        }
-        .frame(width: layout.backdropWidth + 2 * bleed, height: height + 2 * bleed)
-        .blur(radius: radius)
-        .frame(width: layout.backdropWidth, height: layout.height)
-        .clipped()
-    }
-
-    private var viewportSlice: some View {
-        let width = layout.viewportWidth
-        let height = layout.height
-        let mediaWidth = layout.wideMediaWidth ?? width * layout.imageScale(reduceMotion: reduceMotion)
-        return Canvas { context, size in
-            guard mediaWidth > 0, let media = context.resolveSymbol(id: 0) else { return }
-            let center = size.width / 2 + imageOffset
-            // Mirror the natural-width artwork into the wings. Compact pages normally
-            // show only the center tile, with its original parallax overscan.
-            let first = Int(floor((-center + mediaWidth / 2) / mediaWidth))
-            let last = Int(ceil((width - center - mediaWidth / 2) / mediaWidth))
-            for index in first...last {
-                var tile = context
-                tile.translateBy(x: center + CGFloat(index) * mediaWidth, y: height / 2)
-                tile.scaleBy(x: index.isMultiple(of: 2) ? 1 : -1, y: 1)
-                tile.draw(media, at: .zero)
-            }
-        } symbols: {
-            layout.image(entry: entry, decodeHeight: imageDecodeHeight, reduceMotion: reduceMotion)
-                .frame(width: mediaWidth, height: height)
-                .clipped()
-                .tag(0)
-        }
-        .frame(width: width, height: height)
+        let scale = layout.imageScale(reduceMotion: reduceMotion)
+        let overscan = layout.backdropWidth * (scale - 1) / 2
+        // Cache a small, blurred copy of the same artwork. Dragging only moves
+        // the finished image within its overscan, keeping both edges covered.
+        KFImage(entry.preferredHeroImageURL)
+            .visibleContentLoadingPolicy()
+            .setProcessor(
+                DownsamplingImageProcessor(size: CGSize(width: 96, height: 54))
+                    |> BlurImageProcessor(blurRadius: 3)
+            )
+            .scaleFactor(displayScale)
+            .alternativeSources(entry.fallbackHeroImageURL.map { [.network($0)] })
+            .placeholder { HomeHeroImageSkeleton(isLoading: false) }
+            .fade(duration: 0.2)
+            .resizable()
+            .scaledToFill()
+            .frame(width: layout.backdropWidth, height: layout.height)
+            .scaleEffect(scale)
+            .offset(x: min(max(imageOffset, -overscan), overscan))
+            .clipped()
     }
 }
 
@@ -1560,7 +1442,7 @@ private struct HomeHeroBackdrop: View {
     var body: some View {
         ZStack {
             if layout.usesAtmosphere {
-                HomeHeroAtmosphere(entry: entry, layout: layout, imageDecodeHeight: imageDecodeHeight)
+                HomeHeroAtmosphere(entry: entry, layout: layout)
             } else {
                 layout.image(entry: entry, decodeHeight: imageDecodeHeight, reduceMotion: reduceMotion)
                     .clipped()
@@ -1647,42 +1529,6 @@ private struct HomeHeroContent: View {
     }
 }
 
-private struct HomeNavigationOverlay: View {
-    let visibleSectionIDs: Set<String>
-    let model: HomeNavigationModel
-
-    var body: some View {
-        let progress = model.progress
-        let title = model.title(
-            visibleSectionIDs: visibleSectionIDs,
-            activationY: HomeNavigationMetrics.barHeight
-        )
-
-        // No manual top inset: the bar is laid out inside the safe area by its
-        // container. Only its background reaches behind the status bar.
-        Text(title)
-            .font(.headline)
-            .lineLimit(1)
-            .opacity(progress)
-            .contentTransition(.opacity)
-            .animation(.easeInOut(duration: 0.2), value: title)
-            .accessibilityHidden(progress < 0.5)
-            .frame(maxWidth: .infinity)
-            .frame(height: HomeNavigationMetrics.barHeight)
-            // Liquid Glass rather than a solid slab: the feed stays visible through
-            // the bar, and the glass is what keeps the title legible over whatever
-            // scrolls underneath it. Fading the layer with `progress` keeps the
-            // resting state genuinely full-bleed.
-            .background(alignment: .top) {
-                Color.clear
-                    .homeNavigationBarGlass()
-                    .opacity(progress)
-                    .ignoresSafeArea(edges: .top)
-                    .allowsHitTesting(false)
-            }
-    }
-}
-
 private struct HomeHeroRemoteImage: View {
     let url: URL?
     let fallbackURL: URL?
@@ -1701,17 +1547,20 @@ private struct HomeHeroRemoteImage: View {
         let requiredSourceWidth = targetSize.height
             * expectedLandscapeAspectRatio
             * presentationScale
-        let maximumPointDimension = max(
+        let requiredDimension = max(
             targetSize.width * presentationScale,
             requiredSourceWidth
         )
 
+        // Bound the longest physical edge across all three carousel pages.
+        let maximumPointDimension = min(requiredDimension, 2_048 / displayScale)
         return CGSize(width: maximumPointDimension, height: maximumPointDimension)
     }
 
     var body: some View {
         if let url {
             KFImage(url)
+                .visibleContentLoadingPolicy()
                 .setProcessor(DownsamplingImageProcessor(size: downsamplingSize))
                 .scaleFactor(displayScale)
                 .cacheOriginalImage()
@@ -1869,29 +1718,6 @@ private extension View {
         }
     }
 
-    @ViewBuilder
-    func homeNavigationBarGlass() -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: .rect)
-        } else {
-            self.background(.ultraThinMaterial)
-        }
-    }
-
-    @ViewBuilder
-    func homeHeroGlassEffect() -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: .capsule)
-        } else {
-            self
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .stroke(.white.opacity(0.18), lineWidth: 0.5)
-                }
-        }
-    }
-
 }
 
 private struct HomeHeroLoadingCard: View {
@@ -1945,9 +1771,7 @@ private struct HomeCompactHeader: View {
 
     var body: some View {
         HStack {
-            // The picker lives in the persistent home overlay even when there
-            // are no installed home-feed plugins. Preserve its vertical rhythm
-            // without maintaining a second control that can drift out of sync.
+            // Keep the original header spacing when there is no banner.
             Color.clear
                 .frame(height: HomeNavigationMetrics.barHeight)
             Spacer(minLength: 0)
@@ -2008,37 +1832,6 @@ private struct HomeRoomSectionLoading: View {
             .padding(.leading, -safeAreaInsets.leading)
             .padding(.trailing, -safeAreaInsets.trailing)
         }
-    }
-}
-
-private struct HomeRemoteImage: View {
-    let url: URL?
-    let symbolName: String
-
-    var body: some View {
-        Group {
-            if let url {
-                KFImage(url)
-                    .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 960, height: 540)))
-                    .placeholder { placeholder }
-                    .fade(duration: 0.2)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                placeholder
-            }
-        }
-        .clipped()
-    }
-
-    private var placeholder: some View {
-        Rectangle()
-            .fill(AppConstants.Colors.placeholderGradient())
-            .overlay {
-                Image(systemName: symbolName)
-                    .font(.title2)
-                    .foregroundStyle(AppConstants.Colors.placeholderText)
-            }
     }
 }
 

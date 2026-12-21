@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import CloudKit
 import AngelLiveDependencies
 import AngelLiveCore
 
@@ -26,38 +25,25 @@ enum SimpleLiveSyncTaskState: CustomStringConvertible {
     }
 }
 
+@MainActor
 @Observable
-class QRCodeViewModel {
+final class QRCodeViewModel: SyncManagerDelegate {
+    @ObservationIgnored private var syncManager: SyncManager?
+    @ObservationIgnored private var udpManager: UDPListener?
+    @ObservationIgnored private var legacyImport: (SimpleSyncType, Bool, [LiveModel])?
+    @ObservationIgnored private var pendingFullImport: FullRoomImport?
+    @ObservationIgnored private var activeFullImportID: UUID?
+    @ObservationIgnored private var readyMessage = ""
 
-    private let actor = QRCodeActor()
-    // 是否收到同步请求、 提示文字、 同步类型、 是否需要覆盖、 房间列表
-    var currentState: (Bool, String, SimpleSyncType, Bool, [LiveModel]) = (false, "", .favorite, false, [])
-    var fullScreenLoading: Bool = false
-    var progressTask: Task<Void, Error>?
-    var message = ""
+    var isConfirming = false
+    private(set) var message = ""
+    private(set) var qrcodeUrl = ""
+    private(set) var startupFailed = false
+    var fullScreenLoading = false
     var fullScreenSyncState = ""
     var favoriteSyncTaskStart = false
     var currentTaskState = SimpleLiveSyncTaskState.idle
     var progress = 0.0
-    var desc = ""
-    var qrCodeKey = ""
-    var isPlatformLogin = false
-    var qrcodeUrl = "" {
-        didSet {
-            if isPlatformLogin == false {
-                Task {
-                    // 创建一个异步任务来处理进度更新
-                    progressTask = Task { @MainActor in
-                        while !Task.isCancelled {
-                            currentState = actor.getCurrentState()
-                            message = currentState.1
-                            try? await Task.sleep(nanoseconds: 100_000_000)
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     //Toast
     var showToast: Bool = false
@@ -67,31 +53,83 @@ class QRCodeViewModel {
         alignment: .topLeading, hideAfter: 1.5
     )
     
-    @MainActor
-    private func generateQRCode() async -> UIImage? {
-        if let image = actor.generateQRCode(url: qrcodeUrl) {
-            return image
-        }
-        return nil
+    func setupSyncServer() async {
+        guard syncManager == nil, !Task.isCancelled else { return }
+        startupFailed = false
+        message = ""
+        let manager = SyncManager(delegate: self)
+        syncManager = manager
+        await manager.run()
+        guard syncManager === manager else { return }
+        udpManager?.closeServer()
+        udpManager = nil
+        syncManager = nil
+        if isBusy { resetSyncTaskState() }
     }
 
-    func setupSyncServer() async {
-        let resp = actor.setupSyncServer()
-        qrcodeUrl = resp
+    func stopSyncServer() {
+        syncManager?.closeServer()
+        syncManager = nil
+        udpManager?.closeServer()
+        udpManager = nil
+        qrcodeUrl = ""
+        readyMessage = ""
+        resetSyncTaskState()
+    }
+
+    func syncManagerDidStart(address: String) {
+        udpManager = UDPListener()
+        qrcodeUrl = address
+        readyMessage = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(address)"
+        if pendingFullImport == nil, legacyImport == nil { message = readyMessage }
+    }
+
+    func syncManagerDidConnectError(error: Error) {
+        startupFailed = true
+        qrcodeUrl = ""
+        message = "服务启动失败，错误原因\(error.localizedDescription)，如果错误原因为端口占用，请关闭App几分钟后再试。"
+    }
+
+    private var isBusy: Bool {
+        pendingFullImport != nil || activeFullImportID != nil || legacyImport != nil
+    }
+
+    func syncManagerDidReceiveRequest(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel]) -> SyncRoomImportResponse {
+        guard !isBusy else { return .busy }
+        legacyImport = (type, needOverlay, rooms)
+        message = "收到\(type.description)请求，本次请求\(needOverlay ? "会" : "不会")覆盖你之前的数据。您确认要同步吗？"
+        isConfirming = true
+        return .accepted
+    }
+
+    func syncManagerDidReceiveImport(_ request: FullRoomImport) -> SyncRoomImportResponse {
+        guard !isBusy else { return .busy }
+        message = request.confirmationMessage
+        guard request.rooms.canApply(overlay: request.needOverlay) else { return .noRecognizedRooms }
+        pendingFullImport = request
+        isConfirming = true
+        return .accepted
     }
 
     func startSyncTask(appViewModel: AppState) async {
-        if let request = actor.beginFullImport() {
+        guard let manager = syncManager, activeFullImportID == nil else { return }
+        isConfirming = false
+        defer {
+            if manager === syncManager { resetSyncTaskState() }
+        }
+        if let request = pendingFullImport {
+            pendingFullImport = nil
+            activeFullImportID = request.id
             await applyFullImport(request, appViewModel: appViewModel)
             return
         }
-        guard let (syncType, needOverlay, roomList) = actor.legacyImport else { return }
+        guard let (syncType, needOverlay, roomList) = legacyImport else { return }
         guard !appViewModel.pluginAvailability.hasAvailablePlugins else {
             showToast(false, title: "插件已变更，请重新发起同步")
             return
         }
 
-        actor.resetMessage()
+        message = ""
         currentTaskState = .cleanOld
         fullScreenLoading = true
         if syncType == .favorite {
@@ -141,15 +179,15 @@ class QRCodeViewModel {
                 }
             }
         }
-        fullScreenLoading = false
-        currentState = (false, "", .favorite, false, [])
     }
 
     private func applyFullImport(_ request: FullRoomImport, appViewModel: AppState) async {
         let availability = appViewModel.pluginAvailability
-        guard !Task.isCancelled, actor.isApplyingFullImport(request.id) else { return }
-        guard availability.hasAvailablePlugins,
-              request.platforms == FullRoomImport.availablePlatforms(installedPluginIDs: availability.installedPluginIds) else {
+        let revision = availability.catalogRevision
+        let platforms = await FullRoomImport.availablePlatforms(installedPluginIDs: availability.installedPluginIds)
+        guard !Task.isCancelled, activeFullImportID == request.id else { return }
+        guard availability.hasAvailablePlugins, availability.catalogRevision == revision,
+              request.platforms == platforms else {
             showToast(false, title: "插件已变更，请重新发起同步")
             return
         }
@@ -192,14 +230,9 @@ class QRCodeViewModel {
         progress = 0
         fullScreenSyncState = ""
         fullScreenLoading = true
-        defer {
-            fullScreenLoading = false
-            favoriteSyncTaskStart = false
-            currentTaskState = .idle
-        }
 
         func canContinue() -> Bool {
-            !Task.isCancelled && actor.isApplyingFullImport(request.id)
+            !Task.isCancelled && activeFullImportID == request.id
                 && appViewModel.pluginAvailability.hasAvailablePlugins
                 && appViewModel.pluginAvailability.catalogRevision == catalogRevision
         }
@@ -228,12 +261,14 @@ class QRCodeViewModel {
                 }
             } catch {
                 failed += 1
-                fullScreenSyncState = SyncError.from(error).displayText
+                if activeFullImportID == request.id {
+                    fullScreenSyncState = SyncError.from(error).displayText
+                }
             }
         }
 
-        if added + removed > 0 {
-            TopShelfManager.notifyContentChanged()
+        if added + removed > 0, appViewModel.pluginAvailability.hasAvailablePlugins {
+            TopShelfManager.publish(favorites: favorite.roomList)
         }
         if canContinue(), !favorite.roomList.isEmpty, !incoming.isEmpty || removed > 0 {
             currentTaskState = .syncFavorite
@@ -241,7 +276,7 @@ class QRCodeViewModel {
             progress = 1
             await favorite.syncWithActor()
         }
-        guard actor.isApplyingFullImport(request.id), !Task.isCancelled else { return }
+        guard activeFullImportID == request.id, !Task.isCancelled else { return }
         let result = "添加 \(added) 条，移除 \(removed) 条，失败 \(failed) 条"
         showToast(
             !stopped && failed == 0,
@@ -249,19 +284,17 @@ class QRCodeViewModel {
         )
     }
     
-    func resetSyncTaskState() async {
-        actor.resetCurrentState()
+    func resetSyncTaskState() {
+        pendingFullImport = nil
+        activeFullImportID = nil
+        legacyImport = nil
+        isConfirming = false
+        currentTaskState = .idle
         favoriteSyncTaskStart = false
         fullScreenLoading = false
-        currentState = (false, "", .favorite, false, [])
+        message = readyMessage
     }
 
-    func stopSyncServer() {
-        progressTask?.cancel()
-        actor.closeServer()
-        Logger.debug("停止", category: .ui)
-    }
-    
     func showToast(_ success: Bool, title: String, hideAfter: TimeInterval? = 1.5) {
         self.showToast = true
         self.toastTitle = title
@@ -272,7 +305,7 @@ class QRCodeViewModel {
     }
 }
 
-fileprivate struct FullRoomImport {
+nonisolated struct FullRoomImport: Sendable {
     let id = UUID()
     let type: SimpleSyncType
     let needOverlay: Bool
@@ -280,8 +313,8 @@ fileprivate struct FullRoomImport {
     let platforms: [LiveParseJSPlatform]
     let liveTypes: Set<LiveType>
 
-    init(type: SimpleSyncType, needOverlay: Bool, payload: LANRoomImport) {
-        let platforms = Self.availablePlatforms()
+    init(type: SimpleSyncType, needOverlay: Bool, payload: LANRoomImport) async {
+        let platforms = await Self.availablePlatforms()
         let liveTypes = Set(platforms.flatMap(\.liveTypes))
         self.type = type
         self.needOverlay = needOverlay
@@ -298,7 +331,8 @@ fileprivate struct FullRoomImport {
         }
     }
 
-    static func availablePlatforms(installedPluginIDs: [String]? = nil) -> [LiveParseJSPlatform] {
+    @concurrent
+    static func availablePlatforms(installedPluginIDs: [String]? = nil) async -> [LiveParseJSPlatform] {
         let pluginState = LiveParsePlugins.shared.storage.loadState()
         return SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedPluginIDs).filter {
             !PlaylistPlatformIdentity.isPlaylist($0.liveType) && pluginState.plugins[$0.pluginId]?.enabled != false
@@ -318,119 +352,5 @@ fileprivate struct FullRoomImport {
             action = "同步将保留现有数据。"
         }
         return "收到\(type.description)请求。\(summary)\n\(action)"
-    }
-}
-
-/// 在主 actor 上管理同步服务生命周期和界面状态。
-@MainActor
-final class QRCodeActor: SyncManagerDelegate {
-    
-    private var qrcode_url = ""
-    private var message = ""
-    private var qrcode_key = ""
-    private var qrCodeImage: UIImage?
-    private var syncManager: SyncManager?
-    private var udpManager: UDPListener?
-    private var syncType: SimpleSyncType?
-    private var needOverlay: Bool?
-    private var roomList: [LiveModel]?
-    private var startSyncTask: Bool = false
-    private var pendingFullImport: FullRoomImport?
-    private var activeFullImportID: UUID?
-
-    var legacyImport: (SimpleSyncType, Bool, [LiveModel])? {
-        guard pendingFullImport == nil, activeFullImportID == nil,
-              let syncType, let needOverlay, let roomList else { return nil }
-        return (syncType, needOverlay, roomList)
-    }
-
-    func isApplyingFullImport(_ id: UUID) -> Bool {
-        activeFullImportID == id
-    }
-
-    fileprivate func beginFullImport() -> FullRoomImport? {
-        guard let request = pendingFullImport, activeFullImportID == nil else { return nil }
-        pendingFullImport = nil
-        activeFullImportID = request.id
-        startSyncTask = false
-        return request
-    }
-    
-    func resetMessage() {
-        message = ""
-    }
-    
-    func resetCurrentState() {
-        startSyncTask = false
-        message = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(Common.getWiFiIPAddress(includeLANFallback: false) ?? ""):\(httpPort)"
-        syncType = nil
-        needOverlay = nil
-        roomList = nil
-        pendingFullImport = nil
-        activeFullImportID = nil
-    }
-    
-    func getCurrentState() -> (Bool, String, SimpleSyncType, Bool, [LiveModel]) {
-        if let request = pendingFullImport {
-            return (startSyncTask, message, request.type, request.needOverlay, request.rooms.resolvedRooms)
-        }
-        return (startSyncTask, message, syncType ?? .favorite, needOverlay ?? false, roomList ?? [])
-    }
-    
-    func generateQRCode(url: String) -> UIImage? {
-        qrcode_url = url
-        qrCodeImage = Common.generateQRCode(from: url)
-        return qrCodeImage
-    }
-    
-    func setupSyncServer() -> String {
-        qrcode_url = "\(Common.getWiFiIPAddress(includeLANFallback: false) ?? ""):\(httpPort)"
-        syncManager = SyncManager()
-        syncManager?.delegate = self
-        udpManager = UDPListener()
-        message = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(Common.getWiFiIPAddress(includeLANFallback: false) ?? ""):\(httpPort)"
-        return qrcode_url
-    }
-    
-    func closeServer() {
-        syncManager?.closeServer()
-        udpManager?.closeServer()
-        syncManager = nil
-        udpManager = nil
-        resetCurrentState()
-    }
-    
-    func syncManagerDidConnectError(error: any Error) {
-        updateMessage("服务启动失败，错误原因\(error.localizedDescription)，如果错误原因为端口占用，请关闭App几分钟后再试。")
-    }
-
-    func syncManagerDidReceiveRequest(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel]) -> SyncRoomImportResponse {
-        guard pendingFullImport == nil, activeFullImportID == nil else { return .busy }
-        updateSyncState(type: type, needOverlay: needOverlay, rooms: rooms)
-        return .accepted
-    }
-
-    func syncManagerDidReceiveImport(type: SimpleSyncType, needOverlay: Bool, payload: LANRoomImport) -> SyncRoomImportResponse {
-        guard !startSyncTask, activeFullImportID == nil else { return .busy }
-        let request = FullRoomImport(type: type, needOverlay: needOverlay, payload: payload)
-        message = request.confirmationMessage
-        guard request.rooms.canApply(overlay: needOverlay) else { return .noRecognizedRooms }
-        pendingFullImport = request
-        startSyncTask = true
-        return .accepted
-    }
-
-    // 新增一个隔离方法来更新消息
-    func updateMessage(_ newMessage: String) {
-       message = newMessage
-    }
-
-    // 新增一个隔离方法来更新同步状态
-    func updateSyncState(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel]) {
-       self.startSyncTask = true
-       self.syncType = type
-       self.needOverlay = needOverlay
-       self.roomList = rooms
-       self.message = "收到\(type.description)请求，本次请求\(needOverlay ? "会" : "不会")覆盖你之前的数据。您确认要同步吗？"
     }
 }

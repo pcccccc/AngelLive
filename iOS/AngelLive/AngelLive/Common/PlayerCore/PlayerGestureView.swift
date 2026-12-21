@@ -34,6 +34,8 @@ enum PlayerHorizontalSwipeDirection {
 
 /// 播放器手势处理视图
 struct PlayerGestureView: View {
+    private static let fullUISettings = GeneralSettingModel()
+
     @Environment(\.isIPadFullscreen) private var isIPadFullscreen: Binding<Bool>
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -151,11 +153,6 @@ struct PlayerGestureView: View {
 
                     // FullUI 覆盖整块画面以阻止下拉退出，调节数值时仍排除系统安全带。
                     let canvas = gestureCanvas
-                        // 从后台返回时重置手势状态（修复 PIP 返回后 HUD 显示问题）
-                        .onReceive(NotificationCenter.default.publisher(for: activationNotification)) { notification in
-                            guard ownsLifecycleNotification(notification) else { return }
-                            resetGestureState()
-                        }
                         .contentShape(Rectangle())
                         .padding(.bottom, blocksCanvasDismissal ? 0 : bottomSafeArea)
                         .padding(.top, blocksCanvasDismissal ? 0 : topSafeArea)
@@ -250,6 +247,7 @@ struct PlayerGestureView: View {
         }
         .onDisappear {
             volumeObserver.stop()
+            if fullUIWindowContext != nil { volumeObserver.onChange = nil }
             if onHorizontalSwipe != nil || blocksCanvasDismissal {
                 resetGestureState()
             }
@@ -275,6 +273,12 @@ struct PlayerGestureView: View {
                     PlayerInteractiveDismissalSurface()
                         .allowsHitTesting(false)
                 }
+        } else if fullUIWindowContext == nil {
+            // Preserve the legacy canvas handler. FullUI observes scene activation once on the outer view.
+            Color.clear.onReceive(NotificationCenter.default.publisher(for: activationNotification)) { notification in
+                guard ownsLifecycleNotification(notification) else { return }
+                resetGestureState()
+            }
         } else {
             Color.clear
         }
@@ -323,14 +327,15 @@ struct PlayerGestureView: View {
     // MARK: - 手势处理
 
     private func fullUICanvasDrag(size: CGSize, topSafeArea: CGFloat, bottomSafeArea: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 20)
+        let allowsAdjustments = adjustsBrightnessAndVolumeWithDrag && Self.fullUISettings.enablePlayerGesture
+        return DragGesture(minimumDistance: 20)
             .updating($dragIsActive) { _, active, _ in active = true }
             .onChanged { value in
                 guard !isLocked, value.startLocation.y > topSafeArea,
                       value.startLocation.y < size.height - bottomSafeArea else { return }
                 if onHorizontalSwipe != nil {
-                    handleDirectionalDragChanged(value: value, in: size)
-                } else if adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
+                    handleDirectionalDragChanged(value: value, in: size, allowsAdjustments: allowsAdjustments)
+                } else if allowsAdjustments {
                     handleDragChanged(value: value, in: size)
                 }
             }
@@ -435,6 +440,10 @@ struct PlayerGestureView: View {
         guard locksVerticalAxis || abs(translation.height) > abs(translation.width) else { return }
         guard adjustsBrightness || hostedVolumeControl != nil else { return }
 
+        if fullUIWindowContext != nil, !isDragging || adjustType == .none,
+           !adjustsBrightness || adjustType == .volume {
+            hostedVolumeControl?.prepareVolumeSlider()
+        }
         isDragging = true
 
         // 滑动开始，取消硬件音量键的自动隐藏任务，避免拖动途中被隐藏
@@ -477,7 +486,7 @@ struct PlayerGestureView: View {
     }
 
     /// 一次拖动只选一个方向，避免斜滑在清屏与音量/亮度之间来回切换。
-    private func handleDirectionalDragChanged(value: DragGesture.Value, in size: CGSize) {
+    private func handleDirectionalDragChanged(value: DragGesture.Value, in size: CGSize, allowsAdjustments: Bool? = nil) {
         let translation = value.translation
         if dragRoute == nil {
             if abs(translation.width) > abs(translation.height) * 1.5 {
@@ -491,7 +500,8 @@ struct PlayerGestureView: View {
 
         guard dragRoute != .pageBack else { return }
         isDragging = true
-        if dragRoute == .vertical && adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
+        if dragRoute == .vertical, adjustsBrightnessAndVolumeWithDrag,
+           allowsAdjustments ?? GeneralSettingModel().enablePlayerGesture {
             handleDragChanged(
                 value: value,
                 in: CGSize(width: max(1, size.width - edgePassthroughWidth), height: size.height),
@@ -567,9 +577,10 @@ struct PlayerGestureView: View {
 
     /// 设置系统音量
     private func setSystemVolume(_ volume: CGFloat) {
-        // 使用 MPVolumeView 的 slider 来设置音量
-        let volumeView = hostedVolumeControl?.view
-        if let slider = volumeView?.subviews.first(where: { $0 is UISlider }) as? UISlider {
+        let slider = fullUIWindowContext != nil
+            ? hostedVolumeControl?.slider
+            : hostedVolumeControl?.view?.subviews.first(where: { $0 is UISlider }) as? UISlider
+        if let slider {
             DispatchQueue.main.async {
                 slider.value = Float(volume)
             }
@@ -722,22 +733,22 @@ private struct PlayerInteractiveDismissalSurface: UIViewRepresentable {
 
 // MARK: - MPVolumeView Wrapper
 
-struct VolumeViewWrapper: UIViewRepresentable {
-    let volumeView: MPVolumeView
-
-    func makeUIView(context: Context) -> MPVolumeView {
-        return volumeView
-    }
-
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
-}
-
 @MainActor
-private final class HostedPlayerVolumeControl {
-    weak var view: MPVolumeView?
+final class HostedPlayerVolumeControl {
+    weak var view: MPVolumeView? {
+        didSet { if view !== oldValue { slider = nil } }
+    }
+    private(set) weak var slider: UISlider?
+
+    /// Only inspect UIKit's hierarchy when a volume drag begins. A new host or
+    /// a replaced slider will be picked up by the next gesture.
+    func prepareVolumeSlider() {
+        guard let view, slider?.superview !== view else { return }
+        slider = view.subviews.first(where: { $0 is UISlider }) as? UISlider
+    }
 }
 
-private struct HostedPlayerVolumeView: UIViewRepresentable {
+struct HostedPlayerVolumeView: UIViewRepresentable {
     let control: HostedPlayerVolumeControl
 
     func makeCoordinator() -> HostedPlayerVolumeControl { control }

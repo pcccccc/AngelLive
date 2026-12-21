@@ -7,7 +7,7 @@ import UIKit
 struct TVVodWorkDetailView: View {
     let room: LiveModel
     let model: VodPlaybackModel
-    let isActive: Bool
+    let frozenProgress: DetailProgress?
     let onExit: () -> Void
     let onPlay: (VodEpisode, String?) -> Void
 
@@ -25,6 +25,18 @@ struct TVVodWorkDetailView: View {
     private enum SectionID: Hashable { case episodes }
     private enum Item: Hashable { case play, retry, exit, episode(String) }
 
+    /// Keep the browser mounted behind playback without subscribing to every progress sample.
+    struct DetailProgress {
+        let preferredEpisode: VodEpisode?
+        let snapshot: VodProgressSnapshot?
+
+        @MainActor init(model: VodPlaybackModel) {
+            preferredEpisode = model.preferredEpisode
+            snapshot = model.progressSnapshot
+        }
+    }
+
+    private var isActive: Bool { frozenProgress == nil }
     private var isPrepared: Bool { loadedRevision == reload && !model.isLoadingDetail }
 
     private var sourceQuery: VodEpisodeSourceOptions.Query? {
@@ -55,16 +67,17 @@ struct TVVodWorkDetailView: View {
                 } else if let error = model.errorMessage, model.detail == nil {
                     status("无法加载作品", message: error, canRetry: true)
                 } else if let detail = model.detail, !detail.episodes.isEmpty {
+                    let progress = frozenProgress ?? DetailProgress(model: model)
                     ScrollViewReader { page in
                         ScrollView(showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 20) {
-                                overview(detail, size: geometry.size, inset: inset)
+                                overview(detail, progress: progress, size: geometry.size, inset: inset)
                                     .focusSection()
                                 if let warning = model.progressWarning {
                                     Text(verbatim: warning).font(TVFullUIType.cardMeta).padding(.horizontal, inset)
                                 }
                                 if detail.kind == .series {
-                                    episodeBrowser(detail, page: page)
+                                    episodeBrowser(detail, progress: progress.snapshot, page: page)
                                         .padding(.horizontal, inset)
                                         .id(SectionID.episodes)
                                         .focusSection()
@@ -119,8 +132,8 @@ struct TVVodWorkDetailView: View {
         .defaultFocus($focus, canRetry ? .retry : .exit)
     }
 
-    private func overview(_ detail: VodWorkDetail, size: CGSize, inset: CGFloat) -> some View {
-        let artwork = detail.heroArtwork(portrait: false, preferredEpisode: model.preferredEpisode)
+    private func overview(_ detail: VodWorkDetail, progress: DetailProgress, size: CGSize, inset: CGFloat) -> some View {
+        let artwork = detail.heroArtwork(portrait: false, preferredEpisode: progress.preferredEpisode)
         let sourceOptions = currentSourceOptions
         return MediaHeroStage(title: detail.title, metadata: detail.displayMetadata(formatTime: tvPlayerTimeLabel),
                               tags: detail.displayTags(sourceCount: sourceOptions?.sources.count ?? 0), synopsis: nil,
@@ -138,9 +151,9 @@ struct TVVodWorkDetailView: View {
                     .tvReadableCopy()
             }
             HStack(spacing: 12) {
-                if let episode = model.preferredEpisode {
+                if let episode = progress.preferredEpisode {
                     Button { open(episode, from: .play) } label: {
-                        Label(detail.playTitle(for: episode, snapshot: model.progressSnapshot, formatTime: tvPlayerTimeLabel),
+                        Label(detail.playTitle(for: episode, snapshot: progress.snapshot, formatTime: tvPlayerTimeLabel),
                               systemImage: "play.fill")
                     }
                     .buttonStyle(TVVodPillStyle(selected: true))
@@ -174,7 +187,7 @@ struct TVVodWorkDetailView: View {
         .accessibilityValue(options.selectedTitle ?? "默认")
     }
 
-    private func episodeBrowser(_ detail: VodWorkDetail, page: ScrollViewProxy) -> some View {
+    private func episodeBrowser(_ detail: VodWorkDetail, progress: VodProgressSnapshot?, page: ScrollViewProxy) -> some View {
         let episodes = groups.indices.contains(selectedGroup) ? groups[selectedGroup].episodes : []
         return VStack(alignment: .leading, spacing: 16) {
             Text("分集").font(.system(size: 38, weight: .bold)).accessibilityAddTraits(.isHeader)
@@ -214,16 +227,9 @@ struct TVVodWorkDetailView: View {
                     LazyHStack(alignment: .top, spacing: 32) {
                         ForEach(episodes) { episode in
                             let item = Item.episode(episode.id)
-                            let lastWatched = model.progressSnapshot?.lastEpisodeID == episode.id
                             Button { open(episode, from: item) } label: {
-                                let progress = model.progressSnapshot?.episodes[episode.id]
-                                MediaCardLabel(title: episode.title, episodeNumber: episode.number, synopsis: episode.synopsis,
-                                               duration: (progress?.duration ?? episode.durationHint).map(tvPlayerTimeLabel),
-                                               completed: progress?.completed == true, lastWatched: lastWatched,
-                                               progress: progress?.fractionWatched, focused: focus == item) {
-                                    TVVodArtwork(path: episode.stillURL)
-                                }
-                                .frame(width: 360)
+                                EpisodeCard(episode: episode, progress: progress?.episodes[episode.id],
+                                            lastWatched: progress?.lastEpisodeID == episode.id)
                             }
                             .buttonStyle(TVEpisodeStillButtonStyle())
                             .focusEffectDisabled()
@@ -254,6 +260,23 @@ struct TVVodWorkDetailView: View {
                     }
                 }
             }
+        }
+    }
+
+    private struct EpisodeCard: View {
+        let episode: VodEpisode
+        let progress: VodEpisodeProgress?
+        let lastWatched: Bool
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            MediaCardLabel(title: episode.title, episodeNumber: episode.number, synopsis: episode.synopsis,
+                           duration: (progress?.duration ?? episode.durationHint).map(tvPlayerTimeLabel),
+                           completed: progress?.completed == true, lastWatched: lastWatched,
+                           progress: progress?.fractionWatched, focused: focused) {
+                TVVodArtwork(path: episode.stillURL)
+            }
+            .frame(width: 360)
         }
     }
 
@@ -309,23 +332,16 @@ struct TVVodArtwork: View {
     var body: some View {
         GeometryReader { geometry in
             Group {
-                if let path, let url = URL(string: path), !path.isEmpty {
+                if let path, let url = URL(string: path), !path.isEmpty,
+                   geometry.size.width > 0, geometry.size.height > 0 {
+                    let size = CGSize(width: ceil(geometry.size.width * 1.25),
+                                      height: ceil(geometry.size.height * 1.25))
                     if url.isFileURL {
-                        if let image = UIImage(contentsOfFile: url.path) {
-                            Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
-                        } else {
-                            placeholder
-                        }
-                    } else if geometry.size.width > 0, geometry.size.height > 0 {
-                        KFImage.tvListThumbnail(
-                            url: url,
-                            size: CGSize(width: ceil(geometry.size.width * 1.25),
-                                         height: ceil(geometry.size.height * 1.25)),
-                            displayScale: displayScale
-                        )
-                        .placeholder { placeholder }.resizable().aspectRatio(contentMode: contentMode)
+                        let pixels = (max(size.width, size.height) * displayScale).rounded(.up)
+                        LocalThumbnail(url: url, maxPixelSize: Int(exactly: pixels) ?? 0, contentMode: contentMode)
                     } else {
-                        placeholder
+                        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale)
+                            .placeholder { placeholder }.resizable().aspectRatio(contentMode: contentMode)
                     }
                 } else {
                     placeholder
@@ -339,6 +355,33 @@ struct TVVodArtwork: View {
 
     private var placeholder: some View {
         MediaArtworkPlaceholder()
+    }
+
+    private struct LocalThumbnail: View {
+        let url: URL
+        let maxPixelSize: Int
+        let contentMode: SwiftUI.ContentMode
+        @State private var loaded: (url: URL, image: CGImage)?
+
+        var body: some View {
+            Group {
+                if let loaded, loaded.url == url {
+                    Image(decorative: loaded.image, scale: 1).resizable().aspectRatio(contentMode: contentMode)
+                } else {
+                    MediaArtworkPlaceholder()
+                }
+            }
+            .task(id: Request(url: url, pixels: maxPixelSize)) {
+                let image = await LocalArtworkImageLoader.shared.thumbnail(for: url, maxPixelSize: maxPixelSize)
+                guard !Task.isCancelled else { return }
+                loaded = image.map { (url, $0) }
+            }
+        }
+
+        private struct Request: Equatable {
+            let url: URL
+            let pixels: Int
+        }
     }
 }
 

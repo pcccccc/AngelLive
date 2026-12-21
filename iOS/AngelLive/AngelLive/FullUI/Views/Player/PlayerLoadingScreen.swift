@@ -24,6 +24,7 @@ struct PlayerLoadingDiagnostics {
 }
 
 struct PlayerLoadingScreen: View {
+    @Environment(\.displayScale) private var displayScale
     let room: LiveModel
     var diagnostics = PlayerLoadingDiagnostics()
     var verticalCenter = Self.detailCenter
@@ -73,7 +74,7 @@ struct PlayerLoadingScreen: View {
         VStack(spacing: 8) {
             if showsAvatar {
                 if !room.userHeadImg.isEmpty, let url = URL(string: room.userHeadImg) {
-                    KFImage(url)
+                    KFImage.fullUIDownsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
                         .placeholder { avatarPlaceholder }
                         .resizable()
                         .scaledToFill()

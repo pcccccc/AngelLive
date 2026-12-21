@@ -5,6 +5,7 @@
 //  Created by pangchong on 12/12/25.
 //
 
+import Darwin
 @preconcurrency import TVServices
 import AngelLiveCore
 
@@ -15,62 +16,8 @@ class ContentProvider: TVTopShelfContentProvider {
         super.init()
     }
 
-    /// 整体超时时间（秒）
-    private let totalTimeout: TimeInterval = 20
     /// 单个请求超时时间（秒）
     private nonisolated static let singleRequestTimeout: TimeInterval = 8
-
-    private static let appGroupIdentifier = "group.dev.idog.angellivetvos"
-
-    /// 从 App Group 容器复制插件到 TopShelf 的 Caches 目录，
-    /// 使 LiveParsePlugins.shared 能加载到沙盒插件。
-    private static func syncPluginsFromAppGroup() {
-        let fm = FileManager.default
-
-        guard let containerURL = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier) else {
-            Logger.warning("[TopShelf] App Group container not available.", category: .app)
-            return
-        }
-
-        let sourcePluginsDir = containerURL
-            .appendingPathComponent("LiveParse", isDirectory: true)
-            .appendingPathComponent("plugins", isDirectory: true)
-        let sourceState = containerURL
-            .appendingPathComponent("LiveParse", isDirectory: true)
-            .appendingPathComponent("state.json")
-
-        guard fm.fileExists(atPath: sourcePluginsDir.path) else {
-            Logger.debug("[TopShelf] No plugins in App Group container.", category: .app)
-            return
-        }
-
-        // 复制到 LiveParsePlugins.shared.storage 实际使用的目录
-        let destLiveParseDir = LiveParsePlugins.shared.storage.baseDirectory
-        let destPluginsDir = destLiveParseDir.appendingPathComponent("plugins", isDirectory: true)
-        let destState = destLiveParseDir.appendingPathComponent("state.json")
-
-        Logger.debug("[TopShelf] Syncing plugins to: \(destLiveParseDir.path)", category: .app)
-
-        do {
-            try fm.createDirectory(at: destLiveParseDir, withIntermediateDirectories: true)
-
-            if fm.fileExists(atPath: destPluginsDir.path) {
-                try fm.removeItem(at: destPluginsDir)
-            }
-            try fm.copyItem(at: sourcePluginsDir, to: destPluginsDir)
-
-            if fm.fileExists(atPath: sourceState.path) {
-                if fm.fileExists(atPath: destState.path) {
-                    try fm.removeItem(at: destState)
-                }
-                try fm.copyItem(at: sourceState, to: destState)
-            }
-
-            Logger.debug("[TopShelf] Synced plugins from App Group to local Caches.", category: .app)
-        } catch {
-            Logger.warning("[TopShelf] Failed to sync plugins: \(error)", category: .app)
-        }
-    }
 
     nonisolated override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
         Logger.debug("[TopShelf] loadTopShelfContent() called", category: .app)
@@ -94,25 +41,9 @@ class ContentProvider: TVTopShelfContentProvider {
         return Self.createTopShelfContent(from: liveStreamers)
     }
 
-    @MainActor
-    private static func loadLiveStreamers() async -> [LiveModel]? {
-        // 打印 App Group 插件目录内容
-        let fm = FileManager.default
-        if let container = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier) {
-            let pluginsDir = container.appendingPathComponent("LiveParse/plugins", isDirectory: true)
-            Logger.debug("[TopShelf] App Group plugins dir: \(pluginsDir.path)", category: .app)
-            Logger.debug("[TopShelf] Exists: \(fm.fileExists(atPath: pluginsDir.path))", category: .app)
-            if let contents = try? fm.contentsOfDirectory(atPath: pluginsDir.path) {
-                Logger.debug("[TopShelf] Plugin count: \(contents.count)", category: .app)
-                Logger.debug("[TopShelf] Plugins: \(contents)", category: .app)
-            }
-        }
-
-        // 从 App Group 同步插件到本地 Caches，供 LiveParsePlugins.shared 使用
-        syncPluginsFromAppGroup()
-
-        // 同步完成后重新加载插件（LiveParsePlugins.shared 是 static let，首次访问时 Caches 还为空）
-        try? LiveParsePlugins.shared.reload()
+    @concurrent
+    nonisolated private static func loadLiveStreamers() async -> [LiveModel]? {
+        await TopShelfPluginLoader.shared.reload()
 
         do {
             // 1. 从 CloudKit 读取收藏列表
@@ -136,18 +67,18 @@ class ContentProvider: TVTopShelfContentProvider {
             return liveStreamers
 
         } catch {
-            Logger.warning("[TopShelf] Error loading content: \(error)", category: .app)
+            Logger.warning("[TopShelf] Error loading content.", category: .app)
             return nil
         }
     }
 
     /// 带超时保护的并行获取直播状态
-    private static func fetchLiveStatusWithTimeout(favorites: [LiveModel]) async -> [LiveModel] {
+    nonisolated private static func fetchLiveStatusWithTimeout(favorites: [LiveModel]) async -> [LiveModel] {
         let results = await AsyncDeadline.map(favorites) { favorite in
             await fetchSingleLiveStatus(favorite: favorite)
         }
         return results.compactMap { streamer in
-            guard let streamer, streamer.liveState == "1" else { return nil }
+            guard let streamer, streamer.liveState == LiveState.live.rawValue else { return nil }
             return streamer
         }
     }
@@ -162,7 +93,7 @@ class ContentProvider: TVTopShelfContentProvider {
                 try await ApiManager.fetchLastestLiveInfo(liveModel: favorite)
             }
         } catch {
-            Logger.warning("[TopShelf] Failed to fetch status for \(favorite.userName): \(error)", category: .app)
+            Logger.warning("[TopShelf] Failed to fetch live status.", category: .app)
             return nil
         }
     }
@@ -232,5 +163,47 @@ class ContentProvider: TVTopShelfContentProvider {
         section.title = "正在直播"
 
         return TVTopShelfSectionedContent(sections: [section])
+    }
+}
+
+private actor TopShelfPluginLoader {
+    static let shared = TopShelfPluginLoader()
+
+    func reload() {
+        do {
+            try copyPublishedPlugins()
+        } catch {
+            Logger.warning("[TopShelf] Could not refresh local plugins.", category: .app)
+        }
+        do {
+            try LiveParsePlugins.shared.reload()
+        } catch {
+            Logger.warning("[TopShelf] Could not reload local plugins.", category: .app)
+        }
+    }
+
+    private func copyPublishedPlugins() throws {
+        let fm = FileManager.default
+        guard let container = fm.containerURL(
+            forSecurityApplicationGroupIdentifier: TopShelfSnapshotStore.appGroupIdentifier
+        ) else { return }
+        let source = container.appendingPathComponent("LiveParse", isDirectory: true)
+        guard fm.fileExists(atPath: source.appendingPathComponent("plugins").path) else { return }
+        let destination = LiveParsePlugins.shared.storage.baseDirectory
+        let parent = destination.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staged = parent.appendingPathComponent(".LiveParse-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: staged) }
+
+        // A concurrent host swap must not mix one generation's state with
+        // another's packages. Keep the previous local copy if the root changed.
+        let generation = try fm.attributesOfItem(atPath: source.path)[.systemFileNumber] as? NSNumber
+        try fm.copyItem(at: source, to: staged)
+        guard let generation,
+              try fm.attributesOfItem(atPath: source.path)[.systemFileNumber] as? NSNumber == generation else { return }
+        let flags = fm.fileExists(atPath: destination.path) ? RENAME_SWAP : RENAME_EXCL
+        guard renamex_np(staged.path, destination.path, UInt32(flags)) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
     }
 }

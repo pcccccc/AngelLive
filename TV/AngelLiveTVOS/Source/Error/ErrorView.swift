@@ -175,12 +175,11 @@ struct ErrorView: View {
 
                 VStack(spacing: 16) {
                     Spacer()
-                    let image = Image(uiImage: Common.generateQRCode(from: qrCodeURL ?? (usesFullUI ? "https://github.com/pcccccc/AngelLive" : "https://github.com/pcccccc/SimpleLiveTVOS")))
                     if usesFullUI {
-                        image.tvFullUIQRCode()
+                        TVRenderedQRCode(payload: qrCodeURL ?? "https://github.com/pcccccc/AngelLive")
                             .accessibilityLabel("帮助文档二维码")
                     } else {
-                        image
+                        Image(uiImage: Common.generateQRCode(from: qrCodeURL ?? "https://github.com/pcccccc/SimpleLiveTVOS"))
                             .interpolation(.none)
                             .resizable()
                             .scaledToFit()
@@ -370,8 +369,7 @@ private struct FullUIErrorDetailOverlay: View {
                     }
                     if let curlCommand, !curlCommand.isEmpty {
                         VStack(spacing: 16) {
-                            Image(uiImage: Common.generateQRCode(from: curlCommand))
-                                .tvFullUIQRCode()
+                            TVRenderedQRCode(payload: curlCommand)
                                 .accessibilityLabel("请求命令二维码")
                             Text("扫码获取 CURL 命令").font(TVFullUIType.cardMeta)
                         }

@@ -10,6 +10,8 @@ import AngelLiveCore
 
 /// 聊天气泡视图（自适应形状，短消息用胶囊，长消息用圆角矩形）
 struct ChatBubbleView: View {
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let message: ChatMessage
     var wrapsAllText = false
 
@@ -43,27 +45,7 @@ struct ChatBubbleView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(
-            Group {
-                if message.message.count < 20 {
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                        .overlay(Capsule().fill(.yellow.opacity(0.15)))
-                        .overlay(Capsule().strokeBorder(Color.yellow.opacity(0.3), lineWidth: 0.5))
-                } else {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(.ultraThinMaterial)
-                        .overlay(RoundedRectangle(cornerRadius: 12).fill(.yellow.opacity(0.15)))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.yellow.opacity(0.3), lineWidth: 0.5))
-                }
-            }
-        )
-        .shadow(
-            color: .black.opacity(0.1),
-            radius: 2,
-            x: 0,
-            y: 1
-        )
+        .background { bubbleBackground(capsule: message.message.count < 20) }
     }
 
     // 用户消息视图
@@ -89,27 +71,20 @@ struct ChatBubbleView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(
-            Group {
-                if shouldUseCapsule {
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                        .overlay(Capsule().fill(.black.opacity(0.3)))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.5))
-                } else {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(.ultraThinMaterial)
-                        .overlay(RoundedRectangle(cornerRadius: 12).fill(.black.opacity(0.3)))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.2), lineWidth: 0.5))
-                }
-            }
-        )
-        .shadow(
-            color: .black.opacity(0.1),
-            radius: 2,
-            x: 0,
-            y: 1
-        )
+        .background { bubbleBackground(capsule: shouldUseCapsule) }
+    }
+
+    @ViewBuilder
+    private func bubbleBackground(capsule: Bool) -> some View {
+        let opacity = message.isSystemMessage
+            ? AppConstants.PlayerUI.Opacity.overlayHeavy : AppConstants.PlayerUI.Opacity.overlayStrong
+        let fill = Color.black.opacity(reduceTransparency ? 1 : opacity)
+        let stroke = message.isSystemMessage ? Color.yellow.opacity(0.3) : Color.white.opacity(0.2)
+        if capsule {
+            Capsule().fill(fill).strokeBorder(stroke, lineWidth: 1 / displayScale)
+        } else {
+            RoundedRectangle(cornerRadius: 12).fill(fill).strokeBorder(stroke, lineWidth: 1 / displayScale)
+        }
     }
 
     // 根据用户名生成随机颜色（同一用户名颜色固定）

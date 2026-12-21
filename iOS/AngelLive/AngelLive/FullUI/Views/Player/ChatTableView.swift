@@ -10,13 +10,14 @@ import UIKit
 import AngelLiveCore
 
 struct ChatTableView: UIViewRepresentable {
-    let messages: [ChatMessage]
+    let messages: LiveChatHistory
     let topSpacing: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var showJumpToLatest: Bool
     @Binding var scrollToBottomRequest: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(initial: messages)
     }
 
     func makeUIView(context: Context) -> UITableView {
@@ -36,117 +37,133 @@ struct ChatTableView: UIViewRepresentable {
         tableView.delegate = context.coordinator
         tableView.register(ChatBubbleCapsuleCell.self, forCellReuseIdentifier: ChatBubbleCapsuleCell.reuseIdentifier)
         tableView.register(ChatBubbleRoundedCell.self, forCellReuseIdentifier: ChatBubbleRoundedCell.reuseIdentifier)
-        tableView.viewportDidResize = { [weak coordinator = context.coordinator] tableView in
-            coordinator?.restoreLatestPosition(afterResizing: tableView)
+        tableView.layoutDidChange = { [weak coordinator = context.coordinator] tableView in
+            coordinator?.restoreLatestPosition(afterLayout: tableView)
         }
         return tableView
     }
 
     func updateUIView(_ uiView: UITableView, context: Context) {
-        context.coordinator.setShowJumpToLatest = { [self] value in
-            if showJumpToLatest != value {
-                DispatchQueue.main.async {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showJumpToLatest = value
-                    }
-                }
+        context.coordinator.setShowJumpToLatest = { [binding = $showJumpToLatest, reduceMotion] value in
+            guard binding.wrappedValue != value else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                binding.wrappedValue = value
             }
         }
         context.coordinator.update(messages: messages, tableView: uiView)
+        if showJumpToLatest != context.coordinator.userHasScrolledUp {
+            context.coordinator.publishJumpVisibility()
+        }
         if scrollToBottomRequest {
-            context.coordinator.scrollToBottom(in: uiView, animated: true)
-            DispatchQueue.main.async {
-                scrollToBottomRequest = false
-                showJumpToLatest = false
+            context.coordinator.scrollToBottom(in: uiView, animated: !reduceMotion)
+            Task { @MainActor [request = $scrollToBottomRequest] in
+                request.wrappedValue = false
             }
         }
     }
 
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
-        private var messages: [ChatMessage] = []
-        private var messageIDs: [UUID] = []
-        private var userHasScrolledUp = false  // 用户主动上滑了
+        private var displayed: LiveChatHistory
+        private var pending: LiveChatHistory?
+        private var messages: [ChatMessage] { displayed.rows }
+        private(set) var userHasScrolledUp = false {
+            didSet {
+                if oldValue != userHasScrolledUp { publishJumpVisibility() }
+            }
+        }
         private var isScrollingToLatest = false
         private var cachedCellTypes: [UUID: Bool] = [:] // true = capsule, false = rounded
         private var lastTableWidth: CGFloat = 0
+        private var resources = ChatBubbleResources(traits: .current)
         var setShowJumpToLatest: ((Bool) -> Void)?
 
-        func update(messages: [ChatMessage], tableView: UITableView) {
-            let newIDs = messages.map { $0.id }
-            let tableWidth = tableView.bounds.width
-            
-            // 宽度变化时，清除缓存并刷新
-            if tableWidth != lastTableWidth && lastTableWidth > 0 {
+        init(initial: LiveChatHistory) {
+            displayed = initial
+        }
+
+        func publishJumpVisibility() {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                setShowJumpToLatest?(userHasScrolledUp)
+            }
+        }
+
+        func update(messages next: LiveChatHistory, tableView: UITableView) {
+            if next.generation != displayed.generation || next.endIndex < displayed.endIndex {
+                pending = nil
+                userHasScrolledUp = false
+                isScrollingToLatest = false
                 cachedCellTypes.removeAll()
-                self.messages = messages
-                messageIDs = newIDs
-                lastTableWidth = tableWidth
+                resources = ChatBubbleResources(traits: tableView.traitCollection)
+                self.displayed = next
+                tableView.contentInset.bottom = 0
                 tableView.reloadData()
-                tableView.layoutIfNeeded()
-                if !userHasScrolledUp {
-                    programmaticScrollToBottom(in: tableView, animated: false)
+                programmaticScrollToBottom(in: tableView, animated: false)
+                return
+            }
+            guard next.endIndex != displayed.endIndex else { return }
+            if userHasScrolledUp || isScrollingToLatest {
+                // The latest bounded snapshot subsumes all earlier batches, even after a full turnover.
+                pending = next
+                return
+            }
+            apply(next, to: tableView, animated: false)
+        }
+
+        private func apply(_ next: LiveChatHistory, to tableView: UITableView, animated: Bool) {
+            let arrivals = next.endIndex - displayed.endIndex
+            let retained = max(0, next.rows.count - arrivals)
+            let removed = messages.count - retained
+            for message in messages.prefix(removed) {
+                cachedCellTypes[message.id] = nil
+                resources.evict(message.id)
+            }
+
+            let deletions = (0..<removed).map { IndexPath(row: $0, section: 0) }
+            let insertions = (retained..<next.rows.count).map { IndexPath(row: $0, section: 0) }
+            UIView.performWithoutAnimation {
+                tableView.performBatchUpdates {
+                    displayed = next
+                    if !deletions.isEmpty { tableView.deleteRows(at: deletions, with: .none) }
+                    if !insertions.isEmpty { tableView.insertRows(at: insertions, with: .none) }
                 }
-                return
             }
-            lastTableWidth = tableWidth
-            
-            if newIDs == messageIDs {
-                return
-            }
-
-            let oldCount = messageIDs.count
-            self.messages = messages
-            messageIDs = newIDs
-
-            if oldCount == 0 {
-                tableView.reloadData()
-                programmaticScrollToBottom(in: tableView, animated: false)
-                return
-            }
-
-            // 直接 reloadData，简单可靠
-            tableView.reloadData()
-            
-            if !userHasScrolledUp {
-                programmaticScrollToBottom(in: tableView, animated: false)
-            } else {
-                setShowJumpToLatest?(true)
-            }
+            programmaticScrollToBottom(in: tableView, animated: animated)
         }
 
         /// 程序化滚动到底部（不触发 userHasScrolledUp）
         private func programmaticScrollToBottom(in tableView: UITableView, animated: Bool) {
             let row = messages.count - 1
             guard row >= 0, tableView.bounds.height > 0 else { return }
-            tableView.layoutIfNeeded()
-
-            func alignToLatest(animated: Bool) {
-                let top = tableView.adjustedContentInset.top
-                let systemBottom = tableView.adjustedContentInset.bottom - tableView.contentInset.bottom
-                let lastRow = tableView.rectForRow(at: IndexPath(row: row, section: 0))
-                let viewportHeight = tableView.bounds.height
-                let proposed = max(-top, lastRow.maxY - viewportHeight + systemBottom)
-                let aligned = rowAlignedOffset(proposed, in: tableView)
-                // Leave room after the last row when aligning the leading edge to a full bubble.
-                let bottomInset = max(0, aligned + viewportHeight - tableView.contentSize.height - systemBottom)
-                if tableView.contentInset.bottom != bottomInset {
-                    tableView.contentInset.bottom = bottomInset
-                }
-                let target = CGPoint(x: tableView.contentOffset.x, y: aligned)
-                isScrollingToLatest = animated && tableView.contentOffset != target
-                tableView.setContentOffset(target, animated: isScrollingToLatest)
+            let top = tableView.adjustedContentInset.top
+            let systemBottom = tableView.adjustedContentInset.bottom - tableView.contentInset.bottom
+            let lastRow = tableView.rectForRow(at: IndexPath(row: row, section: 0))
+            let viewportHeight = tableView.bounds.height
+            let proposed = max(-top, lastRow.maxY - viewportHeight + systemBottom)
+            let aligned = rowAlignedOffset(proposed, in: tableView)
+            // Leave room after the last row when aligning the leading edge to a full bubble.
+            let bottomInset = max(0, aligned + viewportHeight - tableView.contentSize.height - systemBottom)
+            if tableView.contentInset.bottom != bottomInset {
+                tableView.contentInset.bottom = bottomInset
             }
-
-            alignToLatest(animated: animated)
-            if !isScrollingToLatest {
-                // Recheck after UIKit resolves the newly visible self-sizing rows.
-                tableView.layoutIfNeeded()
-                alignToLatest(animated: false)
-            }
-            setShowJumpToLatest?(false)
+            let target = CGPoint(x: tableView.contentOffset.x, y: aligned)
+            isScrollingToLatest = animated && tableView.contentOffset != target
+            tableView.setContentOffset(target, animated: isScrollingToLatest)
         }
 
-        func restoreLatestPosition(afterResizing tableView: UITableView) {
+        func restoreLatestPosition(afterLayout tableView: UITableView) {
+            let traits = tableView.traitCollection
+            let fontChanged = !resources.matches(traits)
+            if fontChanged || tableView.bounds.width != lastTableWidth {
+                lastTableWidth = tableView.bounds.width
+                if fontChanged { resources = ChatBubbleResources(traits: traits) }
+                cachedCellTypes.removeAll()
+                if let visible = tableView.indexPathsForVisibleRows, !visible.isEmpty {
+                    UIView.performWithoutAnimation {
+                        tableView.reloadRows(at: visible, with: .none)
+                    }
+                }
+            }
             if !userHasScrolledUp, !isScrollingToLatest {
                 programmaticScrollToBottom(in: tableView, animated: false)
             }
@@ -175,7 +192,13 @@ struct ChatTableView: UIViewRepresentable {
         /// 外部请求滚动到底部（点击"查看最新评论"）
         func scrollToBottom(in tableView: UITableView, animated: Bool) {
             userHasScrolledUp = false
-            programmaticScrollToBottom(in: tableView, animated: animated)
+            isScrollingToLatest = false
+            if let pending {
+                self.pending = nil
+                apply(pending, to: tableView, animated: animated)
+            } else {
+                programmaticScrollToBottom(in: tableView, animated: animated)
+            }
         }
         
         /// 判断消息是否为单行（使用胶囊样式）
@@ -190,8 +213,8 @@ struct ChatTableView: UIViewRepresentable {
             
             let availableWidth = tableWidth - horizontalPadding - bubblePadding
             
-            let font = UIFont.preferredFont(forTextStyle: .caption1)
-            let userNameFont = font.withWeight(.semibold)
+            let font = resources.font
+            let userNameFont = resources.userNameFont
             
             if message.isSystemMessage {
                 let iconWidth: CGFloat = 14 + spacing
@@ -199,7 +222,7 @@ struct ChatTableView: UIViewRepresentable {
                 let messageSize = (message.message as NSString).boundingRect(
                     with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    attributes: [.font: UIFont.preferredFont(forTextStyle: .caption2)],
+                    attributes: [.font: resources.systemFont],
                     context: nil
                 )
                 let isSingle = messageSize.height <= font.lineHeight + 2
@@ -254,6 +277,7 @@ struct ChatTableView: UIViewRepresentable {
         }
 
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            if cachedCellTypes.isEmpty { lastTableWidth = tableView.bounds.width }
             let message = messages[indexPath.row]
             let useCapsule = isSingleLine(message: message, tableWidth: tableView.bounds.width)
             
@@ -261,13 +285,13 @@ struct ChatTableView: UIViewRepresentable {
                 guard let cell = tableView.dequeueReusableCell(withIdentifier: ChatBubbleCapsuleCell.reuseIdentifier, for: indexPath) as? ChatBubbleCapsuleCell else {
                     return UITableViewCell()
                 }
-                cell.configure(with: message)
+                cell.configure(with: message, resources: resources)
                 return cell
             } else {
                 guard let cell = tableView.dequeueReusableCell(withIdentifier: ChatBubbleRoundedCell.reuseIdentifier, for: indexPath) as? ChatBubbleRoundedCell else {
                     return UITableViewCell()
                 }
-                cell.configure(with: message)
+                cell.configure(with: message, resources: resources)
                 return cell
             }
         }
@@ -279,7 +303,6 @@ struct ChatTableView: UIViewRepresentable {
             // 只有用户手指触发的拖拽才标记
             isScrollingToLatest = false
             userHasScrolledUp = true
-            setShowJumpToLatest?(true)
         }
 
         func scrollViewWillEndDragging(
@@ -306,59 +329,103 @@ struct ChatTableView: UIViewRepresentable {
         
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
             if isScrollingToLatest, let tableView = scrollView as? UITableView {
-                programmaticScrollToBottom(in: tableView, animated: false)
+                scrollToBottom(in: tableView, animated: false)
             }
         }
         
         /// 用户拖拽结束后，检查是否已经滚到底部附近，如果是则恢复自动滚动
         private func checkIfAtBottom(_ scrollView: UIScrollView) {
+            guard let tableView = scrollView as? UITableView else { return }
             let contentHeight = scrollView.contentSize.height
             let visibleHeight = scrollView.bounds.height
-            
-            guard contentHeight > visibleHeight else {
-                userHasScrolledUp = false
-                setShowJumpToLatest?(false)
-                return
-            }
             
             let threshold: CGFloat = 80
             let offsetY = scrollView.contentOffset.y
             let maxOffset = contentHeight - visibleHeight + scrollView.adjustedContentInset.bottom
             
-            if offsetY >= maxOffset - threshold {
-                userHasScrolledUp = false
-                setShowJumpToLatest?(false)
+            if contentHeight <= visibleHeight || offsetY >= maxOffset - threshold {
+                scrollToBottom(in: tableView, animated: false)
             }
         }
     }
 }
 
 private final class ChatListTableView: UITableView {
-    var viewportDidResize: ((UITableView) -> Void)?
+    var layoutDidChange: ((UITableView) -> Void)?
     private var viewportSize = CGSize.zero
+    private var contentHeight: CGFloat = 0
+    private var contentSizeCategory: UIContentSizeCategory?
+    private var legibilityWeight: UILegibilityWeight?
+    private var layoutPending = false
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.size != viewportSize else { return }
+        // Recheck alignment after self-sizing rows settle, without forcing extra layout passes.
+        guard bounds.size != viewportSize || contentHeight != contentSize.height ||
+                contentSizeCategory != traitCollection.preferredContentSizeCategory ||
+                legibilityWeight != traitCollection.legibilityWeight else { return }
         viewportSize = bounds.size
-        let size = viewportSize
+        contentHeight = contentSize.height
+        contentSizeCategory = traitCollection.preferredContentSizeCategory
+        legibilityWeight = traitCollection.legibilityWeight
+        guard !layoutPending else { return }
+        layoutPending = true
         Task { @MainActor [weak self] in
-            guard let self, viewportSize == size else { return }
-            viewportDidResize?(self)
+            guard let self else { return }
+            layoutPending = false
+            layoutDidChange?(self)
         }
+    }
+}
+
+// MARK: - Text resources for a single table and Dynamic Type setting
+
+private final class ChatBubbleResources {
+    private let traits: UITraitCollection
+    let font: UIFont
+    let userNameFont: UIFont
+    let systemFont: UIFont
+    let textColor = UIColor(white: 0.9, alpha: 1)
+    private let content = NSCache<NSUUID, ChatBubbleContent>()
+
+    init(traits: UITraitCollection) {
+        self.traits = traits
+        font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+        userNameFont = font.withWeight(.semibold)
+        systemFont = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
+    }
+
+    func matches(_ traits: UITraitCollection) -> Bool {
+        self.traits.preferredContentSizeCategory == traits.preferredContentSizeCategory &&
+            self.traits.legibilityWeight == traits.legibilityWeight
+    }
+
+    func content(for message: ChatMessage) -> ChatBubbleContent {
+        if let cached = content.object(forKey: message.id as NSUUID) { return cached }
+        let value = ChatBubbleContent(message: message, font: font, color: textColor)
+        content.setObject(value, forKey: message.id as NSUUID)
+        return value
+    }
+
+    func evict(_ id: UUID) {
+        content.removeObject(forKey: id as NSUUID)
     }
 }
 
 // MARK: - Base Cell Class
 
-class ChatBubbleBaseCell: UITableViewCell {
+private class ChatBubbleBaseCell: UITableViewCell {
     let bubbleView = UIView()
     let stackView = UIStackView()
     let iconView = UIImageView()
     let userNameLabel = UILabel()
     let messageLabel = UILabel()
-    private var contentTask: Task<Void, Never>?
-    private var representedMessageID: UUID?
+    private var representedContent: ChatBubbleContent? {
+        didSet {
+            if oldValue?.cell === self { oldValue?.cell = nil }
+            representedContent?.cell = self
+        }
+    }
     
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -369,17 +436,10 @@ class ChatBubbleBaseCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        contentTask?.cancel()
-    }
-
     override func prepareForReuse() {
         super.prepareForReuse()
-        contentTask?.cancel()
-        contentTask = nil
-        representedMessageID = nil
+        representedContent = nil
         messageLabel.attributedText = nil
-        messageLabel.text = nil
     }
     
     func setupUI() {
@@ -402,22 +462,25 @@ class ChatBubbleBaseCell: UITableViewCell {
         stackView.spacing = 8
         stackView.translatesAutoresizingMaskIntoConstraints = false
         bubbleView.addSubview(stackView)
+        stackView.addArrangedSubview(iconView)
+        stackView.addArrangedSubview(userNameLabel)
+        stackView.addArrangedSubview(messageLabel)
 
+        iconView.image = UIImage(systemName: "info.circle.fill")
         iconView.contentMode = .scaleAspectFit
         iconView.tintColor = UIColor.systemYellow.withAlphaComponent(0.8)
-        iconView.setContentHuggingPriority(.required, for: .horizontal)
-        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
         iconView.translatesAutoresizingMaskIntoConstraints = false
+        // Allow UIStackView's zero-width constraint to take precedence when hidden.
+        let iconWidth = iconView.widthAnchor.constraint(equalToConstant: 14)
+        iconWidth.priority = UILayoutPriority(999)
 
         userNameLabel.numberOfLines = 1
         userNameLabel.setContentHuggingPriority(.required, for: .horizontal)
         userNameLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         userNameLabel.adjustsFontForContentSizeCategory = true
-        userNameLabel.font = UIFont.preferredFont(forTextStyle: .caption1).withWeight(.semibold)
 
         messageLabel.numberOfLines = 0
         messageLabel.adjustsFontForContentSizeCategory = true
-        messageLabel.font = UIFont.preferredFont(forTextStyle: .caption1)
         messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         NSLayoutConstraint.activate([
@@ -431,38 +494,33 @@ class ChatBubbleBaseCell: UITableViewCell {
             stackView.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 12),
             stackView.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -12),
 
-            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconWidth,
             iconView.heightAnchor.constraint(equalToConstant: 14)
         ])
     }
     
-    func configure(with message: ChatMessage) {
-        contentTask?.cancel()
-        contentTask = nil
-        representedMessageID = message.id
-        stackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    func configure(with message: ChatMessage, resources: ChatBubbleResources) {
+        iconView.isHidden = !message.isSystemMessage
+        userNameLabel.isHidden = message.isSystemMessage
 
         if message.isSystemMessage {
-            iconView.image = UIImage(systemName: "info.circle.fill")
+            representedContent = nil
             messageLabel.text = message.message
             messageLabel.textColor = UIColor.systemYellow.withAlphaComponent(0.9)
-            messageLabel.font = UIFont.preferredFont(forTextStyle: .caption2)
-            stackView.addArrangedSubview(iconView)
-            stackView.addArrangedSubview(messageLabel)
+            messageLabel.font = resources.systemFont
 
             bubbleView.backgroundColor = UIColor.black.withAlphaComponent(AppConstants.PlayerUI.Opacity.overlayMedium)
             bubbleView.layer.borderColor = UIColor.systemYellow.withAlphaComponent(0.3).cgColor
             bubbleView.layer.borderWidth = 0.5
         } else {
+            userNameLabel.font = resources.userNameFont
             userNameLabel.text = message.userName
             userNameLabel.textColor = chatUserColor(for: message.userName)
-            messageLabel.textColor = UIColor(white: 0.9, alpha: 1.0)
-            messageLabel.font = UIFont.preferredFont(forTextStyle: .caption1)
-
-            configureContent(for: message)
-
-            stackView.addArrangedSubview(userNameLabel)
-            stackView.addArrangedSubview(messageLabel)
+            messageLabel.font = resources.font
+            messageLabel.textColor = resources.textColor
+            let content = resources.content(for: message)
+            representedContent = content
+            messageLabel.attributedText = content.text
 
             bubbleView.backgroundColor = UIColor.black.withAlphaComponent(1 / 3)
             bubbleView.layer.borderColor = UIColor.white.withAlphaComponent(0.086).cgColor
@@ -470,10 +528,24 @@ class ChatBubbleBaseCell: UITableViewCell {
         }
     }
 
-    private func configureContent(for message: ChatMessage) {
-        let font = UIFont.preferredFont(forTextStyle: .caption1)
-        let color = UIColor(white: 0.9, alpha: 1.0)
-        messageLabel.attributedText = Self.fallbackAttributedText(
+    private func chatUserColor(for userName: String) -> UIColor {
+        let colors: [UIColor] = [
+            .systemBlue, .systemGreen, .systemOrange, .systemPurple,
+            .systemPink, .systemCyan, .systemMint, .systemIndigo
+        ]
+        let index = abs(userName.hashValue % colors.count)
+        return colors[index]
+    }
+}
+
+/// A message keeps its resolved text (or in-flight request) across cell reuse and resizing.
+private final class ChatBubbleContent {
+    weak var cell: ChatBubbleBaseCell?
+    private(set) var text: NSAttributedString
+    private var contentTask: Task<Void, Never>?
+
+    init(message: ChatMessage, font: UIFont, color: UIColor) {
+        text = Self.fallbackAttributedText(
             segments: message.segments,
             message: message.message,
             font: font,
@@ -485,21 +557,24 @@ class ChatBubbleBaseCell: UITableViewCell {
             return false
         }) else { return }
 
-        let messageID = message.id
         let segments = message.segments
         let fallback = message.message
         contentTask = Task { [weak self] in
             let resolved = await DanmakuContentResolver.resolve(segments)
-            guard !Task.isCancelled, let self, self.representedMessageID == messageID else { return }
-            self.messageLabel.attributedText = Self.attributedText(
+            guard !Task.isCancelled, let self else { return }
+            self.text = Self.attributedText(
                 resolved: resolved,
                 fallback: fallback,
                 font: font,
                 color: color
             )
-            self.setNeedsLayout()
+            self.cell?.messageLabel.attributedText = self.text
+            self.cell?.setNeedsLayout()
+            self.contentTask = nil
         }
     }
+
+    deinit { contentTask?.cancel() }
 
     private static func fallbackAttributedText(
         segments: [DanmakuDisplaySegment],
@@ -557,29 +632,20 @@ class ChatBubbleBaseCell: UITableViewCell {
         }
         return output
     }
-    
-    private func chatUserColor(for userName: String) -> UIColor {
-        let colors: [UIColor] = [
-            .systemBlue, .systemGreen, .systemOrange, .systemPurple,
-            .systemPink, .systemCyan, .systemMint, .systemIndigo
-        ]
-        let index = abs(userName.hashValue) % colors.count
-        return colors[index]
-    }
 }
 
 // MARK: - Capsule Cell (单行，胶囊圆角)
 
-final class ChatBubbleCapsuleCell: ChatBubbleBaseCell {
+private final class ChatBubbleCapsuleCell: ChatBubbleBaseCell {
     static let reuseIdentifier = "ChatBubbleCapsuleCell"
     
-    override func configure(with message: ChatMessage) {
-        super.configure(with: message)
+    override func configure(with message: ChatMessage, resources: ChatBubbleResources) {
+        super.configure(with: message, resources: resources)
         // ★ 关键:configure 时 bounds.height 还是 0,不能靠它算圆角。
         // 先按字体度量给一个「稳定的非零」估算圆角,保证即使后续 layoutSubviews
         // 没能以正确高度回调(全屏切换后的首个布局 pass 常见 height≈0,且不保证再回调,
         // 要手动滚动才修),气泡也始终是胶囊而非直角。
-        bubbleView.layer.cornerRadius = Self.estimatedSingleLineHeight / 2
+        bubbleView.layer.cornerRadius = (ceil(resources.font.lineHeight) + 8 * 2) / 2
     }
 
     override func layoutSubviews() {
@@ -590,23 +656,17 @@ final class ChatBubbleCapsuleCell: ChatBubbleBaseCell {
         guard h > 0 else { return }
         bubbleView.layer.cornerRadius = h / 2
     }
-
-    /// 单行气泡的稳定高度估算:caption1 行高 + 上下各 8pt 堆栈内边距。随 Dynamic Type 变化。
-    /// 估算略大无妨——CALayer 会把 cornerRadius 钳到 min(w,h)/2,渲染出来仍是完美胶囊。
-    private static var estimatedSingleLineHeight: CGFloat {
-        ceil(UIFont.preferredFont(forTextStyle: .caption1).lineHeight) + 8 * 2
-    }
 }
 
 // MARK: - Rounded Cell (多行，固定圆角)
 
-final class ChatBubbleRoundedCell: ChatBubbleBaseCell {
+private final class ChatBubbleRoundedCell: ChatBubbleBaseCell {
     static let reuseIdentifier = "ChatBubbleRoundedCell"
 
     private static let cornerRadius: CGFloat = 12
 
-    override func configure(with message: ChatMessage) {
-        super.configure(with: message)
+    override func configure(with message: ChatMessage, resources: ChatBubbleResources) {
+        super.configure(with: message, resources: resources)
         bubbleView.layer.cornerRadius = Self.cornerRadius
     }
 

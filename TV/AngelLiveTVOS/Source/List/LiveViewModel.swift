@@ -177,7 +177,10 @@ class LiveViewModel {
         self.liveType = liveType
         self.roomListType = roomListType
         self.appViewModel = appViewModel
-        menuTitleIcon = TVPlatformIconProvider.tabImage(for: liveType)
+        // 只有精简版侧栏使用平台图标作为分类占位。
+        if roomListType == .live, !appViewModel.pluginAvailability.hasAvailablePlugins {
+            menuTitleIcon = TVPlatformIconProvider.tabImage(for: liveType)
+        }
         guard shouldLoadData else { return }
         switch roomListType {
             case .live:

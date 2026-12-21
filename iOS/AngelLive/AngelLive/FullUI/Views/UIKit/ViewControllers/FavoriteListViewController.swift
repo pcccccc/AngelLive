@@ -33,6 +33,11 @@ class FavoriteListViewController: UIViewController {
     private var viewModel: AppFavoriteModel
     private var filteredSections: [FavoriteLiveSectionModel] = []
     private var searchText: String = ""
+    private enum StateView: Equatable {
+        case content, loading, empty, searchEmpty
+        case error(String, SyncError?, Bool)
+    }
+    private var displayedState: StateView?
     /// 共享导航状态 - 用于解决 PiP 导航状态丢失问题
     private let navigationState: LiveRoomNavigationState
     /// 共享命名空间 - 用于 zoom 过渡动画
@@ -201,11 +206,12 @@ class FavoriteListViewController: UIViewController {
     }
 
     private func updateFilteredSections() {
+        let nextSections: [FavoriteLiveSectionModel]
         if searchText.isEmpty {
-            filteredSections = viewModel.groupedRoomList
+            nextSections = viewModel.groupedRoomList
         } else {
             let keyword = searchText.lowercased()
-            filteredSections = viewModel.groupedRoomList.compactMap { section in
+            nextSections = viewModel.groupedRoomList.compactMap { section in
                 let rooms = section.roomList.filter { room in
                     room.userName.lowercased().contains(keyword) ||
                     room.roomTitle.lowercased().contains(keyword)
@@ -218,7 +224,12 @@ class FavoriteListViewController: UIViewController {
                 return newSection
             }
         }
-        updateViewState()
+        let unchanged = filteredSections.elementsEqual(nextSections) { old, new in
+            old.title == new.title && old.roomList.matchesRoomListContent(new.roomList)
+        }
+        filteredSections = nextSections
+        if !unchanged { collectionView.reloadData() }
+        updateStateViewsOnly()
     }
 
     func reloadData() {
@@ -228,40 +239,27 @@ class FavoriteListViewController: UIViewController {
     /// 仅更新状态视图（skeleton/error/empty），不触发 collectionView.reloadData()
     /// 用于 syncStatus、isLoading 等状态变化但数据未变时
     func updateStateViewsOnly() {
-        hideAllStateViews()
-
+        let state: StateView
         if viewModel.isLoading && viewModel.roomList.isEmpty {
-            // 仅在没有旧数据时显示骨架屏
-            showSkeletonView()
+            state = .loading
         } else if viewModel.shouldShowBlockingCloudError {
             // 云同步失败不遮挡已加载的本地收藏；仅本地也无数据时显示整页错误。
-            showErrorView(message: viewModel.cloudKitStateString)
+            state = .error(viewModel.cloudKitStateString, viewModel.lastSyncError, viewModel.isCloudSyncing)
         } else if filteredSections.isEmpty {
-            if searchText.isEmpty {
-                showEmptyView()
-            } else {
-                showSearchEmptyView()
-            }
-        }
-        // 有数据时什么都不做 - 保持当前 collection 不变
-    }
-
-    private func updateViewState() {
-        hideAllStateViews()
-
-        if viewModel.isLoading && viewModel.roomList.isEmpty {
-            showSkeletonView()
-        } else if viewModel.shouldShowBlockingCloudError {
-            // 云同步失败不遮挡已加载的本地收藏；仅本地也无数据时显示整页错误。
-            showErrorView(message: viewModel.cloudKitStateString)
-        } else if filteredSections.isEmpty {
-            if searchText.isEmpty {
-                showEmptyView()
-            } else {
-                showSearchEmptyView()
-            }
+            state = searchText.isEmpty ? .empty : .searchEmpty
         } else {
-            collectionView.reloadData()
+            state = .content
+        }
+
+        guard displayedState != state else { return }
+        displayedState = state
+        hideAllStateViews()
+        switch state {
+        case .content: break
+        case .loading: showSkeletonView()
+        case .error(let message, _, _): showErrorView(message: message)
+        case .empty: showEmptyView()
+        case .searchEmpty: showSearchEmptyView()
         }
     }
 
@@ -375,6 +373,7 @@ class FavoriteListViewController: UIViewController {
             guard await refreshGate.waitForRelease() else { return }
             onRefreshChange?(true)
             await viewModel.pullToRefresh()
+            guard !Task.isCancelled else { return }
             updateFilteredSections()
         }
     }

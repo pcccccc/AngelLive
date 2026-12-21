@@ -11,8 +11,6 @@ import AngelLiveDependencies
 import SharedAssets
 
 struct OpenSourceListView: View {
-    // 应用包内的清单在运行期间不变，FullUI 摘要和许可列表共用这次解析。
-    static let fullUIPackages = AcknowParser.defaultPackages()
     var usesFullUI = false
 
     var body: some View {
@@ -26,12 +24,23 @@ struct OpenSourceListView: View {
 
 private struct TVFullUILicenseList: View {
     @State private var path: [Int] = []
+    @State private var packages: AcknowList?
+    @State private var loadFailed = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack(path: $path) {
             listContent
                 .navigationTitle("开源许可")
+        }
+        .task {
+            guard packages == nil else { return }
+            do {
+                packages = try await OpenSourceAcknowledgementsLoader.load(bundle: .main)
+            } catch {
+                guard !Task.isCancelled else { return }
+                loadFailed = true
+            }
         }
         .tvFullUIBackCommand {
             if path.isEmpty {
@@ -44,7 +53,7 @@ private struct TVFullUILicenseList: View {
 
     @ViewBuilder
     private var listContent: some View {
-        if let packages = OpenSourceListView.fullUIPackages {
+        if let packages {
             if packages.acknowledgements.isEmpty {
                 FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "暂无开源许可") {
                     Button("返回") { dismiss() }
@@ -60,10 +69,12 @@ private struct TVFullUILicenseList: View {
                     TVLicenseDetail(acknowledgement: packages.acknowledgements[index])
                 }
             }
-        } else {
+        } else if loadFailed {
             FullUIEmptyStateView(icon: .fileText, tone: .warning, surface: .page, title: "无法读取开源许可") {
                 Button("返回") { dismiss() }
             }
+        } else {
+            ProgressView("正在读取开源许可…")
         }
     }
 }

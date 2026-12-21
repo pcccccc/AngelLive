@@ -11,12 +11,37 @@ import AngelLiveCore
 
 @MainActor
 enum TopShelfManager {
-    /// 仅由 FullUI 发布。先落盘再通知，扩展无需等待 iCloud 或插件网络请求。
+    private static let writer = TopShelfSnapshotWriter()
+    private static var pending: [LiveModel]?
+    private static var isPublishing = false
+
+    /// Capture the order on the main actor. During a write only the latest list
+    /// waits, including an empty list when FullUI is no longer available.
     static func publish(favorites: [LiveModel]) {
+        pending = favorites
+        guard !isPublishing else { return }
+        isPublishing = true
+        Task(priority: .utility) {
+            defer { isPublishing = false }
+            while let favorites = pending {
+                pending = nil
+                await writer.publish(favorites)
+            }
+        }
+    }
+
+    // Legacy callers refresh the extension's cloud fallback without a snapshot.
+    static func notifyContentChanged() {
+        Task { await writer.notifyContentChanged() }
+    }
+}
+
+private actor TopShelfSnapshotWriter {
+    func publish(_ favorites: [LiveModel]) {
         guard let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: TopShelfSnapshotStore.appGroupIdentifier
         ) else {
-            Logger.warning("[TopShelf] Shared container unavailable; snapshot was not published.", category: .app)
+            Logger.warning("[TopShelf] Shared container unavailable.", category: .app)
             return
         }
 
@@ -30,9 +55,7 @@ enum TopShelfManager {
         }
     }
 
-    /// 通知 Top Shelf Extension 内容已更新，需要刷新
-    /// 在收藏列表变化时调用此方法
-    static func notifyContentChanged() {
+    func notifyContentChanged() {
         TVTopShelfContentProvider.topShelfContentDidChange()
     }
 }

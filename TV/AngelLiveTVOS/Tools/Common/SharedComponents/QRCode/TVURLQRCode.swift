@@ -1,27 +1,71 @@
-import CoreImage.CIFilterBuiltins
-import UIKit
+import AngelLiveCore
+import SwiftUI
 
-@MainActor
-enum TVURLQRCode {
-    private static let context = CIContext()
+/// SharedQRCodeRenderer 已将四模块静区包含在位图内，显示时不再叠加白边。
+struct TVRenderedQRCodeImage: View {
+    let image: UIImage
+    var side: CGFloat = 304
 
-    static func makeImage(for url: URL, quietZoneModules: Int = 0) -> UIImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(url.absoluteString.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage, output.extent.width > 2, output.extent.height > 2 else { return nil }
+    var body: some View {
+        Image(uiImage: image)
+            .renderingMode(.original)
+            .interpolation(.none)
+            .resizable()
+            .scaledToFit()
+            .frame(width: side, height: side)
+            .clipShape(.rect(cornerRadius: 16, style: .continuous))
+    }
+}
 
-        // 去掉生成器自带的一模块静区，FullUI 默认由显示层统一留白。
-        let matrixExtent = output.extent.insetBy(dx: 1, dy: 1)
-        let matrix = output.cropped(to: matrixExtent)
-        let padding = CGFloat(quietZoneModules)
-        let extent = padding > 0 ? matrixExtent.insetBy(dx: -padding, dy: -padding) : matrixExtent
-        let white = CIImage(color: .white).cropped(to: extent)
-        let code = matrix.composited(over: white)
-            .cropped(to: extent)
-            .samplingNearest()
-            .transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-        guard let image = context.createCGImage(code, from: code.extent) else { return nil }
-        return UIImage(cgImage: image)
+struct TVRenderedQRCode: View {
+    let payload: String
+    var side: CGFloat = 304
+    var failureMessage: LocalizedStringKey = "暂时无法生成二维码"
+
+    var body: some View {
+        TVQRCodeContent(payload: payload, side: side) { image in
+            if let image {
+                image
+            } else {
+                Text(failureMessage)
+                    .font(TVFullUIType.cardMeta)
+                    .foregroundStyle(.secondary)
+                    .tvReadableCopy(maxWidth: side, centered: true)
+                    .accessibilityValue(Text(failureMessage))
+            }
+        }
+        .frame(width: side, height: side)
+    }
+}
+
+struct TVQRCodeContent<Content: View>: View {
+    let payload: String
+    var side: CGFloat = 304
+    @ViewBuilder let content: (TVRenderedQRCodeImage?) -> Content
+    @Environment(\.displayScale) private var displayScale
+    @State private var result: (request: Request, image: UIImage?)?
+
+    private struct Request: Equatable {
+        let payload: String
+        let pixelSize: Int
+    }
+
+    var body: some View {
+        let request = Request(payload: payload, pixelSize: Int((side * displayScale).rounded()))
+        Group {
+            if let result, result.request == request {
+                content(result.image.map { TVRenderedQRCodeImage(image: $0, side: side) })
+            } else {
+                ProgressView()
+                    .accessibilityLabel("正在生成二维码")
+                    .frame(width: side, height: side)
+            }
+        }
+        .task(id: request) {
+            guard result?.request != request else { return }
+            let image = await SharedQRCodeRenderer.uiImage(request.payload, pixelSize: request.pixelSize)
+            guard !Task.isCancelled else { return }
+            result = (request, image)
+        }
     }
 }

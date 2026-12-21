@@ -178,7 +178,7 @@ struct IOSPlatformAppearancePage: View {
                             IOSPlatformAppearanceCardEditor(platform: platform, gridWidth: gridWidth, idiom: resolvedIdiom)
                         } label: {
                             LabeledContent {
-                                Text(store.snapshot.appearance(for: platform.pluginId).logoMode.appearanceTitle)
+                                Text(store.logoMode(for: platform.pluginId).appearanceTitle)
                             } label: {
                                 HStack(spacing: IOSSettingRowMetrics.iconToTitleSpacing) {
                                     PlatformAppearanceRowIcon(platform: platform, side: IOSSettingRowMetrics.iconSize)

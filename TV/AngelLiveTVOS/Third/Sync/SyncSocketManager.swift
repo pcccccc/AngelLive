@@ -31,9 +31,10 @@ let udpPort = 23235
 
 @MainActor
 protocol SyncManagerDelegate: AnyObject {
+    func syncManagerDidStart(address: String)
     func syncManagerDidConnectError(error: Error)
     func syncManagerDidReceiveRequest(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel]) -> SyncRoomImportResponse
-    func syncManagerDidReceiveImport(type: SimpleSyncType, needOverlay: Bool, payload: LANRoomImport) -> SyncRoomImportResponse
+    func syncManagerDidReceiveImport(_ request: FullRoomImport) -> SyncRoomImportResponse
 }
 
 nonisolated enum SyncRoomImportResponse: String, Sendable {
@@ -44,18 +45,48 @@ nonisolated enum SyncRoomImportResponse: String, Sendable {
     case unavailable = "sync unavailable"
 }
 
-class SyncManager {
-    
-    var serverChannel: Channel?
-    weak var delegate: SyncManagerDelegate?
-    
-    init() {
-        
+@MainActor
+final class SyncManager {
+    private static var closingTask: Task<Void, Never>?
+    private var service: Task<Void, Never>?
+    private weak var delegate: SyncManagerDelegate?
+
+    init(delegate: SyncManagerDelegate) {
+        self.delegate = delegate
+    }
+
+    func run() async {
+        // A rapid dismiss/reopen can overlap the previous port's async close.
+        let closing = Self.closingTask
+        let task = Task {
+            await closing?.value
+            guard !Task.isCancelled else { return }
+            await serve()
+        }
+        service = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        delegate = nil
+        service = nil
+    }
+
+    func closeServer() {
+        delegate = nil
+        guard let service else { return }
+        Self.closingTask = service
+        service.cancel()
+    }
+
+    @concurrent
+    nonisolated private func serve() async {
         let receiveImport: @Sendable (SimpleSyncType, Bool, Data?) async -> SyncRoomImportResponse? = { [weak self] type, needOverlay, data in
             guard let self else { return .unavailable }
             return await self.receiveImport(type: type, needOverlay: needOverlay, data: data)
         }
-        
+
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ServerBootstrap(group: group)
             .childChannelInitializer { @Sendable channel in
@@ -69,27 +100,45 @@ class SyncManager {
             .childChannelOption(ChannelOptions.recvAllocator, value: AdaptiveRecvByteBufferAllocator())
 
         do {
-            serverChannel = try bootstrap.bind(host: Common.getWiFiIPAddress(includeLANFallback: false) ?? "localhost", port: httpPort).wait()
-            Logger.debug("Server is running on \(serverChannel?.localAddress?.ipAddress ?? "")", category: .sync)
+            let host = Common.getWiFiIPAddress(includeLANFallback: false)
+            let channel = try await bootstrap.bind(host: host ?? "localhost", port: httpPort).get()
+            // EventLoopFuture.get() does not observe cancellation. Installing the
+            // handler after bind also closes a channel created after dismissal.
+            try await withTaskCancellationHandler {
+                if !Task.isCancelled {
+                    await didStart(address: "\(host ?? ""):\(httpPort)")
+                }
+                try await channel.closeFuture.get()
+            } onCancel: {
+                channel.close(promise: nil)
+            }
         } catch {
-            self.delegate?.syncManagerDidConnectError(error: error)
-            Logger.warning("Failed to start server: \(error)", category: .sync)
+            if !Task.isCancelled { await didFail(error) }
         }
-        
+        do {
+            try await group.shutdownGracefully()
+        } catch {
+            Logger.warning("Sync event loop shutdown failed.", category: .sync)
+        }
     }
-    
-    func closeServer() {
-        delegate = nil
-        try? serverChannel?.close().wait()
+
+    private func didStart(address: String) {
+        guard !Task.isCancelled else { return }
+        delegate?.syncManagerDidStart(address: address)
+    }
+
+    private func didFail(_ error: Error) {
+        delegate?.syncManagerDidConnectError(error: error)
+        Logger.warning("Sync server startup failed.", category: .sync)
     }
 
     private func receiveImport(type: SimpleSyncType, needOverlay: Bool, data: Data?) async -> SyncRoomImportResponse? {
         if LANRoomImport.isFullUIAvailable {
-            guard let data, let payload = await Self.decodeImport(data, requiresRoomID: type == .history) else {
+            guard let data, let request = await Self.decodeImport(data, type: type, needOverlay: needOverlay) else {
                 return .invalidPayload
             }
             guard LANRoomImport.isFullUIAvailable, let delegate else { return .unavailable }
-            return delegate.syncManagerDidReceiveImport(type: type, needOverlay: needOverlay, payload: payload)
+            return delegate.syncManagerDidReceiveImport(request)
         }
 
         guard let data, let rooms = await Self.decodeLegacyImport(data) else { return nil }
@@ -98,8 +147,9 @@ class SyncManager {
     }
 
     @concurrent
-    nonisolated private static func decodeImport(_ data: Data, requiresRoomID: Bool) async -> LANRoomImport? {
-        try? LANRoomImport.decode(data, requiresRoomID: requiresRoomID)
+    nonisolated private static func decodeImport(_ data: Data, type: SimpleSyncType, needOverlay: Bool) async -> FullRoomImport? {
+        guard let payload = try? LANRoomImport.decode(data, requiresRoomID: type == .history) else { return nil }
+        return await FullRoomImport(type: type, needOverlay: needOverlay, payload: payload)
     }
 
     @concurrent
@@ -131,19 +181,11 @@ class UDPListener: NSObject, GCDAsyncUdpSocketDelegate {
     
     // GCDAsyncUdpSocketDelegate 方法
     func udpSocket(_ sock: GCDAsyncUdpSocket, didReceive data: Data, fromAddress address: Data, withFilterContext filterContext: Any?) {
-        // 处理接收到的数据
-        if let message = String(data: data, encoding: .utf8) {
-            Logger.debug("Received message: \(message)", category: .sync)
-            do {
-                if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   json["type"] as? String == "hello" {
-                    let response: [String: Any] = ["id": UUID().uuidString, "type": "tv", "name": Common.hostName() ?? "Apple TV"]
-                    let responseData = try JSONSerialization.data(withJSONObject: response)
-                    udpSocket?.send(responseData, toAddress: address, withTimeout: 10, tag: 0)
-                }
-            }catch {
-                
-            }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["type"] as? String == "hello" else { return }
+        let response = ["id": UUID().uuidString, "type": "tv", "name": Common.hostName() ?? "Apple TV"]
+        if let responseData = try? JSONSerialization.data(withJSONObject: response) {
+            udpSocket?.send(responseData, toAddress: address, withTimeout: 10, tag: 0)
         }
     }
 }

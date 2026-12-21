@@ -45,6 +45,8 @@ struct UnifiedPlayerControlOverlay: View {
 
     // 将 bridge.isMaskShow 的值提取到本地 @State 以便 SwiftUI 能可靠追踪变化
     @State private var isMaskVisible: Bool = true
+    // Chrome follows only the interaction boundaries. The timeline target changes on every drag frame.
+    @State private var isScrubbing = false
 
     // MARK: - Computed Properties
 
@@ -56,14 +58,6 @@ struct UnifiedPlayerControlOverlay: View {
     private var isPopupOpen: Bool {
         showDanmakuSettings || showVideoSetting || isSettingsPopupOpen || fullscreenMenu.isPresented
             || showQualityPanel || showDanmakuIssue
-    }
-
-    private var isScrubbing: Bool {
-        #if canImport(KSPlayer)
-        timeline.target != nil
-        #else
-        false
-        #endif
     }
 
     private var isCommittingSeek: Bool {
@@ -86,10 +80,13 @@ struct UnifiedPlayerControlOverlay: View {
                     do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 }
             }
-            .onChange(of: viewModel.currentPlayURL) { timeline.reset() }
-            .onChange(of: viewModel.currentRoom.id) { timeline.reset() }
-            .onChange(of: landscapeLayout != nil) { timeline.cancelScrubbing() }
-            .onDisappear { timeline.reset() }
+            .onChange(of: viewModel.currentPlayURL) { resetTimeline() }
+            .onChange(of: viewModel.currentRoom.id) { resetTimeline() }
+            .onChange(of: landscapeLayout != nil) {
+                timeline.cancelScrubbing()
+                isScrubbing = false
+            }
+            .onDisappear { resetTimeline() }
         #else
         overlayContent
         #endif
@@ -241,9 +238,9 @@ struct UnifiedPlayerControlOverlay: View {
                     Spacer(minLength: 0)
                     VStack(spacing: FullUILandscapePlayerLayout.progressGap) {
                         #if canImport(KSPlayer)
-                        if viewModel.isOnDemand, timeline.duration > 0 {
+                        if viewModel.isOnDemand {
                             RoomPlaybackProgressRow(
-                                timeline: timeline, onScrub: updateScrub,
+                                timeline: timeline, isScrubbing: $isScrubbing, onScrub: updateScrub,
                                 onCommit: { timeline.seek(to: $0, on: currentTimelineLayer) }
                             )
                             .modifier(ChromeVisibility(visible: isMaskVisible, reduceMotion: reduceMotion))
@@ -261,10 +258,8 @@ struct UnifiedPlayerControlOverlay: View {
                         .modifier(ChromeVisibility(visible: showsControls, reduceMotion: reduceMotion))
                 }
                 #if canImport(KSPlayer)
-                if let target = timeline.target {
-                    let size = currentTimelineLayer?.player.naturalSize ?? .zero
-                    FullUIPlayerSeekReadout(time: target, duration: timeline.duration, preview: timeline.preview.state,
-                                            isHorizontalVideo: size.width >= size.height)
+                if isScrubbing {
+                    RoomPlaybackSeekReadout(timeline: timeline, layer: { currentTimelineLayer })
                         .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
                 }
                 #endif
@@ -308,6 +303,11 @@ struct UnifiedPlayerControlOverlay: View {
     private var currentTimelineLayer: KSPlayerLayer? {
         guard let layer = playerLayer(), layer.url == viewModel.currentPlayURL else { return nil }
         return layer
+    }
+
+    private func resetTimeline() {
+        timeline.reset()
+        isScrubbing = false
     }
 
     private func updateScrub(_ value: Double) {
@@ -602,13 +602,30 @@ struct UnifiedPlayerControlOverlay: View {
 }
 
 #if canImport(KSPlayer)
+private struct RoomPlaybackSeekReadout: View {
+    let timeline: KSRoomSeekTimeline
+    let layer: () -> KSPlayerLayer?
+
+    var body: some View {
+        if let target = timeline.target {
+            let size = layer()?.player.naturalSize ?? .zero
+            FullUIPlayerSeekReadout(time: target, duration: timeline.duration, preview: timeline.preview.state,
+                                    isHorizontalVideo: size.width >= size.height)
+        }
+    }
+}
+
 private struct RoomPlaybackProgressRow: View {
     let timeline: KSRoomSeekTimeline
+    @Binding var isScrubbing: Bool
     let onScrub: @MainActor (Double) -> Void
     let onCommit: (Double) -> Void
 
     var body: some View {
-        let isScrubbing = timeline.target != nil
+        if timeline.duration > 0 { progressBar }
+    }
+
+    private var progressBar: some View {
         HStack(spacing: 8) {
             FullUIPlayerTimeLabel(time: timeline.elapsed)
                 .opacity(isScrubbing ? 0 : 1)
@@ -619,10 +636,20 @@ private struct RoomPlaybackProgressRow: View {
                 isEnabled: timeline.canSeek && !timeline.isCommitting,
                 accessibilityLabel: "播放进度",
                 accessibilityValue: "\(fullUIPlayerTime(timeline.target ?? timeline.elapsed)) / \(fullUIPlayerTime(timeline.duration))",
-                onEditingChanged: { if $0 { timeline.beginScrubbing() } },
-                onCommit: onCommit,
+                onEditingChanged: { editing in
+                    guard editing else { return }
+                    timeline.beginScrubbing()
+                    isScrubbing = timeline.target != nil
+                },
+                onCommit: { value in
+                    onCommit(value)
+                    isScrubbing = false
+                },
                 showsCompactTrack: false,
-                onCancel: timeline.cancelScrubbing
+                onCancel: {
+                    timeline.cancelScrubbing()
+                    isScrubbing = false
+                }
             )
             FullUIPlayerTimeLabel(time: timeline.duration)
                 .opacity(isScrubbing ? 0 : 1)
