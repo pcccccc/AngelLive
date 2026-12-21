@@ -211,7 +211,8 @@ public final class FavoriteSyncEngine: Sendable {
                   let owner = UserDefaults.standard.string(forKey: Self.ownerKey) else { return }
             account = owner
         }
-        let database = CKContainer(identifier: containerID).privateCloudDatabase
+        guard let container = try? LivePersistentSyncRetryExecutor.cloudContainer(identifier: containerID) else { return }
+        let database = container.privateCloudDatabase
         await PersistentSyncRetryCoordinator.shared.prepare()
         let repair = !UserDefaults.standard.bool(forKey: Self.reKeyRepairKey)
         let serialization = repair ? nil : await checkpoint.loadState()

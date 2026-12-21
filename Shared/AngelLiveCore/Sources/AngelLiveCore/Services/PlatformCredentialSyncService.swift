@@ -385,7 +385,14 @@ public final class PlatformCredentialSyncService: ObservableObject {
             result[pluginId] = session
         }
 
-        let container = CKContainer(identifier: CloudCookieFields.containerIdentifier)
+        let container: CKContainer
+        do {
+            container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudCookieFields.containerIdentifier)
+        } catch {
+            let syncError = SyncError.from(error)
+            lastSyncError = syncError
+            return .failure(syncError)
+        }
         let database = container.privateCloudDatabase
 
         // 获取现有所有 cloudRecord 的 pluginId 列表
@@ -484,7 +491,14 @@ public final class PlatformCredentialSyncService: ObservableObject {
         isSyncing = true
         defer { isSyncing = false }
 
-        let container = CKContainer(identifier: CloudCookieFields.containerIdentifier)
+        let container: CKContainer
+        do {
+            container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudCookieFields.containerIdentifier)
+        } catch {
+            let syncError = SyncError.from(error)
+            lastSyncError = syncError
+            return .failure(syncError)
+        }
         let database = container.privateCloudDatabase
 
         await migrateLegacyCloudRecords(database: database)
@@ -549,7 +563,8 @@ public final class PlatformCredentialSyncService: ObservableObject {
         try Task.checkCancellation()
         guard Self.matches(session, version: expectedVersion) else { return .paused }
 
-        let database = CKContainer(identifier: CloudCookieFields.containerIdentifier).privateCloudDatabase
+        let container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudCookieFields.containerIdentifier)
+        let database = container.privateCloudDatabase
         let recordID = CKRecord.ID(recordName: CloudCookieFields.sessionRecordName(for: pluginID))
         guard let session,
               session.state == .authenticated,
@@ -608,7 +623,8 @@ public final class PlatformCredentialSyncService: ObservableObject {
         }
         let current = await manager.getSession(pluginId: pluginID)
         guard matches(current, version: expectedVersion) else { return .paused }
-        let database = CKContainer(identifier: CloudCookieFields.containerIdentifier).privateCloudDatabase
+        let container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudCookieFields.containerIdentifier)
+        let database = container.privateCloudDatabase
         let recordID = CKRecord.ID(recordName: CloudCookieFields.sessionRecordName(for: pluginID))
         let record: CKRecord
         do {
@@ -678,7 +694,9 @@ public final class PlatformCredentialSyncService: ObservableObject {
     }
 
     public func fetchCloudSyncPreview() async -> ICloudSyncPreview {
-        let container = CKContainer(identifier: CloudCookieFields.containerIdentifier)
+        guard let container = try? LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudCookieFields.containerIdentifier) else {
+            return ICloudSyncPreview(latestTime: nil, platformNames: [])
+        }
         let database = container.privateCloudDatabase
 
         var latestDate: Date?
@@ -711,7 +729,9 @@ public final class PlatformCredentialSyncService: ObservableObject {
         isSyncing = true
         defer { isSyncing = false }
 
-        let container = CKContainer(identifier: CloudCookieFields.containerIdentifier)
+        guard let container = try? LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudCookieFields.containerIdentifier) else {
+            return 0
+        }
         let database = container.privateCloudDatabase
         var recordIDsByName: [String: CKRecord.ID] = [:]
 
@@ -976,7 +996,9 @@ public final class PlatformCredentialSyncService: ObservableObject {
         loggedInByPluginId[pluginId] = false
 
         if clearICloud {
-            let container = CKContainer(identifier: CloudCookieFields.containerIdentifier)
+            guard let container = try? LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudCookieFields.containerIdentifier) else {
+                return
+            }
             let database = container.privateCloudDatabase
             let recordName = CloudCookieFields.sessionRecordName(for: pluginId)
             let recordID = CKRecord.ID(recordName: recordName)

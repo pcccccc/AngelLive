@@ -108,15 +108,19 @@ struct LivePersistentSyncRetryExecutor: PersistentSyncRetryExecuting {
 
     /// CKContainer can trap before returning an error in an unsigned macOS process.
     /// Only call this factory when a sync operation actually needs the container.
-    static func cloudContainer() throws -> CKContainer {
+    static func cloudContainer(identifier: String = CloudKitPlaylistStore.containerIdentifier) throws -> CKContainer {
         #if os(macOS)
-        guard hasCloudKitContainerEntitlement else { throw CKError(.missingEntitlement) }
+        guard hasCloudKitContainerEntitlement(for: identifier) else { throw CKError(.missingEntitlement) }
         #endif
-        return CKContainer(identifier: CloudKitPlaylistStore.containerIdentifier)
+        return CKContainer(identifier: identifier)
     }
 
     #if os(macOS)
     static var hasCloudKitContainerEntitlement: Bool {
+        hasCloudKitContainerEntitlement(for: CloudKitPlaylistStore.containerIdentifier)
+    }
+
+    static func hasCloudKitContainerEntitlement(for identifier: String) -> Bool {
         guard let task = SecTaskCreateFromSelf(nil),
               let identifiers = SecTaskCopyValueForEntitlement(
                   task,
@@ -130,7 +134,7 @@ struct LivePersistentSyncRetryExecutor: PersistentSyncRetryExecuting {
               ) as? [String] else {
             return false
         }
-        return services.contains("CloudKit") && identifiers.contains(CloudKitPlaylistStore.containerIdentifier)
+        return services.contains("CloudKit") && identifiers.contains(identifier)
     }
     #endif
 

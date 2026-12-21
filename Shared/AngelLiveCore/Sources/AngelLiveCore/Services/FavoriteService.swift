@@ -56,11 +56,12 @@ public final class FavoriteService: NSObject {
     public static func saveRecord(liveModel: LiveModel) async throws {
         let rec = CKRecord(recordType: "favorite_streamers")
         write(liveModel, to: rec)
-        _ = try await CKContainer(identifier: CloudFavoriteFields.containerIdentifier).privateCloudDatabase.save(rec)
+        let container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudFavoriteFields.containerIdentifier)
+        _ = try await container.privateCloudDatabase.save(rec)
     }
     
     public static func searchRecord(roomId: String) async throws -> [LiveModel] {
-        let container = CKContainer(identifier: CloudFavoriteFields.containerIdentifier)
+        let container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudFavoriteFields.containerIdentifier)
         let database = container.privateCloudDatabase
         let predicate = NSPredicate(format: " \(CloudFavoriteFields.roomId) = '\(roomId)' ")
         let query = CKQuery(recordType: "favorite_streamers", predicate: predicate)
@@ -74,7 +75,7 @@ public final class FavoriteService: NSObject {
     }
 
     static func searchRecord(in zone: CKRecordZone.ID) async throws -> [LiveModel] {
-        let container = CKContainer(identifier: CloudFavoriteFields.containerIdentifier)
+        let container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudFavoriteFields.containerIdentifier)
         let database = container.privateCloudDatabase
         let query = CKQuery(recordType: "favorite_streamers", predicate: NSPredicate(value: true))
         var page = try await database.records(matching: query, inZoneWith: zone)
@@ -114,7 +115,8 @@ public final class FavoriteService: NSObject {
         shouldContinue: @escaping @Sendable () async -> Bool
     ) async throws {
         guard !identity.namespace.isEmpty, !identity.value.isEmpty else { return }
-        let database = CKContainer(identifier: CloudFavoriteFields.containerIdentifier).privateCloudDatabase
+        let container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudFavoriteFields.containerIdentifier)
+        let database = container.privateCloudDatabase
         let identityField = identity.field == .userID ? CloudFavoriteFields.userId : CloudFavoriteFields.roomId
         let predicate = NSPredicate(
             format: "%K = %@ AND %K = %@",
@@ -157,17 +159,23 @@ public final class FavoriteService: NSObject {
         }
         
         // 2. 检查 CloudKit 可用性
-        guard CKContainer.default().containerIdentifier != nil else {
+        #if os(macOS)
+        guard LivePersistentSyncRetryExecutor.hasCloudKitContainerEntitlement(for: CloudFavoriteFields.containerIdentifier) else {
+            return "CloudKit 服务不可用"
+        }
+        #endif
+        let defaultContainer = CKContainer.default()
+        guard let defaultIdentifier = defaultContainer.containerIdentifier else {
             return "CloudKit 服务不可用"
         }
         
         do {
             // 3. 使用更安全的容器初始化方式
             let container: CKContainer
-            if CloudFavoriteFields.containerIdentifier == CKContainer.default().containerIdentifier {
-                container = CKContainer.default()
+            if CloudFavoriteFields.containerIdentifier == defaultIdentifier {
+                container = defaultContainer
             } else {
-                container = CKContainer(identifier: CloudFavoriteFields.containerIdentifier)
+                container = try LivePersistentSyncRetryExecutor.cloudContainer(identifier: CloudFavoriteFields.containerIdentifier)
             }
             
             // 4. 添加超时保护
