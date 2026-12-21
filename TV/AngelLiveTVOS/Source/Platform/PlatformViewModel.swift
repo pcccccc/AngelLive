@@ -27,45 +27,33 @@ class PlatformViewModel {
         return platformInfo.sorted { ranks[$0.pluginId, default: .max] < ranks[$1.pluginId, default: .max] }
     }
 
-    private func normalizedDescription(_ description: String?, liveType: LiveType) -> String {
-        let normalized = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !normalized.isEmpty {
-            return normalized
-        }
-        return LiveParseTools.getLivePlatformDescription(liveType)
+    struct Catalog: Sendable {
+        let platforms: [Platformdescription]
+        let installedPlugins: [String: SandboxPluginMetadata]
     }
 
-    func refreshPlatforms(installedPluginIds: [String]) {
-        let platformBaseByType = Dictionary(
-            LiveParseTools.getAllSupportPlatform().map { ($0.liveType, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let installedPlatforms = SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedPluginIds)
-
+    // Native sources invalidate the platform registry too. Build one snapshot off the UI actor.
+    @concurrent
+    nonisolated static func readCatalog(installedPluginIds: [String]) async -> Catalog {
+        let plugins = SandboxPluginCatalog.installedPluginMap()
+        let available = SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedPluginIds)
         var seenPluginIds = Set<String>()
-        platformInfo = installedPlatforms.compactMap { platform -> Platformdescription? in
+        let platforms = available.compactMap { platform -> Platformdescription? in
             guard seenPluginIds.insert(platform.pluginId).inserted else { return nil }
-            let fallbackTitle = LiveParseTools.getLivePlatformName(platform.liveType)
-            let title = platformBaseByType[platform.liveType]?.livePlatformName ?? fallbackTitle
-            let description = normalizedDescription(
-                platformBaseByType[platform.liveType]?.description,
-                liveType: platform.liveType
-            )
-
             return Platformdescription(
-                title: title,
+                title: platform.displayName,
                 pluginId: platform.pluginId,
                 bigPic: "tv_\(platform.pluginId)_big",
                 smallPic: "tv_\(platform.pluginId)_small",
-                descripiton: description,
+                descripiton: LiveParseTools.getLivePlatformDescription(platform.liveType),
                 liveType: platform.liveType
             )
         }
+        return Catalog(platforms: platforms, installedPlugins: plugins)
     }
 }
 
-
-struct Platformdescription: Identifiable {
+struct Platformdescription: Identifiable, Equatable, Sendable {
     let title: String
     let pluginId: String
     let bigPic: String
@@ -73,13 +61,28 @@ struct Platformdescription: Identifiable {
     let descripiton: String
     let liveType: LiveType
 
-    // pluginId 已在 refreshPlatforms 里 seenPluginIds 去重，保证唯一
+    // 同一插件的多个类型共用一个平台入口。
     var id: String { pluginId }
 }
 
 enum TVPlatformIconProvider {
+    static let directStreamSymbol = "link"
+
+    static func cardAppearance(
+        for platform: Platformdescription, in snapshot: PlatformAppearanceSnapshot
+    ) -> PlatformCardAppearanceOverride {
+        var appearance = snapshot.appearance(for: platform.pluginId)
+        if DirectStreamPlatformIdentity.isDirectStream(platform.liveType), appearance.logoMode == .auto {
+            appearance.logoMode = .symbol(name: directStreamSymbol, tintHex: nil)
+        }
+        return appearance
+    }
+
+    private static var directStreamImage: UIImage? {
+        UIImage(systemName: directStreamSymbol, withConfiguration: UIImage.SymbolConfiguration(weight: .semibold))
+    }
+
     private static let installedTabIconPrefix = "assets/live_card_"
-    private static let legacyImageCache = NSCache<NSString, UIImage>()
 
     // FullUI requests share the same in-flight scan and cache missing artwork until a catalog refresh.
     private final class CachedIcon {
@@ -116,6 +119,7 @@ enum TVPlatformIconProvider {
     static func loadManagementImage(
         pluginID: String, targetSize: CGSize, displayScale: CGFloat, revision: UInt, remote: LiveParseRemotePluginItem?
     ) async -> UIImage? {
+        if DirectStreamPlatformIdentity.isDirectStream(pluginID) { return directStreamImage }
         let names = managementIconNames(pluginID: pluginID, remote: remote)
         let targetPixels = CGSize(width: targetSize.width * displayScale, height: targetSize.height * displayScale)
         let key = "management|\(targetPixels)|\(names)"
@@ -225,6 +229,7 @@ enum TVPlatformIconProvider {
     }
 
     static func loadTabImage(for liveType: LiveType, revision: UInt) async -> UIImage? {
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) { return directStreamImage }
         if PlaylistPlatformIdentity.isPlaylist(liveType) {
             guard let bitmap = await playlistBitmap(for: liveType), !Task.isCancelled else { return nil }
             return UIImage(cgImage: bitmap)
@@ -255,61 +260,4 @@ enum TVPlatformIconProvider {
         // The player drawer displays a 40 pt badge at up to 2x.
         return await LocalArtworkImageLoader.shared.thumbnail(for: url, maxPixelSize: 80)
     }
-
-    /// The legacy sidebar and player still require synchronous images.
-    private static func legacyPlaylistIcon(for liveType: LiveType) -> UIImage? {
-        guard let instance = PlaylistInstanceStore.shared.instance(for: liveType),
-              let fileURL = PlaylistIconCache.cachedFileURL(for: instance) else {
-            return nil
-        }
-        return UIImage(contentsOfFile: fileURL.path)
-    }
-
-    /// 获取平台 tab 尺寸图标（用于账号管理等列表）
-    static func tabImage(for liveType: LiveType) -> UIImage? {
-        if PlaylistPlatformIdentity.isPlaylist(liveType) {
-            return legacyPlaylistIcon(for: liveType)
-        }
-        guard let platform = SandboxPluginCatalog.platform(for: liveType) else {
-            return nil
-        }
-        let pluginId = platform.pluginId
-
-        if let installedImage = legacyInstalledIcon(
-            pluginId: pluginId,
-            fileNames: [installedTabIconPrefix + pluginId]
-        ) {
-            return installedImage
-        }
-
-        return UIImage(named: "live_card_\(pluginId)")
-    }
-
-    private static func legacyInstalledIcon(pluginId: String, fileNames: [String]) -> UIImage? {
-        let storage = LiveParsePlugins.shared.storage
-        let versionDirs = storage.listInstalledVersions(pluginId: pluginId)
-            .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
-
-        for versionDir in versionDirs {
-            for fileName in fileNames {
-                let cacheKey = "\(pluginId)::\(fileName)" as NSString
-                if let cached = legacyImageCache.object(forKey: cacheKey) {
-                    return cached
-                }
-
-                let iconURL = versionDir
-                    .appendingPathComponent(fileName)
-                    .appendingPathExtension("png")
-
-                if FileManager.default.fileExists(atPath: iconURL.path),
-                   let image = UIImage(contentsOfFile: iconURL.path) {
-                    legacyImageCache.setObject(image, forKey: cacheKey)
-                    return image
-                }
-            }
-        }
-
-        return nil
-    }
-
 }

@@ -211,8 +211,13 @@ public final class PersistentSyncRetryCoordinator {
     private var initialRead: Task<PersistentSyncRetryState, Never>?
     private var needsWriteAfterRead = false
     private var credentialPolicySet = false
+    // The legacy FullUI switch is still driven exclusively by installed JS
+    // plugins. A running favorites model may independently need both deletion
+    // paths, including after the last plugin is removed.
     private var fullUIEnabled = false
+    private var favoritesStarted = false
     private var favoriteRetriesEnabled: Bool
+    private var hasActiveSync: Bool { fullUIEnabled || (favoritesStarted && favoriteRetriesEnabled) }
     private var credentialBackgroundRetriesEnabled = true
     private var verifiedAccountScope: String?
     private var accountEpoch = UUID()
@@ -299,24 +304,35 @@ public final class PersistentSyncRetryCoordinator {
         }
     }
 
+    /// Pass plugin availability here. Native sources must never enable credential or subscription retries.
     public func setFullUIEnabled(_ enabled: Bool) {
         guard fullUIEnabled != enabled else { return }
         fullUIEnabled = enabled
         if enabled {
-            resumeTask?.cancel()
-            resumeTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.resumePendingOperations()
+            requestResume()
+        } else if hasActiveSync {
+            // Removing the last plugin leaves the current account and its in-flight
+            // favorite deletes intact. Only plugin operations lose authorization.
+            for operation in state.operations where !canRun(operation.domain) {
+                runningTasks[operationKey(operation)]?.task.cancel()
             }
+            scheduleNextWake()
         } else {
-            resumeTask?.cancel()
-            resumeTask = nil
-            wakeTask?.cancel()
-            wakeTask = nil
-            for running in runningTasks.values { running.task.cancel() }
-            runningTasks.removeAll()
-            accountEpoch = UUID()
-            verifiedAccountScope = nil
+            invalidateAccountEpoch()
+        }
+    }
+
+    func startFavoriteSyncIfNeeded() {
+        guard !favoritesStarted, favoriteRetriesEnabled else { return }
+        favoritesStarted = true
+        if !fullUIEnabled { requestResume() }
+    }
+
+    private func requestResume() {
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            await self?.resumePendingOperations()
         }
     }
 
@@ -324,8 +340,11 @@ public final class PersistentSyncRetryCoordinator {
         guard favoriteRetriesEnabled != enabled else { return }
         favoriteRetriesEnabled = enabled
         if enabled {
+            favoritesStarted = true
+            if !fullUIEnabled { requestResume() }
             scheduleEligibleOperations(epoch: accountEpoch)
         } else {
+            if !fullUIEnabled { invalidateAccountEpoch() }
             for operation in state.operations where operation.domain == .favoriteLegacyDelete {
                 // Keep ownership until the cancelled task unwinds. A rapid re-enable retries
                 // the same revision only after its previous attempt has finished.
@@ -336,7 +355,10 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     private func canRun(_ domain: PersistentSyncRetryMetadata.Domain) -> Bool {
-        domain != .favoriteLegacyDelete || favoriteRetriesEnabled
+        switch domain {
+        case .favoriteLegacyDelete: hasActiveSync && favoriteRetriesEnabled
+        case .credentialUpload, .credentialDownload, .pluginSources: fullUIEnabled
+        }
     }
 
     private func applyCredentialPolicy() {
@@ -365,13 +387,13 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     public func resumePendingOperations() async {
-        guard fullUIEnabled else { return }
+        guard hasActiveSync else { return }
         let epoch = accountEpoch
         await prepare()
-        guard fullUIEnabled, epoch == accountEpoch else { return }
+        guard hasActiveSync, epoch == accountEpoch else { return }
         do {
             let scope = try await executor.currentAccountScope()
-            guard fullUIEnabled, epoch == accountEpoch else { return }
+            guard hasActiveSync, epoch == accountEpoch else { return }
             verifiedAccountScope = scope
             accountRetryAttempt = 0
             for index in state.operations.indices where state.operations[index].accountScope == scope {
@@ -383,7 +405,7 @@ public final class PersistentSyncRetryCoordinator {
             }
             persist()
             try await flush()
-            guard fullUIEnabled, epoch == accountEpoch, scope == verifiedAccountScope else { return }
+            guard hasActiveSync, epoch == accountEpoch, scope == verifiedAccountScope else { return }
             scheduleEligibleOperations(epoch: epoch)
             let deletes = pendingFavoriteZoneDeleteIntents()
             if !deletes.isEmpty {
@@ -393,7 +415,7 @@ public final class PersistentSyncRetryCoordinator {
             guard epoch == accountEpoch else { return }
             verifiedAccountScope = nil
             let syncError = SyncError.from(error)
-            guard fullUIEnabled, epoch == accountEpoch, syncError.isRetryable else { return }
+            guard hasActiveSync, epoch == accountEpoch, syncError.isRetryable else { return }
             accountRetryAttempt += 1
             let delay = Self.accountRetryDelay(attempt: accountRetryAttempt, error: syncError)
             resumeTask?.cancel()
@@ -413,8 +435,9 @@ public final class PersistentSyncRetryCoordinator {
 
     @discardableResult
     func recordFavoriteRemoval(_ room: LiveModel) async throws -> UUID? {
+        startFavoriteSyncIfNeeded()
         await prepare()
-        guard fullUIEnabled, favoriteRetriesEnabled else { return nil }
+        guard canRun(.favoriteLegacyDelete) else { return nil }
         let identity = LegacyFavoriteIdentity(room: room)
         let revision = UUID()
         let previous = state.favoriteRemovals.first { $0.identity.stableKey == identity.stableKey }
@@ -464,7 +487,7 @@ public final class PersistentSyncRetryCoordinator {
 
     func recordFavoriteAdditions(_ rooms: [LiveModel], pendingOnly: Bool = false) async throws {
         await prepare()
-        guard fullUIEnabled, !rooms.isEmpty else { return }
+        guard !rooms.isEmpty else { return }
         if pendingOnly && state.favoriteRemovals.isEmpty { return }
         let keys = Set(AppFavoriteModel.stableKeys(for: rooms))
         let cancelled = state.favoriteRemovals.filter { keys.contains($0.identity.stableKey) }
@@ -529,7 +552,7 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     func runNowAndCollectFailures(revisions: [UUID]) async -> [SyncError] {
-        guard fullUIEnabled else { return [] }
+        guard hasActiveSync else { return [] }
         if verifiedAccountScope == nil { await resumePendingOperations() }
         let epoch = accountEpoch
         for revision in revisions {
@@ -627,7 +650,7 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     private func shouldContinueLegacyDelete(identity: LegacyFavoriteIdentity, revision: UUID) -> Bool {
-        guard !Task.isCancelled, fullUIEnabled, favoriteRetriesEnabled, let scope = verifiedAccountScope else { return false }
+        guard !Task.isCancelled, canRun(.favoriteLegacyDelete), let scope = verifiedAccountScope else { return false }
         return state.favoriteRemovals.contains {
             $0.identity == identity && $0.revision == revision && $0.accountScope == scope
         }
@@ -645,7 +668,7 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     private func scheduleEligibleOperations(epoch: UUID) {
-        guard fullUIEnabled, let scope = verifiedAccountScope else { return }
+        guard hasActiveSync, let scope = verifiedAccountScope else { return }
         let eligible = state.operations.filter {
             $0.accountScope == scope && canRun($0.domain) && !$0.paused && $0.notBefore <= now()
                 && $0.lastError?.isRetryable != false
@@ -664,8 +687,7 @@ public final class PersistentSyncRetryCoordinator {
 
     private func execute(_ snapshot: PersistentSyncRetryMetadata, key: String, epoch: UUID) async {
         func canApplyResult() -> Bool {
-            guard fullUIEnabled, epoch == accountEpoch else { return false }
-            return snapshot.domain != .favoriteLegacyDelete || (favoriteRetriesEnabled && !Task.isCancelled)
+            canRun(snapshot.domain) && epoch == accountEpoch && !Task.isCancelled
         }
         defer {
             if runningTasks[key]?.revision == snapshot.revision,
@@ -676,7 +698,7 @@ public final class PersistentSyncRetryCoordinator {
         }
         do {
             try await flush()
-            guard fullUIEnabled, canRun(snapshot.domain), !Task.isCancelled, epoch == accountEpoch,
+            guard canRun(snapshot.domain), !Task.isCancelled, epoch == accountEpoch,
                   let scope = verifiedAccountScope,
                   operation(revision: snapshot.revision)?.accountScope == scope else { return }
             let result: PersistentSyncExecutionResult
@@ -741,7 +763,7 @@ public final class PersistentSyncRetryCoordinator {
 
     private func scheduleNextWake() {
         wakeTask?.cancel()
-        guard fullUIEnabled, let scope = verifiedAccountScope,
+        guard hasActiveSync, let scope = verifiedAccountScope,
               let next = state.operations
                 .filter({ operation in
                     operation.accountScope == scope && canRun(operation.domain) && !operation.paused
@@ -764,14 +786,11 @@ public final class PersistentSyncRetryCoordinator {
         resumeTask?.cancel()
         resumeTask = nil
         for running in runningTasks.values { running.task.cancel() }
-        runningTasks.removeAll()
+        // execute's defer releases each key after cancellation, including across
+        // a quick disable/enable where both epochs refer to the same account.
         wakeTask?.cancel()
         wakeTask = nil
-        guard fullUIEnabled else { return }
-        resumeTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.resumePendingOperations()
-        }
+        if hasActiveSync { requestResume() }
     }
 
     private func operationKey(_ operation: PersistentSyncRetryMetadata) -> String {

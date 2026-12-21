@@ -27,7 +27,6 @@ struct ErrorView: View {
     @State private var showDetailView = false
     @State private var showingSupportDiagnostics = false
     @FocusState private var detailButtonFocused: Bool
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
 
     // 是否有详情可显示
@@ -93,14 +92,14 @@ struct ErrorView: View {
                     // 需要登录且已有平台登录时显示额外提示
                     if showLoginButton && onLogin == nil && isAnyPlatformLoggedIn {
                         Text("tvOS 用户如已经登录依旧报错，请等待几分钟后重试")
-                            .font(usesFullUI ? TVFullUIType.cardMeta : .system(size: 20, weight: .medium))
+                            .font(TVFullUIType.cardMeta)
                             .foregroundColor(.yellow)
                             .lineSpacing(4)
                     }
 
                     if let errorCode = errorCode {
                         Text("错误代码：\(errorCode)")
-                            .font(usesFullUI ? TVFullUIType.badge : .system(size: 20, weight: .semibold))
+                            .font(TVFullUIType.badge)
                             .foregroundColor(.white.opacity(0.7))
                     }
 
@@ -175,26 +174,8 @@ struct ErrorView: View {
 
                 VStack(spacing: 16) {
                     Spacer()
-                    if usesFullUI {
-                        TVRenderedQRCode(payload: qrCodeURL ?? "https://github.com/pcccccc/AngelLive")
-                            .accessibilityLabel("帮助文档二维码")
-                    } else {
-                        Image(uiImage: Common.generateQRCode(from: qrCodeURL ?? "https://github.com/pcccccc/SimpleLiveTVOS"))
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 280, height: 280)
-                            .padding(28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                    .fill(.ultraThinMaterial)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                                    )
-                            )
-                            .shadow(color: Color.black.opacity(0.35), radius: 24, x: 0, y: 18)
-                    }
+                    TVRenderedQRCode(payload: qrCodeURL ?? "https://github.com/pcccccc/AngelLive")
+                        .accessibilityLabel("帮助文档二维码")
 
                     Text("扫码查看帮助文档")
                         .font(.caption)
@@ -203,26 +184,17 @@ struct ErrorView: View {
             }
             .padding(80)
             .safeAreaPadding()
-            .disabled(usesFullUI && showDetailView)
-            .accessibilityHidden(usesFullUI && showDetailView)
-
-            if !usesFullUI, showDetailView {
-                ErrorDetailOverlay(detailMessage: detailMessage, curlCommand: curlCommand) {
-                    showDetailView = false
-                }
-            }
+            .disabled(showDetailView)
+            .accessibilityHidden(showDetailView)
         }
-        .fullScreenCover(isPresented: Binding(
-            get: { usesFullUI && showDetailView },
-            set: { showDetailView = $0 }
-        ), onDismiss: { detailButtonFocused = true }) {
+        .fullScreenCover(isPresented: $showDetailView, onDismiss: { detailButtonFocused = true }) {
             FullUIErrorDetailOverlay(detailMessage: detailMessage, curlCommand: curlCommand) {
                 showDetailView = false
             }
             .presentationBackground(.clear)
             .interactiveDismissDisabled()
         }
-        .tvFullUIBackCommand(enabled: usesFullUI && !showDetailView && !showingSupportDiagnostics, perform: onDismiss)
+        .tvFullUIBackCommand(enabled: !showDetailView && !showingSupportDiagnostics, perform: onDismiss)
         .fullScreenCover(isPresented: $showingSupportDiagnostics) {
             NavigationStack {
                 SupportDiagnosticsView()
@@ -238,94 +210,6 @@ struct ErrorView: View {
             detail: detailMessage
         )
         showingSupportDiagnostics = true
-    }
-}
-
-// MARK: - 错误详情 Overlay
-struct ErrorDetailOverlay: View {
-    let detailMessage: String?
-    let curlCommand: String?
-    let onClose: () -> Void
-
-    @FocusState private var isCloseButtonFocused: Bool
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.7)
-                .ignoresSafeArea()
-
-            VStack(alignment: .leading, spacing: 30) {
-                // 标题栏
-                HStack {
-                    Text("错误详情")
-                        .font(.system(size: 48, weight: .heavy))
-
-                    Spacer()
-
-                    Button(action: onClose) {
-                        Label("关闭", systemImage: "xmark.circle.fill")
-                            .font(.caption)
-                    }
-                    .focused($isCloseButtonFocused)
-                }
-
-                HStack(alignment: .top, spacing: 50) {
-                    // 左侧：错误信息
-                    if let detailMessage = detailMessage, !detailMessage.isEmpty {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("错误信息")
-                                .font(.system(size: 24, weight: .semibold))
-
-                            ScrollView {
-                                Text(detailMessage)
-                                    .font(.system(size: 20, design: .monospaced))
-                                    .foregroundColor(.white.opacity(0.85))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .padding(24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.black.opacity(0.4))
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-
-                    // 右侧：二维码
-                    if let curlCommand = curlCommand, !curlCommand.isEmpty {
-                        VStack(spacing: 16) {
-                            Image(uiImage: Common.generateQRCode(from: curlCommand))
-                                .interpolation(.none)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 240, height: 240)
-                                .padding(20)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(.ultraThinMaterial)
-                                )
-
-                            Text("扫码获取 CURL 命令")
-                                .font(.callout)
-                                .foregroundColor(.white.opacity(0.7))
-                        }
-                    }
-                }
-            }
-            .padding(50)
-            .frame(maxWidth: 1200, maxHeight: 600)
-            .background(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            )
-        }
-        .transition(.opacity)
-        .onExitCommand {
-            onClose()
-        }
-        .onAppear {
-            isCloseButtonFocused = true
-        }
     }
 }
 

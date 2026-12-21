@@ -9,6 +9,11 @@
 import CloudKit
 import Foundation
 import Observation
+import os
+
+public extension Notification.Name {
+    static let directStreamsDidChange = Notification.Name("AngelLive.DirectStreamsDidChange")
+}
 
 private struct BookmarkChange: Codable {
     enum State: String, Codable {
@@ -41,79 +46,168 @@ private struct BookmarkSnapshot: Codable {
     }
 }
 
-/// Construction stays nonisolated for host state initializers. Only the main actor publishes changes.
-@Observable
-public final class StreamBookmarkService {
-    public private(set) var bookmarks: [StreamBookmark] = []
-    public private(set) var isLoading: Bool = false
-    public private(set) var syncError: String?
+/// All default handles share the journal, including legacy host-created services.
+/// The main actor owns writes. The lock only publishes a revision and its immutable array.
+@MainActor
+private final class BookmarkJournal {
+    nonisolated let changes = ObservationRegistrar()
+    nonisolated let snapshot: OSAllocatedUnfairLock<(revision: UInt64, bookmarks: [StreamBookmark])>
+    let cloud: any StreamBookmarkCloud
+    let cacheReadable: Bool
+    var owner: String?
+    var pending: [String: BookmarkChange]
+    var legacyNames: [String: Set<String>]
+    var writes: [String: Task<Void, Error>] = [:]
+    var protectedDuringFetch = Set<String>()
+    var isLoading = false
+    var syncError: String?
 
-    private static let cacheKey = "AngelLive.StreamBookmarks.Cache"
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let cloud: any StreamBookmarkCloud
-    @ObservationIgnored private var owner: String?
-    @ObservationIgnored private var pending: [String: BookmarkChange] = [:]
-    @ObservationIgnored private var legacyNames: [String: Set<String>] = [:]
-    @ObservationIgnored private var writes: [String: Task<Void, Error>] = [:]
-    @ObservationIgnored private var protectedDuringFetch = Set<String>()
+    nonisolated init(cache: Any?, cloud: any StreamBookmarkCloud) {
+        self.cloud = cloud
+        let loaded: BookmarkSnapshot?
+        do {
+            loaded = try cache.map { value in
+                guard let data = value as? Data else { throw CocoaError(.coderReadCorrupt) }
+                return try BookmarkSnapshot.decode(data)
+            }
+        } catch {
+            loaded = nil
+            syncError = SyncError.from(error).displayText
+        }
+        cacheReadable = cache == nil || loaded != nil
+        snapshot = OSAllocatedUnfairLock(initialState: (0, loaded?.bookmarks ?? []))
+        owner = loaded?.owner
+        pending = loaded?.pending ?? [:]
+        legacyNames = loaded?.legacyNames ?? [:]
+    }
+}
 
-    public convenience init() {
-        self.init(defaults: .standard, cloud: CloudKitStreamBookmarkStore())
+@MainActor
+public final class StreamBookmarkService: Observable {
+    nonisolated private static let cacheKey = "AngelLive.StreamBookmarks.Cache"
+    nonisolated public static let shared = StreamBookmarkService(journal: BookmarkJournal(
+        cache: UserDefaults.standard.object(forKey: cacheKey), cloud: CloudKitStreamBookmarkStore()
+    ))
+    nonisolated private let journal: BookmarkJournal
+    private var injectedDefaults: UserDefaults?
+
+    nonisolated public convenience init() {
+        self.init(journal: Self.shared.journal)
+    }
+
+    nonisolated private init(journal: BookmarkJournal) {
+        self.journal = journal
     }
 
     init(defaults: UserDefaults, cloud: any StreamBookmarkCloud) {
-        self.defaults = defaults
-        self.cloud = cloud
-        guard let data = defaults.data(forKey: Self.cacheKey) else { return }
-        do {
-            let snapshot = try BookmarkSnapshot.decode(data)
-            bookmarks = snapshot.bookmarks
-            owner = snapshot.owner
-            pending = snapshot.pending
-            legacyNames = snapshot.legacyNames ?? [:]
-        } catch {
-            syncError = SyncError.from(error).displayText
+        journal = BookmarkJournal(cache: defaults.object(forKey: Self.cacheKey), cloud: cloud)
+        injectedDefaults = defaults
+    }
+
+    nonisolated public var bookmarks: [StreamBookmark] {
+        journal.changes.access(self, keyPath: \.bookmarks)
+        return currentBookmarksSnapshot()
+    }
+
+    public private(set) var isLoading: Bool {
+        get {
+            journal.changes.access(self, keyPath: \.isLoading)
+            return journal.isLoading
+        }
+        set {
+            journal.changes.withMutation(of: self, keyPath: \.isLoading) { journal.isLoading = newValue }
         }
     }
 
-    @MainActor
-    private func persist() throws {
-        let snapshot = BookmarkSnapshot(bookmarks: bookmarks, owner: owner, pending: pending, legacyNames: legacyNames)
-        defaults.set(try JSONEncoder().encode(snapshot), forKey: Self.cacheKey)
+    public private(set) var syncError: String? {
+        get {
+            journal.changes.access(self, keyPath: \.syncError)
+            return journal.syncError
+        }
+        set {
+            journal.changes.withMutation(of: self, keyPath: \.syncError) { journal.syncError = newValue }
+        }
     }
 
-    @MainActor
+    nonisolated public func currentBookmarksSnapshot() -> [StreamBookmark] {
+        versionedSnapshot().bookmarks
+    }
+
+    nonisolated func versionedSnapshot() -> (revision: UInt64, bookmarks: [StreamBookmark]) {
+        journal.snapshot.withLock { $0 }
+    }
+
+    nonisolated public func bookmark(id: String) -> StreamBookmark? {
+        currentBookmarksSnapshot().first { $0.id == id }
+    }
+
+    private func publish(_ items: [StreamBookmark]) {
+        journal.changes.withMutation(of: self, keyPath: \.bookmarks) {
+            journal.snapshot.withLock {
+                $0.revision &+= 1
+                $0.bookmarks = items
+            }
+        }
+        NotificationCenter.default.post(name: .directStreamsDidChange, object: self)
+    }
+
+    private func persist() throws {
+        let snapshot = BookmarkSnapshot(
+            bookmarks: currentBookmarksSnapshot(), owner: journal.owner,
+            pending: journal.pending, legacyNames: journal.legacyNames
+        )
+        (injectedDefaults ?? .standard).set(try JSONEncoder().encode(snapshot), forKey: Self.cacheKey)
+    }
+
     public func add(title: String, url: String) async {
         let bookmark = StreamBookmark(title: title, url: url)
-        bookmarks.insert(bookmark, at: 0)
-        await recordChange(id: bookmark.id)
+        await recordChange(id: bookmark.id, items: [bookmark] + currentBookmarksSnapshot())
     }
 
-    @MainActor
+    @discardableResult
+    public func addOrUpdate(title: String, url: String) async -> StreamBookmark {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        var items = currentBookmarksSnapshot()
+        let bookmark: StreamBookmark
+        if let index = items.firstIndex(where: { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed }) {
+            items[index].title = title
+            items[index].url = trimmed
+            bookmark = items[index]
+        } else {
+            bookmark = StreamBookmark(title: title, url: trimmed)
+            items.insert(bookmark, at: 0)
+        }
+        // Local persistence is enough to start playback. Cloud writes still use the per-ID queue.
+        await recordChange(id: bookmark.id, items: items, waitForCloud: false)
+        return bookmark
+    }
+
     public func remove(_ bookmark: StreamBookmark) async {
-        bookmarks.removeAll { $0.id == bookmark.id }
-        await recordChange(id: bookmark.id)
+        await recordChange(id: bookmark.id, items: currentBookmarksSnapshot().filter { $0.id != bookmark.id })
     }
 
-    @MainActor
     public func update(_ bookmark: StreamBookmark) async {
-        guard let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }) else { return }
-        bookmarks[index] = bookmark
-        await recordChange(id: bookmark.id)
+        var items = currentBookmarksSnapshot()
+        guard let index = items.firstIndex(where: { $0.id == bookmark.id }) else { return }
+        items[index] = bookmark
+        await recordChange(id: bookmark.id, items: items)
     }
 
-    @MainActor
     public func updateLastPlayed(_ bookmark: StreamBookmark) async {
-        guard var updated = bookmarks.first(where: { $0.id == bookmark.id }) else { return }
-        updated.lastPlayedAt = Date()
-        await update(updated)
+        await updateLastPlayed(id: bookmark.id, waitForCloud: true)
     }
 
-    @MainActor
+    func updateLastPlayed(id: String, waitForCloud: Bool) async {
+        var items = currentBookmarksSnapshot()
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].lastPlayedAt = Date()
+        await recordChange(id: id, items: items, waitForCloud: waitForCloud)
+    }
+
     private func verifiedOwner() async throws -> String {
-        let scope = try await cloud.accountScope()
-        guard owner == nil || owner == scope else { throw CKError(.permissionFailure) }
-        owner = scope
+        let scope = try await journal.cloud.accountScope()
+        guard journal.owner == nil || journal.owner == scope else { throw CKError(.permissionFailure) }
+        journal.owner = scope
         return scope
     }
 
@@ -123,113 +217,131 @@ public final class StreamBookmarkService {
     }
 
     private var hasUnsentChanges: Bool {
-        pending.values.contains { $0.state != .uploaded }
+        journal.pending.values.contains { $0.state != .uploaded }
     }
 
-    @MainActor
-    private func recordChange(id: String) async {
+    private func recordChange(id: String, items: [StreamBookmark], waitForCloud: Bool = true) async {
         let change = BookmarkChange()
-        let previousOwner = owner
-        pending[id] = change
-        if isLoading { protectedDuringFetch.insert(id) }
+        let previousOwner = journal.owner
+        journal.pending[id] = change
+        if isLoading { journal.protectedDuringFetch.insert(id) }
+        publish(items)
+        // Keep edits available in this session without replacing an unreadable journal.
+        guard journal.cacheReadable else {
+            syncError = "无法读取本地直链收藏，本次更改只能暂时保留。"
+            return
+        }
         do {
             // Persist before looking up iCloud. Never assign an unverifiable edit to a later login.
             try persist()
+        } catch {
+            syncError = SyncError.from(error).displayText
+            return
+        }
+        if waitForCloud {
+            await syncChange(id: id, revision: change.revision, previousOwner: previousOwner)
+        } else {
+            Task { await syncChange(id: id, revision: change.revision, previousOwner: previousOwner) }
+        }
+    }
+
+    private func syncChange(id: String, revision: UUID, previousOwner: String?) async {
+        guard journal.pending[id]?.revision == revision else { return }
+        do {
             let scope = try await verifiedOwner()
-            guard pending[id]?.revision == change.revision else { return }
-            pending[id]?.state = .pending
+            guard journal.pending[id]?.revision == revision else { return }
+            journal.pending[id]?.state = .pending
             try persist()
-            try await upload(id: id, revision: change.revision, owner: scope)
+            try await upload(id: id, revision: revision, owner: scope)
             if !hasUnsentChanges { syncError = nil }
         } catch {
-            guard pending[id]?.revision == change.revision else { return }
+            guard journal.pending[id]?.revision == revision else { return }
             syncError = Self.cloudError(error)
             // A transient lookup failure is safe to retry only for the already bound account.
-            if previousOwner != nil, pending[id]?.state == .localOnly, SyncError.from(error).isRetryable {
-                pending[id]?.state = .pending
+            if previousOwner != nil, journal.pending[id]?.state == .localOnly, SyncError.from(error).isRetryable {
+                journal.pending[id]?.state = .pending
                 do { try persist() } catch { syncError = SyncError.from(error).displayText }
             }
         }
     }
 
-    @MainActor
     private func upload(id: String, revision: UUID, owner: String) async throws {
         // Serialize only writes to the same logical bookmark. An old receipt cannot clear a newer intent.
-        let previous = writes[id]
-        let bookmark = bookmarks.first { $0.id == id }
-        let task = Task { @MainActor [cloud] in
+        let previous = journal.writes[id]
+        let bookmark = self.bookmark(id: id)
+        let task = Task { @MainActor [cloud = journal.cloud] in
             _ = await previous?.result
             if let bookmark {
                 try await cloud.upsert(bookmark, owner: owner)
             } else {
                 let indexed = try await cloud.legacyRecordNames(id: id, owner: owner)
-                guard self.pending[id]?.revision == revision else { return }
-                if !indexed.isSubset(of: self.legacyNames[id] ?? []) {
-                    self.legacyNames[id, default: []].formUnion(indexed)
+                guard self.journal.pending[id]?.revision == revision else { return }
+                if !indexed.isSubset(of: self.journal.legacyNames[id] ?? []) {
+                    self.journal.legacyNames[id, default: []].formUnion(indexed)
                     try self.persist()
                 }
-                let known = self.legacyNames[id] ?? []
+                let known = self.journal.legacyNames[id] ?? []
                 try await cloud.remove(id: id, owner: owner, legacyNames: known)
                 // A simultaneous full fetch may have discovered another copy while deletion ran.
-                guard known == (self.legacyNames[id] ?? []) else { throw CKError(.partialFailure) }
+                guard known == (self.journal.legacyNames[id] ?? []) else { throw CKError(.partialFailure) }
             }
         }
-        writes[id] = task
-        defer { if writes[id] == task { writes[id] = nil } }
+        journal.writes[id] = task
+        defer { if journal.writes[id] == task { journal.writes[id] = nil } }
         try await task.value
-        guard pending[id]?.revision == revision else { return }
-        pending[id]?.state = .uploaded
+        guard journal.pending[id]?.revision == revision else { return }
+        journal.pending[id]?.state = .uploaded
         try persist()
     }
 
-    @MainActor
     public func syncFromCloud() async {
-        guard !isLoading else { return }
+        guard journal.cacheReadable, !isLoading else { return }
         isLoading = true
-        protectedDuringFetch = Set(pending.compactMap { $0.value.state == .uploaded ? nil : $0.key })
+        journal.protectedDuringFetch = Set(journal.pending.compactMap { $0.value.state == .uploaded ? nil : $0.key })
         defer {
-            protectedDuringFetch.removeAll()
+            journal.protectedDuringFetch.removeAll()
             isLoading = false
         }
 
-        let retries = pending.filter { $0.value.state == .pending && writes[$0.key] == nil }
+        let retries = journal.pending.filter { $0.value.state == .pending && journal.writes[$0.key] == nil }
         var confirmations = [String: StreamBookmark?]()
-        for (id, change) in pending where change.state == .uploaded {
+        for (id, change) in journal.pending where change.state == .uploaded {
             confirmations.updateValue(nil, forKey: id)
         }
-        for bookmark in bookmarks where pending[bookmark.id]?.state == .uploaded {
+        for bookmark in currentBookmarksSnapshot() where journal.pending[bookmark.id]?.state == .uploaded {
             confirmations[bookmark.id] = bookmark
         }
         do {
             let scope = try await verifiedOwner()
-            let remote = try await cloud.fetchAll(owner: scope, confirming: confirmations)
+            let remote = try await journal.cloud.fetchAll(owner: scope, confirming: confirmations)
             _ = try await verifiedOwner()
             try Task.checkCancellation()
 
             // A successful write during this query is still newer than the query's snapshot.
-            for id in confirmations.keys where !protectedDuringFetch.contains(id) && !remote.stale.contains(id) {
-                pending[id] = nil
+            let protected = journal.protectedDuringFetch
+            for id in confirmations.keys where !protected.contains(id) && !remote.stale.contains(id) {
+                journal.pending[id] = nil
             }
-            var merged = remote.bookmarks.filter { !protectedDuringFetch.contains($0.key) }
-            for bookmark in bookmarks where protectedDuringFetch.contains(bookmark.id) {
-                if pending[bookmark.id]?.state == .localOnly,
+            var merged = remote.bookmarks.filter { !protected.contains($0.key) }
+            for bookmark in currentBookmarksSnapshot() where protected.contains(bookmark.id) {
+                if journal.pending[bookmark.id]?.state == .localOnly,
                    let match = remote.bookmarks[bookmark.id], Self.matchesLegacy(bookmark, match) {
-                    pending[bookmark.id] = nil
+                    journal.pending[bookmark.id] = nil
                 }
                 merged[bookmark.id] = bookmark
             }
             for (id, names) in remote.legacyNames {
-                if protectedDuringFetch.contains(id), merged[id] == nil, pending[id]?.state == .uploaded,
-                   !names.isSubset(of: legacyNames[id] ?? []) {
-                    pending[id]?.state = .pending
+                if protected.contains(id), merged[id] == nil, journal.pending[id]?.state == .uploaded,
+                   !names.isSubset(of: journal.legacyNames[id] ?? []) {
+                    journal.pending[id]?.state = .pending
                 }
-                legacyNames[id, default: []].formUnion(names)
+                journal.legacyNames[id, default: []].formUnion(names)
             }
-            legacyNames = legacyNames.filter { merged[$0.key] != nil || pending[$0.key] != nil }
-            bookmarks = merged.values.sorted { ($0.addedAt, $0.id) > ($1.addedAt, $1.id) }
+            journal.legacyNames = journal.legacyNames.filter { merged[$0.key] != nil || journal.pending[$0.key] != nil }
+            publish(merged.values.sorted { ($0.addedAt, $0.id) > ($1.addedAt, $1.id) })
             try persist()
 
-            for (id, change) in retries where pending[id]?.revision == change.revision {
+            for (id, change) in retries where journal.pending[id]?.revision == change.revision {
                 try Task.checkCancellation()
                 do {
                     try await upload(id: id, revision: change.revision, owner: scope)

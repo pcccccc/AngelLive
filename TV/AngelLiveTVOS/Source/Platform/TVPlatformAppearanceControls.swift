@@ -638,7 +638,7 @@ struct TVSettingsPlatformAppearancePreview: View {
             metrics: metrics, spacing: spacing, horizontalPadding: 0
         ) {
             ForEach(items) { platform in
-                let appearance = snapshot.appearance(for: platform.pluginId)
+                let appearance = TVPlatformIconProvider.cardAppearance(for: platform, in: snapshot)
                 let isPlaylist = PlaylistPlatformIdentity.isPlaylist(platform.liveType)
                 PlatformAppearanceCard(
                     pluginID: platform.pluginId, title: platform.title, liveType: platform.liveType,

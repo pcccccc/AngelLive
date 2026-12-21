@@ -29,14 +29,16 @@ struct TVLivePlayerControlHeader: View {
     let translatesTitle: Bool
 
     var body: some View {
-        let title = translatesTitle ? RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle) : room.roomTitle
+        let direct = DirectStreamPlatformIdentity.isDirectStream(room.liveType)
+        let translate = translatesTitle && !direct
+        let title = translate ? RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle) : room.roomTitle
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: title.orDash)
                 .font(TVFullUIType.sectionTitle)
                 .foregroundStyle(.white)
-                .roomTitleTranslationTask(room.roomTitle, enabled: translatesTitle)
+                .roomTitleTranslationTask(room.roomTitle, enabled: translate)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if !room.userName.isEmpty {
+                if !direct, !room.userName.isEmpty {
                     Text(verbatim: room.userName)
                     Text("·")
                 }
@@ -171,9 +173,10 @@ struct TVLivePlayerRoomIdentity: View {
     let room: LiveModel
     var translatesTitle = true
     @Environment(\.displayScale) private var displayScale
+    private var isDirectStream: Bool { DirectStreamPlatformIdentity.isDirectStream(room.liveType) }
 
     var body: some View {
-        if translatesTitle {
+        if translatesTitle && !isDirectStream {
             identity.roomTitleTranslationTask(room.roomTitle)
         } else {
             identity
@@ -200,7 +203,8 @@ struct TVLivePlayerRoomIdentity: View {
                 if !room.userName.isEmpty {
                     TVPlayerName(name: room.userName, font: .systemFont(ofSize: 38, weight: .semibold))
                 }
-                let title = translatesTitle ? RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle) : room.roomTitle
+                let title = isDirectStream ? DirectStreamPlatformIdentity.displayName
+                    : (translatesTitle ? RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle) : room.roomTitle)
                 if !title.isEmpty {
                     Text(verbatim: title)
                         .font(.system(size: 24))
@@ -213,7 +217,7 @@ struct TVLivePlayerRoomIdentity: View {
         .accessibilityElement(children: .combine)
     }
     private var avatarPlaceholder: some View {
-        Image(systemName: "person.crop.circle.fill")
+        Image(systemName: isDirectStream ? TVPlatformIconProvider.directStreamSymbol : "person.crop.circle.fill")
             .resizable()
             .foregroundStyle(.white.opacity(0.7))
     }

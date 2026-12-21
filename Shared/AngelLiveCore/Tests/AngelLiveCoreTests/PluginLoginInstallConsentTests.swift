@@ -463,6 +463,9 @@ struct PluginLoginInstallConsentTests {
         let submission = Task { @MainActor in await manager.addSourceOrDetectPlaylist(input) }
         submission.cancel()
         #expect(await submission.value == .sources([]))
+        let pluginInput = Task { @MainActor in await manager.addSourceFromInput(input) }
+        pluginInput.cancel()
+        #expect(await pluginInput.value.isEmpty)
         #expect(manager.sourceURLs == subscriptions)
         #expect(manager.remotePlugins.first === original)
         #expect(manager.health(for: input) == .unknown)

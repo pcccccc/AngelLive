@@ -6,8 +6,7 @@
 //
 
 import Foundation
-import CoreImage.CIFilterBuiltins
-import UIKit
+import Darwin
 import AngelLiveDependencies
 import AngelLiveCore
 
@@ -42,29 +41,8 @@ class Common {
         Logger.debug("Json Str:\(str!)", category: .general)
         return data
     }
-    
-    
-    /**
-     生成二维码
-     
-     - Parameters: String
-     
-     - Returns: 二维码图片
-     */
-    public class func generateQRCode(from string: String) -> UIImage {
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        let transform = CGAffineTransform(scaleX: 10, y: 10)
-        if let outputImage = filter.outputImage?.transformed(by: transform) {
-            if let cgimg = context.createCGImage(outputImage, from: outputImage.extent) {
-                return UIImage(cgImage: cgimg)
-            }
-        }
-        return UIImage(systemName: "xmark.circle") ?? UIImage()
-    }
-    
-    // 同步和精简版调用时显式保留原来的主网口选址。
+
+    // 局域网同步仍只使用主网口，扫码输入允许其他物理网口和网桥。
     public nonisolated class func getWiFiIPAddress(includeLANFallback: Bool = true) -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }

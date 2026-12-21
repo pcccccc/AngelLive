@@ -12,6 +12,8 @@ extension AppFavoriteModel {
     /// 构造统一的控制台请求摘要,用于开发者面板查看本次收藏操作针对哪个房间。
     static func consoleRequestBody(for room: LiveModel) -> String {
         let platform = room.liveType.rawValue
+        // Legacy direct stream titles can contain the entire signed URL.
+        if DirectStreamPlatformIdentity.isDirectStream(room.liveType) { return "platform: \(platform)" }
         let userId = room.userId.isEmpty ? "-" : room.userId
         let roomId = room.roomId.isEmpty ? "-" : room.roomId
         let userName = room.userName.isEmpty ? "-" : room.userName
@@ -28,6 +30,9 @@ extension AppFavoriteModel {
     /// 控制台成功面板:把操作结果(收藏/取消)+ 房间识别信息 + 当前收藏总数都打出来。
     static func consoleSuccessSummary(verb: String, room: LiveModel, totalCount: Int) -> String {
         let platformName = LiveParseTools.getLivePlatformName(room.liveType)
+        if DirectStreamPlatformIdentity.isDirectStream(room.liveType) {
+            return "result: \(verb)\nplatform: \(platformName)\ncurrentFavoriteCount: \(totalCount)"
+        }
         let userName = room.userName.isEmpty ? "-" : room.userName
         let identity: String
         if !room.userId.isEmpty {

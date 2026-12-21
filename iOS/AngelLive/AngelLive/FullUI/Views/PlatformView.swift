@@ -32,7 +32,7 @@ struct IOSPlatformGrid: View {
                 metrics: snapshot.metrics(for: idiom), spacing: spacing, horizontalPadding: horizontalPadding
             ) {
                 ForEach(ordered) { platform in
-                    let appearance = snapshot.appearance(for: platform.pluginId)
+                    let appearance = PlatformIconProvider.cardAppearance(for: platform, in: snapshot)
                     Button {
                         open(platform)
                     } label: {

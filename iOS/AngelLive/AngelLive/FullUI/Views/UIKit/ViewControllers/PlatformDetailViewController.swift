@@ -21,6 +21,7 @@ class PlatformDetailViewController: UIViewController {
     private let namespace: Namespace.ID
     private weak var favoriteModel: AppFavoriteModel?
     private let pluginAvailability: PluginAvailabilityService
+    private var directStreamTitles: [String: String] = [:]
     /// 透传给 SubCategoryViewController / RoomListViewController,用来弹收藏失败的 toast。
     var toastPresenter: ((ToastValue) -> Void)?
 
@@ -82,7 +83,25 @@ class PlatformDetailViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         setupUI()
+        if DirectStreamPlatformIdentity.isDirectStream(viewModel.platform.liveType) {
+            directStreamTitles = StreamBookmarkService.shared.roomTitlesByID
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(directStreamsChanged), name: .directStreamsDidChange, object: nil
+            )
+        }
         loadCategories()
+    }
+
+    @objc private func directStreamsChanged() {
+        let titles = StreamBookmarkService.shared.roomTitlesByID
+        guard titles != directStreamTitles else { return }
+        let membershipChanged = titles.keys != directStreamTitles.keys
+        directStreamTitles = titles
+        if membershipChanged {
+            Task { [weak self] in await self?.viewModel.loadRoomList() }
+        } else {
+            viewModel.updateDirectStreamTitles()
+        }
     }
 
     override func viewIsAppearing(_ animated: Bool) {

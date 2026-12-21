@@ -6,9 +6,28 @@
 //
 
 import SwiftUI
+import UIKit
 import AngelLiveCore
 import AngelLiveDependencies
 import SharedAssets
+
+extension LiveModel {
+    nonisolated var isDirectStreamRoom: Bool {
+        DirectStreamPlatformIdentity.isDirectStream(liveType)
+    }
+
+    @MainActor fileprivate var savedStreamBookmark: StreamBookmark? {
+        guard isDirectStreamRoom else { return nil }
+        return StreamBookmarkService.shared.bookmark(id: roomId)
+    }
+}
+
+extension StreamBookmarkService {
+    /// Playback updates recency too. Keep the visible grid and its zoom sources in place for those updates.
+    var roomTitlesByID: [String: String] {
+        Dictionary(bookmarks.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+    }
+}
 
 extension Array where Element == LiveModel {
     /// LiveModel equality only covers identity. A card and its actions also
@@ -19,6 +38,22 @@ extension Array where Element == LiveModel {
                 && lhs.roomTitle == rhs.roomTitle && lhs.roomCover == rhs.roomCover
                 && lhs.userHeadImg == rhs.userHeadImg && lhs.liveState == rhs.liveState
                 && lhs.liveWatchedCount == rhs.liveWatchedCount
+        }
+    }
+
+    /// Favorites and history keep their own membership. Unmatched legacy IDs stay playable.
+    @MainActor func refreshingDirectStreamTitles() -> Self {
+        guard contains(where: \.isDirectStreamRoom) else { return self }
+        let saved = Dictionary(StreamBookmarkService.shared.bookmarks.map { ($0.id, $0) },
+                               uniquingKeysWith: { first, _ in first })
+        return map { room in
+            guard room.isDirectStreamRoom, let bookmark = saved[room.roomId],
+                  room.roomTitle != bookmark.title || room.userName != bookmark.title else { return room }
+            var refreshed = LiveModel.directStream(from: bookmark)
+            refreshed.identityUpdatedAt = room.identityUpdatedAt
+            refreshed.pinnedAt = room.pinnedAt
+            refreshed.liveState = room.liveState
+            return refreshed
         }
     }
 }
@@ -178,7 +213,7 @@ struct LiveRoomCard: View {
 
     // 判断是否正在直播
     // liveState 为 nil 或无法解析时视为在播（房间列表本身就是在播列表）
-    // 只有明确为 close("0") 时才判定下播
+    // 只有明确为 close 时才判定下播
     private var isLive: Bool {
         guard let liveState = room.liveState,
               let state = LiveState(rawValue: liveState) else { return true }
@@ -248,7 +283,7 @@ struct LiveRoomCard: View {
     }
 
     private func handleTap() {
-        if VodRouting.declaresVod(room) || ShortDramaRouting.isShortDrama(room) {
+        if room.isDirectStreamRoom || VodRouting.declaresVod(room) || ShortDramaRouting.isShortDrama(room) {
             openPlayer()
             return
         }
@@ -347,13 +382,19 @@ struct LiveRoomCard: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                TranslatedRoomTitle(room.roomTitle.orDash)
-                    .font(isCompactLayout ? .caption.weight(.semibold) : .subheadline.bold())
-                    .foregroundStyle(AppConstants.Colors.primaryText)
-                    .lineLimit(presentation == .home ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: presentation == .home)
+                Group {
+                    if room.isDirectStreamRoom {
+                        Text(verbatim: room.roomTitle.orDash)
+                    } else {
+                        TranslatedRoomTitle(room.roomTitle.orDash)
+                    }
+                }
+                .font(isCompactLayout ? .caption.weight(.semibold) : .subheadline.bold())
+                .foregroundStyle(AppConstants.Colors.primaryText)
+                .lineLimit(presentation == .home ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: presentation == .home)
 
-                Text(presentation == .home ? room.userName.orDash : displaySubtitle)
+                Text(displaySubtitle)
                     .font(isCompactLayout ? .caption2 : .caption)
                     .foregroundStyle(AppConstants.Colors.secondaryText)
                     .lineLimit(1)
@@ -377,6 +418,8 @@ struct LiveRoomCard: View {
     }
 
     private var displaySubtitle: String {
+        if room.isDirectStreamRoom { return DirectStreamPlatformIdentity.displayName }
+        if presentation == .home { return room.userName.orDash }
         guard let subtitle, !subtitle.isEmpty else { return room.userName.orDash }
         return subtitle
     }
@@ -415,9 +458,9 @@ struct LiveRoomCard: View {
 //        }
 //    }
 
-    /// 播放列表（IPTV）频道没有直播截图，封面与头像位都展示台标。
-    private var isPlaylistRoom: Bool {
-        PlaylistPlatformIdentity.isPlaylist(room.liveType)
+    /// 原生来源没有直播截图，复用台标的封面与头像布局。
+    private var usesLogoCover: Bool {
+        room.isDirectStreamRoom || PlaylistPlatformIdentity.isPlaylist(room.liveType)
     }
 
     /// 台标封面：中性底色上按比例完整显示台标，不裁切；无台标时显示频道名首字。
@@ -444,16 +487,22 @@ struct LiveRoomCard: View {
     }
 
     private func logoMonogram(size: CGFloat) -> some View {
-        Text(PlaylistIconCache.monogram(for: room.roomTitle))
-            .font(.system(size: max(size, 12), weight: .semibold))
-            .foregroundStyle(AppConstants.Colors.secondaryText)
-            .accessibilityHidden(true)
+        Group {
+            if room.isDirectStreamRoom {
+                Image(systemName: PlatformIconProvider.directStreamSymbol)
+            } else {
+                Text(PlaylistIconCache.monogram(for: room.roomTitle))
+            }
+        }
+        .font(.system(size: max(size, 12), weight: .semibold))
+        .foregroundStyle(AppConstants.Colors.secondaryText)
+        .accessibilityHidden(true)
     }
 
     /// 封面图容器：有 URL 时双层 KFImage（模糊背景 + 清晰前景，不变形），失败或无 URL 时用本地占位
     @ViewBuilder
     private var coverView: some View {
-        if isPlaylistRoom {
+        if usesLogoCover {
             logoCoverView
         } else {
             standardCoverView
@@ -515,7 +564,7 @@ struct LiveRoomCard: View {
     /// 头像：无效 URL 时展示占位；播放列表频道显示台标。
     private var avatarView: some View {
         Group {
-            if isPlaylistRoom {
+            if usesLogoCover {
                 ZStack {
                     Circle().fill(AppConstants.Colors.secondaryBackground)
                     if let url = avatarURL {
@@ -571,24 +620,95 @@ struct LiveRoomCard: View {
 
 extension View {
     func liveRoomCardContextMenu(for room: LiveModel, onDelete: (() -> Void)? = nil) -> some View {
-        contextMenu {
-            LiveRoomCardContextMenu(room: room, onDelete: onDelete)
-        }
-        .menuOrder(.fixed)
+        modifier(LiveRoomCardContextMenu(room: room, onDelete: onDelete))
     }
 }
 
-private struct LiveRoomCardContextMenu: View {
+extension RoomOriginalLinkMenu {
+    fileprivate static let deleteStreamMessage = "删除后，使用这条直链的收藏和历史记录可能无法播放。"
+
+    func addingDirectStreamActions(
+        to actions: [UIAction], for room: LiveModel, presenter: UIViewController?, toast: ((ToastValue) -> Void)?
+    ) -> [UIAction] {
+        guard let presenter, let bookmark = room.savedStreamBookmark else { return actions }
+        var items = actions
+        let edit = UIAction(title: "编辑直链", image: actionImage(.pencil)) { [weak presenter] _ in
+            guard let current = room.savedStreamBookmark else { return }
+            let editor = NavigationStack { DirectStreamEditorView(bookmark: current) }
+                .fullUIArcLoadingStyle()
+                .fullUIWindowContext()
+            let controller = UIHostingController(rootView: editor)
+            controller.modalPresentationStyle = .pageSheet
+            presenter?.present(controller, animated: true)
+        }
+        let firstDestructive = items.firstIndex { $0.attributes.contains(.destructive) } ?? items.endIndex
+        items.insert(edit, at: firstDestructive)
+        items.append(UIAction(title: "删除直链", image: actionImage(.trash), attributes: .destructive) { [weak presenter] _ in
+            let alert = UIAlertController(title: "删除直链", message: Self.deleteStreamMessage, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "删除", style: .destructive) { _ in
+                removeStream(bookmark, toast: toast)
+            })
+            presenter?.present(alert, animated: true)
+        })
+        return items
+    }
+
+    fileprivate func removeStream(_ bookmark: StreamBookmark, toast: ((ToastValue) -> Void)?) {
+        Task {
+            guard let current = StreamBookmarkService.shared.bookmark(id: bookmark.id) else {
+                toast?(self.toast(.circleAlert, message: "这条直链已被删除。"))
+                return
+            }
+            guard current.title == bookmark.title, current.url == bookmark.url else {
+                toast?(self.toast(.circleAlert, message: "这条直链已更新，请重新打开后再试。"))
+                return
+            }
+            await StreamBookmarkService.shared.remove(current)
+            if let error = StreamBookmarkService.shared.syncError {
+                toast?(self.toast(.circleAlert, message: error))
+            }
+        }
+    }
+}
+
+private struct LiveRoomCardContextMenu: ViewModifier {
     let room: LiveModel
     let onDelete: (() -> Void)?
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.presentToast) private var presentToast
     @Environment(\.displayScale) private var displayScale
+    @State private var editingBookmark: StreamBookmark?
+    @State private var deletingBookmark: StreamBookmark?
 
     private var menu: RoomOriginalLinkMenu { RoomOriginalLinkMenu(displayScale: displayScale) }
 
-    var body: some View {
+    func body(content: Content) -> some View {
+        let card = content.contextMenu { menuItems }.menuOrder(.fixed)
+        if room.isDirectStreamRoom {
+            card
+                .sheet(item: $editingBookmark) { bookmark in
+                    NavigationStack { DirectStreamEditorView(bookmark: bookmark) }
+                }
+                .alert("删除直链", isPresented: Binding(
+                    get: { deletingBookmark != nil },
+                    set: { if !$0 { deletingBookmark = nil } }
+                ), presenting: deletingBookmark) { bookmark in
+                    Button("取消", role: .cancel) {}
+                    Button("删除", role: .destructive) {
+                        menu.removeStream(bookmark) { presentToast($0) }
+                    }
+                } message: { _ in
+                    Text(RoomOriginalLinkMenu.deleteStreamMessage)
+                }
+        } else {
+            card
+        }
+    }
+
+    @ViewBuilder private var menuItems: some View {
         let saved = favoriteModel.isFavorited(room: room)
+        let bookmark = room.savedStreamBookmark
         if !saved {
             Button {
                 Task {
@@ -596,6 +716,14 @@ private struct LiveRoomCardContextMenu: View {
                 }
             } label: {
                 Label("收藏", kubaiMenuIcon: .heart, variant: .fill, displayScale: displayScale)
+            }
+        }
+
+        if let bookmark {
+            Button {
+                editingBookmark = bookmark
+            } label: {
+                Label("编辑直链", kubaiMenuIcon: .pencil, displayScale: displayScale)
             }
         }
 
@@ -617,6 +745,13 @@ private struct LiveRoomCardContextMenu: View {
                 onDelete()
             } label: {
                 Label("删除记录", kubaiMenuIcon: .trash, displayScale: displayScale)
+            }
+        }
+        if let bookmark {
+            Button(role: .destructive) {
+                deletingBookmark = bookmark
+            } label: {
+                Label("删除直链", kubaiMenuIcon: .trash, displayScale: displayScale)
             }
         }
     }

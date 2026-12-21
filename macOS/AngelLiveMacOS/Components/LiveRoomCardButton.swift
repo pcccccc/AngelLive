@@ -13,7 +13,6 @@ struct LiveRoomCardButton<Content: View>: View {
     let room: LiveModel
     let content: Content
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(ToastManager.self) private var toastManager
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
 
@@ -30,8 +29,8 @@ struct LiveRoomCardButton<Content: View>: View {
 
     var body: some View {
         Button {
-            if (usesFullUI && VodHostRouting.declaresVod(room)) || MacShortDramaRouting.isShortDrama(room) || isLive {
-                fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+            if isLive || MacRoomPlaybackRouting.isOnDemand(room) {
+                fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
             } else {
                 toastManager.show(icon: "tv.slash", message: "主播已下播")
             }

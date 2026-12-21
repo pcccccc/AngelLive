@@ -17,7 +17,6 @@ struct PlatformDetailView: View {
     @Environment(PlatformDetailViewModel.self) private var viewModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.displayScale) private var displayScale
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @State private var showCategorySheet = false
@@ -25,6 +24,9 @@ struct PlatformDetailView: View {
     @State private var showCapabilityPopover = false
     @State private var showPlatformSearch = false
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
+    @State private var directStreamsRevision: UInt = 0
+    @State private var editingBookmark: StreamBookmark?
+    @State private var removingBookmark: StreamBookmark?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 根据平台类型生成登录相关的错误标题
@@ -43,7 +45,7 @@ struct PlatformDetailView: View {
     private var platformIcon: NSImage? {
         MacPlatformIconProvider.tabImage(
             for: viewModel.platform.liveType,
-            catalogRevision: usesFullUI ? pluginAvailability.catalogRevision : nil,
+            catalogRevision: pluginAvailability.catalogRevision,
             pixelSize: max(1, Int(ceil(16 * displayScale)))
         )
     }
@@ -96,7 +98,7 @@ struct PlatformDetailView: View {
                     HStack(spacing: 6) {
                         Group {
                             if let iconURL = categoryIconURL {
-                                KFImage.categoryIcon(iconURL, usesFullUI: usesFullUI, displayScale: displayScale)
+                                KFImage.categoryIcon(iconURL, displayScale: displayScale)
                                     .placeholder {
                                         if let platformIcon {
                                             Image(nsImage: platformIcon)
@@ -140,9 +142,7 @@ struct PlatformDetailView: View {
             }
             
             ToolbarItemGroup() {
-                if usesFullUI {
-                    MacLiveRoomDensityMenu()
-                }
+                MacLiveRoomDensityMenu()
 
                 Button {
                     showCapabilityPopover.toggle()
@@ -154,6 +154,7 @@ struct PlatformDetailView: View {
                 .popover(isPresented: $showCapabilityPopover) {
                     PlatformCapabilityPopover(liveType: viewModel.platform.liveType)
                 }
+                .accessibilityLabel("查看支持的功能")
                 .buttonStyle(.plain)
                 .frame(width: 36, height: 36)
 
@@ -170,6 +171,7 @@ struct PlatformDetailView: View {
                     value: isRefreshing
                 )
                 .disabled(isRefreshing || viewModel.isLoadingRooms)
+                .accessibilityLabel("刷新")
                 .buttonStyle(.plain)
                 .frame(width: 36, height: 36)
 
@@ -197,10 +199,33 @@ struct PlatformDetailView: View {
                 .macSettingsSheetPresentation()
                 .frame(minWidth: 620, idealWidth: 680, minHeight: 460, idealHeight: 520)
         }
-        .task {
+        .onReceive(NotificationCenter.default.publisher(for: .directStreamsDidChange)) { _ in
+            if DirectStreamPlatformIdentity.isDirectStream(viewModel.platform.liveType) {
+                directStreamsRevision &+= 1
+            }
+        }
+        .task(id: directStreamsRevision) {
             if viewModel.categories.isEmpty {
                 await viewModel.loadCategories()
+            } else if DirectStreamPlatformIdentity.isDirectStream(viewModel.platform.liveType) {
+                await viewModel.loadRoomList()
             }
+        }
+        .sheet(item: $editingBookmark) { bookmark in
+            MacEditBookmarkSheet(bookmark: bookmark)
+        }
+        .confirmationDialog("删除直链？", isPresented: Binding(
+            get: { removingBookmark != nil }, set: { if !$0 { removingBookmark = nil } }
+        ), titleVisibility: .visible, presenting: removingBookmark) { bookmark in
+            Button("删除“\(bookmark.title)”", role: .destructive) {
+                Task {
+                    guard let latest = StreamBookmarkService.shared.bookmark(id: bookmark.id) else { return }
+                    await StreamBookmarkService.shared.remove(latest)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("删除后，关联的收藏和观看历史可能无法播放。")
         }
         .sheet(item: $authenticationRecoveryRequest) { request in
             NavigationStack {
@@ -289,7 +314,7 @@ struct PlatformDetailView: View {
     @ViewBuilder
     private var roomListView: some View {
         let rooms = viewModel.roomList
-        let density = usesFullUI ? PlatformAppearanceStore.shared.liveRoomDensity(for: .mac) : .standard
+        let density = PlatformAppearanceStore.shared.liveRoomDensity(for: .mac)
         let cardWidths = density.macLiveRoomCardWidths
         let gridSpacing: CGFloat = 16
 
@@ -356,11 +381,14 @@ struct PlatformDetailView: View {
                             fullscreenPlayerManager.openRoom(
                                 room,
                                 openWindow: openWindow,
-                                usesFullUI: usesFullUI,
                                 categoryRooms: viewModel.currentRoomListModel
                             )
                         } label: {
-                            LiveRoomCard(room: room, maximumCardWidth: cardWidths.upperBound)
+                            LiveRoomCard(
+                                room: room, maximumCardWidth: cardWidths.upperBound,
+                                onEditBookmark: { editingBookmark = $0 },
+                                onDeleteBookmark: { removingBookmark = $0 }
+                            )
                         }
                         .buttonStyle(MacRoomCardButtonStyle())
                         .macRoomCardHoverEffect()
@@ -451,11 +479,12 @@ struct LiveRoomCard: View {
     private let maximumCardWidth: CGFloat
     private let isFavoritedOverride: Bool?
     private let onRemoveFromHistory: (@MainActor () -> Void)?
+    private let onEditBookmark: (@MainActor (StreamBookmark) -> Void)?
+    private let onDeleteBookmark: (@MainActor (StreamBookmark) -> Void)?
     private let subtitle: String?
     private let allowsFavoriteActions: Bool
 
     @Environment(AppFavoriteModel.self) private var favoriteModel
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(ToastManager.self) private var toastManager
     @Environment(\.displayScale) private var displayScale
     @State private var isFavoriteLoading = false
@@ -467,6 +496,8 @@ struct LiveRoomCard: View {
         showsCoverBadge: Bool = false,
         isFavoritedOverride: Bool? = nil,
         onRemoveFromHistory: (@MainActor () -> Void)? = nil,
+        onEditBookmark: (@MainActor (StreamBookmark) -> Void)? = nil,
+        onDeleteBookmark: (@MainActor (StreamBookmark) -> Void)? = nil,
         subtitle: String? = nil,
         allowsFavoriteActions: Bool = true
     ) {
@@ -475,25 +506,19 @@ struct LiveRoomCard: View {
         self.showsCoverBadge = showsCoverBadge
         self.isFavoritedOverride = isFavoritedOverride
         self.onRemoveFromHistory = onRemoveFromHistory
+        self.onEditBookmark = onEditBookmark
+        self.onDeleteBookmark = onDeleteBookmark
         self.subtitle = subtitle
         self.allowsFavoriteActions = allowsFavoriteActions
     }
 
     private var isFavorited: Bool {
-        if let isFavoritedOverride { return isFavoritedOverride }
-        if usesFullUI {
-            return favoriteModel.isFavorited(room: room)
-        }
-        return favoriteModel.roomList.contains { $0.roomId == room.roomId }
+        isFavoritedOverride ?? favoriteModel.isFavorited(room: room)
     }
 
-    // TODO: 平台图标和直播状态暂时隐藏，待重新设计后恢复
-//    private var badgeLiveState: LiveState {
-//        guard let liveState = room.liveState, let state = LiveState(rawValue: liveState) else {
-//            return .live
-//        }
-//        return state
-//    }
+    private var isDirectStream: Bool {
+        DirectStreamPlatformIdentity.isDirectStream(room.liveType)
+    }
 
     private var coverURL: URL? {
         guard !room.roomCover.isEmpty, let url = URL(string: room.roomCover) else { return nil }
@@ -501,44 +526,24 @@ struct LiveRoomCard: View {
     }
 
     private func cardImage(_ url: URL) -> KFImage {
-        let image = KFImage(url)
-        guard usesFullUI else { return image }
-        return image
+        KFImage(url)
             .loadDiskFileSynchronously(false)
             .backgroundDecode()
             .cancelOnDisappear(true)
     }
 
-//    private var liveStatusText: String {
-//        switch badgeLiveState {
-//        case .live:
-//            return "直播中"
-//        case .close:
-//            return "已下播"
-//        case .video:
-//            return "回放中"
-//        case .unknow:
-//            return "待确认"
-//        }
-//    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             coverView
-                // TODO: 平台图标和直播状态暂时隐藏，待重新设计后恢复
-//                .overlay(alignment: .topTrailing) {
-//                    if showsCoverBadge {
-//                        coverInfoBadge
-//                            .padding(6)
-//                    }
-//                }
                 .clipShape(RoundedRectangle(cornerRadius: AppConstants.CornerRadius.lg))
 
             HStack(spacing: 8) {
-                if isPlaylistRoom {
+                if isPlaylistRoom || isDirectStream {
                     ZStack {
                         Circle().fill(Color(nsColor: .quaternarySystemFill))
-                        if let url = URL(string: room.userHeadImg), !room.userHeadImg.isEmpty {
+                        if isDirectStream {
+                            directStreamIcon(size: 13)
+                        } else if let url = URL(string: room.userHeadImg), !room.userHeadImg.isEmpty {
                             cardImage(url)
                                 .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
                                 .placeholder { logoMonogram(size: 13) }
@@ -552,32 +557,32 @@ struct LiveRoomCard: View {
                     .frame(width: 32, height: 32)
                     .clipShape(Circle())
                 } else {
-                RemoteAvatarView(url: URL(string: room.userHeadImg), size: 32) {
-                    Circle()
-                        .fill(Color.gray.opacity(0.3))
-                        .overlay(
-                            Image(systemName: "person.fill")
-                                .resizable()
-                                .scaledToFit()
-                                .foregroundStyle(.white.opacity(0.8))
-                                .padding(4)
-                        )
-                }
+                    RemoteAvatarView(url: URL(string: room.userHeadImg), size: 32) {
+                        Circle()
+                            .fill(Color.gray.opacity(0.3))
+                            .overlay(
+                                Image(systemName: "person.fill")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .foregroundStyle(.white.opacity(0.8))
+                                    .padding(4)
+                            )
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Group {
-                        if usesFullUI {
-                            TranslatedRoomTitle(room.roomTitle.orDash)
+                        if isPlaylistRoom || isDirectStream {
+                            Text(verbatim: room.roomTitle.orDash)
                         } else {
-                            Text(room.roomTitle.orDash)
+                            TranslatedRoomTitle(room.roomTitle.orDash)
                         }
                     }
-                        .font(.subheadline.bold())
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
+                    .font(.subheadline.bold())
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
 
-                    Text(subtitle ?? room.userName.orDash)
+                    Text(subtitle ?? (isDirectStream ? DirectStreamPlatformIdentity.displayName : room.userName.orDash))
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -607,14 +612,10 @@ struct LiveRoomCard: View {
                 Button {
                     Task { await addFavorite() }
                 } label: {
-                    if usesFullUI {
-                        Label("收藏", kubaiMenuIcon: .heart, variant: .fill, displayScale: displayScale)
-                    } else {
-                        Label("收藏", systemImage: "heart.fill")
-                    }
+                    Label("收藏", kubaiMenuIcon: .heart, variant: .fill, displayScale: displayScale)
                 }
             }
-            if usesFullUI, room.liveType != .placeholder {
+            if room.liveType != .placeholder {
                 Button {
                     MacRoomOriginalLink.copy(for: room, toastManager: toastManager)
                 } label: {
@@ -626,21 +627,19 @@ struct LiveRoomCard: View {
                 Button(role: .destructive) {
                     Task { await removeFavorite() }
                 } label: {
-                    if usesFullUI {
-                        Label("取消收藏", kubaiMenuIcon: .heart, displayScale: displayScale)
-                    } else {
-                        Label("取消收藏", systemImage: "heart.slash.fill")
-                    }
+                    Label("取消收藏", kubaiMenuIcon: .heart, displayScale: displayScale)
                 }
+            }
+            if isDirectStream, let onEditBookmark, let onDeleteBookmark,
+               let bookmark = StreamBookmarkService.shared.bookmark(id: room.roomId) {
+                Divider()
+                Button("编辑直链…") { onEditBookmark(bookmark) }
+                Button("删除直链…", role: .destructive) { onDeleteBookmark(bookmark) }
             }
             if let callback = onRemoveFromHistory {
                 Divider()
                 Button(role: .destructive, action: callback) {
-                    if usesFullUI {
-                        Label("删除历史记录", kubaiMenuIcon: .trash, displayScale: displayScale)
-                    } else {
-                        Label("删除历史记录", systemImage: "trash")
-                    }
+                    Label("删除历史记录", kubaiMenuIcon: .trash, displayScale: displayScale)
                 }
                 .accessibilityIdentifier("history.remove")
             }
@@ -657,7 +656,9 @@ struct LiveRoomCard: View {
             ZStack {
                 Rectangle()
                     .fill(Color(nsColor: .quaternarySystemFill))
-                if let coverURL {
+                if isDirectStream {
+                    directStreamIcon(size: geometry.size.height * 0.4)
+                } else if let coverURL {
                     cardImage(coverURL)
                         .setProcessor(DownsamplingImageProcessor(size: coverDownsampleSize))
                         .scaleFactor(displayScale)
@@ -673,6 +674,13 @@ struct LiveRoomCard: View {
         .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
     }
 
+    private func directStreamIcon(size: CGFloat) -> some View {
+        Image(systemName: MacPlatformIconProvider.directStreamSymbol)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+
     private func logoMonogram(size: CGFloat) -> some View {
         Text(PlaylistIconCache.monogram(for: room.roomTitle))
             .font(.system(size: max(size, 12), weight: .semibold))
@@ -682,7 +690,7 @@ struct LiveRoomCard: View {
 
     @ViewBuilder
     private var coverView: some View {
-        if isPlaylistRoom {
+        if isPlaylistRoom || isDirectStream {
             logoCoverView
         } else {
             standardCoverView
@@ -742,52 +750,6 @@ struct LiveRoomCard: View {
         .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
     }
 
-//    private var coverInfoBadge: some View {
-//        HStack(spacing: 6) {
-//            platformBadgeIcon
-//
-//            Text(liveStatusText)
-//                .font(.caption2.weight(.medium))
-//                .foregroundStyle(.white)
-//                .lineLimit(1)
-//        }
-//        .padding(.horizontal, 7)
-//        .padding(.vertical, 4)
-//        .background(
-//            Capsule(style: .continuous)
-//                .fill(Color.black.opacity(0.58))
-//        )
-//        .overlay(
-//            Capsule(style: .continuous)
-//                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-//        )
-//        .shadow(color: .black.opacity(0.14), radius: 6, x: 0, y: 2)
-//    }
-//
-//    @ViewBuilder
-//    private var platformBadgeIcon: some View {
-//        if let image = MacPlatformIconProvider.tabImage(for: room.liveType) {
-//            Image(nsImage: image)
-//                .resizable()
-//                .scaledToFit()
-//                .frame(width: 12, height: 12)
-//                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-//        } else {
-//            Image(systemName: "dot.radiowaves.left.and.right")
-//                .font(.caption2.weight(.bold))
-//                .foregroundStyle(.white.opacity(0.92))
-//                .frame(width: 12, height: 12)
-//        }
-//    }
-
-    private func showFavoriteToast(_ icon: KubaiLineName, shellIcon: String, message: String, type: ToastMessage.ToastType) {
-        if usesFullUI {
-            toastManager.show(kubaiIcon: icon, message: message, type: type)
-        } else {
-            toastManager.show(icon: shellIcon, message: message, type: type)
-        }
-    }
-
     @MainActor
     private func addFavorite() async {
         guard !isFavoriteLoading else { return }
@@ -797,11 +759,11 @@ struct LiveRoomCard: View {
         do {
             try await favoriteModel.addFavorite(room: room)
             isFavoriteAnimating.toggle()
-            showFavoriteToast(.heart, shellIcon: "heart.fill", message: "收藏成功", type: .success)
+            toastManager.show(kubaiIcon: .heart, message: "收藏成功", type: .success)
         } catch {
-            let errorMessage = FavoriteService.formatErrorCode(error: error)
-            showFavoriteToast(.circleAlert, shellIcon: "xmark.circle.fill", message: "收藏失败：\(errorMessage)", type: .error)
-            Logger.warning("收藏失败: \(error)", category: .favorite)
+            let syncError = FavoriteService.syncError(for: error)
+            toastManager.show(kubaiIcon: .circleAlert, message: "收藏失败：\(syncError.displayText)", type: .error)
+            Logger.warning("收藏失败，错误码 \(syncError.code)", category: .favorite)
         }
     }
 
@@ -814,11 +776,11 @@ struct LiveRoomCard: View {
         do {
             try await favoriteModel.removeFavoriteRoom(room: room)
             isFavoriteAnimating.toggle()
-            showFavoriteToast(.heart, shellIcon: "heart.slash.fill", message: "已取消收藏", type: .info)
+            toastManager.show(kubaiIcon: .heart, message: "已取消收藏", type: .info)
         } catch {
-            let errorMessage = FavoriteService.formatErrorCode(error: error)
-            showFavoriteToast(.circleAlert, shellIcon: "xmark.circle.fill", message: "取消收藏失败：\(errorMessage)", type: .error)
-            Logger.warning("取消收藏失败: \(error)", category: .favorite)
+            let syncError = FavoriteService.syncError(for: error)
+            toastManager.show(kubaiIcon: .circleAlert, message: "取消收藏失败：\(syncError.displayText)", type: .error)
+            Logger.warning("取消收藏失败，错误码 \(syncError.code)", category: .favorite)
         }
     }
 }

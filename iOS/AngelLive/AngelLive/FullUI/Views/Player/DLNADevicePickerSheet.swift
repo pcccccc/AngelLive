@@ -265,46 +265,27 @@ struct DLNADevicePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
 
-    private let usesFullUI: Bool
-
-    init(resource: DLNAMediaResource, usesFullUI: Bool = false) {
-        self.usesFullUI = usesFullUI
+    init(resource: DLNAMediaResource) {
         self.resource = resource
         _coordinator = State(initialValue: DLNACastCoordinator())
     }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if usesFullUI {
-                    List {
-                        if showsDeviceList {
-                            deviceRows
-                        } else {
-                            discoveryStatus
-                                .frame(maxWidth: .infinity)
-                                .listRowBackground(Color.clear)
-                        }
-                    }
-                    .listStyle(.insetGrouped)
-                    .playerSheetNavigation(Text("DLNA 投屏")) { dismiss() }
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            refreshButton
-                        }
-                    }
+            List {
+                if showsDeviceList {
+                    deviceRows
                 } else {
-                    pickerContent
-                        .navigationTitle("DLNA 投屏")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("完成") { dismiss() }
-                            }
-                            ToolbarItem(placement: .primaryAction) {
-                                refreshButton
-                            }
-                        }
+                    discoveryStatus
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .playerSheetNavigation(Text("DLNA 投屏")) { dismiss() }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    refreshButton
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -355,17 +336,6 @@ struct DLNADevicePickerSheet: View {
         }
         .disabled(coordinator.state.isBusy)
         .accessibilityLabel("重新搜索设备")
-    }
-
-    private var pickerContent: some View {
-        Group {
-            if showsDeviceList {
-                List { deviceRows }.listStyle(.insetGrouped)
-            } else {
-                discoveryStatus
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder private var discoveryStatus: some View {

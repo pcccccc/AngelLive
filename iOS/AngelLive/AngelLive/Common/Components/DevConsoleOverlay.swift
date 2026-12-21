@@ -4,8 +4,7 @@
 //
 //  Created by pangchong on 2026/4/2.
 //
-//  iOS 这层只负责"宿主壳":独立 UIWindow + 可拖拽浮动球 + 底部 sheet 容器。
-//  控制台内容(header/搜索/筛选/列表/详情)统一走 AngelLiveCore.PluginConsoleView 复用。
+//  iOS 负责独立 UIWindow、可拖拽浮动球和开发者控制台的底部面板。
 //
 
 import SwiftUI
@@ -22,7 +21,6 @@ final class DevConsoleWindowManager {
     static let shared = DevConsoleWindowManager()
 
     private var overlayWindow: DevConsolePassthroughWindow?
-    private var presentsFullUI = false
     private var developerModeEnabled = false
     private weak var fullUIWindowContext: FullUIWindowContext?
 
@@ -39,13 +37,10 @@ final class DevConsoleWindowManager {
         }
     }
 
-    func setup(presentsFullUI: Bool, windowContext: FullUIWindowContext? = nil) {
-        let modeChanged = self.presentsFullUI != presentsFullUI
-        let sceneChanged = presentsFullUI && overlayWindow != nil
-            && overlayWindow?.windowScene !== windowContext?.windowScene
-        self.presentsFullUI = presentsFullUI
+    func setup(windowContext: FullUIWindowContext?) {
+        let sceneChanged = overlayWindow != nil && overlayWindow?.windowScene !== windowContext?.windowScene
         fullUIWindowContext = windowContext
-        if modeChanged || sceneChanged {
+        if sceneChanged {
             hide()
         }
         syncVisibility()
@@ -61,28 +56,13 @@ final class DevConsoleWindowManager {
     }
 
     private func show() {
-        guard overlayWindow == nil else { return }
-        let scene: UIWindowScene
-        if presentsFullUI {
-            guard let localScene = fullUIWindowContext?.windowScene else { return }
-            scene = localScene
-        } else {
-            guard let shellScene = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .first(where: { $0.activationState == .foregroundActive })
-                    ?? UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .first else { return }
-
-            scene = shellScene
-        }
-
+        guard overlayWindow == nil, let scene = fullUIWindowContext?.windowScene else { return }
         let window = DevConsolePassthroughWindow(windowScene: scene)
         window.windowLevel = .alert + 100
         window.backgroundColor = .clear
         window.isHidden = false
 
-        let container = DevConsoleContainerView(frame: window.bounds, presentsFullUI: presentsFullUI)
+        let container = DevConsoleContainerView(frame: window.bounds)
         container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 
         let rootVC = DevConsolePassthroughViewController()
@@ -139,12 +119,7 @@ private class DevConsoleContainerView: UIView {
     private var dimmingView: UIView?
     private var panelHosting: UIHostingController<AnyView>?
 
-    // iOS 26 Liquid Glass 效果层
-    private var glassBackgroundView: UIView?
-    private let presentsFullUI: Bool
-
-    init(frame: CGRect, presentsFullUI: Bool) {
-        self.presentsFullUI = presentsFullUI
+    override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isUserInteractionEnabled = true
@@ -155,31 +130,23 @@ private class DevConsoleContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if presentsFullUI {
-            let safeFrame = safeAreaLayoutGuide.layoutFrame
-            guard safeFrame.width > 0, safeFrame.height > 0,
-                  safeFrame != lastFullUILayoutFrame else { return }
-            lastFullUILayoutFrame = safeFrame
-            if buttonCenter == .zero {
-                buttonCenter = CGPoint(x: safeFrame.minX + 28 + 4, y: safeFrame.maxY - 80)
-            }
-            buttonCenter = snapToEdge(buttonCenter, preservingEdge: true)
-            floatingButton.center = buttonCenter
-            if isPanelOpen {
-                panelHosting?.view.frame = fullUIPanelFrame
-            }
-        } else if buttonCenter == .zero {
-            buttonCenter = CGPoint(
-                x: 28 + 4,
-                y: bounds.height - safeAreaInsets.bottom - 80
-            )
-            floatingButton.center = buttonCenter
+        let safeFrame = safeAreaLayoutGuide.layoutFrame
+        guard safeFrame.width > 0, safeFrame.height > 0,
+              safeFrame != lastFullUILayoutFrame else { return }
+        lastFullUILayoutFrame = safeFrame
+        if buttonCenter == .zero {
+            buttonCenter = CGPoint(x: safeFrame.minX + 28 + 4, y: safeFrame.maxY - 80)
+        }
+        buttonCenter = snapToEdge(buttonCenter, preservingEdge: true)
+        floatingButton.center = buttonCenter
+        if isPanelOpen {
+            panelHosting?.view.frame = fullUIPanelFrame
         }
     }
 
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
-        if presentsFullUI { setNeedsLayout() }
+        setNeedsLayout()
     }
 
     private var fullUIPanelFrame: CGRect {
@@ -209,6 +176,7 @@ private class DevConsoleContainerView: UIView {
         let size: CGFloat = 52
         floatingButton.frame = CGRect(x: 0, y: 0, width: size, height: size)
         floatingButton.clipsToBounds = false
+        floatingButton.accessibilityLabel = "开发者控制台"
 
         if #available(iOS 26.0, *) {
             // iOS 26: 使用系统风格，让 Liquid Glass 自动生效
@@ -285,9 +253,7 @@ private class DevConsoleContainerView: UIView {
                 y: buttonCenter.y + translation.y
             )
             let snapped = snapToEdge(raw)
-            if presentsFullUI {
-                isButtonOnTrailingEdge = raw.x >= safeAreaLayoutGuide.layoutFrame.midX
-            }
+            isButtonOnTrailingEdge = raw.x >= safeAreaLayoutGuide.layoutFrame.midX
             buttonCenter = snapped
             UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.8) {
                 self.floatingButton.center = snapped
@@ -300,24 +266,13 @@ private class DevConsoleContainerView: UIView {
     private func snapToEdge(_ center: CGPoint, preservingEdge: Bool = false) -> CGPoint {
         let half: CGFloat = 28
         let pad: CGFloat = 4
-        if presentsFullUI {
-            let frame = safeAreaLayoutGuide.layoutFrame
-            let minX = frame.minX + half + pad
-            let maxX = max(minX, frame.maxX - half - pad)
-            let minY = frame.minY + half + pad
-            let maxY = max(minY, frame.maxY - half - pad)
-            let trailing = preservingEdge ? isButtonOnTrailingEdge : center.x >= frame.midX
-            return CGPoint(x: trailing ? maxX : minX, y: min(max(center.y, minY), maxY))
-        }
-        let minX = half + pad
-        let maxX = bounds.width - half - pad
-        let minY = safeAreaInsets.top + half + pad
-        let maxY = bounds.height - safeAreaInsets.bottom - half - pad
-
-        return CGPoint(
-            x: center.x < bounds.width / 2 ? minX : maxX,
-            y: min(max(center.y, minY), maxY)
-        )
+        let frame = safeAreaLayoutGuide.layoutFrame
+        let minX = frame.minX + half + pad
+        let maxX = max(minX, frame.maxX - half - pad)
+        let minY = frame.minY + half + pad
+        let maxY = max(minY, frame.maxY - half - pad)
+        let trailing = preservingEdge ? isButtonOnTrailingEdge : center.x >= frame.midX
+        return CGPoint(x: trailing ? maxX : minX, y: min(max(center.y, minY), maxY))
     }
 
     // MARK: - 面板
@@ -340,13 +295,8 @@ private class DevConsoleContainerView: UIView {
         insertSubview(dimming, belowSubview: floatingButton)
         self.dimmingView = dimming
 
-        // SwiftUI 面板 —— 内容跨端复用 AngelLiveCore.PluginConsoleView,
-        // iOS 这一层只贴底部 sheet 外观(把手 + ultraThinMaterial 玻璃 + 拖拽下滑关闭)。
-        let panel = ConsolePanel(
-            presentsFullUI: presentsFullUI,
-            onDismiss: { [weak self] in self?.dismissPanel() }
-        )
-        let hosting = UIHostingController(rootView: AnyView(panel.fullUIArcLoadingStyle(isEnabled: presentsFullUI)))
+        let panel = ConsolePanel { [weak self] in self?.dismissPanel() }
+        let hosting = UIHostingController(rootView: AnyView(panel.fullUIArcLoadingStyle()))
         hosting.view.backgroundColor = .clear
 
         let parentVC = findViewController()
@@ -354,26 +304,14 @@ private class DevConsoleContainerView: UIView {
         addSubview(hosting.view)
         hosting.didMove(toParent: parentVC)
 
-        let panelHeight = bounds.height * 0.5
-        if presentsFullUI {
-            var startFrame = fullUIPanelFrame
-            startFrame.origin.y = bounds.maxY
-            hosting.view.frame = startFrame
-        } else {
-            hosting.view.frame = CGRect(
-                x: 6, y: bounds.height,
-                width: bounds.width - 12, height: panelHeight
-            )
-        }
+        var startFrame = fullUIPanelFrame
+        startFrame.origin.y = bounds.maxY
+        hosting.view.frame = startFrame
         self.panelHosting = hosting
 
         UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.5) {
             dimming.alpha = 1
-            if self.presentsFullUI {
-                hosting.view.frame = self.fullUIPanelFrame
-            } else {
-                hosting.view.frame.origin.y = self.bounds.height - panelHeight - self.safeAreaInsets.bottom
-            }
+            hosting.view.frame = self.fullUIPanelFrame
         }
     }
 
@@ -416,9 +354,7 @@ private class DevConsoleContainerView: UIView {
 // MARK: - 底部 sheet 外观包装
 
 /// iOS 专有的底部 sheet 外观:顶部把手(可下滑关闭) + ultraThinMaterial 玻璃背景。
-/// 内容部分直接复用 AngelLiveCore 里的 `PluginConsoleView`。
 private struct ConsolePanel: View {
-    let presentsFullUI: Bool
     let onDismiss: () -> Void
 
     @State private var dragOffset: CGFloat = 0
@@ -426,11 +362,7 @@ private struct ConsolePanel: View {
     var body: some View {
         VStack(spacing: 0) {
             panelHandle
-            if presentsFullUI {
-                DeveloperConsoleView(onClose: onDismiss)
-            } else {
-                PluginConsoleView(onClose: onDismiss)
-            }
+            DeveloperConsoleView(onClose: onDismiss)
         }
         .modifier(PanelBackgroundModifier())
         .offset(y: max(0, dragOffset))
@@ -481,30 +413,23 @@ private struct PanelBackgroundModifier: ViewModifier {
 // MARK: - SwiftUI 入口
 
 struct DevConsoleOverlay: View {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
-
     var body: some View {
-        DevConsoleVisibilityObserver(presentsFullUI: pluginAvailability.hasAvailablePlugins)
-            .fullUIWindowContext(isEnabled: pluginAvailability.hasAvailablePlugins)
+        DevConsoleVisibilityObserver()
+            .fullUIWindowContext()
     }
 }
 
 private struct DevConsoleVisibilityObserver: View {
-    let presentsFullUI: Bool
     @Environment(\.fullUIWindowContext) private var windowContext
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
             .onAppear { updateVisibility() }
-            .onChange(of: presentsFullUI) { _, _ in updateVisibility() }
             .onChange(of: windowContext?.window) { _, _ in updateVisibility() }
     }
 
     private func updateVisibility() {
-        DevConsoleWindowManager.shared.setup(
-            presentsFullUI: presentsFullUI,
-            windowContext: windowContext
-        )
+        DevConsoleWindowManager.shared.setup(windowContext: windowContext)
     }
 }

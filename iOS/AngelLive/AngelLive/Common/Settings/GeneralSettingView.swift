@@ -10,7 +10,7 @@ import AngelLiveCore
 import SharedAssets
 
 struct GeneralSettingView: View {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(\.applicationCapabilities) private var capabilities
     @State private var generalSettingModel = GeneralSettingModel()
     @State private var playerSettingModel = PlayerSettingModel()
     @State private var appIconSettings = AppIconSettingsModel()
@@ -21,26 +21,27 @@ struct GeneralSettingView: View {
 
     var body: some View {
         @Bindable var appIconSettings = appIconSettings
-        let isFullUI = pluginAvailability.hasAvailablePlugins
 
         List {
-            Section {
-                Picker(selection: $homePagePreference) {
-                    ForEach(HomePagePreference.allCases, id: \.self) { preference in
-                        Text(preference.displayName)
-                            .tag(preference)
+            if capabilities.hasHomeFeed {
+                Section {
+                    Picker(selection: $homePagePreference) {
+                        ForEach(HomePagePreference.allCases, id: \.self) { preference in
+                            Text(preference.displayName)
+                                .tag(preference)
+                        }
+                    } label: {
+                        FullUISettingRowLabel("首页内容", icon: .home, palette: .brandCoral)
                     }
-                } label: {
-                    FullUISettingRowLabel("首页内容", icon: .home, palette: .brandCoral)
-                }
-                .pickerStyle(.navigationLink)
-            } header: {
-                Text("首页")
-            } footer: {
-                if isFullUI && AppConstants.Device.isIPad {
-                    Text("选择启动时默认进入推荐首页，或默认选中收藏页面；首页栏目始终保留。")
-                } else {
-                    Text("选择首页展示插件提供的推荐内容，或直接展示原来的收藏页面。")
+                    .pickerStyle(.navigationLink)
+                } header: {
+                    Text("首页")
+                } footer: {
+                    if AppConstants.Device.isIPad {
+                        Text("选择启动时默认进入推荐首页，或默认选中收藏页面。")
+                    } else {
+                        Text("选择首页展示内容源提供的推荐，或直接展示收藏。")
+                    }
                 }
             }
 
@@ -87,37 +88,35 @@ struct GeneralSettingView: View {
             }
 
             Section {
-                if isFullUI {
-                    if #available(iOS 18.0, *) {
-                        Picker(selection: $generalSettingModel.roomEntryAnimation) {
-                            Text("缩放").tag(RoomEntryAnimation.zoom)
-                            Text("推入").tag(RoomEntryAnimation.push)
-                        } label: {
-                            FullUISettingRowLabel("进入房间动画", icon: .maximize, palette: .skyCyan)
-                        }
-                        .pickerStyle(.navigationLink)
-                    }
-
-                    Picker(selection: $playerSettingModel.defaultPlaybackQuality) {
-                        ForEach(DefaultPlaybackQuality.allCases, id: \.self) { quality in
-                            Text(quality.title)
-                                .tag(quality)
-                        }
+                if #available(iOS 18.0, *) {
+                    Picker(selection: $generalSettingModel.roomEntryAnimation) {
+                        Text("缩放").tag(RoomEntryAnimation.zoom)
+                        Text("推入").tag(RoomEntryAnimation.push)
                     } label: {
-                        FullUISettingRowLabel("默认画质", icon: .tv, palette: .systemBlue)
+                        FullUISettingRowLabel("进入房间动画", icon: .maximize, palette: .skyCyan)
                     }
                     .pickerStyle(.navigationLink)
-
-                    Toggle(isOn: $generalSettingModel.vodAutoplayEnabled) {
-                        FullUISettingRowLabel("剧集自动连播", icon: .clapperboard, palette: .mintTeal)
-                    }
-                    .tint(AppConstants.Colors.accent)
-
-                    Toggle(isOn: $playerSettingModel.mixWithOtherAudio) {
-                        FullUISettingRowLabel("与其他应用同时播放", icon: .music, palette: .indigo)
-                    }
-                    .tint(AppConstants.Colors.accent)
                 }
+
+                Picker(selection: $playerSettingModel.defaultPlaybackQuality) {
+                    ForEach(DefaultPlaybackQuality.allCases, id: \.self) { quality in
+                        Text(quality.title)
+                            .tag(quality)
+                    }
+                } label: {
+                    FullUISettingRowLabel("默认画质", icon: .tv, palette: .systemBlue)
+                }
+                .pickerStyle(.navigationLink)
+
+                Toggle(isOn: $generalSettingModel.vodAutoplayEnabled) {
+                    FullUISettingRowLabel("剧集自动连播", icon: .clapperboard, palette: .mintTeal)
+                }
+                .tint(AppConstants.Colors.accent)
+
+                Toggle(isOn: $playerSettingModel.mixWithOtherAudio) {
+                    FullUISettingRowLabel("与其他应用同时播放", icon: .music, palette: .indigo)
+                }
+                .tint(AppConstants.Colors.accent)
 
                 Toggle(isOn: $generalSettingModel.enablePlayerGesture) {
                     FullUISettingRowLabel("播放层滑动手势", icon: .hand, palette: .amberOrange)
@@ -126,11 +125,7 @@ struct GeneralSettingView: View {
             } header: {
                 Text("播放")
             } footer: {
-                if isFullUI {
-                    Text("进入直播间时按可用画质尽量匹配；网络较慢可选省流。\n开启与其他应用同时播放后，播放不会中断其他应用的音频，但锁屏媒体控制与画中画可能暂不可用。\n开启滑动手势后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
-                } else {
-                    Text("开启后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
-                }
+                Text("进入直播间时按可用画质尽量匹配；网络较慢可选省流。\n开启与其他应用同时播放后，播放不会中断其他应用的音频，但锁屏媒体控制与画中画可能暂不可用。\n开启滑动手势后，在播放器左侧上下滑动调节亮度，右侧上下滑动调节音量。")
             }
         }
         .listStyle(.insetGrouped)

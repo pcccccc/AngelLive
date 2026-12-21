@@ -79,11 +79,8 @@ final class RemoteInputService {
 
     private(set) var isRunning = false
     private(set) var isStarting = false
-    private let usesFullUI: @MainActor () -> Bool
-    private var lanAddress = ""
-    private var primaryAddress = ""
-    // 插件可用性会在同一服务的生命周期内切换，精简版始终取原来的主网口地址。
-    var localIPAddress: String { usesFullUI() ? lanAddress : primaryAddress }
+    private(set) var localIPAddress = ""
+    @ObservationIgnored private var addressLookup: Task<Void, Never>?
     private(set) var port: UInt16 = 8080
 
     // 最新收到的输入事件，View 通过 onChange 监听
@@ -92,10 +89,6 @@ final class RemoteInputService {
     private var listener: NWListener?
     private var translationSessionID: UUID?
     @ObservationIgnored private var receiveTranslation: (@MainActor (RemoteInputEvent.TranslationAPI) -> Bool)?
-
-    init(usesFullUI: @escaping @MainActor () -> Bool = { true }) {
-        self.usesFullUI = usesFullUI
-    }
 
     func beginTranslationInput(
         id: UUID, receive: @escaping @MainActor (RemoteInputEvent.TranslationAPI) -> Bool
@@ -121,17 +114,27 @@ final class RemoteInputService {
             start()
         } else {
             // 再次进入搜索或从后台恢复时，原有的非空地址也可能已经失效。
-            refreshAddresses()
+            refreshAddress()
         }
     }
 
-    private func refreshAddresses() {
-        lanAddress = Common.getWiFiIPAddress() ?? ""
-        primaryAddress = Common.getWiFiIPAddress(includeLANFallback: false) ?? ""
+    private func refreshAddress() {
+        addressLookup?.cancel()
+        addressLookup = Task { [weak self] in
+            let address = await Self.lanAddress()
+            guard !Task.isCancelled else { return }
+            self?.localIPAddress = address
+            self?.addressLookup = nil
+        }
+    }
+
+    @concurrent
+    private static func lanAddress() async -> String {
+        Common.getWiFiIPAddress() ?? ""
     }
 
     func start() {
-        refreshAddresses()
+        refreshAddress()
         if let listener {
             // 启动中的监听器等待回调。手动重试时才替换停在 waiting 的监听器。
             guard !isRunning, !isStarting else { return }
@@ -161,7 +164,7 @@ final class RemoteInputService {
                     guard let self, let listener, self.listener === listener else { return }
                     switch state {
                     case .ready:
-                        if self.localIPAddress.isEmpty { self.refreshAddresses() }
+                        if self.localIPAddress.isEmpty && self.addressLookup == nil { self.refreshAddress() }
                         self.isStarting = false
                         self.isRunning = true
                     case .waiting:
@@ -184,6 +187,8 @@ final class RemoteInputService {
     }
 
     func stop() {
+        addressLookup?.cancel()
+        addressLookup = nil
         if let translationSessionID { endTranslationInput(id: translationSessionID) }
         listener?.cancel()
         listener = nil
@@ -273,8 +278,7 @@ final class RemoteInputService {
             return htmlResponse(cookiePage(platformTitle: platformTitle, hint: hint))
         }
 
-        let pluginInput = firstLine.hasPrefix("GET /config?") && parseQueryParams(from: firstLine)["mode"] == "plugins"
-        return htmlResponse(configPage(pluginInput: pluginInput))
+        return htmlResponse(configPage())
     }
 
     private struct FormResult: Encodable {
@@ -300,11 +304,7 @@ final class RemoteInputService {
                 return FormResult(success: false, message: input.field == .config ? "地址不能为空" : "内容不能为空")
             }
             lastEvent = input
-            if let url = input.url {
-                let message = input.title.map { "已填入:\($0) / \(url)" } ?? "已填入地址:\(url)"
-                return FormResult(success: true, message: message)
-            }
-            return FormResult(success: true, message: input.field == .cookie ? "已发送到 Apple TV" : "已发送：\(input.value)")
+            return FormResult(success: true, message: "已发送，请在 Apple TV 上确认。")
         }
     }
 
@@ -331,14 +331,14 @@ final class RemoteInputService {
     ///   - body: 主体 HTML(通常是表单卡片 + footer 提示)。
     ///   - showPasteBanner: 是否在顶部展示"粘贴剪贴板链接"横幅(只在含 URL 输入的页面打开)。
     private func pageHTML(
-        brand: String = "AngelLive", documentTitle: String, pageTitle: String,
+        documentTitle: String, pageTitle: String,
         subtitle: String, body: String, showPasteBanner: Bool = false
     ) -> String {
         let pasteBanner = showPasteBanner ? """
         <button id="paste-banner" class="paste-banner" type="button" style="display:none">
           <span class="paste-banner-icon">⤓</span>
           <span class="paste-banner-text">
-            <span class="paste-banner-title">粘贴剪贴板里的链接</span>
+            <span class="paste-banner-title">粘贴剪贴板内容</span>
             <span class="paste-banner-preview">点击读取剪贴板</span>
           </span>
           <span class="paste-banner-dismiss" aria-label="关闭">×</span>
@@ -566,7 +566,7 @@ final class RemoteInputService {
           <div class="app-header">
             <div class="brand">
               <div class="brand-mark">A</div>
-              <div class="brand-name">\(brand)</div>
+              <div class="brand-name">AngelLive</div>
             </div>
             <div class="status-pill" id="status-pill">
               <span class="status-dot"></span>
@@ -663,7 +663,7 @@ final class RemoteInputService {
           };
 
           // 粘贴板识别:点击 banner 才会读剪贴板(iOS Safari 需用户手势)。
-          // 读到 http(s) 链接才填入并隐藏,否则把 banner 转成"剪贴板没有链接"短暂提示。
+          // 这里只填入文本。链接类型与订阅口令由电视端统一识别。
           var paste = document.getElementById('paste-banner');
           if (paste && navigator.clipboard && navigator.clipboard.readText) {
             paste.style.display = 'flex';
@@ -674,13 +674,13 @@ final class RemoteInputService {
               }
               navigator.clipboard.readText().then(function(text){
                 var trimmed = (text || '').trim();
-                if (/^https?:\\/\\/\\S+/i.test(trimmed)) {
+                if (trimmed) {
                   var target = document.querySelector('input[name="url_value"], input[name="value"]');
                   if (target) { target.value = trimmed; target.focus(); target.blur(); }
                   paste.style.display = 'none';
                 } else {
-                  paste.querySelector('.paste-banner-title').textContent = '剪贴板没有链接';
-                  paste.querySelector('.paste-banner-preview').textContent = '复制一个 http(s) 链接后再试';
+                  paste.querySelector('.paste-banner-title').textContent = '剪贴板为空';
+                  paste.querySelector('.paste-banner-preview').textContent = '复制内容后再试';
                 }
               }).catch(function(){
                 // iOS Safari 拒绝读取时静默隐藏 banner,不打扰用户。
@@ -695,31 +695,28 @@ final class RemoteInputService {
         """
     }
 
-    private func configPage(pluginInput: Bool) -> String {
-        let brand = pluginInput ? "AngelLive" : "Angel Live"
-        let title = pluginInput ? "填写来源" : "添加视频"
-        return pageHTML(
-            brand: brand,
-            documentTitle: "\(brand) · \(title)",
-            pageTitle: title,
-            subtitle: pluginInput ? "输入订阅源地址、兑换码或 M3U 播放列表地址，在 Apple TV 上确认。" : "输入视频地址,提交后自动填入 Apple TV。",
+    private func configPage() -> String {
+        pageHTML(
+            documentTitle: "AngelLive · 添加来源或链接",
+            pageTitle: "添加来源或链接",
+            subtitle: "输入直播流链接、M3U 播放列表地址、订阅源地址或口令，在 Apple TV 上确认。",
             body: """
-            <form class="card" onsubmit="return submitForm(this,'r1')">
+            <form class="card" method="post" action="/input" onsubmit="return submitForm(this,'r1')">
               <div class="field">
-                <label class="field-label">\(pluginInput ? "播放列表名称" : "收藏标题") <span class="optional">可选</span></label>
-                <input class="input" type="text" name="title_value" placeholder="\(pluginInput ? "给播放列表起个名字" : "给视频起个名字")" autocomplete="off" autocapitalize="off" autocorrect="off">
+                <label class="field-label" for="sourceTitle">名称 <span class="optional">可选</span></label>
+                <input class="input" type="text" id="sourceTitle" name="title_value" placeholder="直链或播放列表名称" autocomplete="off" autocapitalize="off" autocorrect="off">
               </div>
               <div class="field">
-                <label class="field-label">\(pluginInput ? "来源地址或兑换码" : "视频地址")</label>
-                <input class="input" type="text" name="url_value" placeholder="\(pluginInput ? "订阅地址、兑换码或 M3U 地址" : "https://... 或 .json 订阅")" autocomplete="off" autocapitalize="off" autocorrect="off" inputmode="url" spellcheck="false">
+                <label class="field-label" for="sourceInput">来源地址或口令</label>
+                <input class="input" type="text" id="sourceInput" name="url_value" placeholder="粘贴链接或订阅口令" autocomplete="off" autocapitalize="off" autocorrect="off" inputmode="url" spellcheck="false" required>
               </div>
               <button class="btn-primary" type="submit">
                 <span class="btn-label">填入 Apple TV</span>
                 <span class="btn-check">✓ 已同步</span>
               </button>
-              <p class="result" id="r1"></p>
+              <p class="result" id="r1" role="status"></p>
             </form>
-            <p class="footer-hint">\(pluginInput ? "名称仅用于 M3U 播放列表。" : "支持视频链接、<code>.json</code> 订阅地址或兑换码")</p>
+            <p class="footer-hint">支持 m3u8、flv、mp4、rtmp、rtsp 直链和 JSON 订阅源。请仅在可信的局域网内使用。</p>
             """,
             showPasteBanner: true
         )
@@ -833,7 +830,5 @@ final class RemoteInputService {
         }
         return result
     }
-
-    // MARK: - 获取本机局域网 IP（使用 Common.getWiFiIPAddress）
 }
 

@@ -384,7 +384,8 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
         let room = watchList[indexPath.item]
         // mode = .remote:异步请求 API 查询直播状态
         cancelPendingNavigation()
-        if VodRouting.declaresVod(room) || ShortDramaRouting.isShortDrama(room) || PlatformHostBehavior.isPlayableRoom(room) {
+        if room.isDirectStreamRoom || VodRouting.declaresVod(room)
+            || ShortDramaRouting.isShortDrama(room) || PlatformHostBehavior.isPlayableRoom(room) {
             navigationState.navigate(to: room)
             return
         }
@@ -492,7 +493,7 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
                 }
             })
 
-            return actions
+            return menu.addingDirectStreamActions(to: actions, for: room, presenter: self, toast: self?.toastPresenter)
         }
     }
 

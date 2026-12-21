@@ -2,7 +2,7 @@
 //  MacPlatformIconProvider.swift
 //  AngelLiveMacOS
 //
-//  macOS 平台图标读取：优先沙盒插件 assets，失败时返回 nil。
+//  macOS 平台图标：直链使用系统符号，播放列表与插件异步读取图片。
 //
 
 import AppKit
@@ -11,6 +11,8 @@ import Observation
 import AngelLiveCore
 
 enum MacPlatformIconProvider {
+    static let directStreamSymbol = "link"
+
     nonisolated private static let tabIconPrefix = "assets/mini_live_card_"
     nonisolated private static let managementIconPrefixes = [
         "assets/pad_live_card_",
@@ -34,10 +36,11 @@ enum MacPlatformIconProvider {
         return cache
     }()
 
-    /// FullUI uses the public revision published after Core checks its storage mutation revision.
     @MainActor
-    static func tabImage(for liveType: LiveType, catalogRevision: UInt?, pixelSize: Int) -> NSImage? {
-        guard let catalogRevision else { return tabImage(for: liveType) }
+    static func tabImage(for liveType: LiveType, catalogRevision: UInt, pixelSize: Int) -> NSImage? {
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) {
+            return NSImage(systemSymbolName: directStreamSymbol, accessibilityDescription: DirectStreamPlatformIdentity.displayName)
+        }
         let size = NSSize(width: 16, height: 16)
         if PlaylistPlatformIdentity.isPlaylist(liveType) {
             return playlistIcon(
@@ -110,43 +113,6 @@ enum MacPlatformIconProvider {
                 return image
             }
         }
-        return nil
-    }
-
-    /// 播放列表平台：用户设置并已缓存到本地的图标。
-    static func playlistIcon(for liveType: LiveType, logicalSize: NSSize? = nil) -> NSImage? {
-        guard let instance = PlaylistInstanceStore.shared.instance(for: liveType),
-              let fileURL = PlaylistIconCache.cachedFileURL(for: instance),
-              let image = NSImage(contentsOf: fileURL) else {
-            return nil
-        }
-        if let logicalSize { image.size = logicalSize }
-        return image
-    }
-
-    static func tabImage(for liveType: LiveType) -> NSImage? {
-        if PlaylistPlatformIdentity.isPlaylist(liveType) {
-            return playlistIcon(for: liveType, logicalSize: NSSize(width: 16, height: 16))
-        }
-        // 直接按沙盒已安装插件目录匹配 liveType -> pluginId，避免依赖内置资源映射。
-        if let pluginId = resolveInstalledPluginId(for: liveType),
-           let image = loadInstalledIcon(
-               pluginId: pluginId,
-               fileNames: [tabIconPrefix + pluginId],
-               logicalSize: NSSize(width: 16, height: 16)
-           ) {
-            return image
-        }
-
-        // 兜底：保持与现有平台映射行为一致。
-        if let platform = SandboxPluginCatalog.platform(for: liveType) {
-            return loadInstalledIcon(
-                pluginId: platform.pluginId,
-                fileNames: [tabIconPrefix + platform.pluginId],
-                logicalSize: NSSize(width: 16, height: 16)
-            )
-        }
-
         return nil
     }
 
@@ -223,32 +189,4 @@ enum MacPlatformIconProvider {
 
         return nil
     }
-
-    private static func loadInstalledIcon(
-        pluginId: String,
-        fileNames: [String],
-        logicalSize: NSSize? = nil
-    ) -> NSImage? {
-        let storage = LiveParsePlugins.shared.storage
-        let versionDirs = storage.listInstalledVersions(pluginId: pluginId)
-            .sorted { semverCompare($0.lastPathComponent, $1.lastPathComponent) > 0 }
-
-        for versionDir in versionDirs {
-            for fileName in fileNames {
-                let iconURL = versionDir
-                    .appendingPathComponent(fileName)
-                    .appendingPathExtension("png")
-                if FileManager.default.fileExists(atPath: iconURL.path),
-                   let image = NSImage(contentsOf: iconURL) {
-                    if let logicalSize {
-                        image.size = logicalSize
-                    }
-                    return image
-                }
-            }
-        }
-
-        return nil
-    }
-
 }

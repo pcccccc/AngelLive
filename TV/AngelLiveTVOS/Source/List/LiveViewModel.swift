@@ -128,8 +128,7 @@ class LiveViewModel {
             guard roomListType != .search else { return }
             if usesCategoryRoomCache {
                 if let displayedCategoryKey, let model = categoryModels[displayedCategoryKey] {
-                    let changed = appViewModel.pluginAvailability.hasAvailablePlugins &&
-                        !model.rooms.isTriviallyIdentical(to: newValue)
+                    let changed = !model.rooms.isTriviallyIdentical(to: newValue)
                     model.replaceRooms(newValue)
                     if changed {
                         platformRoomContentRevision &+= 1
@@ -141,12 +140,7 @@ class LiveViewModel {
         }
     }
     var favoriteRoomList: [LiveModel] = []
-    var currentRoom: LiveModel? {
-        didSet {
-            guard !appViewModel.pluginAvailability.hasAvailablePlugins else { return }
-            currentRoomIsFavorited = appViewModel.favoriteViewModel.roomList.contains { $0.roomId == currentRoom?.roomId }
-        }
-    }
+    var currentRoom: LiveModel?
     
     //当前选择房间ViewModel
     var roomInfoViewModel: RoomInfoViewModel?
@@ -156,8 +150,6 @@ class LiveViewModel {
     var isLeftFocused: Bool = false
     
     var loadingText: String = "正在获取内容"
-    var showAlert: Bool = false
-    var currentRoomIsFavorited: Bool = false
     
     var appViewModel: AppState
     
@@ -172,15 +164,17 @@ class LiveViewModel {
     private var fullUIHistoryGeneration = UUID()
     let searchRequest = SearchRequestModel.makeLiveModel()
 
+    private struct SearchSources {
+        let pluginRevision: UInt
+        let playlists: [PlaylistInstance]
+        let bookmarks: [StreamBookmark]
+    }
+    @ObservationIgnored private var submittedSearch: (request: RoomSearchRequest, sources: SearchSources)?
     
     init(roomListType: LiveRoomListType, liveType: LiveType, appViewModel: AppState, shouldLoadData: Bool = true) {
         self.liveType = liveType
         self.roomListType = roomListType
         self.appViewModel = appViewModel
-        // 只有精简版侧栏使用平台图标作为分类占位。
-        if roomListType == .live, !appViewModel.pluginAvailability.hasAvailablePlugins {
-            menuTitleIcon = TVPlatformIconProvider.tabImage(for: liveType)
-        }
         guard shouldLoadData else { return }
         switch roomListType {
             case .live:
@@ -266,11 +260,51 @@ class LiveViewModel {
         startCategoryLoad(key: key, refresh: false)
     }
 
+    /// 编辑、删除和最近播放会改变分页顺序。覆盖旧请求，避免异步结果把已删除的房间放回列表。
+    func refreshDirectStreamRooms() {
+        guard roomListType == .live, DirectStreamPlatformIdentity.isDirectStream(liveType),
+              let key = displayedCategoryKey else { return }
+        startCategoryLoad(key: key, refresh: true)
+    }
+
     func submitSearch(input: String, kind: RoomSearchKind, pluginID: String? = nil) {
+        submittedSearch = (RoomSearchRequest(input: input, kind: kind, page: 1, pluginID: pluginID), searchSources)
         searchRequest.submit(input: input, kind: kind, pluginID: pluginID)
     }
 
-    /// Only the FullUI history page calls this; the legacy history path is unchanged.
+    func clearSearch() {
+        submittedSearch = nil
+        searchRequest.clear()
+    }
+
+    private var searchSources: SearchSources {
+        let global = liveType == .placeholder
+        let direct = DirectStreamPlatformIdentity.isDirectStream(liveType)
+        let playlist = PlaylistPlatformIdentity.isPlaylist(liveType)
+        return SearchSources(
+            pluginRevision: direct || playlist ? 0 : appViewModel.pluginAvailability.catalogRevision,
+            playlists: global || playlist ? PlaylistInstanceStore.shared.all().filter { global || $0.liveType == liveType } : [],
+            bookmarks: global || direct ? appViewModel.bookmarkService.currentBookmarksSnapshot() : []
+        )
+    }
+
+    func refreshSearchSourcesIfNeeded() {
+        guard let (query, previous) = submittedSearch, searchRequest.hasSearched else { return }
+        let current = searchSources
+        // 不向新安装的插件重发此前的查询。
+        guard previous.pluginRevision == current.pluginRevision else {
+            clearSearch()
+            return
+        }
+        guard query.kind == .keyword else { return }
+        // 仅更新最近播放时间时保留搜索结果与分页，避免替换正在呈现播放器的卡片。
+        let sameBookmarks = previous.bookmarks.elementsEqual(current.bookmarks) {
+            $0.id == $1.id && $0.title == $1.title && $0.url == $1.url
+        }
+        guard !sameBookmarks || previous.playlists != current.playlists else { return }
+        submitSearch(input: query.input, kind: query.kind, pluginID: query.pluginID)
+    }
+
     func refreshFullUIHistoryRooms(_ rooms: [LiveModel]) async {
         let generation = UUID()
         fullUIHistoryGeneration = generation
@@ -322,9 +356,9 @@ class LiveViewModel {
         }
     }
     
-    @MainActor func createCurrentRoomViewModel(enterFromLive: Bool, usesFullUI: Bool) {
+    @MainActor func createCurrentRoomViewModel(enterFromLive: Bool) {
         guard let currentRoom = self.currentRoom else { return }
-        if usesFullUI, TVVodRoute.matches(room: currentRoom, appViewModel: appViewModel) {
+        if TVVodRoute.matches(room: currentRoom, appViewModel: appViewModel) {
             roomInfoViewModel = nil
             shortDramaRoom = nil
             vodRoom = currentRoom
@@ -343,14 +377,6 @@ class LiveViewModel {
     
     func deleteHistory(index: Int) {
         guard roomList.indices.contains(index) else { return }
-        guard appViewModel.pluginAvailability.hasAvailablePlugins else {
-            // ShellUI 保持原有删除行为，持久化修复仅作用于 FullUI。
-            if appViewModel.historyViewModel.watchList.indices.contains(index) {
-                appViewModel.historyViewModel.watchList.remove(at: index)
-            }
-            roomList.remove(at: index)
-            return
-        }
         let room = roomList[index]
         appViewModel.historyViewModel.removeHistory(room: room)
         roomList.removeAll { $0 == room }
@@ -416,8 +442,7 @@ class LiveViewModel {
             await model.load(refresh: refresh)
             guard let self, !Task.isCancelled, catalogRequestGeneration == generation,
                   categoryTaskTokens[key] == token, displayedCategoryModel === model else { return }
-            if appViewModel.pluginAvailability.hasAvailablePlugins,
-               !previousRooms.isTriviallyIdentical(to: model.rooms) {
+            if !previousRooms.isTriviallyIdentical(to: model.rooms) {
                 platformRoomContentRevision &+= 1
             }
         }

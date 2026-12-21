@@ -116,7 +116,7 @@ struct UnifiedPlayerControlOverlay: View {
                         }
                     }
             )
-            if isFullscreen, !bridge.isLocked.wrappedValue {
+            if isFullscreen, !bridge.isLocked.wrappedValue, viewModel.supportsDanmu {
                 FullUIPlayerDanmakuStatus(
                     status: viewModel.danmakuConnectionStatus,
                     controlsVisible: isMaskVisible,
@@ -451,8 +451,8 @@ struct UnifiedPlayerControlOverlay: View {
             Spacer(minLength: 12)
 
             FullUIPlayerGlassGroup {
-                danmakuButton
-                qualityMenu
+                if viewModel.supportsDanmu { danmakuButton }
+                if viewModel.showsQualitySelection { qualityMenu }
                 chromeButton(
                     KubaiLineIcon(isFullscreen ? .minimize : .maximize, trigger: isFullscreen,
                                   size: 21, strokeWidth: 2.2, color: .white),

@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 
 struct MacSyncManagementView: View {
     @Environment(AppFavoriteModel.self) private var favoriteModel
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
+    @Environment(\.applicationCapabilities) private var capabilities
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
 
     @State private var showUploadConfirm = false
@@ -50,19 +50,23 @@ struct MacSyncManagementView: View {
     var body: some View {
         Form {
             Section {
-                MacSettingsSwitchRow(title: "iCloud 自动同步", subtitle: "登录信息自动同步到其他设备",
-                                       symbol: "icloud.fill", color: .cyan, isOn: $syncService.iCloudSyncEnabled)
+                MacSettingsSwitchRow(
+                    title: "iCloud 自动同步",
+                    subtitle: capabilities.supportsPluginAccounts ? "同步播放列表、配置页外观和登录信息" : "同步播放列表和配置页外观",
+                    icon: .symbol("icloud.fill", .cyan),
+                    isOn: $syncService.iCloudSyncEnabled
+                )
             } header: {
-                Text("登录信息同步")
+                Text("iCloud")
             } footer: {
-                if let lastSync = syncService.lastICloudSyncTime {
+                if capabilities.supportsPluginAccounts, let lastSync = syncService.lastICloudSyncTime {
                     Text("上次同步：\(PlatformCredentialSyncService.formatSyncTime(lastSync))")
                 }
             }
 
             Section {
                 MacSettingsSwitchRow(title: "收藏 iCloud 同步", subtitle: "关闭后收藏仅保存在本机",
-                                       symbol: "star.fill", color: .orange, isOn: Binding(
+                                       icon: .symbol("star.fill", .orange), isOn: Binding(
                                            get: { favoriteModel.favoriteICloudSyncEnabled },
                                            set: { enabled in
                                                favoriteModel.favoriteICloudSyncEnabled = enabled
@@ -86,11 +90,9 @@ struct MacSyncManagementView: View {
 
             favoriteBackupSection
 
-            if pluginAvailability?.hasAvailablePlugins == true {
-                Section("配置页外观同步") { MacPlatformAppearanceSyncRows() }
-            }
+            Section("配置页外观同步") { MacPlatformAppearanceSyncRows() }
 
-            if syncService.iCloudSyncEnabled {
+            if capabilities.supportsPluginAccounts, syncService.iCloudSyncEnabled {
                 Section {
                     Button {
                         Task { await prepareUploadConfirm() }
@@ -166,7 +168,8 @@ struct MacSyncManagementView: View {
         .formStyle(.grouped)
         .navigationTitle("同步管理")
         .macSettingsPage("同步管理")
-        .task {
+        .task(id: capabilities.supportsPluginAccounts) {
+            guard capabilities.supportsPluginAccounts else { return }
             await syncService.refreshAllLoginStatus()
         }
         .alert("同步到 iCloud", isPresented: $showUploadConfirm) {

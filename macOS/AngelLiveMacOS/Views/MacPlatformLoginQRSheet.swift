@@ -46,7 +46,6 @@ private struct MacPlatformLoginQRSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usesMacSettingsPresentation) private var usesSettingsPresentation
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.scenePhase) private var scenePhase
     @State private var service = PlatformLoginChallengeService()
     @State private var backgroundTimeoutTask: Task<Void, Never>?
@@ -77,11 +76,9 @@ private struct MacPlatformLoginQRSheet: View {
             handleScenePhase(newPhase)
         }
         .onChange(of: service.state) { _, newState in
-            if usesFullUI {
-                switch newState {
-                case .presenting, .scanned: break
-                default: renderedQRCode = nil
-                }
+            switch newState {
+            case .presenting, .scanned: break
+            default: renderedQRCode = nil
             }
             guard case .awaitingVerification = newState else {
                 verificationCode = ""
@@ -91,7 +88,7 @@ private struct MacPlatformLoginQRSheet: View {
         .onDisappear {
             cancelBackgroundTimeout()
             verificationCode = ""
-            if usesFullUI { renderedQRCode = nil }
+            renderedQRCode = nil
             service.cancel()
         }
     }
@@ -116,15 +113,11 @@ private struct MacPlatformLoginQRSheet: View {
         case .succeeded(let success):
             successContent(success)
         case .failed(let failure):
-            if usesFullUI {
-                FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .overlay,
-                                     title: String(localized: "扫码登录失败"), message: failure.message) {
-                    if failure.canRetry {
-                        Button("重试") { service.retry() }.buttonStyle(.borderedProminent)
-                    }
+            FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .overlay,
+                                 title: String(localized: "扫码登录失败"), message: failure.message) {
+                if failure.canRetry {
+                    Button("重试") { service.retry() }.buttonStyle(.borderedProminent)
                 }
-            } else {
-                failureContent(failure)
             }
         @unknown default:
             progressContent("正在准备扫码登录…")
@@ -224,32 +217,25 @@ private struct MacPlatformLoginQRSheet: View {
 
     @ViewBuilder
     private func qrCode(_ presentation: LoginChallengePresentation) -> some View {
-        if usesFullUI {
-            let input = LoginQRCodeInput(content: presentation.qrContent, data: presentation.qrImageData)
-            Group {
-                if let renderedQRCode, renderedQRCode.input == input {
-                    Image(nsImage: renderedQRCode.image)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    ProgressView()
-                }
+        let input = LoginQRCodeInput(content: presentation.qrContent, data: presentation.qrImageData)
+        Group {
+            if let renderedQRCode, renderedQRCode.input == input {
+                Image(nsImage: renderedQRCode.image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                ProgressView()
             }
-            .task(id: input) {
-                guard renderedQRCode?.input != input else { return }
-                let result = await FullUILoginQRCodeRenderer.shared.render(input)
-                guard !Task.isCancelled else { return }
-                let image = result.map { NSImage(cgImage: $0, size: .zero) }
-                    ?? NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: "二维码生成失败")
-                    ?? NSImage()
-                renderedQRCode = (input, image)
-            }
-        } else {
-            Image(nsImage: qrCodeImage(presentation))
-                .interpolation(.none)
-                .resizable()
-                .scaledToFit()
+        }
+        .task(id: input) {
+            guard renderedQRCode?.input != input else { return }
+            let result = await LoginQRCodeRenderer.shared.render(input)
+            guard !Task.isCancelled else { return }
+            let image = result.map { NSImage(cgImage: $0, size: .zero) }
+                ?? NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: "二维码生成失败")
+                ?? NSImage()
+            renderedQRCode = (input, image)
         }
     }
 
@@ -277,32 +263,6 @@ private struct MacPlatformLoginQRSheet: View {
             }
             Button("完成") { dismiss() }
                 .buttonStyle(.borderedProminent)
-        }
-    }
-
-    private func failureContent(_ failure: LoginChallengeFailure) -> some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 52))
-                    .foregroundStyle(.orange)
-                Text("扫码登录失败")
-                    .font(.title2.bold())
-                Text(failure.message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 440)
-
-                HStack(spacing: 12) {
-                    if failure.canRetry {
-                        Button("重试") { service.retry() }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
         }
     }
 
@@ -345,13 +305,6 @@ private struct MacPlatformLoginQRSheet: View {
         service.cancel()
         dismiss()
     }
-
-    private func qrCodeImage(_ presentation: LoginChallengePresentation) -> NSImage {
-        if let data = presentation.qrImageData, let image = NSImage(data: data) {
-            return image
-        }
-        return MacLoginQRCodeGenerator.generate(from: presentation.qrContent)
-    }
 }
 
 private nonisolated struct LoginQRCodeInput: Equatable, Sendable {
@@ -359,8 +312,8 @@ private nonisolated struct LoginQRCodeInput: Equatable, Sendable {
     let data: Data?
 }
 
-private actor FullUILoginQRCodeRenderer {
-    static let shared = FullUILoginQRCodeRenderer()
+private actor LoginQRCodeRenderer {
+    static let shared = LoginQRCodeRenderer()
     private lazy var context = CIContext()
 
     func render(_ input: LoginQRCodeInput) -> CGImage? {
@@ -383,25 +336,5 @@ private actor FullUILoginQRCodeRenderer {
             return nil
         }
         return context.createCGImage(image, from: image.extent)
-    }
-}
-
-private enum MacLoginQRCodeGenerator {
-    static func generate(from string: String) -> NSImage {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        filter.correctionLevel = "M"
-        let transform = CGAffineTransform(scaleX: 10, y: 10)
-        let context = CIContext()
-
-        if let outputImage = filter.outputImage?.transformed(by: transform),
-           let cgImage = context.createCGImage(outputImage, from: outputImage.extent) {
-            return NSImage(
-                cgImage: cgImage,
-                size: NSSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
-            )
-        }
-
-        return NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: "二维码生成失败") ?? NSImage()
     }
 }

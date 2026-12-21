@@ -7,7 +7,7 @@ struct LiveParsePluginIndexResponseDiagnostics: Sendable {
     let statusCode: Int?
     let contentType: String?
     let bodyPreview: String
-    /// 正文是 m3u 播放列表（按内容判断）；用于把播放列表地址与插件索引区分开。
+    /// 正文是 m3u 频道列表，排除 HLS 主清单和媒体清单。
     var isPlaylist: Bool = false
 
     var logDescription: String {
@@ -467,7 +467,7 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
             statusCode: httpResponse?.statusCode,
             contentType: response.mimeType,
             bodyPreview: "",
-            isPlaylist: M3UPlaylistParser.looksLikePlaylist(data)
+            isPlaylist: M3UPlaylistParser.looksLikeChannelPlaylist(data)
         )
     }
 
@@ -475,7 +475,7 @@ public final class LiveParsePluginUpdater: @unchecked Sendable {
         firstMeaningfulByte(in: data) == UInt8(ascii: "{")
     }
 
-    private static func firstMeaningfulByte(in data: Data) -> UInt8? {
+    static func firstMeaningfulByte(in data: Data) -> UInt8? {
         var index = data.startIndex
         if data.count >= 3,
            data[index] == 0xEF,

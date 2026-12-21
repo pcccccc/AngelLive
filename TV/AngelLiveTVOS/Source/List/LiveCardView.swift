@@ -15,7 +15,6 @@ struct LiveCardView: View {
 
     @Environment(LiveViewModel.self) var liveViewModel
     @Environment(AppState.self) var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -44,6 +43,8 @@ struct LiveCardView: View {
     var cancelHomeCheck: (@MainActor () -> Void)? = nil
     @State private var isLive: Bool = false
     @State private var qrCodeSheetRoom: LiveModel?
+    @State private var editingBookmark: StreamBookmark?
+    @State private var deletingBookmark: StreamBookmark?
     @State private var playbackCheckTask: Task<Void, Never>?
     @FocusState private var internalFocusState: FocusableField?
     @State private var coverIsFocused = false
@@ -54,12 +55,10 @@ struct LiveCardView: View {
         .init(color: .black.opacity(0.3), location: 0.5),
         .init(color: .clear, location: 1.0)
     ], startPoint: .bottom, endPoint: .top)
-    private var isFocused: Bool {
-        usesFullUI ? coverIsFocused : shellFocusValue == focusValue
-    }
+    private var isFocused: Bool { coverIsFocused }
 
     private var coverSize: CGSize {
-        usesFullUI ? CGSize(width: cardWidth, height: coverHeight) : CGSize(width: 370, height: 210)
+        CGSize(width: cardWidth, height: coverHeight)
     }
 
     private var isCheckingPlayback: Bool {
@@ -70,70 +69,78 @@ struct LiveCardView: View {
         historyFocusID.map(FocusableField.historyContent) ?? .mainContent(index)
     }
 
-    private var shellFocusValue: FocusableField? {
-        guard !usesFullUI else { return nil }
-        return externalFocusState?.wrappedValue ?? internalFocusState
-    }
-
     private var displayedRoom: LiveModel? {
         if let currentLiveModel { return currentLiveModel }
         let rooms = liveViewModel.roomList
         return rooms.indices.contains(index) ? rooms[index] : nil
     }
 
-    private var titleTranslationEnabled: Bool {
-        historySelection == nil
-            && usesFullUI
-    }
-
     var body: some View {
         if let room = displayedRoom {
-            let card = VStack(alignment: .leading, spacing: usesFullUI ? TVFullUILayout.roomInfoSpacing : 12) {
-                // 封面区域
+            VStack(alignment: .leading, spacing: TVFullUILayout.roomInfoSpacing) {
                 coverSection(currentLiveModel: room)
-
-                // 主播信息区域
                 streamerInfoSection(currentLiveModel: room)
             }
-            if usesFullUI {
-                card
-                    .frame(width: cardWidth)
-                    .frame(minHeight: coverHeight + TVFullUILayout.roomInfoHeight, alignment: .top)
-                    .onChange(of: room) { cancelPlaybackCheck() }
-                    .onChange(of: room.userId) { cancelPlaybackCheck() }
-                    .onChange(of: scenePhase) { _, phase in
-                        if phase != .active { cancelPlaybackCheck() }
+            .frame(width: cardWidth)
+            .frame(minHeight: coverHeight + TVFullUILayout.roomInfoHeight, alignment: .top)
+            .onChange(of: room) { cancelPlaybackCheck() }
+            .onChange(of: room.userId) { cancelPlaybackCheck() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { cancelPlaybackCheck() }
+            }
+            .onDisappear { cancelPlaybackCheck() }
+            .fullScreenCover(item: $qrCodeSheetRoom, onDismiss: finishCardPresentation) { selected in
+                TVRoomOriginalLinkQRCodeSheet(room: selected)
+                    .presentationBackground(.clear)
+            }
+            .fullScreenCover(item: $editingBookmark, onDismiss: finishCardPresentation) { bookmark in
+                TVDirectStreamEditView(bookmark: bookmark)
+                    .environment(appViewModel)
+                    .presentationBackground(.clear)
+            }
+            .alert("删除直链？", isPresented: deletionPresented, presenting: deletingBookmark) { bookmark in
+                Button("取消", role: .cancel) {}
+                Button("删除直链", role: .destructive) {
+                    Task {
+                        await appViewModel.bookmarkService.remove(bookmark)
+                        if let error = appViewModel.bookmarkService.syncError {
+                            presentToast(false, title: error)
+                        }
                     }
-                    .onDisappear { cancelPlaybackCheck() }
-                    .fullScreenCover(item: $qrCodeSheetRoom, onDismiss: {
-                        onCoverPresentationChange?(false)
-                        restoreCardFocus()
-                    }) { selected in
-                        TVRoomOriginalLinkQRCodeSheet(room: selected)
-                            .presentationBackground(.clear)
-                    }
-            } else {
-                card
+                }
+            } message: { bookmark in
+                Text("将从「我的直链」移除“\(bookmark.title)”。已有收藏和历史记录会保留，但可能无法继续播放。")
             }
         }
+    }
+
+    private var deletionPresented: Binding<Bool> {
+        Binding(get: { deletingBookmark != nil }, set: { presented in
+            if !presented {
+                deletingBookmark = nil
+                onCoverPresentationChange?(false)
+            }
+        })
+    }
+
+    private func finishCardPresentation() {
+        onCoverPresentationChange?(false)
+        restoreCardFocus()
     }
 
     // MARK: - 封面区域
     @ViewBuilder
     private func coverSection(currentLiveModel: LiveModel) -> some View {
-        @Bindable var model = liveViewModel
-        let shape = RoundedRectangle(cornerRadius: usesFullUI ? TVFullUILayout.roomCoverRadius : 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: TVFullUILayout.roomCoverRadius, style: .continuous)
         Button {
             enterDetailRoom(currentLiveModel)
         } label: {
             coverArtwork(for: currentLiveModel)
                 .overlay(alignment: .top) {
-                    if usesFullUI {
-                        coverBadges(for: currentLiveModel)
-                    }
+                    coverBadges(for: currentLiveModel)
                 }
                 .overlay {
-                    if usesFullUI, isCheckingPlayback {
+                    if isCheckingPlayback {
                         ProgressView()
                             .tint(.white)
                             .padding(12)
@@ -144,36 +151,29 @@ struct LiveCardView: View {
                 }
                 .clipShape(shape)
                 .overlay {
-                    if usesFullUI, reduceMotion, isFocused {
+                    if reduceMotion, isFocused {
                         shape.strokeBorder(.white, lineWidth: 3)
                             .allowsHitTesting(false)
                     }
                 }
-                .modifier(CardCoverFocusObserver(enabled: usesFullUI) { focused in
+                .modifier(CardCoverFocusObserver { focused in
                     coverIsFocused = focused
                     if !focused { cancelPlaybackCheck() }
                     if focused && !parentHandlesRoomFocus { handleRoomFocus(currentLiveModel) }
                 })
         }
         .buttonStyle(.card)
-        .focusEffectDisabled(usesFullUI && reduceMotion)
+        .focusEffectDisabled(reduceMotion)
         .accessibilityIdentifier(historyFocusID.map { "history.card.\($0)" } ?? "live.card.\(currentLiveModel.id)")
         .focused(externalFocusState ?? $internalFocusState, equals: focusValue)
         .onMoveCommand { direction in
             Logger.debug("LiveCardView onMoveCommand index=\(index) direction=\(direction)", category: .ui)
             onMoveCommand?(direction)
         }
-        .onChange(of: shellFocusValue) { _, focused in
-            if focused == focusValue { handleRoomFocus(currentLiveModel) }
-        }
-        .alert("提示", isPresented: usesFullUI ? .constant(false) : $model.showAlert) {
-            alertButtons
-        } message: {
-            Text("确认取消收藏吗")
-        }
         .contextMenu { contextMenuContent(for: currentLiveModel) }
+        .accessibilityActions { directStreamActions(for: currentLiveModel) }
         .fullScreenCover(isPresented: $isLive, onDismiss: {
-            if usesFullUI { onCoverPresentationChange?(false) }
+            onCoverPresentationChange?(false)
             restoreOnDemandCardFocus()
         }) {
             playerFullScreenContent
@@ -181,30 +181,23 @@ struct LiveCardView: View {
     }
 
     private func cardImage(_ url: URL?, size: CGSize) -> KFImage {
-        guard usesFullUI else { return KFImage(url) }
-        return KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale)
+        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale)
     }
 
     @ViewBuilder
     private func coverArtwork(for room: LiveModel) -> some View {
-        let isPlaylist = PlaylistPlatformIdentity.isPlaylist(room.liveType)
-        let artwork = ZStack(alignment: .topLeading) {
-            if isPlaylist {
+        let native = PlaylistPlatformIdentity.isPlaylist(room.liveType) || DirectStreamPlatformIdentity.isDirectStream(room.liveType)
+        let count = native ? "" : (room.liveWatchedCount?.formatWatchedCount() ?? "")
+        ZStack(alignment: .topLeading) {
+            if native {
                 playlistLogoCover(room)
             } else {
                 roomCover(for: room)
             }
         }
-        if usesFullUI {
-            let title = isPlaylist ? room.roomTitle.orDash : room.userName.orDash
-            let count = isPlaylist ? "" : (room.liveWatchedCount?.formatWatchedCount() ?? "")
-            artwork
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
-                .accessibilityValue(count.isEmpty ? "" : "观看人数 \(count)")
-        } else {
-            artwork
-        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(native ? room.roomTitle.orDash : room.userName.orDash)
+        .accessibilityValue(count.isEmpty ? "" : "观看人数 \(count)")
     }
 
     private func roomCover(for room: LiveModel) -> some View {
@@ -225,13 +218,13 @@ struct LiveCardView: View {
                 .fill(cardGradient)
                 .frame(height: 50)
 
-            if let watchedCount = room.liveWatchedCount, !usesFullUI || !watchedCount.isEmpty {
+            if let watchedCount = room.liveWatchedCount, !watchedCount.isEmpty {
                 HStack {
                     Spacer()
                     watchedCountBadge(count: watchedCount)
                 }
                 .padding(.trailing, 10)
-                .padding(.bottom, usesFullUI ? 10 : 8)
+                .padding(.bottom, 10)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -239,47 +232,47 @@ struct LiveCardView: View {
 
     @ViewBuilder
     private func coverBackground(_ url: URL?) -> some View {
-        let background = (usesFullUI
-            ? KFImage.tvListThumbnail(url: url, size: CGSize(width: 96, height: 54), displayScale: 1, blurRadius: 10)
-            : KFImage(url))
+        KFImage.tvListThumbnail(url: url, size: CGSize(width: 96, height: 54), displayScale: 1, blurRadius: 10)
             .placeholder { placeholderImage }
             .resizable()
             .scaledToFill()
             .frame(width: coverSize.width, height: coverSize.height)
-        if usesFullUI {
-            background.clipped()
-                .overlay {
-                    RadialGradient(
-                        colors: [.clear, .black.opacity(0.28)], center: .center,
-                        startRadius: 0, endRadius: cardWidth / 2
-                    )
-                }
-        } else {
-            background.blur(radius: 15).clipped()
-        }
+            .clipped()
+            .overlay {
+                RadialGradient(
+                    colors: [.clear, .black.opacity(0.28)], center: .center,
+                    startRadius: 0, endRadius: cardWidth / 2
+                )
+            }
     }
 
     // MARK: - 主播信息区域
     @ViewBuilder
     private func streamerInfoSection(currentLiveModel: LiveModel) -> some View {
-        let titleFont = usesFullUI ? TVFullUIType.cardTitle : Font.system(size: 20, weight: .semibold)
-        let metaFont = usesFullUI ? TVFullUIType.cardMeta : Font.system(size: 15)
-        let monogramSize: CGFloat = usesFullUI ? 23 : 18
-        let avatarSize = usesFullUI ? TVFullUILayout.roomAvatarSize : 44
-        let info = HStack(spacing: usesFullUI ? TVFullUILayout.roomAvatarSpacing : 12) {
+        let isDirect = DirectStreamPlatformIdentity.isDirectStream(currentLiveModel.liveType)
+        let isPlaylist = PlaylistPlatformIdentity.isPlaylist(currentLiveModel.liveType)
+        let avatarSize = TVFullUILayout.roomAvatarSize
+        HStack(spacing: TVFullUILayout.roomAvatarSpacing) {
             // 主播头像
             Group {
-                if PlaylistPlatformIdentity.isPlaylist(currentLiveModel.liveType) {
+                if isDirect {
+                    Circle().fill(.quaternary)
+                        .overlay {
+                            Image(systemName: TVPlatformIconProvider.directStreamSymbol)
+                                .font(TVFullUIType.cardMeta)
+                                .accessibilityHidden(true)
+                        }
+                } else if isPlaylist {
                     ZStack {
                         Circle().fill(.quaternary)
                         if let avatarURL = URL(string: currentLiveModel.userHeadImg), !currentLiveModel.userHeadImg.isEmpty {
                             cardImage(avatarURL, size: CGSize(width: 30, height: 30))
-                                .placeholder { playlistMonogram(currentLiveModel, size: monogramSize) }
+                                .placeholder { playlistMonogram(currentLiveModel, size: 23) }
                                 .resizable()
                                 .scaledToFit()
                                 .padding(7)
                         } else {
-                            playlistMonogram(currentLiveModel, size: monogramSize)
+                            playlistMonogram(currentLiveModel, size: 23)
                         }
                     }
                 } else if !currentLiveModel.userHeadImg.isEmpty,
@@ -295,51 +288,39 @@ struct LiveCardView: View {
             .frame(width: avatarSize, height: avatarSize)
             .clipShape(Circle())
             .overlay {
-                if usesFullUI {
-                    Circle().strokeBorder(.white.opacity(isFocused ? 0.8 : 0), lineWidth: 1 / max(1, displayScale))
-                } else {
-                    Circle().stroke(Color.white.opacity(isFocused ? 0.3 : 0), lineWidth: 2)
-                }
+                Circle().strokeBorder(.white.opacity(isFocused ? 0.8 : 0), lineWidth: 1 / max(1, displayScale))
             }
 
-            VStack(alignment: .leading, spacing: usesFullUI ? TVFullUILayout.roomTitleSpacing : 4) {
-                // 播放列表频道：频道名为主标题，分组为副标题。
-                let isPlaylist = PlaylistPlatformIdentity.isPlaylist(currentLiveModel.liveType)
-                Text(isPlaylist ? currentLiveModel.roomTitle.orDash : currentLiveModel.userName.orDash)
-                    .font(titleFont)
-                    .opacity(usesFullUI && !isFocused ? 0.88 : 1)
+            VStack(alignment: .leading, spacing: TVFullUILayout.roomTitleSpacing) {
+                Text(verbatim: isPlaylist || isDirect ? currentLiveModel.roomTitle.orDash : currentLiveModel.userName.orDash)
+                    .font(TVFullUIType.cardTitle)
+                    .opacity(isFocused ? 1 : 0.88)
                     .lineLimit(1)
                 Group {
-                    if isPlaylist {
+                    if isDirect {
+                        Text(verbatim: DirectStreamPlatformIdentity.displayName)
+                    } else if isPlaylist {
                         Text(currentLiveModel.userName.orDash)
-                    } else if titleTranslationEnabled {
+                    } else if historySelection == nil {
                         TranslatedRoomTitle(currentLiveModel.roomTitle.orDash)
                     } else {
                         Text(currentLiveModel.roomTitle.orDash)
                     }
                 }
-                .font(usesFullUI && historySelection != nil ? metaFont.monospacedDigit() : metaFont)
+                .font(historySelection != nil ? TVFullUIType.cardMeta.monospacedDigit() : TVFullUIType.cardMeta)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
-            Spacer(minLength: usesFullUI ? 0 : nil)
+            Spacer(minLength: 0)
         }
-        if usesFullUI {
-            info
-                .offset(y: isFocused && !reduceMotion ? TVFullUILayout.roomFocusOffset : 0)
-                .padding(.bottom, TVFullUILayout.roomFocusOffset)
-                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
-        } else {
-            info
-                .padding(.top, isFocused ? 16 : 8)
-                .scaleEffect(isFocused ? 1.05 : 1.0, anchor: .leading)
-                .animation(.spring(response: 0.35, dampingFraction: 0.7), value: isFocused)
-        }
+        .offset(y: isFocused && !reduceMotion ? TVFullUILayout.roomFocusOffset : 0)
+        .padding(.bottom, TVFullUILayout.roomFocusOffset)
+        .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
     }
 
     // MARK: - 播放列表台标
 
-    /// 播放列表（IPTV）频道没有直播截图：台标按比例完整显示在中性底色上，无台标时显示首字。
+    /// 直链和播放列表频道没有直播截图，使用台标或标题首字。
     private func playlistLogoCover(_ model: LiveModel) -> some View {
         ZStack {
             Rectangle()
@@ -420,130 +401,70 @@ struct LiveCardView: View {
         .allowsHitTesting(false)
     }
 
-    /// 观看人数标签
-    @ViewBuilder
     private func watchedCountBadge(count: String) -> some View {
-        if usesFullUI {
-            HStack(spacing: 6) {
-                Image(systemName: "eye.fill")
-                    .font(.system(size: 16))
-                Text(count.formatWatchedCount())
-                    .font(TVFullUIType.cardMeta.monospacedDigit())
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(
-                LinearGradient(colors: [.black.opacity(0.54), .black.opacity(0.72)], startPoint: .top, endPoint: .bottom),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-        } else {
-            HStack(spacing: 4) {
-                Image(systemName: "eye.fill")
-                    .font(.system(size: 12))
-                Text(count.formatWatchedCount())
-                    .font(.system(size: 14, weight: .medium))
-            }
-            .foregroundColor(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Color.black.opacity(0.5)))
+        HStack(spacing: 6) {
+            Image(systemName: "eye.fill")
+                .font(.system(size: 16))
+            Text(count.formatWatchedCount())
+                .font(TVFullUIType.cardMeta.monospacedDigit())
+                .lineLimit(1)
         }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(
+            LinearGradient(colors: [.black.opacity(0.54), .black.opacity(0.72)], startPoint: .top, endPoint: .bottom),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
     }
 
-    /// Alert 按钮
-    private var alertButtons: some View {
-        Group {
-            Button("取消收藏", role: .destructive) {
-                guard let room = liveViewModel.currentRoom else { return }
-                Task {
-                    do {
-                        try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: room)
-                        presentToast(true, title: "取消收藏成功")
-                        TopShelfManager.notifyContentChanged()
-                    } catch {
-                        presentToast(false, title: FavoriteService.formatErrorCode(error: error))
-                    }
-                }
-            }
-            Button("再想想", role: .cancel) {
-                liveViewModel.showAlert = false
-            }
-        }
-    }
-
-    /// 上下文菜单内容
     @ViewBuilder
     private func contextMenuContent(for room: LiveModel) -> some View {
         if historySelection != nil {
             originalLinkQRCodeButton(for: historyOriginalRoom ?? room)
-            if historyDeletion != nil {
-                historyDeleteButton
-            }
         } else {
-            standardContextMenuContent(for: room)
-        }
-    }
-
-    @ViewBuilder
-    private func standardContextMenuContent(for room: LiveModel) -> some View {
-        if usesFullUI {
             if showsPinAction {
                 FavoritePinButton(favorites: appViewModel.favoriteViewModel, room: room)
             }
             CardFavoriteMenuButton(room: room, appViewModel: appViewModel, presentToast: presentToast) {
                 originalLinkQRCodeButton(for: room)
             }
-        } else if liveViewModel.currentRoomIsFavorited {
-            Button {
-                Task {
-                    do {
-                        try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: liveViewModel.currentRoom!)
-                        presentToast(true, title: "取消收藏成功")
-                        liveViewModel.currentRoomIsFavorited = false
-                        TopShelfManager.notifyContentChanged()
-                    } catch {
-                        presentToast(false, title: FavoriteService.formatErrorCode(error: error))
-                    }
-                }
-            } label: {
-                Label("取消收藏", systemImage: "heart.slash.fill")
-            }
-        } else {
-            Button {
-                Task {
-                    do {
-                        if let room = liveViewModel.currentRoom,
-                           !(usesFullUI && TVVodRoute.matches(room: room, appViewModel: appViewModel)),
-                           room.liveState?.isEmpty != false {
-                            liveViewModel.currentRoom!.liveState = try await ApiManager.getCurrentRoomLiveState(
-                                roomId: liveViewModel.currentRoom!.roomId,
-                                userId: liveViewModel.currentRoom!.userId,
-                                liveType: liveViewModel.currentRoom!.liveType
-                            ).rawValue
-                        }
-                        try await appViewModel.favoriteViewModel.addFavorite(room: liveViewModel.currentRoom!)
-                        presentToast(true, title: "收藏成功")
-                        liveViewModel.currentRoomIsFavorited = true
-                        TopShelfManager.notifyContentChanged()
-                    } catch {
-                        presentToast(false, title: FavoriteService.formatErrorCode(error: error))
-                    }
-                }
-            } label: {
-                Label("收藏", systemImage: "heart.fill")
-            }
         }
-
-        if liveViewModel.roomListType == .history || (usesFullUI && historyDeletion != nil) {
+        if liveViewModel.roomListType == .history || historyDeletion != nil {
             historyDeleteButton
+        }
+        directStreamActions(for: room)
+    }
+
+    @ViewBuilder
+    private func directStreamActions(for room: LiveModel) -> some View {
+        // 未匹配书签的旧历史仍可回放，不能用旧历史 ID 编辑或删除书签。
+        if DirectStreamPlatformIdentity.isDirectStream(room.liveType),
+           appViewModel.bookmarkService.bookmarks.contains(where: { $0.id == room.roomId }) {
+            Button {
+                guard let bookmark = appViewModel.bookmarkService.bookmark(id: room.roomId) else { return }
+                cancelPlaybackCheck()
+                onCoverPresentationChange?(true)
+                editingBookmark = bookmark
+            } label: {
+                Label("编辑直链", systemImage: "pencil")
+            }
+            .accessibilityIdentifier("tv.directStream.edit")
+            Button(role: .destructive) {
+                guard let bookmark = appViewModel.bookmarkService.bookmark(id: room.roomId) else { return }
+                cancelPlaybackCheck()
+                onCoverPresentationChange?(true)
+                deletingBookmark = bookmark
+            } label: {
+                Label("删除直链", kubaiMenuIcon: .trash, displayScale: displayScale)
+            }
+            .accessibilityIdentifier("tv.directStream.delete")
         }
     }
 
     @ViewBuilder
     private func originalLinkQRCodeButton(for room: LiveModel) -> some View {
-        if usesFullUI, room.liveType != .placeholder {
+        if room.liveType != .placeholder {
             Button {
                 cancelPlaybackCheck()
                 onCoverPresentationChange?(true)
@@ -563,11 +484,7 @@ struct LiveCardView: View {
                 liveViewModel.deleteHistory(index: index)
             }
         } label: {
-            if usesFullUI {
-                Label("删除此记录", kubaiMenuIcon: .trash, displayScale: displayScale)
-            } else {
-                Label("删除", systemImage: "trash")
-            }
+            Label("删除此记录", kubaiMenuIcon: .trash, displayScale: displayScale)
         }
         .accessibilityIdentifier("history.delete")
     }
@@ -575,7 +492,7 @@ struct LiveCardView: View {
     /// 播放器全屏内容
     @ViewBuilder
     private var playerFullScreenContent: some View {
-        if usesFullUI, let room = liveViewModel.vodRoom {
+        if let room = liveViewModel.vodRoom {
             TVVodContainerView(room: room, settings: appViewModel.generalSettingsViewModel) {
                 isLive = false
             }
@@ -585,14 +502,11 @@ struct LiveCardView: View {
                 isLive = false
             }
             .id(room.id)
-        } else if liveViewModel.roomInfoViewModel != nil {
-            DetailPlayerView { isLive, hint in
-                self.isLive = isLive
-            }
-            .environment(liveViewModel.roomInfoViewModel!)
+        } else if let player = liveViewModel.roomInfoViewModel {
+            DetailPlayerView { isLive, _ in self.isLive = isLive }
+            .environment(player)
             .environment(appViewModel)
             .edgesIgnoringSafeArea(.all)
-            .frame(width: usesFullUI ? nil : 1920, height: usesFullUI ? nil : 1080)
         }
     }
 
@@ -624,12 +538,12 @@ struct LiveCardView: View {
     }
 
     private var boundFavoriteRoom: LiveModel? {
-        usesFullUI && liveViewModel.roomListType == .favorite ? currentLiveModel : nil
+        liveViewModel.roomListType == .favorite ? currentLiveModel : nil
     }
 
     private func selectBoundFavorite(_ room: LiveModel) {
         let favorites = appViewModel.favoriteViewModel
-        guard usesFullUI && showsPinAction else {
+        guard showsPinAction else {
             liveViewModel.currentRoom = room
             liveViewModel.selectedRoomListIndex = favorites.indexOfFavorite(room, in: liveViewModel.roomList) ?? index
             return
@@ -663,10 +577,9 @@ struct LiveCardView: View {
     }
 
     private func enterDetailRoom(_ room: LiveModel) {
-        if usesFullUI {
-            guard !isCheckingPlayback, !isLive, qrCodeSheetRoom == nil else { return }
-        }
-        if usesFullUI, let homeSelection {
+        guard !isCheckingPlayback, !isLive, qrCodeSheetRoom == nil,
+              editingBookmark == nil, deletingBookmark == nil else { return }
+        if let homeSelection {
             homeSelection()
             return
         }
@@ -682,18 +595,18 @@ struct LiveCardView: View {
         }
 
         guard let room = liveViewModel.currentRoom else { return }
-        if (usesFullUI && TVVodRoute.matches(room: room, appViewModel: appViewModel))
+        if TVVodRoute.matches(room: room, appViewModel: appViewModel)
             || TVShortDramaRoute.matches(room: room, appViewModel: appViewModel) {
             proceedToPlayer()
             return
         }
 
-        if PlatformHostBehavior.isPlayableRoom(room, includesOnDemand: usesFullUI) {
+        if PlatformHostBehavior.isPlayableRoom(room, includesOnDemand: true) {
             proceedToPlayer()
             return
         }
         if liveViewModel.roomListType == .live,
-           !usesFullUI || !PlatformCapability.supports(.liveState, for: room.liveType) {
+           !PlatformCapability.supports(.liveState, for: room.liveType) {
             proceedToPlayer()
             return
         }
@@ -704,7 +617,7 @@ struct LiveCardView: View {
             guard !Task.isCancelled else { return }
             defer {
                 // 取消时已同步释放卡片，旧请求结束不能清掉下一次点击的任务。
-                if usesFullUI, !Task.isCancelled { playbackCheckTask = nil }
+                if !Task.isCancelled { playbackCheckTask = nil }
             }
             do {
                 let state = try await ApiManager.getCurrentRoomLiveState(
@@ -717,19 +630,17 @@ struct LiveCardView: View {
                 updatedRoom.liveState = state.rawValue
                 if liveViewModel.roomListType == .search {
                     liveViewModel.searchRequest.updateRoomLiveState(id: room.id, state: state.rawValue)
-                } else if usesFullUI {
+                } else {
                     if showsPinAction {
                         liveViewModel.roomList = appViewModel.favoriteViewModel.roomList
                         liveViewModel.selectedRoomListIndex = target.index
                     }
                     liveViewModel.roomList[target.index] = updatedRoom
-                } else if let roomIndex = liveViewModel.roomList.firstIndex(where: { $0.id == room.id }) {
-                    liveViewModel.roomList[roomIndex] = updatedRoom
                 }
                 liveViewModel.currentRoom = updatedRoom
-                if PlatformHostBehavior.isPlayableRoom(updatedRoom, includesOnDemand: usesFullUI) {
+                if PlatformHostBehavior.isPlayableRoom(updatedRoom, includesOnDemand: true) {
                     proceedToPlayer()
-                } else if usesFullUI && state != .close {
+                } else if state != .close || DirectStreamPlatformIdentity.isDirectStream(updatedRoom.liveType) {
                     presentToast(false, title: "该房间暂不可播放")
                 } else {
                     presentToast(false, title: "主播已经下播")
@@ -739,7 +650,7 @@ struct LiveCardView: View {
                 presentToast(false, title: "状态获取失败,请稍后再试")
             }
         }
-        if usesFullUI { playbackCheckTask = playbackTask }
+        playbackCheckTask = playbackTask
     }
 
     private func cancelPlaybackCheck() {
@@ -755,7 +666,6 @@ struct LiveCardView: View {
         _ room: LiveModel, category: CategoryRoomListModel?, tab: Int
     ) -> (index: Int, room: LiveModel)? {
         guard !Task.isCancelled, liveViewModel.currentRoom?.id == room.id else { return nil }
-        guard usesFullUI else { return (index, room) }
         guard coverIsFocused, appViewModel.selection == tab, !liveViewModel.isSidebarExpanded,
               liveViewModel.displayedCategoryModel === category,
               liveViewModel.currentRoom?.userId == room.userId else { return nil }
@@ -770,70 +680,24 @@ struct LiveCardView: View {
 
     private func proceedToPlayer() {
         guard let currentRoom = liveViewModel.currentRoom else { return }
-        if !(usesFullUI && TVVodRoute.matches(room: currentRoom, appViewModel: appViewModel)),
+        if !TVVodRoute.matches(room: currentRoom, appViewModel: appViewModel),
            !TVShortDramaRoute.matches(room: currentRoom, appViewModel: appViewModel) {
-            if usesFullUI {
-                appViewModel.historyViewModel.addHistory(room: currentRoom)
-            } else if !appViewModel.historyViewModel.watchList.contains(where: { currentRoom.roomId == $0.roomId }) {
-                // ShellUI 保持原有写入行为，持久化修复仅作用于 FullUI。
-                appViewModel.historyViewModel.watchList.insert(currentRoom, at: 0)
-            }
+            appViewModel.historyViewModel.addHistory(room: currentRoom)
         }
-        let enterFromLive = liveViewModel.roomListType == .live
-        liveViewModel.createCurrentRoomViewModel(enterFromLive: enterFromLive, usesFullUI: usesFullUI)
-        if usesFullUI {
-            onCoverPresentationChange?(true)
-            isLive = true
-        } else if historyDeletion != nil {
-            isLive = true
-        } else {
-            DispatchQueue.main.async {
-                isLive = true
-            }
-        }
+        liveViewModel.createCurrentRoomViewModel(enterFromLive: liveViewModel.roomListType == .live)
+        onCoverPresentationChange?(true)
+        isLive = true
     }
-
-//    func formatLiveStateColor() -> Color {
-//        let currentLiveModel = self.currentLiveModel == nil ? liveViewModel.roomList[index] : self.currentLiveModel!
-//        if LiveState(rawValue: currentLiveModel.liveState ?? "3") == .live || LiveState(rawValue:currentLiveModel.liveState ?? "3") == .video {
-//            return Color.green
-//        }else {
-//            return Color.gray
-//        }
-//    }
-//
-//    func refreshStateIfStateIsUnknow() async throws {
-//        guard index < liveViewModel.roomList.count else { return }
-//
-//        let currentLiveModel: LiveModel
-//        if let existingModel = self.currentLiveModel {
-//            currentLiveModel = existingModel
-//        } else {
-//            currentLiveModel = liveViewModel.roomList[index]
-//        }
-//
-//        if currentLiveModel.liveState == "" {
-//            let newState = try await ApiManager.getCurrentRoomLiveState(roomId: currentLiveModel.roomId, userId: currentLiveModel.userId, liveType: currentLiveModel.liveType)
-//            await MainActor.run {
-//                self.currentLiveModel?.liveState = newState.rawValue
-//            }
-//        }
-//    }
 }
 
 /// 按钮标签收到原生焦点变化，按钮外的主播信息只更新本张卡片。
 private struct CardCoverFocusObserver: ViewModifier {
     @Environment(\.isFocused) private var isFocused
-    let enabled: Bool
     let onChange: @MainActor (Bool) -> Void
 
     func body(content: Content) -> some View {
-        if enabled {
-            content.onChange(of: isFocused, initial: true) { _, focused in
-                onChange(focused)
-            }
-        } else {
-            content
+        content.onChange(of: isFocused, initial: true) { _, focused in
+            onChange(focused)
         }
     }
 }
@@ -879,9 +743,7 @@ private struct CardFavoriteMenuButton<OriginalLinkButton: View>: View {
                         try await favorites.addFavorite(room: favorite)
                     }
                     presentToast(true, isFavorite ? "取消收藏成功" : "收藏成功")
-                    if appViewModel.pluginAvailability.hasAvailablePlugins {
-                        TopShelfManager.publish(favorites: favorites.roomList)
-                    }
+                    TopShelfManager.publish(favorites: favorites.roomList)
                 } catch {
                     presentToast(false, FavoriteService.formatErrorCode(error: error))
                 }

@@ -53,7 +53,7 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
         .padding(32)
         .frame(maxWidth: 1120)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial)
+        .background(.thinMaterial)
         .defaultFocus($closeFocused, true)
         .interactiveDismissDisabled()
         .tvFullUIBackCommand(source: backSource) { dismiss() }
@@ -88,11 +88,13 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
                 .lineLimit(2)
                 .tvReadableCopy(centered: true)
                 .accessibilityAddTraits(.isHeader)
-            Text(room.userName.orDash)
-                .font(TVFullUIType.cardMeta)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .tvReadableCopy(centered: true)
+            if !DirectStreamPlatformIdentity.isDirectStream(room.liveType) {
+                Text(room.userName.orDash)
+                    .font(TVFullUIType.cardMeta)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .tvReadableCopy(centered: true)
+            }
         }
     }
 

@@ -338,7 +338,6 @@ private struct MacHomeRoomRail: View {
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(ToastManager.self) private var toastManager
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -396,10 +395,10 @@ private struct MacHomeRoomRail: View {
 
     private func open(_ room: LiveModel) {
         if openMode == .favorite, room.liveState == LiveState.close.rawValue,
-           !(usesFullUI && (VodHostRouting.declaresVod(room) || MacShortDramaRouting.isShortDrama(room))) {
+           !MacRoomPlaybackRouting.isOnDemand(room) {
             toastManager.show(icon: "tv.slash", message: "主播已下播")
         } else {
-            fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+            fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
         }
     }
 }
@@ -433,17 +432,16 @@ private struct MacHomeRoomTile: View {
         }
         .buttonStyle(MacRoomCardButtonStyle())
         .macRoomCardHoverEffect()
-        .modifier(MacHomeRoomAccessibility(title: room.roomTitle, userName: room.userName))
+        .modifier(MacHomeRoomAccessibility(room: room))
     }
 }
 
 private struct MacHomeRoomAccessibility: ViewModifier {
-    let title: String
-    let userName: String
+    let room: LiveModel
 
     func body(content: Content) -> some View {
         content
-            .accessibilityLabel("\(RoomTitleTranslationService.shared.displayTitle(for: title))，\(userName)")
+            .accessibilityLabel("\(room.macDisplayTitle)，\(room.userName)")
             .accessibilityHint("打开直播间")
     }
 }
@@ -455,7 +453,6 @@ private struct MacHomeHeroCarousel: View {
 
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedID: String?
@@ -565,7 +562,7 @@ private struct MacHomeHeroCarousel: View {
         switch entry.banner.target {
         case .room(let room):
             Button {
-                fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+                fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
             } label: {
                 MacHomeHeroCard(entry: entry, width: width, height: height)
             }
@@ -718,7 +715,7 @@ private struct MacHomeHeroCard: View {
     }
 
     private var translatableBannerRoomTitle: String? {
-        guard let room,
+        guard let room, !room.isHostProvided,
               let bannerTitle,
               matchesVisibleText(room.roomTitle, bannerTitle) else {
             return nil
@@ -1085,7 +1082,6 @@ private struct MacHomeAllRoomsView: View {
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(ToastManager.self) private var toastManager
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
 
     var body: some View {
         ScrollView {
@@ -1103,7 +1099,7 @@ private struct MacHomeAllRoomsView: View {
                     }
                     .buttonStyle(MacRoomCardButtonStyle())
                     .macRoomCardHoverEffect()
-                    .modifier(MacHomeRoomAccessibility(title: room.roomTitle, userName: room.userName))
+                    .modifier(MacHomeRoomAccessibility(room: room))
                 }
             }
             .padding(24)
@@ -1114,10 +1110,10 @@ private struct MacHomeAllRoomsView: View {
 
     private func open(_ room: LiveModel) {
         if openMode == .favorite, room.liveState == LiveState.close.rawValue,
-           !(usesFullUI && (VodHostRouting.declaresVod(room) || MacShortDramaRouting.isShortDrama(room))) {
+           !MacRoomPlaybackRouting.isOnDemand(room) {
             toastManager.show(icon: "tv.slash", message: "主播已下播")
         } else {
-            fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+            fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
         }
     }
 }
@@ -1127,7 +1123,6 @@ private struct MacHomeCategoryView: View {
     @State private var model: PluginHomeCategoryModel
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
 
     init(route: PluginHomeCategoryRoute) {
         self.route = route
@@ -1164,7 +1159,7 @@ private struct MacHomeCategoryView: View {
                     ) {
                         ForEach(model.rooms) { room in
                             Button {
-                                fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+                                fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
                             } label: {
                                 LiveRoomCard(room: room)
                             }

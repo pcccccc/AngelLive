@@ -10,7 +10,35 @@ import AngelLiveCore
 import AngelLiveDependencies
 import SharedAssets
 
+/// LiveModel equality uses room identity. Update presentation metadata independently
+/// so a bookmark rename reaches cards, the play queue and Top Shelf without a sync.
+nonisolated struct TVDirectStreamTitles: Equatable {
+    private let byID: [String: String]
+
+    init(bookmarks: [StreamBookmark]) {
+        byID = Dictionary(bookmarks.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func applying(to rooms: [LiveModel]) -> [LiveModel] {
+        guard !byID.isEmpty else { return rooms }
+        return rooms.map { applying(to: $0) }
+    }
+
+    func applying(to room: LiveModel) -> LiveModel {
+        guard DirectStreamPlatformIdentity.isDirectStream(room.liveType),
+              let title = byID[room.roomId],
+              title != room.roomTitle || title != room.userName else { return room }
+        return LiveModel(
+            userName: title, roomTitle: title, roomCover: room.roomCover, userHeadImg: room.userHeadImg,
+            liveType: room.liveType, liveState: room.liveState, userId: room.userId, roomId: room.roomId,
+            liveWatchedCount: room.liveWatchedCount, identityUpdatedAt: room.identityUpdatedAt, pinnedAt: room.pinnedAt
+        )
+    }
+}
+
 struct FavoriteMainView: View {
+    let streamTitles: TVDirectStreamTitles
+    @State private var titleRevision = 0
     @Environment(LiveViewModel.self) private var liveViewModel
     @Environment(AppState.self) private var appViewModel
     @Environment(\.scenePhase) private var scenePhase
@@ -24,6 +52,7 @@ struct FavoriteMainView: View {
     @State private var coveredRooms: [LiveModel]?
 
     private var favorites: AppFavoriteModel { appViewModel.favoriteViewModel }
+    private var displayedRooms: [LiveModel] { streamTitles.applying(to: favorites.roomList) }
 
     private var groupsByPlatform: Bool {
         AngelLiveFavoriteStyle(
@@ -32,7 +61,7 @@ struct FavoriteMainView: View {
     }
 
     private var favoriteSections: [FavoriteSection] {
-        let rooms = coveredRooms ?? favorites.roomList
+        let rooms = coveredRooms ?? displayedRooms
         let byPlatform = groupsByPlatform
         // 分组和播放器使用同一份全局顺序。收藏主键还支持以主播为身份及房间号缺失的情况。
         var seen = Set<FavoriteItem.ID>()
@@ -87,7 +116,11 @@ struct FavoriteMainView: View {
         .tvRoomCardFeedback(liveViewModel)
         .onChange(of: favorites.listVersion) { _, _ in
             // 慢请求在前台预算结束后仍会回写，播放列表也要跟随这些增量结果。
-            liveViewModel.roomList = favorites.roomList
+            liveViewModel.roomList = displayedRooms
+        }
+        .onChange(of: streamTitles) { _, _ in
+            titleRevision &+= 1
+            liveViewModel.roomList = displayedRooms
         }
         .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.favoriteRefresh)) { _ in
             // currentRoom 在卡片聚焦时就已赋值，不能用来判断播放器是否覆盖了列表。
@@ -106,7 +139,7 @@ struct FavoriteMainView: View {
         }
         .onAppear {
             isVisible = true
-            liveViewModel.roomList = favorites.roomList
+            liveViewModel.roomList = displayedRooms
             if firstLoad {
                 getViewStateAndFavoriteList()
                 firstLoad = false
@@ -162,12 +195,12 @@ struct FavoriteMainView: View {
             LiveCardView(
                 index: item.index,
                 currentLiveModel: item.room,
-                contentRevision: favorites.listVersion,
+                contentRevision: favorites.listVersion &+ titleRevision,
                 cardWidth: width,
                 coverHeight: coverHeight,
                 showsPinAction: true,
                 onCoverPresentationChange: { presented in
-                    coveredRooms = presented ? favorites.roomList : nil
+                    coveredRooms = presented ? displayedRooms : nil
                 },
                 showsPlatformBadge: !groupsByPlatform
             )
@@ -227,7 +260,9 @@ struct FavoriteMainView: View {
     // 空列表加载时仍保留两个焦点目标，遥控器可随时返回侧栏。
     private var emptyFavorites: some View {
         let hasError = favorites.shouldShowBlockingCloudError
-        let message = hasError ? cloudErrorExplanation : (syncMessage ?? "观看直播时添加收藏，就能在这里快速找到喜欢的主播。")
+        let hasSource = appViewModel.capabilities.hasAnyPlayableSource
+        let guidance = hasSource ? "观看时添加收藏，就能在这里快速找到喜欢的内容。" : "前往「平台」添加直播流链接、M3U 播放列表或订阅源。"
+        let message = hasError ? cloudErrorExplanation : (syncMessage ?? guidance)
         return FullUIEmptyStateView(
             icon: hasError ? .cloud : .star,
             tone: hasError ? .warning : .accent,
@@ -243,7 +278,7 @@ struct FavoriteMainView: View {
                 Button {
                     appViewModel.selection = 1
                 } label: {
-                    Label("去观看", systemImage: "play.fill")
+                    Label(hasSource ? "去观看" : "前往平台", systemImage: hasSource ? "play.fill" : "square.stack.3d.up.fill")
                 }
                 .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(hasError ? 0.08 : 0.18)))
                 .focusEffectDisabled()
@@ -284,10 +319,6 @@ struct FavoriteMainView: View {
                 isManualRefreshRunning = false
             } else {
                 await favorites.syncWithActor()
-            }
-            liveViewModel.roomList = favorites.roomList
-            if appViewModel.pluginAvailability.hasAvailablePlugins {
-                TopShelfManager.publish(favorites: favorites.roomList)
             }
         }
     }

@@ -15,8 +15,7 @@ enum TopShelfManager {
     private static var pending: [LiveModel]?
     private static var isPublishing = false
 
-    /// Capture the order on the main actor. During a write only the latest list
-    /// waits, including an empty list when FullUI is no longer available.
+    /// Capture the order on the main actor. During a write only the latest list waits.
     static func publish(favorites: [LiveModel]) {
         pending = favorites
         guard !isPublishing else { return }
@@ -47,7 +46,9 @@ private actor TopShelfSnapshotWriter {
 
         do {
             let store = TopShelfSnapshotStore(containerURL: container)
-            if try store.save(TopShelfSnapshot(favorites: favorites)) {
+            // A bookmark rename changes its display title without changing the favorite's identity.
+            let titles = TVDirectStreamTitles(bookmarks: StreamBookmarkService.shared.currentBookmarksSnapshot())
+            if try store.save(TopShelfSnapshot(favorites: titles.applying(to: favorites))) {
                 notifyContentChanged()
             }
         } catch {

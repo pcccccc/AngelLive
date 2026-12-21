@@ -191,13 +191,25 @@ public enum PlatformCapability {
     private static let playlistFeatures: Set<PlatformFeature> = [
         .categories, .rooms, .playback, .search, .roomDetail, .liveState
     ]
+    private static let directStreamFeatures: Set<PlatformFeature> = [
+        .categories, .rooms, .playback, .search, .roomDetail, .liveState
+    ]
+
+    // The native catalog can change independently of the plugin revision.
+    static func nativeFeatures(for liveType: LiveType, bookmarks: StreamBookmarkService = .shared) -> Set<PlatformFeature>? {
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) {
+            return bookmarks.currentBookmarksSnapshot().isEmpty ? [] : directStreamFeatures
+        }
+        if PlaylistPlatformIdentity.isPlaylist(liveType) {
+            return PlaylistInstanceStore.shared.instance(for: liveType) == nil ? [] : playlistFeatures
+        }
+        return nil
+    }
 
     public static func features(for liveType: LiveType) -> [(PlatformFeature, FeatureStatus)] {
-        // 不进缓存：实例可能稍后才被添加或同步到本设备。
-        if PlaylistPlatformIdentity.isPlaylist(liveType) {
-            let exists = PlaylistInstanceStore.shared.instance(for: liveType) != nil
+        if let features = nativeFeatures(for: liveType) {
             return PlatformFeature.allCases.map { feature in
-                (feature, exists && playlistFeatures.contains(feature) ? .available : .unavailable)
+                (feature, features.contains(feature) ? .available : .unavailable)
             }
         }
 
@@ -235,9 +247,8 @@ public enum PlatformCapability {
     }
 
     public static func status(for feature: PlatformFeature, liveType: LiveType) -> FeatureStatus {
-        if PlaylistPlatformIdentity.isPlaylist(liveType) {
-            return PlaylistInstanceStore.shared.instance(for: liveType) != nil && playlistFeatures.contains(feature)
-                ? .available : .unavailable
+        if let features = nativeFeatures(for: liveType) {
+            return features.contains(feature) ? .available : .unavailable
         }
         if feature == .vod { return vodStatus(for: liveType) }
         return legacyFeatures(for: liveType).first { $0.0 == feature }?.1 ?? .unavailable
@@ -282,6 +293,7 @@ public enum PlatformCapability {
     }
 
     private static func authRequirements(for liveType: LiveType) -> [PlatformFeature: FeatureAuthRequirement] {
+        if nativeFeatures(for: liveType) != nil { return [:] }
         guard let id = pluginID(for: liveType) else { return [:] }
         return sandboxFeatures(pluginID: id).auth
     }

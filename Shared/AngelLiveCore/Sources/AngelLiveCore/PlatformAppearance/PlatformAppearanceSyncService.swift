@@ -246,6 +246,9 @@ public actor PlatformAppearanceSyncService {
         if fullUIAvailable { Task { await sync() } }
     }
 
+    /// Controls appearance sync only. A unified host can enable it for native
+    /// sources without enabling plugin accounts or background plugin work.
+    /// Pausing preserves local appearance and the user's sync preference.
     public func setFullUIAvailable(_ available: Bool) async {
         guard !Task.isCancelled, available != fullUIAvailable else { return }
         fullUIAvailable = available

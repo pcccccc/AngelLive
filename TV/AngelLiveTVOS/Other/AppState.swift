@@ -10,12 +10,10 @@ import Observation
 import AngelLiveCore
 import AngelLiveDependencies
 
-/// 打开 TVPluginManagementView cover 时希望视图自动跑的安装动作。
-enum PluginManagementAutoAction: Sendable {
-    /// 走 PluginSourceSyncService.performOneClickInstall(从 CloudKit 已检测的源批量安装)。
+/// 安装由来源管理页发起，确保用户可以在同一页面确认或取消。
+enum PluginManagementAutoAction: Equatable, Sendable {
     case oneClickInstall
-    /// 走 deep link 安装(addSourceFromInput + 拉取索引 + installAll)。
-    case deepLinkInstall(input: String)
+    case installFromDeepLink(input: String)
 }
 
 @Observable
@@ -30,7 +28,18 @@ class AppState {
     ]
 
     var selection = 4
-    private(set) var homeRecommendationAvailability = HomeStartupTabPolicy.Availability.unconfirmed
+    private var hasPlaylists = false
+    private var hasDirectStreams = false
+    // Keep the saved recommendation preference while the initial catalog is loading.
+    private var hasHomeFeed: Bool?
+    var capabilities: ApplicationCapabilities {
+        ApplicationCapabilities(
+            hasInstalledPlugins: pluginAvailability.hasAvailablePlugins,
+            hasPlaylists: hasPlaylists,
+            hasDirectStreams: hasDirectStreams,
+            hasHomeFeed: pluginAvailability.hasAvailablePlugins && hasHomeFeed == true
+        )
+    }
     var favoriteViewModel: AppFavoriteModel
     var pluginAvailability: PluginAvailabilityService
     // These observable services own their own changes. Deferred construction allows
@@ -38,25 +47,16 @@ class AppState {
     @ObservationIgnored lazy var pluginSourceManager = PluginSourceManager()
     @ObservationIgnored lazy var pluginSourceSyncService = PluginSourceSyncService()
     @ObservationIgnored lazy var consentService = PluginInstallConsentService()
-    @ObservationIgnored lazy var bookmarkService = StreamBookmarkService()
-    @ObservationIgnored lazy var shellHistoryService = ShellHistoryService()
-    @ObservationIgnored lazy var remoteInputService = RemoteInputService(usesFullUI: { [weak self] in
-        self?.pluginAvailability.hasAvailablePlugins == true
-    })
+    @ObservationIgnored lazy var bookmarkService = StreamBookmarkService.shared
+    @ObservationIgnored lazy var remoteInputService = RemoteInputService()
     @ObservationIgnored lazy var danmuSettingsViewModel = DanmuSettingModel()
     @ObservationIgnored lazy var searchViewModel = SearchViewModel()
     var historyViewModel: HistoryModel
     @ObservationIgnored lazy var playerSettingsViewModel = PlayerSettingModel()
     @ObservationIgnored lazy var generalSettingsViewModel = GeneralSettingModel()
 
-    /// 控制 TVPluginManagementView 是否以 fullScreenCover 形式呈现。
-    /// 所有触发 consent 的路径(用户添加源、一键安装、deep link)在调 installAll 前都先把它置 true,
-    /// 让 cover 内的 alert 绑定生效,避免双重 alert 冲突
-    /// ("Attempt to present alert on view controller which is already presenting")。
-    var showPluginManagement: Bool = false
-
-    /// cover mount 后需要 TVPluginManagementView 自动执行的动作。
-    /// nil 表示用户手动打开的 cover,不做自动动作。
+    var isAddingSource = false
+    var showPluginManagement = false
     var pendingPluginManagementAction: PluginManagementAutoAction?
 
     init() {
@@ -67,19 +67,17 @@ class AppState {
         _ = pluginSourceManager
         _ = pluginSourceSyncService
         _ = consentService
-        _ = bookmarkService
-        _ = shellHistoryService
         _ = danmuSettingsViewModel
         _ = searchViewModel
         _ = playerSettingsViewModel
         _ = generalSettingsViewModel
         remoteInputService.start()
-        if pluginAvailability.hasAvailablePlugins {
-            // 用同一份本地快照决定首帧有哪些 Tab 和选中哪个 Tab。
-            selection = fullUIStartupSelection()
-            updateHomeRecommendationAvailability()
+        refreshCapabilities()
+        if capabilities.hasAnyPlayableSource {
+            let preferred = fullUIStartupSelection()
+            selection = preferred == 4 && !capabilities.hasInstalledPlugins ? 1 : preferred
         } else {
-            selection = 0
+            selection = 1
         }
 
         // 注入插件安装确认请求器
@@ -93,6 +91,10 @@ class AppState {
            UserDefaults.standard.object(forKey: "SimpleLive.Setting.ShowHomeRecommendation") as? Bool == false {
             return .favorites
         }
+        if preference == .recommended {
+            if !capabilities.hasInstalledPlugins { return .platforms }
+            if hasHomeFeed == false { return .favorites }
+        }
         return preference
     }
 
@@ -103,19 +105,37 @@ class AppState {
     }
 
     func rememberFullUITab(_ selection: Int) {
-        guard pluginAvailability.hasAvailablePlugins, let name = Self.fullUITabNames[selection],
+        guard let name = Self.fullUITabNames[selection],
               generalSettingsViewModel.tvLastVisitedTabRawValue != name else { return }
         generalSettingsViewModel.tvLastVisitedTabRawValue = name
     }
 
-    func updateHomeRecommendationAvailability() {
-        let supportsHomeFeed = pluginAvailability.hasAvailablePlugins && SandboxPluginCatalog
-            .availablePlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
-            .contains { PlatformCapability.supports(.homeFeed, for: $0.liveType) }
-        homeRecommendationAvailability = supportsHomeFeed ? .available : .unavailable
-        if homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: selection == 4) {
-            selection = 0
+    func refreshCapabilities() {
+        hasPlaylists = !PlaylistInstanceStore.shared.all().isEmpty
+        hasDirectStreams = !bookmarkService.currentBookmarksSnapshot().isEmpty
+        if !capabilities.hasInstalledPlugins { hasHomeFeed = nil }
+        if selection == 2 && !capabilities.supportsSearch {
+            selection = 1
+        } else if selection == 4 && !capabilities.hasInstalledPlugins {
+            selection = 1
         }
+    }
+
+    func refreshHomeFeedAvailability() async {
+        let revision = pluginAvailability.catalogRevision
+        let supported = await Self.supportsHomeFeed(installedIDs: pluginAvailability.installedPluginIds)
+        guard !Task.isCancelled, revision == pluginAvailability.catalogRevision else { return }
+        hasHomeFeed = supported
+        if selection == 4 && !capabilities.hasHomeFeed {
+            selection = capabilities.hasInstalledPlugins ? 0 : 1
+        }
+    }
+
+    @concurrent
+    private static func supportsHomeFeed(installedIDs: [String]) async -> Bool {
+        !installedIDs.isEmpty && SandboxPluginCatalog
+            .availablePlatforms(installedPluginIds: installedIDs)
+            .contains { PlatformCapability.supports(.homeFeed, for: $0.liveType) }
     }
 
 #if DEBUG
@@ -136,9 +156,14 @@ class AppState {
     var pendingDeepLinkRoom: LiveModel?
     var showDeepLinkPlayer = false
 
-    /// 解析 Deep Link URL
-    /// URL 格式: simplelive://room/{platform}/{roomId}?userId={userId}
     func handleDeepLink(url: URL) {
+        if case let .installSource(input) = AngelLiveDeepLink.parse(url) {
+            pendingPluginManagementAction = .installFromDeepLink(input: input)
+            if !isAddingSource && !showDeepLinkPlayer { showPluginManagement = true }
+            return
+        }
+
+        // Top Shelf 继续使用独立的房间链接。
         guard url.scheme == "simplelive",
               url.host == "room" else {
             return

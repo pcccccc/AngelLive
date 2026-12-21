@@ -8,12 +8,21 @@ struct TVPlatformCapabilitySheet: View {
 
     var body: some View {
         TVPlatformCapabilityContent(snapshot: currentSnapshot)
-            .task { await app.pluginSourceManager.refreshAvailableUpdates() }
+            .task {
+                guard nativeSummary == nil, app.capabilities.hasInstalledPlugins else { return }
+                await app.pluginSourceManager.refreshAvailableUpdates()
+            }
+    }
+
+    private var nativeSummary: String? {
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) { return DirectStreamPlatformIdentity.platformDescription }
+        if PlaylistPlatformIdentity.isPlaylist(liveType) { return "播放列表" }
+        return nil
     }
 
     private var currentSnapshot: TVPlatformCapabilityContent.Snapshot {
         let manager = app.pluginSourceManager
-        let id = SandboxPluginCatalog.platform(for: liveType)?.pluginId
+        let id = nativeSummary == nil ? SandboxPluginCatalog.platform(for: liveType)?.pluginId : nil
         let installedVersion: String? = id.flatMap { manager.installedVersion(for: $0) }
         let latestVersion: String? = id.flatMap { manager.latestVersion(for: $0) }
         let changelog: [String] = id.flatMap { manager.latestRemoteItemsByPluginId[$0]?.changelog } ?? []
@@ -24,7 +33,8 @@ struct TVPlatformCapabilitySheet: View {
                                                        auth: .init(level: auth.level, reason: auth.reason))
         }
         return .init(name: LiveParseTools.getLivePlatformName(liveType), installedVersion: installedVersion,
-                     latestVersion: latestVersion, hasUpdate: hasUpdate, changelog: changelog, features: features)
+                     latestVersion: latestVersion, hasUpdate: hasUpdate, changelog: changelog, features: features,
+                     nativeSummary: nativeSummary)
     }
 }
 
@@ -43,8 +53,10 @@ struct TVPlatformCapabilityContent: View {
         let hasUpdate: Bool
         let changelog: [String]
         let features: [Feature]
+        var nativeSummary: String? = nil
 
         var summary: String {
+            if let nativeSummary { return nativeSummary }
             let version = installedVersion.map { "当前版本 \($0)" } ?? "未安装"
             guard let latestVersion else { return "\(version) · 更新状态未知" }
             return "\(version) · " + (hasUpdate ? "可更新至 \(latestVersion)" : "最新版本 \(latestVersion)")
@@ -78,11 +90,11 @@ struct TVPlatformCapabilityContent: View {
                                     HStack(spacing: 12) {
                                         Text(item.feature.displayName)
                                         if let badge = item.auth.level.badgeTitle {
-                                            Text(badge).font(.system(size: 22, weight: .medium))
+                                            Text(badge).font(TVFullUIType.cardMeta)
                                         }
                                     }
                                     if item.auth.level != .none, let reason = item.auth.reason {
-                                        Text(reason).font(.system(size: 22))
+                                        Text(reason).font(TVFullUIType.cardMeta)
                                     }
                                 }
                                 Spacer(minLength: 16)
@@ -104,7 +116,7 @@ struct TVPlatformCapabilityContent: View {
         .padding(32)
         .frame(maxWidth: 1120)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial)
+        .background(.thinMaterial)
         .environment(\.colorScheme, .dark)
         .focusSection()
         .onAppear { closeFocused = true }

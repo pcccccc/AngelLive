@@ -22,33 +22,6 @@ enum ErrorViewPresentationStyle {
             return symbolName
         }
     }
-
-    var tint: Color {
-        switch self {
-        case .error:
-            return .orange
-        case .empty(_, let tint):
-            return tint
-        }
-    }
-
-    var symbolSize: CGFloat {
-        switch self {
-        case .error:
-            return 36
-        case .empty:
-            return 32
-        }
-    }
-
-    var shadowOpacity: Double {
-        switch self {
-        case .error:
-            return 0.16
-        case .empty:
-            return 0.08
-        }
-    }
 }
 
 enum ErrorViewLayout {
@@ -73,7 +46,6 @@ struct ErrorView: View {
     let onLogin: (() -> Void)?
 
     @State private var showCopiedAlert = false
-    @Environment(\.usesFullUI) private var usesFullUI
     @State private var showingSupportDiagnostics = false
     @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
 
@@ -125,7 +97,7 @@ struct ErrorView: View {
 
     var body: some View {
         Group {
-            if usesFullUI, case .empty(let symbol, _) = style,
+            if case .empty(let symbol, _) = style,
                (curlCommand ?? "").isEmpty, (detailMessage ?? "").isEmpty {
                 switch layout {
                 case .fill:
@@ -150,27 +122,9 @@ struct ErrorView: View {
             Text("CURL 命令已复制到剪贴板")
         }
         .sheet(isPresented: $showingSupportDiagnostics) {
-            Group {
-                if usesFullUI {
-                    NavigationStack { SupportDiagnosticsView() }
-                        .macSettingsSheetPresentation()
-                } else {
-                    NavigationStack {
-                        SupportDiagnosticsView()
-                            .toolbar {
-                                ToolbarItem(placement: .primaryAction) {
-                                    Button("关闭", systemImage: "xmark") {
-                                        showingSupportDiagnostics = false
-                                    }
-                                    .labelStyle(.iconOnly)
-                                    .help("关闭问题诊断")
-                                    .keyboardShortcut(.cancelAction)
-                                }
-                            }
-                    }
-                }
-            }
-            .frame(minWidth: 600, idealWidth: 640, minHeight: 520, idealHeight: 560)
+            NavigationStack { SupportDiagnosticsView() }
+                .macSettingsSheetPresentation()
+                .frame(minWidth: 600, idealWidth: 640, minHeight: 520, idealHeight: 560)
         }
     }
 
@@ -228,14 +182,10 @@ struct ErrorView: View {
     private var heroCard: some View {
         VStack(spacing: 18) {
             VStack(spacing: 12) {
-                if usesFullUI {
-                    AngelLiveKubaiBadgeIcon(
-                        isErrorStyle ? .triangleAlert : AngelLiveKubaiBadgeIcon.mapSFSymbol(style.symbolName),
-                        tone: isErrorStyle ? .warning : fullUIEmptyTone(for: style.symbolName), size: 52
-                    )
-                } else {
-                    iconView
-                }
+                AngelLiveKubaiBadgeIcon(
+                    isErrorStyle ? .triangleAlert : AngelLiveKubaiBadgeIcon.mapSFSymbol(style.symbolName),
+                    tone: isErrorStyle ? .warning : fullUIEmptyTone(for: style.symbolName), size: 52
+                )
 
                 VStack(spacing: 10) {
                     Text(title)
@@ -266,22 +216,13 @@ struct ErrorView: View {
                 HStack(spacing: 10) {
                     actionButtons
                 }
-                .controlSize(usesFullUI ? .regular : .large)
+                .controlSize(.regular)
                 .padding(.top, 4)
             }
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 26)
         .frame(maxWidth: .infinity)
-    }
-
-    private var iconView: some View {
-        Image(systemName: style.symbolName)
-            .font(.system(size: style.symbolSize, weight: .semibold))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(style.tint)
-            .shadow(color: style.tint.opacity(style.shadowOpacity), radius: 10, x: 0, y: 4)
-            .frame(minWidth: style.symbolSize + 4, minHeight: style.symbolSize + 4)
     }
 
     private var blockBackground: some View {
@@ -357,7 +298,7 @@ struct ErrorView: View {
                 )
             }
             .buttonStyle(.borderedProminent)
-            .tint(usesFullUI ? AppConstants.Colors.accent : .green)
+            .tint(AppConstants.Colors.accent)
         }
 
         if supportDiagnosticsEnabled, isErrorStyle {
@@ -383,13 +324,11 @@ struct ErrorView: View {
             }
             .accessibilityLabel(isRetrying ? "正在加载" : "重试")
 
-            if usesFullUI && showLoginButton && onLogin != nil {
+            if showLoginButton && onLogin != nil {
                 retryButton.buttonStyle(.bordered)
-            } else if usesFullUI {
-                retryButton.buttonStyle(.borderedProminent)
-                    .tint(AppConstants.Colors.accent)
             } else {
                 retryButton.buttonStyle(.borderedProminent)
+                    .tint(AppConstants.Colors.accent)
             }
         }
     }
@@ -442,7 +381,6 @@ extension ErrorView {
         detailMessage: """
 网络请求超时
 ==================== 网络请求详情 ====================
-URL: https://api.example.com/...
 方法: GET
 """,
         onRetry: {}

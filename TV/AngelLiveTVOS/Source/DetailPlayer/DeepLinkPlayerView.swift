@@ -20,7 +20,6 @@ struct DeepLinkPlayerView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.usesFullUI) private var usesFullUI
 
     var body: some View {
         Group {
@@ -42,27 +41,19 @@ struct DeepLinkPlayerView: View {
                 .environment(viewModel)
                 .environment(appViewModel)
                 .edgesIgnoringSafeArea(.all)
-                .frame(width: usesFullUI ? nil : 1920, height: usesFullUI ? nil : 1080)
             }
         }
-        .fullUIArcLoadingStyle(isEnabled: appViewModel.pluginAvailability.hasAvailablePlugins)
+        .fullUIArcLoadingStyle()
         .task {
             await loadRoomInfo()
         }
-        .onExitCommand(perform: usesFullUI ? nil : {
-            if shortDramaRoom == nil && vodRoom == nil { cleanupAndDismiss() }
-        })
-        .tvFullUIBackCommand(enabled: usesFullUI && (isLoading || errorMessage != nil)) { cleanupAndDismiss() }
+        .tvFullUIBackCommand(enabled: isLoading || errorMessage != nil) { cleanupAndDismiss() }
     }
 
     private var loadingView: some View {
         VStack(spacing: 16) {
             ProgressView()
-                .fullUIArcLoadingStyle(
-                    isEnabled: appViewModel.pluginAvailability.hasAvailablePlugins,
-                    size: 64, lineWidth: 2.5
-                )
-                .scaleEffect(appViewModel.pluginAvailability.hasAvailablePlugins ? 1 : 2)
+                .fullUIArcLoadingStyle(size: 64, lineWidth: 2.5)
                 .tint(.white)
             Text("正在获取直播信息...")
                 .font(.headline)
@@ -105,7 +96,7 @@ struct DeepLinkPlayerView: View {
             return
         }
 
-        if usesFullUI, TVVodRoute.matches(room: room, appViewModel: appViewModel) {
+        if TVVodRoute.matches(room: room, appViewModel: appViewModel) {
             vodRoom = room
             isLoading = false
             return
@@ -123,18 +114,13 @@ struct DeepLinkPlayerView: View {
             guard !Task.isCancelled else { return }
 
             // 检查是否正在直播
-            guard latestInfo.liveState == "1" else {
-                errorMessage = "主播已下播"
+            guard latestInfo.liveState == LiveState.live.rawValue else {
+                errorMessage = "当前内容暂时无法播放"
                 isLoading = false
                 return
             }
 
-            // 添加到历史记录（ShellUI 保持原有写入行为）
-            if usesFullUI {
-                appViewModel.historyViewModel.addHistory(room: latestInfo)
-            } else if !appViewModel.historyViewModel.watchList.contains(where: { latestInfo.roomId == $0.roomId }) {
-                appViewModel.historyViewModel.watchList.insert(latestInfo, at: 0)
-            }
+            appViewModel.historyViewModel.addHistory(room: latestInfo)
 
             // 创建 RoomInfoViewModel
             roomInfoViewModel = RoomInfoViewModel(
@@ -147,7 +133,8 @@ struct DeepLinkPlayerView: View {
             isLoading = false
 
         } catch {
-            errorMessage = "获取直播信息失败：\(error.localizedDescription)"
+            guard !Task.isCancelled else { return }
+            errorMessage = error.liveParseMessage
             isLoading = false
         }
     }

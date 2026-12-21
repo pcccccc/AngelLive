@@ -9,48 +9,6 @@ import AngelLiveCore
 import SwiftUI
 
 struct AboutUSView: View {
-    @Environment(AppState.self) private var appViewModel
-
-    private var presentsFullUI: Bool {
-        appViewModel.pluginAvailability.hasAvailablePlugins
-    }
-
-    var body: some View {
-        if presentsFullUI {
-            TVFullUIAboutView()
-        } else {
-            legacyAboutView
-        }
-    }
-
-    private var legacyAboutView: some View {
-        VStack {
-            HStack(spacing: 15) {
-                Text("Angel Live")
-                    .font(.title)
-                Text("v: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")
-                    .padding(.top, 30)
-            }
-            Spacer()
-            Text("项目地址&问题反馈:")
-            HStack {
-                VStack {
-                    Text("Github:")
-                    Image("qrcode-github")
-                }
-                VStack {
-                    Text("Telegram:")
-                    Image("qrcode-telegram")
-                }
-            }
-            .padding(.top, 20)
-            Spacer()
-            Text("本软件完全免费，仅用于学习交流编程技术，严禁将本项目用于商业目的。如有任何商业行为，均与本项目无关！")
-        }
-    }
-}
-
-private struct TVFullUIAboutView: View {
     var body: some View {
         VStack(spacing: 16) {
             VStack(spacing: 8) {
@@ -118,5 +76,4 @@ private struct TVAboutQRCodeCard: View {
 
 #Preview {
     AboutUSView()
-        .environment(AppState())
 }

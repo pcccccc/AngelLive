@@ -13,6 +13,39 @@ struct PersistentSyncRetryCoordinatorTests {
         #expect(fixture.coordinator.pendingMetadataForTesting().isEmpty)
     }
 
+    @Test("Favorite sync survives plugin removal and cannot restart persisted plugin operations")
+    func favoriteOnlyReplay() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.stateURL.deletingLastPathComponent()) }
+        let coordinator = fixture.coordinator
+        coordinator.setFullUIEnabled(true)
+        coordinator.startFavoriteSyncIfNeeded()
+        await coordinator.resumePendingOperations()
+        let credential = try coordinator.enqueueCredentialUpload(
+            pluginID: "fixture.plugin",
+            version: .init(metadataRevision: "revision", updatedAt: nil, state: nil, isPresent: false)
+        )
+        try coordinator.enqueuePluginSources(revision: 1, digest: "fixture")
+        coordinator.setFullUIEnabled(false)
+        let room = Self.room(namespace: DirectStreamPlatformIdentity.rawValue, roomID: "stream-a")
+        let revision = try await coordinator.recordFavoriteRemoval(room)
+        #expect(coordinator.pendingFavoriteZoneDeleteIntents().first?.revision == revision)
+        #expect(revision != nil)
+        try await coordinator.flush()
+
+        let executor = MockPersistentSyncExecutor(mode: .scope("account-a"), execution: .complete)
+        let restored = PersistentSyncRetryCoordinator(executor: executor, stateURL: fixture.stateURL, now: Date.init)
+        restored.startFavoriteSyncIfNeeded()
+        await restored.resumePendingOperations()
+        let pluginWork = restored.pendingMetadataForTesting().filter { $0.domain != .favoriteLegacyDelete }
+        #expect(pluginWork.count == 2)
+        #expect(pluginWork.contains { $0.revision == credential })
+        _ = await restored.runNowAndCollectFailures(revisions: pluginWork.map(\.revision))
+        #expect(await executor.executionCount() == 0)
+        #expect(restored.pendingFavoriteZoneDeleteIntents().first?.revision == revision)
+        try await restored.flush()
+    }
+
     @Test("Persisted metadata contains no credential or source values")
     func metadataContainsNoSecrets() async throws {
         let fixture = try Fixture(mode: .scope("account-a"), execution: .paused)

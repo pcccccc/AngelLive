@@ -11,18 +11,6 @@ import AngelLiveDependencies
 import SharedAssets
 
 struct OpenSourceListView: View {
-    var usesFullUI = false
-
-    var body: some View {
-        if usesFullUI {
-            TVFullUILicenseList()
-        } else {
-            LegacyLicenseList()
-        }
-    }
-}
-
-private struct TVFullUILicenseList: View {
     @State private var path: [Int] = []
     @State private var packages: AcknowList?
     @State private var loadFailed = false
@@ -75,21 +63,6 @@ private struct TVFullUILicenseList: View {
             }
         } else {
             ProgressView("正在读取开源许可…")
-        }
-    }
-}
-
-private struct LegacyLicenseList: View {
-    @State var acknowList: AcknowList = {
-        let url = Bundle.main.url(forResource: "Package", withExtension: "resolved")
-        let data = try? Data(contentsOf: url!)
-        let acknowList = try? AcknowPackageDecoder().decode(from: data!)
-        return acknowList!
-    }()
-
-    var body: some View {
-        VStack {
-            AcknowListSwiftUIView(acknowList: acknowList)
         }
     }
 }

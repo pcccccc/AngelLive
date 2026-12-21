@@ -10,6 +10,17 @@ import SharedAssets
 import AngelLiveDependencies
 import AngelLiveCore
 
+/// 与平台目录一起在后台解析，搜索页不在主线程扫描插件清单。
+nonisolated struct IOSRoomSearchCatalog: Equatable, Sendable {
+    let keywords: [LiveParseJSPlatform]
+    let shares: [LiveParseJSPlatform]
+
+    init(platforms: [LiveParseJSPlatform] = []) {
+        keywords = platforms.filter { PlatformCapability.supports(.search, for: $0.liveType) }
+        shares = platforms.filter { PlatformCapability.supports(.shareResolve, for: $0.liveType) }
+    }
+}
+
 struct PlatformRoomSearchView: View {
     let platform: Platformdescription
     @State private var viewModel = SearchViewModel()
@@ -26,8 +37,8 @@ struct PlatformRoomSearchView: View {
         // An update can change capabilities without changing the installed plugin IDs.
         _ = pluginAvailability.catalogRevision
         let isInstalled = pluginAvailability.isPluginInstalled(for: platform.pluginId)
-        let isPlaylist = PlaylistPlatformIdentity.isPlaylist(platform.liveType)
-        guard isInstalled || isPlaylist else { return [] }
+        guard isInstalled || PlaylistPlatformIdentity.isPlaylist(platform.liveType)
+            || DirectStreamPlatformIdentity.isDirectStream(platform.liveType) else { return [] }
         return RoomSearchKind.platformOptions(for: platform.liveType)
     }
 }
@@ -35,25 +46,29 @@ struct PlatformRoomSearchView: View {
 struct SearchView: View {
     @Environment(SearchViewModel.self) private var viewModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(\.applicationCapabilities) private var capabilities
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchRequest = SearchRequestModel.makeLiveModel()
     @State private var selectedSearchPluginID: String?
-    @State private var searchPlatformOptions: [LiveParseJSPlatform] = []
+    @State private var submittedStreamSearch: RoomSearchRequest?
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     @FocusState private var platformFieldFocused: Bool
     private var horizontalPadding: CGFloat { horizontalSizeClass == .regular ? 20 : 16 }
-    @State private var platformSearchKind: RoomSearchKind = .keyword
+    @State private var selectedKind: RoomSearchKind
 
     private let platform: Platformdescription?
+    private let catalog: IOSRoomSearchCatalog
 
     /// 共享导航状态 - 在旋转时保持稳定，避免重复请求API
     @State private var navigationState = LiveRoomNavigationState()
     /// 共享命名空间 - 用于 zoom 过渡动画
     @Namespace private var roomTransitionNamespace
 
-    init(platform: Platformdescription? = nil) {
+    init(platform: Platformdescription? = nil, catalog: IOSRoomSearchCatalog = .init()) {
         self.platform = platform
+        self.catalog = catalog
+        _selectedKind = State(initialValue: platform == nil ? .share : .keyword)
     }
 
     var body: some View {
@@ -78,24 +93,14 @@ struct SearchView: View {
     }
 
     private var searchPrompt: String {
-        if platform != nil {
-            return activePlatformSearchKind == .share
-                ? String(localized: "输入分享链接或口令")
-                : String(localized: "搜索主播名或直播间标题")
+        if activeSearchKind == .share {
+            return platform == nil ? String(localized: "输入链接、分享口令或房间号") : String(localized: "输入分享链接或口令")
         }
-
-        switch viewModel.searchTypeIndex {
-        case 0:
-            return "输入链接、分享口令或房间号..."
-        case 1:
-            return "输入关键词搜索..."
-        default:
-            return "搜索直播间..."
-        }
+        return String(localized: "输入关键词搜索")
     }
 
-    private var searchPlatformFeature: PlatformFeature {
-        viewModel.searchTypeIndex == 1 ? .search : .shareResolve
+    private var searchPlatformOptions: [LiveParseJSPlatform] {
+        activeSearchKind == .share ? catalog.shares : catalog.keywords
     }
 
     private var searchPlatformSelection: Binding<String?> {
@@ -111,18 +116,21 @@ struct SearchView: View {
             ?? selectedSearchPluginID
     }
 
-    private var platformSearchKinds: [RoomSearchKind] {
-        guard let platform else { return [] }
-        return PlatformRoomSearchView.availableSearchKinds(for: platform, pluginAvailability: pluginAvailability)
+    private var searchKinds: [RoomSearchKind] {
+        if let platform {
+            return PlatformRoomSearchView.availableSearchKinds(for: platform, pluginAvailability: pluginAvailability)
+        }
+        var kinds = [RoomSearchKind]()
+        if capabilities.hasInstalledPlugins, !catalog.shares.isEmpty { kinds.append(.share) }
+        if capabilities.hasPlaylists || capabilities.hasDirectStreams || !catalog.keywords.isEmpty {
+            kinds.append(.keyword)
+        }
+        return kinds
     }
 
-    private var activePlatformSearchKind: RoomSearchKind? {
-        let kinds = platformSearchKinds
-        return kinds.contains(platformSearchKind) ? platformSearchKind : kinds.first
-    }
-
-    private var platformSearchKindSelection: Binding<RoomSearchKind> {
-        Binding(get: { platformSearchKind }, set: selectPlatformSearchKind)
+    private var activeSearchKind: RoomSearchKind? {
+        let kinds = searchKinds
+        return kinds.contains(selectedKind) ? selectedKind : kinds.first
     }
 
     @ViewBuilder
@@ -142,7 +150,13 @@ struct SearchView: View {
     private var searchContent: some View {
         @Bindable var viewModel = viewModel
         let content = Group {
-            if platform == nil {
+            if activeSearchKind == nil {
+                FullUIEmptyStateView(
+                    icon: .search, tone: .neutral, surface: .page,
+                    title: "暂时无法搜索",
+                    message: "当前来源不支持搜索。"
+                )
+            } else if platform == nil {
                 searchLayout
                     .searchable(
                         text: $viewModel.searchText,
@@ -150,7 +164,7 @@ struct SearchView: View {
                         prompt: searchPrompt
                     )
                     .onSubmit(of: .search) { performSearch() }
-            } else if activePlatformSearchKind != nil {
+            } else {
                 VStack(spacing: 0) {
                     HStack {
                         KubaiLineIcon(.search, progress: 0, size: 18, strokeWidth: 2.1,
@@ -180,12 +194,6 @@ struct SearchView: View {
                     searchLayout
                 }
                 .onAppear { platformFieldFocused = !searchRequest.hasSearched }
-            } else {
-                FullUIEmptyStateView(
-                    icon: .search, tone: .neutral, surface: .page,
-                    title: "暂时无法搜索",
-                    message: "当前平台的搜索功能不可用。"
-                )
             }
         }
         .navigationTitle(searchTitle)
@@ -195,24 +203,19 @@ struct SearchView: View {
                 searchRequest.clear()
             }
         }
-        .onChange(of: viewModel.searchTypeIndex) { _, _ in
-            guard platform == nil else { return }
+        .onChange(of: activeSearchKind) { _, kind in
             searchRequest.clear()
-            refreshSearchPlatformOptions()
+            if platform != nil { viewModel.searchText = "" }
+            if kind == nil { platformFieldFocused = false }
         }
-        .onChange(of: pluginAvailability.catalogRevision) { _, _ in
-            refreshSearchPlatformOptions()
+        .onChange(of: searchPlatformOptions) { _, options in
+            guard let selectedSearchPluginID,
+                  !options.contains(where: { $0.pluginId == selectedSearchPluginID }) else { return }
+            // 所选来源移除后不自动把原查询发送给其他来源。
+            self.selectedSearchPluginID = nil
+            searchRequest.clear()
         }
-        .onChange(of: platformSearchKinds, initial: true) { _, kinds in
-            guard platform != nil, !kinds.contains(platformSearchKind) else { return }
-            if let kind = kinds.first {
-                selectPlatformSearchKind(kind)
-            } else {
-                resetPlatformSearch()
-                platformFieldFocused = false
-            }
-        }
-        .onAppear { refreshSearchPlatformOptions() }
+        .onChange(of: StreamBookmarkService.shared.bookmarks, refreshStreamSearch)
         .onDisappear { searchRequest.cancel() }
         .sheet(item: $authenticationRecoveryRequest) { request in
             NavigationStack {
@@ -226,28 +229,22 @@ struct SearchView: View {
     }
 
     private var searchLayout: some View {
-        @Bindable var viewModel = viewModel
-        return GeometryReader { geometry in
+        GeometryReader { geometry in
             VStack(spacing: 0) {
-                if platform == nil {
-                    searchTypePicker(selection: $viewModel.searchTypeIndex) {
-                        ForEach(viewModel.searchTypeArray.indices, id: \.self) { index in
-                            Text(index == 0 ? "链接/口令" : "关键词（不推荐）")
-                                .tag(index)
+                if searchKinds.count > 1 {
+                    searchTypePicker(selection: $selectedKind) {
+                        ForEach(searchKinds, id: \.self) { kind in
+                            Text(kind == .share ? "链接/口令" : "关键词")
+                                .tag(kind)
                         }
                     }
+                }
+                if platform == nil && !searchPlatformOptions.isEmpty {
                     SearchPlatformFilter(
                         platforms: searchPlatformOptions,
                         selection: searchPlatformSelection
                     )
                     .padding(.horizontal, horizontalPadding)
-                } else if platformSearchKinds.count > 1 {
-                    searchTypePicker(selection: platformSearchKindSelection) {
-                        ForEach(platformSearchKinds, id: \.self) { kind in
-                            Text(kind == .share ? "链接/口令" : "关键词")
-                                .tag(kind)
-                        }
-                    }
                 }
 
                 Group {
@@ -284,12 +281,10 @@ struct SearchView: View {
     }
 
     private var searchEmptyMessage: String {
-        guard platform != nil else {
-            return "支持分享链接、口令或房间号直达，也可以尝试搜索主播名和直播间标题。"
+        if activeSearchKind == .share {
+            return platform == nil ? String(localized: "输入分享链接、口令或房间号。") : String(localized: "粘贴当前平台的分享链接或口令。")
         }
-        return activePlatformSearchKind == .share
-            ? String(localized: "粘贴当前平台的分享链接或口令。")
-            : String(localized: "输入主播名或直播间标题开始搜索。")
+        return String(localized: "输入名称或标题开始搜索。")
     }
 
     @ViewBuilder
@@ -322,15 +317,17 @@ struct SearchView: View {
 
     private var searchNoResultsMessage: String {
         if platform != nil {
-            return activePlatformSearchKind == .share
+            return activeSearchKind == .share
                 ? String(localized: "请检查分享链接或口令是否属于当前平台。")
-                : String(localized: "换个主播名或直播间标题试试。")
+                : String(localized: "换个名称或标题试试。")
         }
 
         if let selectedSearchPlatformName {
             return String(localized: "当前筛选平台：\(selectedSearchPlatformName)。换个关键词试试，或切换平台后重试。")
         }
-        return String(localized: "换个关键词试试，或者直接粘贴分享链接和房间号，也可以切换平台筛选。")
+        return activeSearchKind == .share
+            ? String(localized: "请检查分享链接、口令或房间号。")
+            : String(localized: "换个关键词试试，也可以切换平台筛选。")
     }
 
     
@@ -448,32 +445,30 @@ struct SearchView: View {
     }
 
     private func performSearch() {
-        let kind: RoomSearchKind
-        let pluginID: String?
-        if let platform {
-            guard let activePlatformSearchKind else { return }
-            kind = activePlatformSearchKind
-            pluginID = platform.pluginId
-        } else {
-            kind = viewModel.searchTypeIndex == 1 ? .keyword : .share
-            pluginID = selectedSearchPluginID
-        }
-
-        hideKeyboard()
+        guard let kind = activeSearchKind else { return }
+        let pluginID = platform?.pluginId ?? selectedSearchPluginID
         let input = viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
+        hideKeyboard()
+
+        // 直链可按私有标题或地址搜索，诊断不记录这类输入。
+        let includesStreams = kind == .keyword && (pluginID.map(DirectStreamPlatformIdentity.isDirectStream) ?? capabilities.hasDirectStreams)
+        if includesStreams != (submittedStreamSearch != nil) {
+            searchRequest.cancel()
+            searchRequest = includesStreams ? SearchRequestModel(fetchOutcome: { request in
+                try await LiveService.searchRoomsWithOutcome(
+                    keyword: request.input, page: request.page, pluginID: request.pluginID
+                )
+            }) : .makeLiveModel()
+        }
+        submittedStreamSearch = includesStreams ? RoomSearchRequest(input: input, kind: kind, page: 1, pluginID: pluginID) : nil
         searchRequest.submit(input: input, kind: kind, pluginID: pluginID)
     }
 
-    private func selectPlatformSearchKind(_ kind: RoomSearchKind) {
-        guard kind != platformSearchKind else { return }
-        platformSearchKind = kind
-        resetPlatformSearch()
-    }
-
-    private func resetPlatformSearch() {
-        viewModel.searchText = ""
-        searchRequest.clear()
+    private func refreshStreamSearch(_ old: [StreamBookmark], _ new: [StreamBookmark]) {
+        guard let request = submittedStreamSearch, searchRequest.hasSearched,
+              !old.elementsEqual(new, by: { $0.id == $1.id && $0.title == $1.title && $0.url == $1.url }) else { return }
+        searchRequest.submit(input: request.input, kind: request.kind, pluginID: request.pluginID)
     }
 
     private func updateSelectedSearchPlatform(_ pluginID: String?) {
@@ -486,20 +481,6 @@ struct SearchView: View {
         }
 
         performSearch()
-    }
-
-    private func refreshSearchPlatformOptions() {
-        guard platform == nil else { return }
-        searchPlatformOptions = SandboxPluginCatalog.availablePlatforms().filter {
-            PlatformCapability.supports(searchPlatformFeature, for: $0.liveType)
-        }
-
-        guard let selectedSearchPluginID,
-              !searchPlatformOptions.contains(where: { $0.pluginId == selectedSearchPluginID }) else {
-            return
-        }
-
-        updateSelectedSearchPlatform(nil)
     }
 
     private func hideKeyboard() {
@@ -565,4 +546,6 @@ private struct SearchPlatformFilter: View {
 
 #Preview {
     SearchView()
+        .environment(SearchViewModel())
+        .environment(PluginAvailabilityService())
 }

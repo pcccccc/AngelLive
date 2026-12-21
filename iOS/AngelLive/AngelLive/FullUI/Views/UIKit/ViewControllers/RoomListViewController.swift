@@ -416,8 +416,11 @@ class RoomListViewController: UIViewController {
     }
 
     private func platformEmptyContent(isRetrying: Bool) -> some View {
-        FullUIEmptyStateView(
-            icon: .tv, tone: .neutral, surface: .page, title: "暂无直播", message: "换个分类看看，或稍后再试"
+        let direct = viewModel.map { DirectStreamPlatformIdentity.isDirectStream($0.platform.liveType) } ?? false
+        return FullUIEmptyStateView(
+            icon: direct ? .link : .tv, tone: .neutral, surface: .page,
+            title: direct ? "暂无直链" : "暂无直播",
+            message: direct ? "添加直链后，即可在这里播放。" : "换个分类看看，或稍后再试"
         ) {
             Button {
                 guard !isRetrying else { return }
@@ -686,7 +689,7 @@ extension RoomListViewController: UICollectionViewDelegate {
                     }
                 }
             }
-            return [action]
+            return menu.addingDirectStreamActions(to: [action], for: room, presenter: self, toast: self?.toastPresenter)
         }
     }
 

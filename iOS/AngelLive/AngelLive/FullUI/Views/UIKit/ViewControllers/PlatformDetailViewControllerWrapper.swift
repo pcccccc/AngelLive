@@ -38,17 +38,21 @@ struct PlatformDetailViewControllerWrapper: View {
                         } label: {
                             FullUIKubaiLineTemplateImages.shared.image(.search, displayScale: displayScale)
                         }
-                        .accessibilityLabel(searchKinds.contains(.share) ? "搜索直播间" : "搜索主播和直播间")
+                        .accessibilityLabel(DirectStreamPlatformIdentity.isDirectStream(platform.liveType)
+                            ? "搜索直链" : (searchKinds.contains(.share) ? "搜索直播间" : "搜索主播和直播间"))
                     }
 
                     LiveRoomDensityToolbarMenu()
 
-                    Button {
-                        showCapabilitySheet = true
-                    } label: {
-                        FullUIKubaiLineTemplateImages.shared.image(.info, displayScale: displayScale)
+                    if !DirectStreamPlatformIdentity.isDirectStream(platform.liveType),
+                       !PlaylistPlatformIdentity.isPlaylist(platform.liveType) {
+                        Button {
+                            showCapabilitySheet = true
+                        } label: {
+                            FullUIKubaiLineTemplateImages.shared.image(.info, displayScale: displayScale)
+                        }
+                        .accessibilityLabel("插件信息")
                     }
-                    .accessibilityLabel("插件信息")
                 }
             }
             .sheet(isPresented: $showCapabilitySheet) {

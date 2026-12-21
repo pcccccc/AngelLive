@@ -206,12 +206,17 @@ class FavoriteListViewController: UIViewController {
     }
 
     private func updateFilteredSections() {
+        let sections = viewModel.groupedRoomList.map { section in
+            var current = section
+            current.roomList = section.roomList.refreshingDirectStreamTitles()
+            return current
+        }
         let nextSections: [FavoriteLiveSectionModel]
         if searchText.isEmpty {
-            nextSections = viewModel.groupedRoomList
+            nextSections = sections
         } else {
             let keyword = searchText.lowercased()
-            nextSections = viewModel.groupedRoomList.compactMap { section in
+            nextSections = sections.compactMap { section in
                 let rooms = section.roomList.filter { room in
                     room.userName.lowercased().contains(keyword) ||
                     room.roomTitle.lowercased().contains(keyword)
@@ -465,7 +470,7 @@ extension FavoriteListViewController: UICollectionViewDelegate {
             guard let raw = room.liveState, let state = LiveState(rawValue: raw) else { return true }
             return state != .close
         }()
-        if isLive || VodRouting.declaresVod(room) || ShortDramaRouting.isShortDrama(room)
+        if room.isDirectStreamRoom || isLive || VodRouting.declaresVod(room) || ShortDramaRouting.isShortDrama(room)
             || PlatformHostBehavior.isPlayableRoom(room) {
             navigationState.navigate(to: room)
         } else {
@@ -506,7 +511,7 @@ extension FavoriteListViewController: UICollectionViewDelegate {
                     }
                 }
             }
-            return [unfavorite]
+            return menu.addingDirectStreamActions(to: [unfavorite], for: room, presenter: self, toast: self?.toastPresenter)
         }
     }
 }

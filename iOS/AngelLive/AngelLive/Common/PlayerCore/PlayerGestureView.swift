@@ -53,9 +53,9 @@ struct PlayerGestureView: View {
     var onHorizontalSwipe: ((PlayerHorizontalSwipeDirection) -> Void)?
     private let adjustsBrightnessAndVolumeWithDrag: Bool
     private let edgePassthroughWidth: CGFloat
-    /// FullUI 仅在触摸播放画面期间阻止交互式返回。
+    /// 仅在触摸播放画面期间阻止交互式返回。
     private let preventsInteractiveDismissal: Bool
-    /// FullUI 注入可在任意线程调用的方向失败回调；其他入口保持既有行为。
+    /// 可在任意线程调用的方向失败回调。
     private var orientationErrorHandler: (@Sendable (Error) -> Void)?
     /// 锁定状态绑定
     @Binding var isLocked: Bool
@@ -115,26 +115,9 @@ struct PlayerGestureView: View {
         return false
     }
 
-    private var activationNotification: Notification.Name {
-        fullUIWindowContext == nil ? UIApplication.didBecomeActiveNotification : UIScene.didActivateNotification
-    }
-
-    private var deactivationNotification: Notification.Name {
-        fullUIWindowContext == nil ? UIApplication.willResignActiveNotification : UIScene.willDeactivateNotification
-    }
-
     private func ownsLifecycleNotification(_ notification: Notification) -> Bool {
-        guard let context = fullUIWindowContext else { return true }
         guard let scene = notification.object as? UIScene else { return false }
-        return scene === context.windowScene
-    }
-
-    private var gestureScreen: UIScreen? {
-        if let context = fullUIWindowContext {
-            return context.screen
-        }
-        // ShellUI retains its existing screen behavior until explicitly migrated.
-        return UIScreen.main
+        return scene === fullUIWindowContext?.windowScene
     }
 
     var body: some View {
@@ -151,46 +134,15 @@ struct PlayerGestureView: View {
                     Color.clear
                         .frame(width: edgePassthroughWidth)
 
-                    // FullUI 覆盖整块画面以阻止下拉退出，调节数值时仍排除系统安全带。
-                    let canvas = gestureCanvas
+                    // 覆盖整块画面以阻止下拉退出，调节数值时仍排除系统安全带。
+                    gestureCanvas
                         .contentShape(Rectangle())
                         .padding(.bottom, blocksCanvasDismissal ? 0 : bottomSafeArea)
                         .padding(.top, blocksCanvasDismissal ? 0 : topSafeArea)
-                    Group {
-                        if fullUIWindowContext != nil {
-                            canvas.simultaneousGesture(
-                                fullUICanvasDrag(size: geometry.size, topSafeArea: topSafeArea, bottomSafeArea: bottomSafeArea),
-                                including: adjustsBrightnessAndVolumeWithDrag || onHorizontalSwipe != nil ? .all : .subviews
-                            )
-                        } else {
-                            canvas.gesture(
-                                DragGesture(minimumDistance: 20)
-                                    .updating($dragIsActive) { _, active, _ in
-                                        active = true
-                                    }
-                                    .onChanged { value in
-                                        guard !isLocked else { return }
-                                        // 检查起始位置是否在顶部或底部安全区域内
-                                        guard value.startLocation.y > topSafeArea,
-                                              value.startLocation.y < geometry.size.height - bottomSafeArea else { return }
-                                        if onHorizontalSwipe != nil {
-                                            handleDirectionalDragChanged(value: value, in: geometry.size)
-                                        } else if adjustsBrightnessAndVolumeWithDrag && GeneralSettingModel().enablePlayerGesture {
-                                            handleDragChanged(value: value, in: geometry.size)
-                                        }
-                                    }
-                                    .onEnded { value in
-                                        if onHorizontalSwipe != nil {
-                                            finishDirectionalDrag(value)
-                                            resetGestureState()
-                                        } else {
-                                            handleDragEnded()
-                                        }
-                                    },
-                                including: adjustsBrightnessAndVolumeWithDrag || onHorizontalSwipe != nil ? .all : .subviews
-                            )
-                        }
-                    }
+                        .simultaneousGesture(
+                            fullUICanvasDrag(size: geometry.size, topSafeArea: topSafeArea, bottomSafeArea: bottomSafeArea),
+                            including: adjustsBrightnessAndVolumeWithDrag || onHorizontalSwipe != nil ? .all : .subviews
+                        )
                         .simultaneousGesture(
                             TapGesture(count: 2)
                                 .exclusively(before: TapGesture(count: 1))
@@ -227,12 +179,12 @@ struct PlayerGestureView: View {
                 resetGestureState()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: deactivationNotification)) { notification in
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { notification in
             guard ownsLifecycleNotification(notification) else { return }
             // 进入后台/画中画时重置手势状态
             resetGestureState()
         }
-        .onReceive(NotificationCenter.default.publisher(for: activationNotification)) { notification in
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { notification in
             guard ownsLifecycleNotification(notification) else { return }
             // 返回前台时重置手势状态
             resetGestureState()
@@ -247,7 +199,7 @@ struct PlayerGestureView: View {
         }
         .onDisappear {
             volumeObserver.stop()
-            if fullUIWindowContext != nil { volumeObserver.onChange = nil }
+            volumeObserver.onChange = nil
             if onHorizontalSwipe != nil || blocksCanvasDismissal {
                 resetGestureState()
             }
@@ -273,12 +225,6 @@ struct PlayerGestureView: View {
                     PlayerInteractiveDismissalSurface()
                         .allowsHitTesting(false)
                 }
-        } else if fullUIWindowContext == nil {
-            // Preserve the legacy canvas handler. FullUI observes scene activation once on the outer view.
-            Color.clear.onReceive(NotificationCenter.default.publisher(for: activationNotification)) { notification in
-                guard ownsLifecycleNotification(notification) else { return }
-                resetGestureState()
-            }
         } else {
             Color.clear
         }
@@ -356,49 +302,23 @@ struct PlayerGestureView: View {
             return
         }
 
-        if fullUIWindowContext != nil {
-            let wasFullscreen = fullUIPlayerIsFullscreen
-            let entersFullscreen = !wasFullscreen
-            if fullUIPlayerUsesInPlaceFullscreen {
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    isIPadFullscreen.wrappedValue = entersFullscreen
-                }
-            } else {
-                isIPadFullscreen.wrappedValue = entersFullscreen
-                toggleiPhoneOrientation(fullscreenBeforeAction: wasFullscreen)
-            }
-            return
-        }
-
-        if AppConstants.Device.isIPad {
-            // iPad: 切换全屏模式
+        let wasFullscreen = fullUIPlayerIsFullscreen
+        let entersFullscreen = !wasFullscreen
+        if fullUIPlayerUsesInPlaceFullscreen {
             withAnimation(.easeInOut(duration: 0.3)) {
-                isIPadFullscreen.wrappedValue.toggle()
+                isIPadFullscreen.wrappedValue = entersFullscreen
             }
         } else {
-            // iPhone: 切换横屏/竖屏
-            toggleiPhoneOrientation()
+            isIPadFullscreen.wrappedValue = entersFullscreen
+            toggleiPhoneOrientation(fullscreenBeforeAction: wasFullscreen)
         }
     }
 
     /// 切换 iPhone 屏幕方向
-    private func toggleiPhoneOrientation(fullscreenBeforeAction: Bool? = nil) {
-        let isCurrentlyLandscape = fullscreenBeforeAction
-            ?? (fullUIWindowContext == nil ? UIApplication.isLandscape : fullUIPlayerIsFullscreen)
-        let targetOrientation: UIInterfaceOrientationMask = isCurrentlyLandscape ? .portrait : .landscape
-
-        KSOptions.supportedInterfaceOrientations = targetOrientation
-
-        if #available(iOS 16.0, *) {
-            let currentScene: UIWindowScene?
-            if let context = fullUIWindowContext {
-                currentScene = context.windowScene
-            } else {
-                currentScene = UIApplication.shared.connectedScenes
-                    .compactMap({ $0 as? UIWindowScene })
-                    .first
-            }
-            guard let windowScene = currentScene else { return }
+    private func toggleiPhoneOrientation(fullscreenBeforeAction: Bool) {
+        if let windowScene = fullUIWindowContext?.windowScene {
+            let targetOrientation: UIInterfaceOrientationMask = fullscreenBeforeAction ? .portrait : .landscape
+            KSOptions.supportedInterfaceOrientations = targetOrientation
 
             // 先通知 ViewController 刷新支持的方向
             if let rootVC = windowScene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
@@ -424,10 +344,6 @@ struct PlayerGestureView: View {
                     }
                 }
             }
-        } else {
-            let orientation: UIInterfaceOrientation = isCurrentlyLandscape ? .portrait : .landscapeRight
-            UIDevice.current.setValue(orientation.rawValue, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 
@@ -440,7 +356,7 @@ struct PlayerGestureView: View {
         guard locksVerticalAxis || abs(translation.height) > abs(translation.width) else { return }
         guard adjustsBrightness || hostedVolumeControl != nil else { return }
 
-        if fullUIWindowContext != nil, !isDragging || adjustType == .none,
+        if !isDragging || adjustType == .none,
            !adjustsBrightness || adjustType == .volume {
             hostedVolumeControl?.prepareVolumeSlider()
         }
@@ -454,7 +370,7 @@ struct PlayerGestureView: View {
         if adjustType == .none {
             if adjustsBrightness {
                 // 左半边 - 亮度
-                guard let screen = gestureScreen else { return }
+                guard let screen = fullUIWindowContext?.screen else { return }
                 adjustType = .brightness
                 startValue = screen.brightness
             } else {
@@ -477,7 +393,7 @@ struct PlayerGestureView: View {
         // 应用调节
         switch adjustType {
         case .brightness:
-            gestureScreen?.brightness = newValue
+            fullUIWindowContext?.screen?.brightness = newValue
         case .volume:
             setSystemVolume(newValue)
         case .none:
@@ -486,7 +402,7 @@ struct PlayerGestureView: View {
     }
 
     /// 一次拖动只选一个方向，避免斜滑在清屏与音量/亮度之间来回切换。
-    private func handleDirectionalDragChanged(value: DragGesture.Value, in size: CGSize, allowsAdjustments: Bool? = nil) {
+    private func handleDirectionalDragChanged(value: DragGesture.Value, in size: CGSize, allowsAdjustments: Bool) {
         let translation = value.translation
         if dragRoute == nil {
             if abs(translation.width) > abs(translation.height) * 1.5 {
@@ -500,8 +416,7 @@ struct PlayerGestureView: View {
 
         guard dragRoute != .pageBack else { return }
         isDragging = true
-        if dragRoute == .vertical, adjustsBrightnessAndVolumeWithDrag,
-           allowsAdjustments ?? GeneralSettingModel().enablePlayerGesture {
+        if dragRoute == .vertical, allowsAdjustments {
             handleDragChanged(
                 value: value,
                 in: CGSize(width: max(1, size.width - edgePassthroughWidth), height: size.height),
@@ -521,7 +436,7 @@ struct PlayerGestureView: View {
     }
 
     private func movesTowardPageBack(_ translation: CGSize) -> Bool {
-        guard fullUIWindowContext != nil, let playerBackAction else { return false }
+        guard let playerBackAction else { return false }
         return playerBackAction.component(of: CGPoint(x: translation.width, y: translation.height)) > 0
     }
 
@@ -577,10 +492,7 @@ struct PlayerGestureView: View {
 
     /// 设置系统音量
     private func setSystemVolume(_ volume: CGFloat) {
-        let slider = fullUIWindowContext != nil
-            ? hostedVolumeControl?.slider
-            : hostedVolumeControl?.view?.subviews.first(where: { $0 is UISlider }) as? UISlider
-        if let slider {
+        if let slider = hostedVolumeControl?.slider {
             DispatchQueue.main.async {
                 slider.value = Float(volume)
             }

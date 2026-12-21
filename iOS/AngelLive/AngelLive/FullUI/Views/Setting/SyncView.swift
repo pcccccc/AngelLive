@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 
 struct SyncView: View {
     @Environment(AppFavoriteModel.self) var favoriteModel
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
+    @Environment(\.applicationCapabilities) private var capabilities
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @State private var pluginSourceSyncService = PluginSourceSyncService()
     @State private var isSearching = false
@@ -53,26 +53,27 @@ struct SyncView: View {
             VStack(spacing: AppConstants.Spacing.lg) {
                 iCloudStatusCard
                 favoriteSyncToggleCard
-                if pluginAvailability?.hasAvailablePlugins == true {
-                    IOSPlatformAppearanceSyncControls(usesSyncCardLayout: true)
-                }
+                IOSPlatformAppearanceSyncControls(usesSyncCardLayout: true)
                 syncStatsCard
                 syncProgressCard
-                loginInfoSyncCard
-                lanSyncCard
-                if let lanSendResult {
-                    syncResultCard(
-                        lanSendResult.message,
-                        systemImage: lanSendResult.didReceiveReceipt ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
-                        kubaiIcon: lanSendResult.didReceiveReceipt ? .circleCheck : .circleAlert,
-                        color: lanSendResult.didReceiveReceipt ? AppConstants.Colors.success : AppConstants.Colors.warning
-                    )
+                if capabilities.supportsPluginAccounts {
+                    loginInfoSyncCard
+                    lanSyncCard
+                    if let lanSendResult {
+                        syncResultCard(
+                            lanSendResult.message,
+                            kubaiIcon: lanSendResult.didReceiveReceipt ? .circleCheck : .circleAlert,
+                            color: lanSendResult.didReceiveReceipt ? AppConstants.Colors.success : AppConstants.Colors.warning
+                        )
+                    }
+                    accountICloudSyncCard
                 }
-                accountICloudSyncCard
                 favoriteBackupCard
                 sendResultCard
                 usageGuideCard
-                clearCloudLoginInfoButton
+                if capabilities.supportsPluginAccounts {
+                    clearCloudLoginInfoButton
+                }
 
                 Spacer(minLength: AppConstants.Spacing.xxl)
             }
@@ -81,20 +82,20 @@ struct SyncView: View {
         .scrollContentBackground(.hidden)
         .navigationTitle("数据同步")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task { await loadCloudPluginSourceCount() }
+        .task(id: capabilities.supportsPluginAccounts) {
+            guard capabilities.supportsPluginAccounts else {
+                stopAccountSync()
+                return
+            }
             await syncService.refreshAllLoginStatus()
+            guard !Task.isCancelled else { return }
             await loadLoggedInPlatformNames()
-            await loadCloudPluginSourceCount()
         }
         .onDisappear {
             exportTask?.cancel()
             exportTask = nil
-            lanSendTask?.cancel()
-            lanSendTask = nil
-            sendingDeviceID = nil
-            syncService.stopBonjourBrowsing()
-            isSearching = false
-            clearPairingPrompt()
+            stopAccountSync()
         }
         .alert("输入配对码", isPresented: $showingPairingPrompt, presenting: pairingDevice) { device in
             TextField("6 位配对码", text: $pairingCode)
@@ -198,22 +199,13 @@ struct SyncView: View {
 
     // MARK: - Cards
 
-    private var isFullUI: Bool { pluginAvailability?.hasAvailablePlugins == true }
-
     private var iCloudStatusCard: some View {
         VStack(spacing: AppConstants.Spacing.md) {
             HStack {
-                if isFullUI {
-                    let style = kubaiSyncStatusStyle
-                    AngelLiveKubaiBadgeIcon(style.icon, tone: style.tone, size: 44)
-                        .frame(width: 50)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: statusIcon)
-                        .font(.title)
-                        .foregroundStyle(statusColor.gradient)
-                        .frame(width: 50)
-                }
+                let style = kubaiSyncStatusStyle
+                AngelLiveKubaiBadgeIcon(style.icon, tone: style.tone, size: 44)
+                    .frame(width: 50)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: AppConstants.Spacing.xs) {
                     Text("iCloud 状态")
@@ -257,13 +249,8 @@ struct SyncView: View {
 
             if favoriteModel.favoriteICloudSyncEnabled, let syncError = favoriteModel.lastSyncError {
                 HStack(spacing: 6) {
-                    if isFullUI {
-                        KubaiLineIcon(.cloudLightning, progress: 0, size: 15, strokeWidth: 2.0, color: AppConstants.Colors.error)
-                            .accessibilityHidden(true)
-                    } else {
-                        Image(systemName: "icloud.slash")
-                            .foregroundStyle(AppConstants.Colors.error)
-                    }
+                    KubaiLineIcon(.cloudLightning, progress: 0, size: 15, strokeWidth: 2.0, color: AppConstants.Colors.error)
+                        .accessibilityHidden(true)
                     Text("收藏同步失败：\(syncError.displayText)")
                         .font(.caption)
                         .foregroundStyle(AppConstants.Colors.error)
@@ -287,34 +274,28 @@ struct SyncView: View {
                 SyncStatTile(
                     value: "\(favoriteModel.favoriteKeys.count)",
                     title: "收藏主播",
-                    color: AppConstants.Colors.link,
-                    usesMonospacedDigits: isFullUI
+                    color: AppConstants.Colors.link
                 )
 
-                SyncStatTile(
-                    value: "\(loggedInPlatformCount)",
-                    title: "已登录平台",
-                    color: AppConstants.Colors.warning,
-                    usesMonospacedDigits: isFullUI
-                )
+                if capabilities.supportsPluginAccounts {
+                    SyncStatTile(
+                        value: "\(loggedInPlatformCount)",
+                        title: "已登录平台",
+                        color: AppConstants.Colors.warning
+                    )
+                }
 
                 SyncStatTile(
                     value: "\(cloudPluginSourceCount)",
                     title: "订阅源",
-                    color: Color.cyan,
-                    usesMonospacedDigits: isFullUI
+                    color: Color.cyan
                 )
             }
 
             if let lastSync = favoriteModel.lastSyncTime {
                 HStack {
-                    if isFullUI {
-                        KubaiLineIcon(.clock, progress: 0, size: 13, strokeWidth: 2.0, color: AppConstants.Colors.secondaryText)
-                            .accessibilityHidden(true)
-                    } else {
-                        Image(systemName: "clock.fill")
-                            .foregroundStyle(AppConstants.Colors.secondaryText)
-                    }
+                    KubaiLineIcon(.clock, progress: 0, size: 13, strokeWidth: 2.0, color: AppConstants.Colors.secondaryText)
+                        .accessibilityHidden(true)
                     Text("上次同步：\(Self.syncDateFormatter.string(from: lastSync))")
                         .font(.caption)
                         .foregroundStyle(AppConstants.Colors.secondaryText)
@@ -379,14 +360,8 @@ struct SyncView: View {
     private var loginInfoSyncCard: some View {
         VStack(spacing: AppConstants.Spacing.md) {
             HStack {
-                if isFullUI {
-                    FullUISettingRowKubaiIcon(hasAnyLogin ? .userCheck : .userX,
-                                              palette: hasAnyLogin ? .messageGreen : .coralRed, size: 28, frameWidth: 32)
-                } else {
-                    Image(systemName: hasAnyLogin ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.xmark")
-                        .font(.title2)
-                        .foregroundStyle(hasAnyLogin ? AppConstants.Colors.success.gradient : AppConstants.Colors.error.gradient)
-                }
+                FullUISettingRowKubaiIcon(hasAnyLogin ? .userCheck : .userX,
+                                          palette: hasAnyLogin ? .messageGreen : .coralRed, size: 28, frameWidth: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("登录信息同步")
@@ -409,13 +384,7 @@ struct SyncView: View {
     private var accountICloudSyncCard: some View {
         VStack(spacing: AppConstants.Spacing.md) {
             HStack {
-                if isFullUI {
-                    FullUISettingRowKubaiIcon(.cloudSync, palette: .skyCyan, size: 28, frameWidth: 32)
-                } else {
-                    Image(systemName: "icloud.fill")
-                        .font(.title2)
-                        .foregroundStyle(Color.cyan.gradient)
-                }
+                FullUISettingRowKubaiIcon(.cloudSync, palette: .skyCyan, size: 28, frameWidth: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("iCloud 同步")
@@ -432,13 +401,8 @@ struct SyncView: View {
 
             if let lastSync = syncService.lastICloudSyncTime {
                 HStack {
-                    if isFullUI {
-                        KubaiLineIcon(.clock, progress: 0, size: 13, strokeWidth: 2.0, color: AppConstants.Colors.secondaryText)
-                            .accessibilityHidden(true)
-                    } else {
-                        Image(systemName: "clock")
-                            .foregroundStyle(AppConstants.Colors.secondaryText)
-                    }
+                    KubaiLineIcon(.clock, progress: 0, size: 13, strokeWidth: 2.0, color: AppConstants.Colors.secondaryText)
+                        .accessibilityHidden(true)
                     Text("上次同步: \(PlatformCredentialSyncService.formatSyncTime(lastSync))")
                         .font(.caption)
                         .foregroundStyle(AppConstants.Colors.secondaryText)
@@ -455,8 +419,7 @@ struct SyncView: View {
                     title: "同步到 iCloud",
                     subtitle: "上传本地登录信息到云端",
                     isLoading: isFetchingPreview,
-                    systemImage: "icloud.and.arrow.up",
-                    kubaiIcon: isFullUI ? .cloudUp : nil,
+                    kubaiIcon: .cloudUp,
                     kubaiPalette: .skyCyan
                 )
             }
@@ -470,8 +433,7 @@ struct SyncView: View {
                     title: "从 iCloud 同步",
                     subtitle: "下载云端登录信息到本地",
                     isLoading: isFetchingPreview,
-                    systemImage: "icloud.and.arrow.down",
-                    kubaiIcon: isFullUI ? .cloudDown : nil,
+                    kubaiIcon: .cloudDown,
                     kubaiPalette: .royalBlue
                 )
             }
@@ -486,13 +448,7 @@ struct SyncView: View {
     private var favoriteBackupCard: some View {
         VStack(spacing: AppConstants.Spacing.md) {
             HStack {
-                if isFullUI {
-                    FullUISettingRowKubaiIcon(.archive, palette: .indigo, size: 28, frameWidth: 32)
-                } else {
-                    Image(systemName: "tray.and.arrow.up.fill")
-                        .font(.title2)
-                        .foregroundStyle(Color.indigo.gradient)
-                }
+                FullUISettingRowKubaiIcon(.archive, palette: .indigo, size: 28, frameWidth: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("备份与迁移")
@@ -521,9 +477,7 @@ struct SyncView: View {
                     title: "导出收藏到文件",
                     subtitle: "选择 Angel Live 完整或 Simple Live 精简格式",
                     isLoading: exportTask != nil,
-                    systemImage: "square.and.arrow.up",
-                    tint: Color.indigo,
-                    kubaiIcon: isFullUI ? .archiveUp : nil,
+                    kubaiIcon: .archiveUp,
                     kubaiPalette: .indigo
                 )
             }
@@ -537,9 +491,7 @@ struct SyncView: View {
                     title: "从文件导入收藏",
                     subtitle: "支持 Angel Live / Simple Live 两种格式",
                     isLoading: isImporting,
-                    systemImage: "square.and.arrow.down",
-                    tint: Color.indigo,
-                    kubaiIcon: isFullUI ? .archiveDown : nil,
+                    kubaiIcon: .archiveDown,
                     kubaiPalette: .violet
                 )
             }
@@ -559,11 +511,9 @@ struct SyncView: View {
                 if isClearingCloudLoginInfo {
                     ProgressView()
                         .tint(.white)
-                } else if isFullUI {
+                } else {
                     KubaiLineIcon(.trash, progress: 0, size: 18, strokeWidth: 2.1, color: .white)
                         .accessibilityHidden(true)
-                } else {
-                    Image(systemName: "trash.fill")
                 }
                 Text(isClearingCloudLoginInfo ? "正在清理..." : "清理云端登录信息")
             }
@@ -580,13 +530,7 @@ struct SyncView: View {
     private var lanSyncCard: some View {
         VStack(spacing: AppConstants.Spacing.md) {
             HStack {
-                if isFullUI {
-                    FullUISettingRowKubaiIcon(.wifi, palette: .mintTeal, size: 28, frameWidth: 32)
-                } else {
-                    Image(systemName: "wifi")
-                        .font(.title2)
-                        .foregroundStyle(Color.blue.gradient)
-                }
+                FullUISettingRowKubaiIcon(.wifi, palette: .mintTeal, size: 28, frameWidth: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("局域网同步")
@@ -623,12 +567,7 @@ struct SyncView: View {
                             showingPairingPrompt = true
                         } label: {
                             HStack {
-                                if isFullUI {
-                                    FullUISettingRowKubaiIcon(.tv, palette: .violet, size: 24, frameWidth: 28)
-                                } else {
-                                    Image(systemName: "appletv.fill")
-                                        .foregroundStyle(Color.purple.gradient)
-                                }
+                                FullUISettingRowKubaiIcon(.tv, palette: .violet, size: 24, frameWidth: 28)
 
                                 Text(device.name)
                                     .foregroundStyle(AppConstants.Colors.primaryText)
@@ -662,13 +601,9 @@ struct SyncView: View {
                 toggleSearch()
             } label: {
                 HStack {
-                    if isFullUI {
-                        KubaiLineIcon(isSearching ? .stop : .search, progress: 0, size: 18, strokeWidth: 2.1,
-                                      variant: isSearching ? .fill : .outline, color: .white)
-                            .accessibilityHidden(true)
-                    } else {
-                        Image(systemName: isSearching ? "stop.fill" : "magnifyingglass")
-                    }
+                    KubaiLineIcon(isSearching ? .stop : .search, progress: 0, size: 18, strokeWidth: 2.1,
+                                  variant: isSearching ? .fill : .outline, color: .white)
+                        .accessibilityHidden(true)
                     Text(isSearching ? "停止搜索" : "搜索 tvOS 设备")
                 }
                 .font(.headline)
@@ -689,21 +624,16 @@ struct SyncView: View {
         if let result = sendResult {
             syncResultCard(
                 result,
-                systemImage: sendSuccess ? "checkmark.circle.fill" : "xmark.circle.fill",
                 kubaiIcon: sendSuccess ? .circleCheck : .circleX,
                 color: sendSuccess ? AppConstants.Colors.success : AppConstants.Colors.error
             )
         }
     }
 
-    private func syncResultCard(_ message: String, systemImage: String, kubaiIcon: KubaiLineName, color: Color) -> some View {
+    private func syncResultCard(_ message: String, kubaiIcon: KubaiLineName, color: Color) -> some View {
         HStack {
-            if isFullUI {
-                KubaiLineIcon(kubaiIcon, progress: 0, size: 18, strokeWidth: 2.1, color: color)
-                    .accessibilityHidden(true)
-            } else {
-                Image(systemName: systemImage)
-            }
+            KubaiLineIcon(kubaiIcon, progress: 0, size: 18, strokeWidth: 2.1, color: color)
+                .accessibilityHidden(true)
             Text(message)
                 .font(.subheadline)
         }
@@ -720,63 +650,31 @@ struct SyncView: View {
                 .font(.headline)
                 .foregroundStyle(AppConstants.Colors.primaryText)
 
-            VStack(alignment: .leading, spacing: AppConstants.Spacing.xs) {
-                Text("Wi-Fi 同步")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppConstants.Colors.primaryText)
+            if capabilities.supportsPluginAccounts {
+                VStack(alignment: .leading, spacing: AppConstants.Spacing.xs) {
+                    Text("Wi-Fi 同步")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppConstants.Colors.primaryText)
 
-                if isFullUI {
                     wifiGuideStep(1, "确保 iPhone/iPad 和 Apple TV 在同一 WiFi 网络")
                     wifiGuideStep(2, "在 tvOS 设置中打开「数据同步 > 局域网同步」")
                     wifiGuideStep(3, "搜索并选择 tvOS 设备，输入电视上显示的配对码")
-                } else {
-                    Label("确保 iPhone/iPad 和 Apple TV 在同一 WiFi 网络", systemImage: "1.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
-
-                    Label("在 tvOS 设置中打开「数据同步 > 局域网同步」", systemImage: "2.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
-
-                    Label("搜索并选择 tvOS 设备，输入电视上显示的配对码", systemImage: "3.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
                 }
-            }
 
-            Divider()
+                Divider()
+            }
 
             VStack(alignment: .leading, spacing: AppConstants.Spacing.xs) {
                 Text("iCloud 同步")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppConstants.Colors.primaryText)
 
-                if isFullUI {
-                    iCloudGuideRow("收藏数据会自动同步到 iCloud")
-                    iCloudGuideRow("所有登录同一 iCloud 账号的设备共享收藏")
-                    iCloudGuideRow("下拉收藏页面可快速刷新数据")
-                    iCloudGuideRow("删除收藏后会自动从 iCloud 移除")
+                iCloudGuideRow("收藏数据会自动同步到 iCloud")
+                iCloudGuideRow("所有登录同一 iCloud 账号的设备共享收藏")
+                iCloudGuideRow("下拉收藏页面可快速刷新数据")
+                iCloudGuideRow("删除收藏后会自动从 iCloud 移除")
+                if capabilities.supportsPluginAccounts {
                     iCloudGuideRow("登录信息需要在此页面手动上传或下载", isInfo: true)
-                } else {
-                    Label("收藏数据会自动同步到 iCloud", systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
-
-                    Label("所有登录同一 iCloud 账号的设备共享收藏", systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
-
-                    Label("下拉收藏页面可快速刷新数据", systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
-
-                    Label("删除收藏后会自动从 iCloud 移除", systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.secondaryText)
-
-                    Label("登录信息需要在此页面手动上传或下载", systemImage: "info.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppConstants.Colors.link)
                 }
             }
         }
@@ -821,32 +719,6 @@ struct SyncView: View {
         case .syncing: (.cloudSync, .accent)
         case .error: (.cloudAlert, .warning)
         case .notLoggedIn: (.cloudOff, .neutral)
-        }
-    }
-
-    private var statusIcon: String {
-        switch favoriteModel.syncStatus {
-        case .syncing:
-            return "arrow.triangle.2.circlepath"
-        case .success:
-            return "checkmark.icloud.fill"
-        case .error:
-            return "exclamationmark.icloud.fill"
-        case .notLoggedIn:
-            return "xmark.icloud.fill"
-        }
-    }
-
-    private var statusColor: Color {
-        switch favoriteModel.syncStatus {
-        case .syncing:
-            return AppConstants.Colors.link
-        case .success:
-            return AppConstants.Colors.success
-        case .error:
-            return AppConstants.Colors.error
-        case .notLoggedIn:
-            return AppConstants.Colors.warning
         }
     }
 
@@ -964,6 +836,18 @@ struct SyncView: View {
     }
 
     // MARK: - Bonjour
+
+    private func stopAccountSync() {
+        lanSendTask?.cancel()
+        lanSendTask = nil
+        sendingDeviceID = nil
+        if isSearching { syncService.stopBonjourBrowsing() }
+        isSearching = false
+        clearPairingPrompt()
+        showUploadConfirm = false
+        showDownloadConfirm = false
+        showClearCloudConfirm = false
+    }
 
     private var isPairingCodeValid: Bool {
         let digits = pairingCode.utf8
@@ -1101,12 +985,11 @@ private struct SyncStatTile: View {
     let value: String
     let title: String
     let color: Color
-    let usesMonospacedDigits: Bool
 
     var body: some View {
         VStack(spacing: AppConstants.Spacing.xs) {
             Text(value)
-                .font(usesMonospacedDigits ? .title.bold().monospacedDigit() : .title.bold())
+                .font(.title.bold().monospacedDigit())
                 .foregroundStyle(color.gradient)
 
             Text(title)
@@ -1124,32 +1007,17 @@ struct ICloudSyncActionRow: View {
     let title: String
     let subtitle: String
     let isLoading: Bool
-    let systemImage: String
-    var tint: Color = Color.cyan
-    var kubaiIcon: KubaiIconName? = nil
+    let kubaiIcon: KubaiIconName
     var kubaiPalette: AngelLiveSettingIconPalette = .skyCyan
 
     var body: some View {
         HStack(spacing: 12) {
-            if let kubaiIcon {
-                if isLoading {
-                    ProgressView()
-                        .scaleEffect(0.75)
-                        .frame(width: 28, height: 24)
-                } else {
-                    FullUISettingRowKubaiIcon(kubaiIcon, palette: kubaiPalette, size: 24, frameWidth: 28)
-                }
+            if isLoading {
+                ProgressView()
+                    .scaleEffect(0.75)
+                    .frame(width: 28, height: 24)
             } else {
-                SyncIconTile {
-                    if isLoading {
-                        ProgressView()
-                            .scaleEffect(0.75)
-                    } else {
-                        Image(systemName: systemImage)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(tint.gradient)
-                    }
-                }
+                FullUISettingRowKubaiIcon(kubaiIcon, palette: kubaiPalette, size: 24, frameWidth: 28)
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -1169,24 +1037,7 @@ struct ICloudSyncActionRow: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(AppConstants.Colors.tertiaryText)
         }
-        .frame(minHeight: kubaiIcon == nil ? nil : 44)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
-    }
-}
-
-private struct SyncIconTile<Content: View>: View {
-    let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(AppConstants.Colors.tertiaryBackground.opacity(0.55))
-            content
-        }
-        .frame(width: 34, height: 34)
     }
 }

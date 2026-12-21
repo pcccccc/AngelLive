@@ -551,10 +551,10 @@ struct MacFullUIRoomControls: View {
     private func panelContent(_ panel: Panel) -> some View {
         switch panel {
         case .danmaku:
-            DanmakuSettingsPanel(viewModel: viewModel, usesFullUI: true)
+            DanmakuSettingsPanel(viewModel: viewModel)
         case .subtitles:
             NavigationStack {
-                TranslationSettingView(usesFullUI: true)
+                TranslationSettingView()
             }
             .macSettingsSheetPresentation()
             .labelStyle(MacTranslationSettingLabelStyle())

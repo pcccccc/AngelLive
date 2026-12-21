@@ -63,6 +63,10 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
         )
         let currentListVersion = viewModel.listVersion
         let searchChanged = searchText != context.coordinator.lastSearchText
+        let streamTitles = viewModel.roomList.contains(where: \.isDirectStreamRoom)
+            ? StreamBookmarkService.shared.roomTitlesByID : [:]
+        let streamTitlesChanged = context.coordinator.streamTitles != streamTitles
+        context.coordinator.streamTitles = streamTitles
 
         if searchChanged {
             uiViewController.updateSearchText(searchText)
@@ -72,7 +76,7 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
             return
         }
 
-        let dataChanged = context.coordinator.lastListVersion != currentListVersion
+        let dataChanged = context.coordinator.lastListVersion != currentListVersion || streamTitlesChanged
         let stateChanged = context.coordinator.lastSignature != currentSignature
 
         if dataChanged {
@@ -114,6 +118,7 @@ extension FavoriteListViewControllerWrapper {
     @MainActor final class Coordinator {
         var lastSearchText: String = ""
         var lastListVersion: Int = -1
+        var streamTitles: [String: String] = [:]
         var lastSignature: ViewStateSignature?
         var onPullDistanceChange: ((CGFloat) -> Void)?
         private var lastPull: CGFloat = 0

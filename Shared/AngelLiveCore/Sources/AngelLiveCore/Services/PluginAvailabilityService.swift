@@ -56,8 +56,8 @@ public final class PluginAvailabilityService: @unchecked Sendable {
         hasAvailablePlugins = !installedPluginIds.isEmpty
     }
 
-    /// Opt in only at a host's root FullUI/ShellUI decision point. Preparing the
-    /// local policy synchronously prevents the first request racing a view task.
+    /// Opt in once at the host root. Credential policy and plugin retries depend
+    /// solely on the installed JS catalog, including when native sources exist.
     @MainActor
     public convenience init(managesAPICredentialPolicy: Bool) {
         if !managesAPICredentialPolicy {

@@ -25,6 +25,7 @@ public final class LiveParseTools {
     }
 
     public class func getLivePlatformName(_ liveType: LiveType) -> String {
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) { return DirectStreamPlatformIdentity.displayName }
         if let platform = LiveParseJSPlatformManager.platform(for: liveType),
            let name = normalizedText(platform.platformName) {
             return name
@@ -36,6 +37,7 @@ public final class LiveParseTools {
     }
 
     public class func getLivePlatformDescription(_ liveType: LiveType) -> String {
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) { return DirectStreamPlatformIdentity.platformDescription }
         if let platform = LiveParseJSPlatformManager.platform(for: liveType),
            let description = normalizedText(platform.platformDescription) {
             return description

@@ -50,6 +50,10 @@ actor PlatformAppearanceArtworkLoader {
     func artwork(
         pluginID: String, liveType: LiveType, dark: Bool, revision: UInt, includesWordmark: Bool
     ) -> PlatformAppearanceArtwork {
+        // Use the standard text and surface fallback, even if a stale plugin directory exists.
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) {
+            return PlatformAppearanceArtwork(wordmark: nil, square: nil, dominantColor: nil)
+        }
         let isPlaylist = PlaylistPlatformIdentity.isPlaylist(liveType)
         let playlistURL = isPlaylist && storage == nil
             ? PlaylistInstanceStore.shared.instance(for: liveType).flatMap(PlaylistIconCache.cachedFileURL)

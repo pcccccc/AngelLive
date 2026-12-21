@@ -20,10 +20,11 @@ struct MacHistoryLoadRequest: Equatable {
     }
 
     func load(using store: ShortDramaProgressStore) async -> ShortDramaHistoryClassification? {
-        // 先由 Core 异步读取目录、解析插件并迁移，再用同一批房间和已加载的目录过滤直播。
-        await store.loadHistoryAsync(legacyRooms: rooms)
+        // 迁移和展示使用同一轮异步分类，避免在主线程重新读取插件清单。
+        let snapshot = await store.historyClassificationAsync(for: rooms)
         guard !Task.isCancelled else { return nil }
-        return store.historyClassification(for: rooms)
+        await store.loadHistoryAsync(legacyRooms: rooms, classification: snapshot)
+        return Task.isCancelled ? nil : snapshot
     }
 }
 
@@ -33,7 +34,6 @@ struct MacHistoryView: View {
     @Environment(ToastManager.self) private var toastManager
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
     @State private var progressStore: ShortDramaProgressStore
     @State private var showClearAlert = false
     @State private var selectedType = 0
@@ -45,14 +45,6 @@ struct MacHistoryView: View {
         self.catalogRevision = catalogRevision
     }
 
-    private func refreshHistory() {
-        let rooms = historyModel.watchList
-        let snapshot = progressStore.historyClassification(for: rooms)
-        classification = snapshot
-        progressStore.loadHistory(legacyRooms: rooms, classification: snapshot)
-        liveRooms = progressStore.liveHistory(from: rooms, classification: snapshot)
-    }
-
     private func refreshLiveRooms() {
         guard let classification else { return }
         liveRooms = progressStore.liveHistory(from: historyModel.watchList, classification: classification)
@@ -61,9 +53,7 @@ struct MacHistoryView: View {
     private var selectedTitle: String { selectedType == 0 ? "直播" : "短剧" }
 
     var body: some View {
-        let request = usesFullUI
-            ? MacHistoryLoadRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
-            : nil
+        let request = MacHistoryLoadRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
         VStack(spacing: 0) {
             historyTypeNavigator
             GeometryReader { _ in
@@ -82,10 +72,8 @@ struct MacHistoryView: View {
         }
         .navigationTitle("历史记录")
         .toolbar {
-            if usesFullUI {
-                ToolbarItem {
-                    MacLiveRoomDensityMenu()
-                }
+            ToolbarItem {
+                MacLiveRoomDensityMenu()
             }
             if !isEmpty {
                 ToolbarItem(placement: .primaryAction) {
@@ -103,25 +91,19 @@ struct MacHistoryView: View {
             Text(selectedType == 0 ? "确定要清空直播观看记录吗？" : "确定要清空短剧观看记录吗？续播进度仍会保留。")
         }
         .task(id: request) {
-            let showWarning = !usesFullUI || classification == nil
-            if let request {
-                guard !Task.isCancelled else { return }
-                classification = nil
-                liveRooms = request.retainedLiveRooms(from: liveRooms)
-                guard let snapshot = await request.load(using: progressStore),
-                      historyModel.watchList == request.rooms else { return }
-                classification = snapshot
-                refreshLiveRooms()
-            } else {
-                refreshHistory()
-            }
+            guard !Task.isCancelled else { return }
+            let showWarning = classification == nil
+            classification = nil
+            liveRooms = request.retainedLiveRooms(from: liveRooms)
+            guard let snapshot = await request.load(using: progressStore),
+                  historyModel.watchList == request.rooms else { return }
+            classification = snapshot
+            refreshLiveRooms()
             if showWarning, let warning = progressStore.historyWarning {
                 toastManager.show(icon: "exclamationmark.triangle", message: warning)
             }
         }
-        .onDisappear { if usesFullUI { classification = nil } }
-        .onChange(of: historyModel.watchList) { _, _ in if !usesFullUI { refreshHistory() } }
-        .onChange(of: catalogRevision) { _, _ in if !usesFullUI { refreshHistory() } }
+        .onDisappear { classification = nil }
         .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
     }
 
@@ -173,14 +155,14 @@ struct MacHistoryView: View {
 
     private func openShortDrama(_ entry: ShortDramaHistoryEntry) {
         guard let room = entry.room else {
-            toastManager.show(icon: "puzzlepiece.extension", message: "此短剧的插件尚未安装或不可用。安装对应插件后可继续观看，观看进度仍会保留。")
+            toastManager.show(icon: "exclamationmark.triangle", message: "此短剧的来源暂不可用，观看进度仍会保留。")
             return
         }
-        fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+        fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
     }
 
     private var historyGridView: some View {
-        let density = usesFullUI ? PlatformAppearanceStore.shared.liveRoomDensity(for: .mac) : .standard
+        let density = PlatformAppearanceStore.shared.liveRoomDensity(for: .mac)
         let cardWidths = density.macLiveRoomCardWidths
         let column = GridItem(.adaptive(minimum: cardWidths.lowerBound, maximum: cardWidths.upperBound), spacing: 15)
         return LazyVGrid(columns: [column], spacing: 24) {
@@ -232,12 +214,11 @@ private extension ShortDramaHistoryEntry {
     }
 }
 
-/// 历史记录专用卡片按钮 - 先异步查询直播状态，再决定是否打开播放器
+/// 直链历史可以在书签为空时只读回放。只有普通直播需要先检查开播状态。
 private struct HistoryRoomCardButton<Content: View>: View {
     let room: LiveModel
     let content: Content
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(ToastManager.self) private var toastManager
     @State private var isChecking = false
@@ -252,8 +233,8 @@ private struct HistoryRoomCardButton<Content: View>: View {
     var body: some View {
         Button {
             guard !isChecking else { return }
-            if usesFullUI, VodHostRouting.declaresVod(room) || MacShortDramaRouting.isShortDrama(room) {
-                fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: true)
+            if DirectStreamPlatformIdentity.isDirectStream(room.liveType) || MacRoomPlaybackRouting.isOnDemand(room) {
+                fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
                 return
             }
             isChecking = true
@@ -269,14 +250,14 @@ private struct HistoryRoomCardButton<Content: View>: View {
                     )
                     guard !Task.isCancelled, liveCheckToken == token else { return }
                     if state == .live {
-                        fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+                        fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
                     } else {
                         toastManager.show(icon: "tv.slash", message: "主播已下播")
                     }
                 } catch {
                     guard !Task.isCancelled, liveCheckToken == token else { return }
                     // 查询失败时仍然放行，让播放页自行处理错误
-                    fullscreenPlayerManager.openRoom(room, openWindow: openWindow, usesFullUI: usesFullUI)
+                    fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
                 }
             }
         } label: {
@@ -294,7 +275,6 @@ private struct HistoryRoomCardButton<Content: View>: View {
         }
         .buttonStyle(MacRoomCardButtonStyle())
         .macRoomCardHoverEffect()
-        .onChange(of: usesFullUI) { _, _ in cancelLiveCheck() }
         .onDisappear(perform: cancelLiveCheck)
     }
 

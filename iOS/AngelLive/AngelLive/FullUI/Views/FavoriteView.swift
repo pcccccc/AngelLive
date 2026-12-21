@@ -149,7 +149,7 @@ struct FavoriteView: View {
     }
 }
 
-/// FullUI presents account guidance locally; shared sync state and ShellUI keep their existing behavior.
+/// 在收藏页展示登录指引，不改动共享同步状态。
 struct FavoriteCloudUnavailableView: View {
     let statusMessage: String
     let syncError: SyncError?

@@ -9,8 +9,11 @@ import AngelLiveDependencies
 enum TVShortDramaRoute {
     static func matches(room: LiveModel, appViewModel: AppState) -> Bool {
         #if canImport(KSPlayer)
-        guard appViewModel.pluginAvailability.hasAvailablePlugins,
+        guard appViewModel.capabilities.hasInstalledPlugins,
+              !DirectStreamPlatformIdentity.isDirectStream(room.liveType),
+              !PlaylistPlatformIdentity.isPlaylist(room.liveType),
               let platform = SandboxPluginCatalog.platform(for: room.liveType),
+              appViewModel.pluginAvailability.isPluginInstalled(for: platform.pluginId),
               let behavior = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId).manifest.hostBehavior else {
             return false
         }

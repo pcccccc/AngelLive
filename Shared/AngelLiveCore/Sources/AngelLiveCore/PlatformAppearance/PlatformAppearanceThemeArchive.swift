@@ -103,8 +103,8 @@ public struct PlatformAppearanceThemePayload: Codable, Equatable, Sendable {
 
     private static func isShareable(_ id: String) -> Bool {
         guard let type = LiveType(rawValue: id) else { return false }
-        return !PlaylistPlatformIdentity.isPlaylist(type)
-            && !type.rawValue.lowercased().hasPrefix(PlaylistPlatformIdentity.prefix)
+        let normalized = type.rawValue.lowercased()
+        return !PlaylistPlatformIdentity.isPlaylist(normalized) && !DirectStreamPlatformIdentity.isDirectStream(normalized)
     }
 
     fileprivate func filtered(for installed: Set<String>?) -> Self {

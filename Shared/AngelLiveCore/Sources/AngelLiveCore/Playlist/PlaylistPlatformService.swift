@@ -48,7 +48,7 @@ enum PlaylistPlatformRequest: Sendable, Equatable {
     }
 }
 
-public struct PlaylistPreview: Sendable {
+public struct PlaylistPreview: Equatable, Sendable {
     public let channelCount: Int
     public let groupCount: Int
     public let title: String?
@@ -67,6 +67,38 @@ struct PlaylistFetchResult: Sendable {
     let data: Data
     let finalURL: URL
     let truncated: Bool
+    let mimeType: String?
+
+    init(data: Data, finalURL: URL, truncated: Bool, mimeType: String? = nil) {
+        self.data = data
+        self.finalURL = finalURL
+        self.truncated = truncated
+        self.mimeType = mimeType
+    }
+
+    enum ContentType {
+        case media, json, html, unknown
+
+        init(_ mimeType: String?) {
+            let type = mimeType?.prefix(while: { $0 != ";" }).trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+            if type.hasPrefix("video/") || type.hasPrefix("audio/") || type == "application/octet-stream" {
+                self = .media
+            } else if type == "application/json" {
+                self = .json
+            } else if type == "text/html" || type == "application/xhtml+xml" {
+                self = .html
+            } else {
+                self = .unknown
+            }
+        }
+    }
+
+    static func hasMediaSignature(_ data: Data) -> Bool {
+        data.starts(with: "FLV".utf8)
+            || data.starts(with: [0x1A, 0x45, 0xDF, 0xA3])
+            || data.dropFirst(4).starts(with: "ftyp".utf8)
+            || (data.count > 188 && data.first == 0x47 && data[data.startIndex + 188] == 0x47)
+    }
 }
 
 protocol PlaylistFetching: Sendable {
@@ -98,13 +130,21 @@ public enum PlaylistFetchError: Error, Equatable, LocalizedError {
 }
 
 struct URLSessionPlaylistFetcher: PlaylistFetching {
-    private static let session: URLSession = {
+    private static let defaultSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: configuration)
     }()
+
+    private let session: URLSession
+    private let forSourceInput: Bool
+
+    init(session: URLSession = Self.defaultSession, forSourceInput: Bool = false) {
+        self.session = session
+        self.forSourceInput = forSourceInput
+    }
 
     func fetch(
         url: URL,
@@ -122,34 +162,56 @@ struct URLSessionPlaylistFetcher: PlaylistFetching {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
 
-        let (bytes, response) = try await Self.session.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
+        let task = bytes.task
+        defer { task.cancel() }
+        try Task.checkCancellation()
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            bytes.task.cancel()
             throw PlaylistFetchError.httpStatus(http.statusCode)
         }
 
-        var data = Data()
-        if response.expectedContentLength > 0 {
-            data.reserveCapacity(Int(min(response.expectedContentLength, Int64(limit))))
+        let finalURL = response.url ?? url
+        let mimeType = response.mimeType
+        // 只有添加入口能按响应头结束探测。播放探测仍需正文来识别 FLV 和展开 HLS 清晰度。
+        if forSourceInput, allowTruncation, PlaylistFetchResult.ContentType(mimeType) != .unknown {
+            return PlaylistFetchResult(data: Data(), finalURL: finalURL, truncated: true, mimeType: mimeType)
         }
-        var truncated = false
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count >= limit {
-                truncated = true
-                break
+
+        return try await withTaskCancellationHandler {
+            var data = Data()
+            if response.expectedContentLength > 0 {
+                data.reserveCapacity(Int(min(response.expectedContentLength, Int64(limit))))
             }
-            // 流媒体本体（如 FLV）不会结束，探测到文件头即可停止。
-            if allowTruncation, data.count == 3, data.starts(with: Array("FLV".utf8)) {
-                truncated = true
-                break
+
+            var truncated = false
+            var checkedJSONPrefix = false
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= limit {
+                    if !allowTruncation { throw M3UPlaylistError.tooLarge }
+                    truncated = true
+                    break
+                }
+                // 流媒体本体可能不会结束，每个签名凑齐时立即检查。
+                if allowTruncation, data.count <= 189, PlaylistFetchResult.hasMediaSignature(data) {
+                    truncated = true
+                    break
+                }
+                // 未声明 MIME 的索引也交给订阅管理器完整校验，探测连接不等待整个索引。
+                if forSourceInput, allowTruncation, !checkedJSONPrefix,
+                   byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[") {
+                    checkedJSONPrefix = true
+                    if LiveParsePluginUpdater.firstMeaningfulByte(in: data) == byte {
+                        truncated = true
+                        break
+                    }
+                }
             }
+            try Task.checkCancellation()
+            return PlaylistFetchResult(data: data, finalURL: finalURL, truncated: truncated, mimeType: mimeType)
+        } onCancel: {
+            task.cancel()
         }
-        if truncated {
-            bytes.task.cancel()
-            if !allowTruncation { throw M3UPlaylistError.tooLarge }
-        }
-        return PlaylistFetchResult(data: data, finalURL: response.url ?? url, truncated: truncated)
     }
 }
 
@@ -314,7 +376,7 @@ public actor PlaylistPlatformService {
 
         case .playback(let roomId):
             let channel = try await channel(roomId: roomId, in: instance)
-            let cdns = await playbackPayload(for: channel, roomId: roomId, liveType: liveType)
+            let cdns = try await playbackPayload(for: channel, roomId: roomId, liveType: liveType)
             return try json(cdns)
 
         case .unsupported(let function):
@@ -398,38 +460,44 @@ public actor PlaylistPlatformService {
 
     // MARK: - 播放地址
 
-    private func playbackPayload(for channel: M3UPlaylistChannel, roomId: String, liveType: String) async -> [[String: Any]] {
+    private func playbackPayload(for channel: M3UPlaylistChannel, roomId: String, liveType: String) async throws -> [[String: Any]] {
         let fetcher = self.fetcher
-        let expanded = await AsyncDeadline.map(channel.lines) { line in
-            await Self.qualities(for: line, fetcher: fetcher)
+        let expanded = await AsyncDeadline.map(channel.lines) { line -> Result<[PlaybackQuality], Error> in
+            do { return .success(try await Self.qualities(for: line, fetcher: fetcher)) }
+            catch { return .failure(error) }
         }
+        try Task.checkCancellation()
+        return try channel.lines.indices.map { index in
+            Self.linePayload(
+                channel.lines[index], index: index, qualities: try expanded[index].get(),
+                roomId: roomId, liveType: liveType
+            )
+        }
+    }
 
-        return channel.lines.indices.map { index in
-            let line = channel.lines[index]
-            let qualities = index < expanded.count
-                ? expanded[index]
-                : [PlaybackQuality(title: "默认", url: line.url, qn: 0, codeType: Self.codeType(forURL: line.url))]
-            return [
-                "cdn": "线路 \(index + 1)",
-                "qualitys": qualities.map { quality in
-                    var detail: [String: Any] = [
-                        "roomId": roomId,
-                        "title": quality.title,
-                        "qn": quality.qn,
-                        "url": quality.url,
-                        "liveCodeType": quality.codeType.rawValue,
-                        "liveType": liveType
-                    ]
-                    if let userAgent = line.userAgent { detail["userAgent"] = userAgent }
-                    if !line.headers.isEmpty { detail["headers"] = line.headers }
-                    if let resolution = quality.resolution {
-                        detail["width"] = resolution.width
-                        detail["height"] = resolution.height
-                    }
-                    return detail
+    static func linePayload(
+        _ line: M3UPlaylistLine, index: Int, qualities: [PlaybackQuality], roomId: String, liveType: String
+    ) -> [String: Any] {
+        [
+            "cdn": "线路 \(index + 1)",
+            "qualitys": qualities.map { quality in
+                var detail: [String: Any] = [
+                    "roomId": roomId,
+                    "title": quality.title,
+                    "qn": quality.qn,
+                    "url": quality.url,
+                    "liveCodeType": quality.codeType.rawValue,
+                    "liveType": liveType
+                ]
+                if let userAgent = line.userAgent { detail["userAgent"] = userAgent }
+                if !line.headers.isEmpty { detail["headers"] = line.headers }
+                if let resolution = quality.resolution {
+                    detail["width"] = resolution.width
+                    detail["height"] = resolution.height
                 }
-            ]
-        }
+                return detail
+            }
+        ]
     }
 
     struct PlaybackQuality: Sendable, Equatable {
@@ -441,23 +509,33 @@ public actor PlaylistPlatformService {
     }
 
     /// 内容嗅探：master m3u8 展开为「自动」+ 各清晰度；FLV 文件头标记为 flv；其余原样透传。
-    static func qualities(for line: M3UPlaylistLine, fetcher: any PlaylistFetching) async -> [PlaybackQuality] {
+    static func qualities(for line: M3UPlaylistLine, fetcher: any PlaylistFetching) async throws -> [PlaybackQuality] {
+        try Task.checkCancellation()
         let fallback = [PlaybackQuality(title: "默认", url: line.url, qn: 0, codeType: codeType(forURL: line.url))]
         guard let url = URL(string: line.url),
-              let result = try? await fetcher.fetch(
-                url: url,
-                userAgent: line.userAgent,
-                headers: line.headers,
-                limit: probeLimit,
-                allowTruncation: true,
-                timeout: probeTimeout
-              ) else {
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              !UnifiedSourceInputClassifier.isBinaryMedia(url) else { return fallback }
+        let result: PlaylistFetchResult
+        do {
+            // URLRequest's inactivity timeout alone does not bound a slow, continuous stream.
+            result = try await AsyncDeadline.run(timeout: .seconds(probeTimeout)) {
+                try await fetcher.fetch(
+                    url: url, userAgent: line.userAgent, headers: line.headers,
+                    limit: probeLimit, allowTruncation: true, timeout: probeTimeout
+                )
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
             return fallback
         }
         if result.data.starts(with: Array("FLV".utf8)) {
             return [PlaybackQuality(title: "默认", url: line.url, qn: 0, codeType: .flv)]
         }
-        guard let text = String(data: result.data, encoding: .utf8),
+        guard !result.truncated, let text = String(data: result.data, encoding: .utf8),
               let variants = HLSMasterPlaylistParser.variants(in: text, baseURL: result.finalURL) else {
             return fallback
         }
@@ -514,9 +592,9 @@ public actor PlaylistPlatformService {
     }
 
     static func page<T>(_ items: [T], page: Int) -> [T] {
-        let start = (max(page, 1) - 1) * pageSize
-        guard start < items.count else { return [] }
-        return Array(items[start..<min(start + pageSize, items.count)])
+        let index = max(page, 1) - 1
+        guard !items.isEmpty, index <= (items.count - 1) / pageSize else { return [] }
+        return Array(items.dropFirst(index * pageSize).prefix(pageSize))
     }
 
     /// 不含 URL：线路变化、列表刷新后收藏仍可命中；同名多行已合并为同一频道。

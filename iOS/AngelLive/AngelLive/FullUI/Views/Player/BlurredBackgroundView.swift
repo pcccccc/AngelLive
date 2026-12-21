@@ -16,7 +16,8 @@ struct BlurredBackgroundView: View {
     var body: some View {
         GeometryReader { geometry in
             // 主播头像模糊背景
-            KFImage.fullUIDownsampled(URL(string: imageURL), size: CGSize(width: 96, height: 96), displayScale: 1)
+            let url = imageURL.isEmpty ? nil : URL(string: imageURL)
+            KFImage.fullUIDownsampled(url, size: CGSize(width: 96, height: 96), displayScale: 1)
                 .appendProcessor(BlurImageProcessor(blurRadius: 18))
                 .serialize(by: FormatIndicatedCacheSerializer.png)
                 .placeholder {
@@ -54,5 +55,5 @@ struct BlurredBackgroundView: View {
 }
 
 #Preview {
-    BlurredBackgroundView(imageURL: "https://example.com/avatar.jpg")
+    BlurredBackgroundView(imageURL: "")
 }

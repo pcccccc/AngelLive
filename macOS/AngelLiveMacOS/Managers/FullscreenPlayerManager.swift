@@ -42,10 +42,9 @@ final class FullscreenPlayerManager {
     func openRoom(
         _ room: LiveModel,
         openWindow: OpenWindowAction,
-        usesFullUI: Bool,
         categoryRooms: CategoryRoomListModel? = nil
     ) {
-        let usesSinglePage = usesFullUI && UserDefaults.standard.bool(
+        let usesSinglePage = UserDefaults.standard.bool(
             forKey: MacPlaybackPresentationPreference.singlePageModeKey
         )
         if usesSinglePage || isMainWindowFullscreen {

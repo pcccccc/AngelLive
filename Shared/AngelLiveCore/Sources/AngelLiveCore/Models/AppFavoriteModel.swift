@@ -257,7 +257,9 @@ public final class AppFavoriteModel {
     @MainActor
     private var prioritizesPinnedLive: Bool {
         #if os(tvOS)
-        favoriteRetryCoordinator?.isFullUIEnabled == true
+        favoriteRetryCoordinator?.isFullUIEnabled == true || roomList.contains {
+            DirectStreamPlatformIdentity.isDirectStream($0.liveType) || PlaylistPlatformIdentity.isPlaylist($0.liveType)
+        }
         #else
         false
         #endif
@@ -301,6 +303,7 @@ public final class AppFavoriteModel {
     @MainActor
     private func startCloudSyncIfNeeded() async {
         guard favoriteICloudSyncEnabled else { return }
+        favoriteRetryCoordinator?.startFavoriteSyncIfNeeded()
         if let bootstrap = cloudSyncBootstrap {
             await bootstrap.value
             return
@@ -991,9 +994,7 @@ public final class AppFavoriteModel {
             guard !added.isEmpty else { return (added, skipped, [String: UInt64]()) }
 
             // 先持久撤销旧删除意图，再发布本次新增。关闭同步时也不能让待重试的旧删除复活。
-            if let coordinator = favoriteRetryCoordinator, coordinator.isFullUIEnabled {
-                try await coordinator.recordFavoriteAdditions(added, pendingOnly: !favoriteICloudSyncEnabled)
-            }
+            try await favoriteRetryCoordinator?.recordFavoriteAdditions(added, pendingOnly: !favoriteICloudSyncEnabled)
 
             localMembershipRevision &+= 1
             var revisions: [String: UInt64] = [:]

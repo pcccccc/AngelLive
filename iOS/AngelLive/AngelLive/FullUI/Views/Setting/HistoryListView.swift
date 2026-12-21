@@ -23,6 +23,8 @@ struct HistoryListView: View {
     @Environment(HistoryModel.self) private var historyModel
     @Environment(\.displayScale) private var displayScale
     private let catalogRevision: UInt
+    private let migratesStandaloneHistory: Bool
+    @State private var hasPreparedHistory = false
     @State private var showClearAlert = false
     @State private var selectedType = 0
     @State private var progressStore: ShortDramaProgressStore
@@ -30,9 +32,14 @@ struct HistoryListView: View {
     @State private var liveRooms: [LiveModel] = []
     @State private var classification: (request: HistoryRefreshRequest, snapshot: ShortDramaHistoryClassification)?
 
-    init(progressStore: ShortDramaProgressStore = .shared, catalogRevision: UInt = 0) {
+    init(
+        progressStore: ShortDramaProgressStore = .shared,
+        catalogRevision: UInt = 0,
+        migratesStandaloneHistory: Bool = true
+    ) {
         _progressStore = State(initialValue: progressStore)
         self.catalogRevision = catalogRevision
+        self.migratesStandaloneHistory = migratesStandaloneHistory
     }
 
     private func refreshHistory(_ request: HistoryRefreshRequest) async {
@@ -70,7 +77,19 @@ struct HistoryListView: View {
     @Namespace private var roomTransitionNamespace
 
     var body: some View {
-        playerPresentation
+        if hasPreparedHistory || !migratesStandaloneHistory {
+            playerPresentation
+        } else {
+            ProgressView()
+                .navigationTitle("历史记录")
+                .navigationBarTitleDisplayMode(.inline)
+                .task {
+                    // Migration can change watchList. Finish it before starting the list-keyed task.
+                    await historyModel.migrateStandaloneHistoryIfNeeded()
+                    guard !Task.isCancelled else { return }
+                    hasPreparedHistory = true
+                }
+        }
     }
 
     private var historyErrorPresented: Binding<Bool> {
@@ -91,7 +110,7 @@ struct HistoryListView: View {
             navigationState: navigationState,
             namespace: roomTransitionNamespace,
             progressStore: progressStore,
-            liveRooms: liveRooms,
+            liveRooms: migratesStandaloneHistory ? liveRooms.refreshingDirectStreamTitles() : liveRooms,
             historyEntries: progressStore.historyEntries,
             catalogRevision: catalogRevision,
             selectedType: $selectedType,

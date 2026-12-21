@@ -8,8 +8,8 @@ public enum LiveService {
             return []
         }
 
-        // 播放列表平台自带 TTL 缓存，不能进入下方按插件版本命中、永不过期的分类缓存。
-        if PlaylistPlatformIdentity.isPlaylist(liveType) {
+        // 原生来源没有插件版本，分类由各自的服务维护。
+        if platform.isHostProvided {
             return try await ApiManager.fetchCategoryList(liveType: liveType)
         }
 

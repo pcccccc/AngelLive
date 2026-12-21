@@ -13,41 +13,28 @@ import SharedAssets
 
 
 extension EnvironmentValues {
-    /// Presentation mode supplied by this host's FullUI/ShellUI entry point.
-    @Entry var usesFullUI = false
+    @Entry var applicationCapabilities = ApplicationCapabilities(
+        hasInstalledPlugins: false, hasPlaylists: false, hasDirectStreams: false, hasHomeFeed: false
+    )
 }
 
-/// FullUI 的主窗口和播放窗口保持独立；ShellUI 保留窗口原有的标签行为。
-struct FullUIWindowTabbingPolicyView: NSViewRepresentable {
-    let isEnabled: Bool
-
-    func makeNSView(context: Context) -> WindowTabbingPolicyView {
-        WindowTabbingPolicyView(isEnabled: isEnabled)
+/// 主窗口和播放窗口保持独立，避免自动标签合并。
+struct WindowTabbingPolicyView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowProbe {
+        WindowProbe()
     }
 
-    func updateNSView(_ nsView: WindowTabbingPolicyView, context: Context) {
-        nsView.isEnabled = isEnabled
+    func updateNSView(_ nsView: WindowProbe, context: Context) {
+        nsView.configure(nsView.window)
     }
 
-    static func dismantleNSView(_ nsView: WindowTabbingPolicyView, coordinator: ()) {
+    static func dismantleNSView(_ nsView: WindowProbe, coordinator: ()) {
         nsView.restoreTabbingMode()
     }
 
-    final class WindowTabbingPolicyView: NSView {
-        var isEnabled: Bool {
-            didSet { configure(window) }
-        }
+    final class WindowProbe: NSView {
         private weak var configuredWindow: NSWindow?
         private var originalTabbingMode: NSWindow.TabbingMode?
-
-        init(isEnabled: Bool) {
-            self.isEnabled = isEnabled
-            super.init(frame: .zero)
-        }
-
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             // 在挂载窗口时同步设置，避免等到 onAppear 后窗口已参与自动标签合并。
@@ -55,11 +42,11 @@ struct FullUIWindowTabbingPolicyView: NSViewRepresentable {
             super.viewWillMove(toWindow: newWindow)
         }
 
-        private func configure(_ window: NSWindow?) {
-            if configuredWindow !== window || !isEnabled {
+        func configure(_ window: NSWindow?) {
+            if configuredWindow !== window {
                 restoreTabbingMode()
             }
-            guard isEnabled, let window else { return }
+            guard let window else { return }
             if configuredWindow !== window {
                 configuredWindow = window
                 originalTabbingMode = window.tabbingMode
@@ -98,12 +85,15 @@ enum MacHomePagePreference {
 }
 
 struct ContentView: View {
-    @State private var selectedTab: TabSelection = {
-        let stored = UserDefaults.standard.object(forKey: MacHomePagePreference.showRecommendationsKey) as? Bool
-        let policy = HomeStartupTabPolicy(prefersRecommendations: stored ?? true)
-        return policy == .recommendations ? .home : .favorite
-    }()
-    @State private var homeRecommendationAvailability = HomeStartupTabPolicy.Availability.unconfirmed
+    private struct PlatformDetailIdentity: Hashable {
+        let platform: Platformdescription
+        let playlistUpdatedAt: Date?
+    }
+
+    @State private var selectedTab: TabSelection?
+    @State private var nativeCatalogRevision: UInt = 0
+    @State private var playlistUpdates: [String: Date] = [:]
+    @State private var catalogHomeAvailability = HomeStartupTabPolicy.Availability.unconfirmed
     // 首次启动管理器
     @Environment(WelcomeManager.self) private var welcomeManager
     // 从环境获取全局 ViewModels
@@ -111,9 +101,10 @@ struct ContentView: View {
     @Environment(ToastManager.self) private var toastManager
     @State private var fullscreenPlayerManager = FullscreenPlayerManager()
     @State private var mainWindow: NSWindow?
-    // 插件与壳 UI 服务
+    @Environment(HistoryModel.self) private var historyModel
+    @Environment(StreamBookmarkService.self) private var bookmarkService
+    // 来源与安装服务
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
-    @State private var bookmarkService = StreamBookmarkService()
     @State private var pluginSourceManager = PluginSourceManager()
     // CloudKit 插件源同步
     @State private var pluginSourceSyncService = PluginSourceSyncService()
@@ -130,136 +121,134 @@ struct ContentView: View {
     @Environment(\.displayScale) private var platformDisplayScale
     @State private var searchViewModel = SearchViewModel()
 
-    private var shouldShowHomeTab: Bool {
-        homeRecommendationAvailability.showsHomeTab(hasAvailablePlugins: pluginAvailability.hasAvailablePlugins)
+    private var capabilities: ApplicationCapabilities {
+        let playlists = PlaylistInstanceStore.shared.all()
+        let bookmarks = bookmarkService.bookmarks
+        let homeRecommendationAvailability = pluginAvailability.hasAvailablePlugins ? catalogHomeAvailability : .unavailable
+        return ApplicationCapabilities(
+            hasInstalledPlugins: pluginAvailability.hasAvailablePlugins,
+            hasPlaylists: !playlists.isEmpty,
+            hasDirectStreams: !bookmarks.isEmpty,
+            hasHomeFeed: homeRecommendationAvailability == .available
+        )
     }
 
-    private var tabSelection: Binding<TabSelection> {
-        Binding(
-            get: {
-                if !pluginAvailability.hasAvailablePlugins {
-                    switch selectedTab {
-                    case .platform: return .allPlatforms
-                    case .search: return .favorite
-                    default: break
-                    }
-                }
-                return !shouldShowHomeTab && selectedTab == .home ? .favorite : selectedTab
-            },
-            set: { selectedTab = $0 }
-        )
+    // 两种修订号只递增。原生来源变动无需重新检测插件或更新凭据策略。
+    private var catalogRevision: UInt {
+        pluginAvailability.catalogRevision &+ nativeCatalogRevision
+    }
+
+    private var currentTab: TabSelection {
+        let fallback: TabSelection = capabilities.hasAnyPlayableSource ? .favorite : .allPlatforms
+        guard let selectedTab else { return fallback }
+        switch selectedTab {
+        case .home where !capabilities.hasHomeFeed, .search where !capabilities.supportsSearch:
+            return fallback
+        case .platform(let id) where !platformViewModel.platformInfo.contains(where: { $0.pluginId == id }):
+            return .allPlatforms
+        default:
+            return selectedTab
+        }
     }
 
     var body: some View {
         @Bindable var manager = welcomeManager
-        let appearanceRequest = pluginAvailability.hasAvailablePlugins
-            ? platformSidebarIcons.request(platforms: platformViewModel.platformInfo,
-                                           catalogRevision: pluginAvailability.catalogRevision, dark: platformColorScheme == .dark)
-            : nil
+        let tabSelection = Binding(get: { currentTab }, set: { selectedTab = $0 })
+        let appearanceRequest = platformSidebarIcons.request(
+            platforms: platformViewModel.platformInfo,
+            catalogRevision: catalogRevision, dark: platformColorScheme == .dark
+        )
 
         ZStack {
-                // 保留浏览页面身份，返回时仍处于原来的分区、滚动位置和导航层级。
-                NavigationStack {
-                    TabView(selection: tabSelection) {
-                        if shouldShowHomeTab {
-                            Tab(value: TabSelection.home) {
-                                MacHomeView(isSelected: selectedTab == .home, window: mainWindow) {
-                                    selectedTab = .favorite
-                                }
-                                .apiCredentialContentIdentity()
-                            } label: {
-                                Label("首页", systemImage: "house.fill")
+            // 保留浏览页面身份，返回时仍处于原来的分区、滚动位置和导航层级。
+            NavigationStack {
+                TabView(selection: tabSelection) {
+                    if capabilities.hasHomeFeed {
+                        Tab(value: TabSelection.home) {
+                            MacHomeView(isSelected: selectedTab == .home, window: mainWindow) {
+                                selectedTab = .favorite
                             }
-                        }
-
-                        Tab(value: TabSelection.favorite) {
-                            if pluginAvailability.hasAvailablePlugins {
-                                FavoriteView()
-                            } else {
-                                MacShellFavoriteView()
-                                    .fullUIArcLoadingStyle(isEnabled: false)
-                            }
+                            .apiCredentialContentIdentity()
                         } label: {
-                            Label("收藏", systemImage: "heart.fill")
+                            Label("首页", systemImage: "house.fill")
+                        }
+                    }
+
+                    Tab(value: TabSelection.favorite) {
+                        FavoriteView()
+                    } label: {
+                        Label("收藏", systemImage: "heart.fill")
+                    }
+
+                    TabSection("平台") {
+                        Tab(value: TabSelection.allPlatforms) {
+                            PlatformView { selectedTab = .platform($0.pluginId) }
+                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                                    themeGridMeasurement.width = $0
+                                }
+                        } label: {
+                            Label("全部配置", systemImage: "square.grid.2x2.fill")
                         }
 
-                        TabSection("平台") {
-                            if !pluginAvailability.hasAvailablePlugins {
-                                Tab(value: TabSelection.allPlatforms) {
-                                    MacShellConfigView()
-                                        .fullUIArcLoadingStyle(isEnabled: false)
-                                } label: {
-                                    Label("配置", systemImage: "square.grid.2x2.fill")
-                                }
-                            }
-
-                            if pluginAvailability.hasAvailablePlugins {
-                                Tab(value: TabSelection.allPlatforms) {
-                                    PlatformView { selectedTab = .platform($0.pluginId) }
-                                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
-                                            themeGridMeasurement.width = $0
-                                        }
-                                } label: {
-                                    Label("全部配置", systemImage: "square.grid.2x2.fill")
-                                }
-
-                                ForEach(PlatformAppearanceStore.shared.orderedPlatforms(platformViewModel.platformInfo), id: \.pluginId) { platform in
-                                    Tab(value: TabSelection.platform(platform.pluginId)) {
-                                        PlatformDetailTab(platform: platform, isSelected: selectedTab == .platform(platform.pluginId))
-                                            .id(platform)
-                                            .apiCredentialContentIdentity(pluginId: platform.pluginId)
-                                    } label: {
-                                        Label {
-                                            Text(platform.title)
-                                        } icon: {
-                                            platformSidebarIcons.image(for: platform, side: 18, displayScale: platformDisplayScale)
-                                        }
+                        ForEach(PlatformAppearanceStore.shared.orderedPlatforms(platformViewModel.platformInfo), id: \.pluginId) { platform in
+                            Tab(value: TabSelection.platform(platform.pluginId)) {
+                                PlatformDetailTab(platform: platform, isSelected: selectedTab == .platform(platform.pluginId))
+                                    .id(PlatformDetailIdentity(
+                                        platform: platform, playlistUpdatedAt: playlistUpdates[platform.pluginId]
+                                    ))
+                                    .apiCredentialContentIdentity(pluginId: platform.pluginId)
+                            } label: {
+                                Label {
+                                    Text(platform.title)
+                                } icon: {
+                                    if DirectStreamPlatformIdentity.isDirectStream(platform.liveType),
+                                       PlatformAppearanceStore.shared.logoMode(for: platform.pluginId) == .auto {
+                                        Image(systemName: MacPlatformIconProvider.directStreamSymbol)
+                                    } else {
+                                        platformSidebarIcons.image(for: platform, side: 18, displayScale: platformDisplayScale)
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if pluginAvailability.hasAvailablePlugins {
-                            Tab(value: TabSelection.search) {
-                                SearchView()
-                                    .apiCredentialContentIdentity()
-                            } label: {
-                                Label("搜索", systemImage: "magnifyingglass")
-                            }
-                        }
-
-                        Tab("历史记录", systemImage: "clock.arrow.circlepath", value: TabSelection.history) {
-                            MacHistoryView(catalogRevision: pluginAvailability.catalogRevision)
-                        }
-
-                        Tab("设置", systemImage: "gearshape.fill", value: TabSelection.settings) {
-                            SettingView()
+                    if capabilities.supportsSearch {
+                        Tab(value: TabSelection.search) {
+                            SearchView()
+                                .apiCredentialContentIdentity()
+                        } label: {
+                            Label("搜索", systemImage: "magnifyingglass")
                         }
                     }
-                    .tabViewStyle(.sidebarAdaptable)
-                    .background(SidebarWidthEnforcer(min: 180, ideal: 200, max: 260,
-                                                     skipsUnchangedUpdates: pluginAvailability.hasAvailablePlugins))
-                    .navigationDestination(for: LiveModel.self) { room in
-                        MacRoomPlaybackDestination(room: room, presentation: .navigation)
-                            .toolbarVisibility(
-                                pluginAvailability.hasAvailablePlugins ? .hidden : .automatic,
-                                for: .windowToolbar
-                            )
-                            .environment(\.macPlayerAcceptsCommands, !fullscreenPlayerManager.showFullscreenPlayer)
+
+                    Tab("历史记录", systemImage: "clock.arrow.circlepath", value: TabSelection.history) {
+                        MacHistoryView(catalogRevision: catalogRevision)
                     }
-                    .onReceive(NotificationCenter.default.publisher(for: .switchToSettings)) { _ in
-                        selectedTab = .settings
-                    }
-                    .sheet(isPresented: $manager.showWelcome) {
-                        WelcomeView {
-                            welcomeManager.completeWelcome()
-                        }
-                        .presentationSizing(.page.fitted(horizontal: true, vertical: true))
+
+                    Tab("设置", systemImage: "gearshape.fill", value: TabSelection.settings) {
+                        SettingView()
                     }
                 }
-                .opacity(fullscreenPlayerManager.showFullscreenPlayer ? 0 : 1)
-                .allowsHitTesting(!fullscreenPlayerManager.showFullscreenPlayer)
-                .accessibilityHidden(fullscreenPlayerManager.showFullscreenPlayer)
+                .tabViewStyle(.sidebarAdaptable)
+                .background(SidebarWidthEnforcer(min: 180, ideal: 200, max: 260))
+                .navigationDestination(for: LiveModel.self) { room in
+                    MacRoomPlaybackDestination(room: room, presentation: .navigation)
+                        .toolbarVisibility(.hidden, for: .windowToolbar)
+                        .environment(\.macPlayerAcceptsCommands, !fullscreenPlayerManager.showFullscreenPlayer)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .switchToSettings)) { _ in
+                    selectedTab = .settings
+                }
+                .sheet(isPresented: $manager.showWelcome) {
+                    WelcomeView {
+                        welcomeManager.completeWelcome()
+                    }
+                    .presentationSizing(.page.fitted(horizontal: true, vertical: true))
+                }
+            }
+            .opacity(fullscreenPlayerManager.showFullscreenPlayer ? 0 : 1)
+            .allowsHitTesting(!fullscreenPlayerManager.showFullscreenPlayer)
+            .accessibilityHidden(fullscreenPlayerManager.showFullscreenPlayer)
 
             if fullscreenPlayerManager.showFullscreenPlayer,
                let room = fullscreenPlayerManager.currentRoom {
@@ -273,36 +262,33 @@ struct ContentView: View {
             }
         }
         .toolbarVisibility(
-            pluginAvailability.hasAvailablePlugins && fullscreenPlayerManager.showFullscreenPlayer
+            fullscreenPlayerManager.showFullscreenPlayer
                 ? .hidden : .automatic,
             for: .windowToolbar
         )
         .background(PlayerWindowReferenceView(window: $mainWindow))
-        .background(FullUIWindowTabbingPolicyView(isEnabled: pluginAvailability.hasAvailablePlugins))
+        .background(WindowTabbingPolicyView())
         .onChange(of: mainWindow) { _, window in
             fullscreenPlayerManager.mainWindow = window
         }
         .environment(platformViewModel)
         .task(id: appearanceRequest) {
-            if let appearanceRequest {
-                await platformSidebarIcons.load(appearanceRequest, side: 18, displayScale: platformDisplayScale)
-            }
+            await platformSidebarIcons.load(appearanceRequest, side: 18, displayScale: platformDisplayScale)
         }
         .environment(favoriteViewModel)
         .environment(searchViewModel)
-        .environment(\.usesFullUI, pluginAvailability.hasAvailablePlugins)
+        .environment(\.applicationCapabilities, capabilities)
         .environment(pluginAvailability)
-        .platformAPICredentialLifecycle(enabled: pluginAvailability.hasAvailablePlugins)
-        .roomTitleTranslationHost(enabled: pluginAvailability.hasAvailablePlugins)
-        .supportDiagnosticsHost(enabled: pluginAvailability.hasAvailablePlugins)
+        .platformAPICredentialLifecycle(enabled: capabilities.supportsPluginAPICredentials)
+        .roomTitleTranslationHost()
+        .supportDiagnosticsHost(enabled: true)
         .platformAppearanceThemes(
             themeFlow, platforms: platformViewModel.platformInfo, idiom: .mac,
-            defaultBackground: .shared("platform-bg"), catalogRevision: pluginAvailability.catalogRevision,
-            referenceGridWidth: presentedThemeGridWidth, gridSpacing: 16, gridPadding: 20,
-            isEnabled: pluginAvailability.hasAvailablePlugins
+            defaultBackground: .shared("platform-bg"), catalogRevision: catalogRevision,
+            referenceGridWidth: presentedThemeGridWidth, gridSpacing: 16, gridPadding: 20
         )
         .onChange(of: selectedTab) { _, selection in
-            guard pluginAvailability.hasAvailablePlugins else { return }
+            guard let selection else { return }
             switch selection {
             case .home:
                 SupportDiagnosticsService.shared.recordAction(.openedHome)
@@ -311,9 +297,12 @@ struct ContentView: View {
             case .allPlatforms:
                 SupportDiagnosticsService.shared.recordAction(.openedPlatform)
             case .platform(let pluginId):
-                let context = LiveParseJSPlatformManager.platform(forPluginId: pluginId).map {
-                    SupportDiagnosticActionContext.platform($0, additional: ["entryPoint": "tab"])
-                } ?? [
+                // 用户填写的播放列表名称和直链标题不进入诊断。
+                guard pluginAvailability.isPluginInstalled(for: pluginId) else {
+                    SupportDiagnosticsService.shared.recordAction(.openedPlatform)
+                    return
+                }
+                let context = [
                     "pluginID": pluginId,
                     "platform": platformViewModel.platformInfo.first { $0.pluginId == pluginId }?.title ?? pluginId,
                     "entryPoint": "tab"
@@ -327,39 +316,42 @@ struct ContentView: View {
                 SupportDiagnosticsService.shared.recordAction(.openedSearch)
             }
         }
-        .environment(bookmarkService)
         .environment(pluginSourceManager)
         .environment(consentService)
         .environment(toastManager)
         .environment(fullscreenPlayerManager)
         .task {
-            // 注入插件安装确认请求器
             pluginSourceManager.consentRequester = consentService
-
-            // 启动时拉取 key 映射（后台静默，不阻塞 UI）
-            Task { await PluginSourceKeyService.shared.fetchKeys() }
             await pluginAvailability.checkAvailability()
-            platformViewModel.refreshPlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
-            updateHomeRecommendationAvailability()
-
-            // 无本地插件时，检查 CloudKit 是否有已保存的插件源
-            if !pluginAvailability.hasAvailablePlugins {
-                await pluginSourceSyncService.checkCloudForSources()
-                if pluginSourceSyncService.hasSyncedSources {
-                    showPluginSyncPrompt = true
-                }
-            }
         }
-        .task(id: pluginAvailability.hasCheckedAvailability, priority: .utility) {
+        .task(priority: .utility) { await PluginSourceKeyService.shared.fetchKeys() }
+        .task {
+            // 先用本地书签匹配旧历史，离线时也能直接回放。
+            await historyModel.migrateStandaloneHistoryIfNeeded()
+            guard !Task.isCancelled else { return }
+            await bookmarkService.syncFromCloud()
+        }
+        // 恢复提示只在启动检查和欢迎页结束后触发，卸载插件时不提示重新安装。
+        .task(id: pluginAvailability.hasCheckedAvailability && !welcomeManager.showWelcome) {
+            guard pluginAvailability.hasCheckedAvailability, !welcomeManager.showWelcome,
+                  capabilities.supportsCloudPluginRestorePrompt else { return }
+            await pluginSourceSyncService.checkCloudForSources()
+            guard !Task.isCancelled, capabilities.supportsCloudPluginRestorePrompt else { return }
+            showPluginSyncPrompt = pluginSourceSyncService.hasSyncedSources
+        }
+        .onChange(of: capabilities.supportsCloudPluginRestorePrompt) { _, canRestore in
+            if !canRestore { showPluginSyncPrompt = false }
+        }
+        .task(id: pluginAvailability.hasCheckedAvailability && capabilities.supportsPluginSilentUpdates, priority: .utility) {
             let availability = pluginAvailability
             let manager = pluginSourceManager
-            guard availability.hasCheckedAvailability, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
+            guard availability.hasCheckedAvailability, capabilities.supportsPluginSilentUpdates, !manager.sourceURLs.isEmpty else { return }
 
             // 让首页和收藏先渲染，再检查插件更新。
             try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.sourceURLs.isEmpty else { return }
+            guard !Task.isCancelled, capabilities.supportsPluginSilentUpdates, !manager.sourceURLs.isEmpty else { return }
             await manager.refreshAvailableUpdates()
-            guard !Task.isCancelled, availability.hasAvailablePlugins, !manager.isManagementBusy else { return }
+            guard !Task.isCancelled, capabilities.supportsPluginSilentUpdates, !manager.isManagementBusy else { return }
 
             let updatableIds = availability.installedPluginIds.filter { manager.canAttemptSilentUpdate(for: $0) }
             guard !updatableIds.isEmpty else { return }
@@ -376,8 +368,6 @@ struct ContentView: View {
 
             if !succeededIds.isEmpty {
                 await availability.refreshAfterPluginUpdates(updatedPluginIds: succeededIds)
-                platformViewModel.refreshPlatforms(installedPluginIds: availability.installedPluginIds)
-                updateHomeRecommendationAvailability()
                 guard !Task.isCancelled else { return }
                 toastManager.show(
                     icon: "checkmark.circle.fill",
@@ -386,9 +376,10 @@ struct ContentView: View {
                 )
             }
         }
-        .alert("检测到云端插件", isPresented: $showPluginSyncPrompt) {
-            Button("一键安装") {
+        .alert("从 iCloud 恢复订阅源", isPresented: $showPluginSyncPrompt) {
+            Button("恢复并安装") {
                 Task {
+                    guard capabilities.supportsCloudPluginRestorePrompt else { return }
                     await pluginSourceSyncService.performOneClickInstall(
                         pluginSourceManager: pluginSourceManager,
                         pluginAvailability: pluginAvailability,
@@ -400,12 +391,12 @@ struct ContentView: View {
                 pluginSourceSyncService.dismissPrompt()
             }
         } message: {
-            Text("检测到您已在其他设备安装过插件，是否一键安装？")
+            Text("在 iCloud 中找到了你保存的订阅源。要恢复这些订阅源并安装其中的插件吗？")
         }
         .alert(consentService.alertTitle, isPresented: Binding(
-            get: { consentService.isPresenting && !(pluginAvailability.hasAvailablePlugins && consentService.hasPresentationHost) },
+            get: { consentService.isPresenting && !consentService.hasPresentationHost },
             set: { presented in
-                if !presented, !(pluginAvailability.hasAvailablePlugins && consentService.hasPresentationHost) {
+                if !presented, !consentService.hasPresentationHost {
                     consentService.resolve(false)
                 }
             }
@@ -416,8 +407,7 @@ struct ContentView: View {
             Text(consentService.alertMessage)
         }
         .onOpenURL { url in
-            if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension,
-               pluginAvailability.hasAvailablePlugins {
+            if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension {
                 presentedThemeGridWidth = themeGridMeasurement.width
                 themeFlow.open(url)
                 return
@@ -430,51 +420,14 @@ struct ContentView: View {
                 cloudInstallProgressOverlay
             }
         }
-        .onChange(of: pluginAvailability.installedPluginIds) { oldIds, installedPluginIds in
-            platformViewModel.refreshPlatforms(installedPluginIds: installedPluginIds)
-            updateHomeRecommendationAvailability()
-            // 从无插件变为有插件时，主动触发收藏同步
-            if oldIds.isEmpty && !installedPluginIds.isEmpty {
-                Task {
-                    await favoriteViewModel.syncWithActor()
-                }
-            }
-            if installedPluginIds.isEmpty {
-                if case .platform = selectedTab {
-                    selectedTab = .allPlatforms
-                } else if selectedTab == .search {
-                    selectedTab = .favorite
-                }
-            } else if selectedTab == .allPlatforms,
-                      let firstPlatform = platformViewModel.platformInfo.first {
-                selectedTab = .platform(firstPlatform.pluginId)
-            }
-        }
-        // 播放列表增删改(含 iCloud 同步带来的变更)后重建平台目录。
         .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
-            Task { @MainActor in await pluginAvailability.checkAvailability() }
+            nativeCatalogRevision &+= 1
         }
-        .onChange(of: pluginAvailability.catalogRevision) { _, _ in
-            let catalogChanged = favoriteViewModel.updateFavoriteRefreshCatalog(SandboxPluginCatalog.installedPluginMap())
-            if catalogChanged, pluginAvailability.hasAvailablePlugins {
-                Task { await favoriteViewModel.syncWithActor() }
-            }
-            platformViewModel.refreshPlatforms(
-                installedPluginIds: pluginAvailability.installedPluginIds
-            )
-            updateHomeRecommendationAvailability()
+        .onReceive(NotificationCenter.default.publisher(for: .directStreamsDidChange)) { _ in
+            nativeCatalogRevision &+= 1
         }
-        .onChange(of: pluginAvailability.isChecking) { _, isChecking in
-            if !isChecking {
-                updateHomeRecommendationAvailability()
-            }
-        }
-        .onChange(of: platformViewModel.platformInfo) { _, newPlatforms in
-            // 元数据更新保留选中的插件；移除插件时回到收藏。
-            if case .platform(let pluginId) = selectedTab,
-               !newPlatforms.contains(where: { $0.pluginId == pluginId }) {
-                selectedTab = .favorite
-            }
+        .task(id: catalogRevision) {
+            await refreshCatalog()
         }
         .overlay(alignment: .top) {
             if let toast = toastManager.currentToast, !fullscreenPlayerManager.showFullscreenPlayer {
@@ -483,26 +436,48 @@ struct ContentView: View {
             }
         }
         .animation(.spring(response: 0.5, dampingFraction: 0.7), value: toastManager.currentToast)
-        .fullUIArcLoadingStyle(isEnabled: pluginAvailability.hasAvailablePlugins)
+        .fullUIArcLoadingStyle()
     }
 
-    @MainActor
-    private func updateHomeRecommendationAvailability() {
-        guard pluginAvailability.hasCheckedAvailability else {
-            homeRecommendationAvailability = .unconfirmed
-            return
+    private func refreshCatalog() async {
+        guard pluginAvailability.hasCheckedAvailability else { return }
+        let revision = catalogRevision
+        let catalog = await Self.readCatalog(installedPluginIds: pluginAvailability.installedPluginIds)
+        guard !Task.isCancelled, revision == catalogRevision else { return }
+
+        let firstLoad = catalogHomeAvailability == .unconfirmed
+        let catalogChanged = favoriteViewModel.updateFavoriteRefreshCatalog(catalog.plugins)
+        platformViewModel.platformInfo = catalog.platforms
+        playlistUpdates = catalog.playlistUpdates
+        catalogHomeAvailability = catalog.hasHomeFeed ? .available : .unavailable
+
+        if selectedTab == nil {
+            let stored = UserDefaults.standard.object(forKey: MacHomePagePreference.showRecommendationsKey) as? Bool
+            let policy = HomeStartupTabPolicy(prefersRecommendations: stored ?? true)
+            selectedTab = capabilities.hasHomeFeed && policy == .recommendations ? .home : currentTab
+        } else if selectedTab != currentTab {
+            selectedTab = currentTab
         }
 
-        let supportsRecommendations = SandboxPluginCatalog
-            .availablePlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
-            .contains { platform in
-                PlatformCapability.supports(.homeFeed, for: platform.liveType)
-            }
-
-        homeRecommendationAvailability = supportsRecommendations ? .available : .unavailable
-        if homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: selectedTab == .home) {
-            selectedTab = .favorite
+        if (firstLoad || catalogChanged) && favoriteViewModel.shouldSync() {
+            await favoriteViewModel.syncWithActor()
         }
+    }
+
+    // 目录和首页能力在缓存未命中时会读取磁盘。只把新建的快照交回主 actor。
+    @concurrent
+    private static func readCatalog(installedPluginIds: [String]) async -> sending (
+        platforms: [Platformdescription], playlistUpdates: [String: Date],
+        hasHomeFeed: Bool, plugins: [String: SandboxPluginMetadata]
+    ) {
+        let playlists = await PlaylistInstanceStore.shared.warmUp()
+        let playlistUpdates = Dictionary(playlists.map { ($0.liveType.rawValue, $0.updatedAt) }, uniquingKeysWith: max)
+        let platformViewModel = PlatformViewModel()
+        platformViewModel.refreshPlatforms(installedPluginIds: installedPluginIds)
+        let hasHomeFeed = platformViewModel.platformInfo.contains {
+            PlatformCapability.supports(.homeFeed, for: $0.liveType)
+        }
+        return (platformViewModel.platformInfo, playlistUpdates, hasHomeFeed, SandboxPluginCatalog.installedPluginMap())
     }
 
     // MARK: - 云端一键安装进度
@@ -561,7 +536,6 @@ struct ContentView: View {
             let count = await pluginSourceManager.installAll(consentRequester: consentService)
             if count > 0 {
                 await pluginAvailability.refresh()
-                platformViewModel.refreshPlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
                 toastManager.show(
                     icon: "checkmark.circle.fill",
                     message: "已通过 URL 安装 \(count) 个插件",
@@ -585,9 +559,12 @@ struct PlatformDetailTab: View {
                 .environment(viewModel)
         } else {
             Color.clear.task(id: isSelected) {
-                if isSelected, !Task.isCancelled, viewModel == nil {
-                    viewModel = PlatformDetailViewModel(platform: platform)
+                guard isSelected, !Task.isCancelled, viewModel == nil else { return }
+                if let id = PlaylistPlatformIdentity.instanceID(from: platform.pluginId) {
+                    await MacPlaylistEditorView.waitForSave(id: id)
+                    guard !Task.isCancelled, viewModel == nil else { return }
                 }
+                viewModel = PlatformDetailViewModel(platform: platform)
             }
         }
     }
@@ -596,6 +573,11 @@ struct PlatformDetailTab: View {
 #Preview {
     ContentView()
         .environment(PluginAvailabilityService())
+        .environment(WelcomeManager())
+        .environment(AppFavoriteModel())
+        .environment(HistoryModel())
+        .environment(ToastManager())
+        .environment(StreamBookmarkService.shared)
 }
 
 // MARK: - Sidebar Width Enforcer (TabView .sidebarAdaptable workaround)
@@ -606,22 +588,19 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
     let min: CGFloat
     let ideal: CGFloat
     let max: CGFloat
-    let skipsUnchangedUpdates: Bool
 
     func makeNSView(context: Context) -> NSView {
         let view = ProbeView()
         view.min = min
         view.ideal = ideal
         view.max = max
-        view.usesFullUI = skipsUnchangedUpdates
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let probe = nsView as? ProbeView else { return }
         // viewDidMoveToWindow schedules the initial pass for every new window.
-        if skipsUnchangedUpdates, probe.usesFullUI, (probe.min, probe.ideal, probe.max) == (min, ideal, max) { return }
-        probe.usesFullUI = skipsUnchangedUpdates
+        if (probe.min, probe.ideal, probe.max) == (min, ideal, max) { return }
         probe.min = min
         probe.ideal = ideal
         probe.max = max
@@ -632,13 +611,6 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
         var min: CGFloat = 180
         var ideal: CGFloat = 200
         var max: CGFloat = 260
-        var usesFullUI = false {
-            didSet {
-                guard oldValue != usesFullUI, let window else { return }
-                removeObservers()
-                installObservers(for: window)
-            }
-        }
         private var hasApplied = false
         private var observedWindow: NSWindow?
         private var observers: [NSObjectProtocol] = []
@@ -665,7 +637,7 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
         private func installObservers(for window: NSWindow) {
             observedWindow = window
             let nc = NotificationCenter.default
-            var names: [Notification.Name] = [
+            let names: [Notification.Name] = [
                 NSWindow.didBecomeKeyNotification,
                 NSWindow.didResignKeyNotification,
                 NSWindow.didChangeOcclusionStateNotification,
@@ -673,9 +645,9 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
                 NSWindow.didEnterFullScreenNotification,
                 NSWindow.willExitFullScreenNotification,
                 NSWindow.didExitFullScreenNotification,
-                NSWindow.didResizeNotification
+                NSWindow.didResizeNotification,
+                NSWindow.didEndLiveResizeNotification
             ]
-            if usesFullUI { names.append(NSWindow.didEndLiveResizeNotification) }
             for name in names {
                 let token = nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     // 线程前提:queue: .main 保证回调在主线程,判断错误会 trap。
@@ -700,7 +672,7 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
         }
 
         func applySoon() {
-            if usesFullUI, window?.inLiveResize == true { return }
+            if window?.inLiveResize == true { return }
             // 多次重试,覆盖 SwiftUI 不同阶段的回写
             for delay in [0.0, 0.1, 0.3, 0.6, 1.0, 2.0, 4.0] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -711,10 +683,7 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
 
         private func apply() {
             guard let window = self.window ?? observedWindow else { return }
-            if usesFullUI {
-                guard !window.inLiveResize else { return }
-                if matchesConfiguration(in: window) { return }
-            }
+            guard !window.inLiveResize, !matchesConfiguration(in: window) else { return }
             // 关掉 titlebar 下方分隔线(NSContainerConcentricGlassEffectView 的边缘高光治不了,接受它)
             window.titlebarSeparatorStyle = .none
 
@@ -728,11 +697,9 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
                 for item in svc.splitViewItems {
                     item.titlebarSeparatorStyle = .none
                 }
-                if usesFullUI {
-                    configuredController = svc
-                    configuredSplit = svc.splitView
-                    configuredWidths = (min, ideal, max)
-                }
+                configuredController = svc
+                configuredSplit = svc.splitView
+                configuredWidths = (min, ideal, max)
                 if !hasApplied {
                     svc.splitView.setPosition(ideal, ofDividerAt: 0)
                     hasApplied = true
@@ -762,13 +729,11 @@ private struct SidebarWidthEnforcer: NSViewRepresentable {
             maxC.priority = .required
             maxC.isActive = true
 
-            if usesFullUI {
-                configuredController = nil
-                configuredSplit = split
-                minimumConstraint = minC
-                maximumConstraint = maxC
-                configuredWidths = (min, ideal, max)
-            }
+            configuredController = nil
+            configuredSplit = split
+            minimumConstraint = minC
+            maximumConstraint = maxC
+            configuredWidths = (min, ideal, max)
 
             if !hasApplied {
                 split.setPosition(ideal, ofDividerAt: 0)

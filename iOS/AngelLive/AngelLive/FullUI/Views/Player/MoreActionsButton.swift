@@ -22,7 +22,7 @@ private enum MoreActionsSheet: String, Identifiable {
 /// 直播间功能按钮（清屏、主播详情等直播间相关功能）
 struct MoreActionsButton: View {
     let room: LiveModel
-    var onClearChat: () -> Void
+    var onClearChat: (() -> Void)?
     var showQualityOption: Bool = false
     var onShowQualityPanel: (() -> Void)? = nil
     var onRefreshPlayback: (() -> Void)? = nil
@@ -43,7 +43,7 @@ struct MoreActionsButton: View {
     @State private var presentedDanmakuIssue: String?
 
     private var danmakuIssue: String? {
-        showsDanmakuConnectionIssue ? viewModel.danmakuConnectionIssue : nil
+        showsDanmakuConnectionIssue && viewModel.supportsDanmu ? viewModel.danmakuConnectionIssue : nil
     }
 
     private var isDanmakuIssuePresented: Binding<Bool> {
@@ -56,7 +56,7 @@ struct MoreActionsButton: View {
     var body: some View {
         ZStack {
             Menu {
-                Button("主播详情") {
+                Button(room.isDirectStreamRoom ? "直链详情" : "主播详情") {
                     presentedSheet = .streamerInfo
                 }
 
@@ -124,12 +124,12 @@ struct MoreActionsButton: View {
                 }
                 */
 
-                if let onJumpToLatestChat {
+                if viewModel.supportsDanmu, let onJumpToLatestChat {
                     Button("查看最新评论", action: onJumpToLatestChat)
                 }
-
-                Button("清屏") {
-                    onClearChat()
+                // In vertical playback this hides the controls, independent of chat.
+                if let onClearChat {
+                    Button("清屏", action: onClearChat)
                 }
             } label: {
                 if usesDetailPill {

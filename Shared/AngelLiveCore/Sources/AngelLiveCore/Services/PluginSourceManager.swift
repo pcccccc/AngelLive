@@ -430,11 +430,18 @@ public final class PluginSourceManager: @unchecked Sendable {
         sourceHealth[urlString.trimmingCharacters(in: .whitespacesAndNewlines)] ?? .unknown
     }
 
-    /// 添加用户输入的订阅源：支持 key 解析和直接 URL，只有校验成功后才会持久化并同步到 CloudKit。
-    /// 返回实际添加或重新加载成功的 URL 列表。
+    /// 添加订阅源。返回已保存的地址，暂时无法获取索引的地址可由用户重试。
     @MainActor
     public func addSourceFromInput(_ input: String) async -> [String] {
-        switch await validateAndLoadSource(input, allowDirectInput: true, detectPlaylist: false) {
+        await addSourceFromInput(input, requireValidIndex: false)
+    }
+
+    /// 仅凭正文前缀推断的订阅必须先成功解析完整索引，不能把任意 JSON 保存为待重试的源。
+    @MainActor
+    func addSourceFromInput(_ input: String, requireValidIndex: Bool) async -> [String] {
+        switch await validateAndLoadSource(
+            input, allowDirectInput: true, detectPlaylist: false, requireValidIndex: requireValidIndex
+        ) {
         case .sources(let urls): urls
         case .playlist: []
         }
@@ -465,10 +472,11 @@ public final class PluginSourceManager: @unchecked Sendable {
     private func validateAndLoadSource(
         _ input: String,
         allowDirectInput: Bool,
-        detectPlaylist: Bool
+        detectPlaylist: Bool,
+        requireValidIndex: Bool = false
     ) async -> PluginSourceInputResult {
-        // FullUI cancels its input task on dismissal. A cancelled request is not an unreachable source.
-        var inputCancelled: Bool { detectPlaylist && Task.isCancelled }
+        // Dismissing an input flow must not optimistically persist a cancelled request.
+        var inputCancelled: Bool { Task.isCancelled }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !inputCancelled else { return .sources([]) }
 
@@ -522,7 +530,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         }
 
         // 所有候选都拉取失败:乐观地把主候选存下来并标记异常,源不丢,用户可重试/删除。
-        guard !inputCancelled else { return .sources([]) }
+        guard !inputCancelled, !requireValidIndex else { return .sources([]) }
         persistSourceIfNeeded(primary)
         if let lastError {
             sourceHealth[primary] = .failed(sourceErrorDescription(lastError))

@@ -46,8 +46,9 @@ struct DetailPlayerView: View {
 
     var body: some View {
         let room = routedOnDemandRoom ?? viewModel.currentRoom
+        let canRouteOnDemand = !room.isDirectStreamRoom
         Group {
-            if !opensShortDramaHistory && VodRouting.usesDirectPlayer(room) {
+            if canRouteOnDemand && !opensShortDramaHistory && VodRouting.usesDirectPlayer(room) {
                 let player = VodDirectPlayerView(room: room)
                     .id(room.id)
                 if presentsOverRoomList {
@@ -55,7 +56,7 @@ struct DetailPlayerView: View {
                 } else {
                     player
                 }
-            } else if !opensShortDramaHistory && VodRouting.declaresVod(room) {
+            } else if canRouteOnDemand && !opensShortDramaHistory && VodRouting.declaresVod(room) {
                 let detail = VodWorkDetailView(room: room, presentsOverSource: presentsOverRoomList)
                     .id(room.id)
                     .interactiveDismissDisabled()
@@ -64,7 +65,7 @@ struct DetailPlayerView: View {
                 } else {
                     detail
                 }
-            } else if opensShortDramaHistory || ShortDramaRouting.isShortDrama(room) {
+            } else if canRouteOnDemand && (opensShortDramaHistory || ShortDramaRouting.isShortDrama(room)) {
                 let player = ShortDramaPlayerView(room: room, presentsOverSource: presentsOverRoomList)
                     .id(room.id)
                     .transformPreference(LiveRoomFullscreenPreference.self) { $0 = nil }
@@ -237,7 +238,7 @@ struct LiveDetailPlayerView: View {
     }
 
     private var playbackErrorTitle: String {
-        if currentPlaybackError?.isAuthRequired == true {
+        if !viewModel.currentRoom.isDirectStreamRoom, currentPlaybackError?.isAuthRequired == true {
             let platformName = LiveParseTools.getLivePlatformName(viewModel.currentRoom.liveType)
             return "播放失败-请登录\(platformName)账号"
         }
@@ -246,13 +247,16 @@ struct LiveDetailPlayerView: View {
 
     private var playbackErrorMessage: String {
         if let error = currentPlaybackError {
+            if viewModel.currentRoom.isDirectStreamRoom, !(error is LiveParseError) {
+                return "无法播放这条直链，请检查播放地址和网络连接。"
+            }
             return error.liveParseMessage
         }
         return viewModel.playErrorMessage ?? "播放失败"
     }
 
     private var shouldShowPlatformLoginPrompt: Bool {
-        currentPlaybackError?.showsLoginAction == true
+        !viewModel.currentRoom.isDirectStreamRoom && currentPlaybackError?.showsLoginAction == true
     }
 
     private var currentPluginID: String? {
@@ -393,7 +397,8 @@ struct LiveDetailPlayerView: View {
             if !defersEntryError && viewModel.displayState == .streamerOffline {
                 FullUIEmptyStateView(
                     icon: .tvOff, tone: .neutral, surface: .darkMedia,
-                    title: String(localized: "主播已下播"), message: viewModel.currentRoom.userName
+                    title: viewModel.currentRoom.isDirectStreamRoom ? String(localized: "直链不可用") : String(localized: "主播已下播"),
+                    message: viewModel.currentRoom.userName
                 ) {
                     Button { dismiss() } label: {
                         Text("返回")
@@ -426,8 +431,12 @@ struct LiveDetailPlayerView: View {
                         dismiss()
                     },
                     onRetry: {
-                        Task {
-                            await viewModel.loadPlayURL(force: true)
+                        viewModel.retryPlayback {
+                            // 保留播放窗口的系统控制权，避免同一地址重新挂载已结束的媒体。
+                            playbackSession.attach(playerLayer: nil)
+                            playerCoordinator.resetPlayer()
+                            playerCoordinator.state = .initialized
+                            playerModel.url = nil
                         }
                     },
                     onLogin: shouldShowPlatformLoginPrompt ? {
@@ -654,7 +663,7 @@ struct LiveDetailPlayerView: View {
             }
         }
         .onChange(of: scenePhase) { oldPhase, newPhase in
-            Logger.debug("[PlayerFlow] Detail scenePhase -> \(newPhase), roomId=\(viewModel.currentRoom.roomId)", category: .player)
+            Logger.debug("[PlayerFlow] Detail scenePhase -> \(newPhase)", category: .player)
             switch newPhase {
             case .active:
                 viewModel.resumeDanmuUpdatesIfNeeded()
@@ -741,11 +750,11 @@ struct LiveDetailPlayerView: View {
             SupportDiagnosticsService.shared.recordAction(
                 .closedRoom,
                 context: SupportDiagnosticActionContext.room(
-                    viewModel.currentRoom,
+                    viewModel.currentRoom.playbackDiagnosticRoom,
                     additional: ["playerKernel": String(viewModel.selectedPlayerKernel.rawValue)]
                 )
             )
-            Logger.debug("[PlayerFlow] Detail onDisappear, roomId=\(viewModel.currentRoom.roomId), kernel=\(viewModel.selectedPlayerKernel.rawValue)", category: .player)
+            Logger.debug("[PlayerFlow] Detail onDisappear, kernel=\(viewModel.selectedPlayerKernel.rawValue)", category: .player)
             viewModel.disconnectSocket()
             // 清除 Now Playing 信息(远程控制命令由 KSPlayer 在 stop() 时自行注销)
             NowPlayingManager.clear(surfaceID: playbackSession.surfaceID)
@@ -975,6 +984,11 @@ struct LiveDetailPlayerView: View {
 
     // MARK: - 播放器下方信息区
 
+    private var clearChatAction: (() -> Void)? {
+        guard viewModel.supportsDanmu else { return nil }
+        return { clearChat() }
+    }
+
     private var informationArea: some View {
         VStack(spacing: 0) {
             StreamerInfoView()
@@ -983,17 +997,26 @@ struct LiveDetailPlayerView: View {
 
             RoomActionDock(
                 room: viewModel.currentRoom,
-                onOpenSwitcher: { isPortraitRoomSwitcherPresented = true },
-                onClearChat: clearChat,
+                onOpenSwitcher: viewModel.showsInlineRoomSwitcher ? nil : { isPortraitRoomSwitcherPresented = true },
+                onClearChat: clearChatAction,
                 onJumpToLatestChat: showJumpToLatest ? { scrollToBottomRequest = true } : nil
             )
             .modifier(RoomHeaderSheetVisibility())
-            LiveRoomChatList(
-                viewModel: viewModel,
-                showJumpToLatest: $showJumpToLatest,
-                scrollToBottomRequest: $scrollToBottomRequest
-            )
-            .id(viewModel.currentRoom.id)
+            if viewModel.showsInlineRoomSwitcher {
+                RoomSwitcherPanel(
+                    content: roomSwitcherContent,
+                    selectedSource: $preferredRoomSource,
+                    onSelect: { switchRoom($0, showsConfirmation: true) },
+                    onDismiss: nil
+                )
+            } else {
+                LiveRoomChatList(
+                    viewModel: viewModel,
+                    showJumpToLatest: $showJumpToLatest,
+                    scrollToBottomRequest: $scrollToBottomRequest
+                )
+                .id(viewModel.currentRoom.id)
+            }
         }
         .environment(viewModel)
         .environment(\.colorScheme, .dark)
@@ -1277,7 +1300,8 @@ struct LiveDetailPlayerView: View {
         portraitCompletion: ((Bool) -> Void)? = nil
     ) {
         if portraitCompletion == nil, room == viewModel.currentRoom || switchingRoom == room { return }
-        if let onRouteOnDemandRoom, VodRouting.declaresVod(room) || ShortDramaRouting.isShortDrama(room) {
+        if !room.isDirectStreamRoom, let onRouteOnDemandRoom,
+           VodRouting.declaresVod(room) || ShortDramaRouting.isShortDrama(room) {
             roomSwitchTask?.cancel()
             portraitCompletion?(true)
             onRouteOnDemandRoom(room)

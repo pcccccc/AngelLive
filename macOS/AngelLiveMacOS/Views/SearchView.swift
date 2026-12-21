@@ -28,44 +28,49 @@ struct MacPlatformSearchView: View {
 struct SearchView: View {
     @Environment(SearchViewModel.self) private var viewModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(StreamBookmarkService.self) private var bookmarkService
     @FocusState private var searchFieldFocused: Bool
     @State private var searchRequest = SearchRequestModel.makeLiveModel()
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
-    @State private var platformSearchKind: RoomSearchKind = .keyword
-    @State private var searchKindsByPlugin: [String: [RoomSearchKind]] = [:]
+    @State private var searchKind: RoomSearchKind
+    @State private var availableSearchKinds: [RoomSearchKind]?
+    @State private var nativeRevision: UInt = 0
     private let platform: Platformdescription?
+
+    private var searchKinds: [RoomSearchKind] { availableSearchKinds ?? [] }
 
     init(platform: Platformdescription? = nil) {
         self.platform = platform
+        _searchKind = State(initialValue: platform == nil ? .share : .keyword)
     }
 
-    private var platformSearchKinds: [RoomSearchKind] {
-        guard let platform else { return [] }
-        return searchKindsByPlugin[platform.pluginId] ?? []
-    }
-
-    private func refreshSearchCatalog() {
-        let sources = SandboxPluginCatalog.availablePlatforms(installedPluginIds: pluginAvailability.installedPluginIds)
-        var kindsByPlugin: [String: [RoomSearchKind]] = [:]
-        for source in sources {
-            if let platform, platform.pluginId != source.pluginId { continue }
-            let kinds = RoomSearchKind.platformOptions(for: platform?.liveType ?? source.liveType)
-            if !kinds.isEmpty { kindsByPlugin[source.pluginId] = kinds }
+    @concurrent
+    private static func availableKinds(installedPluginIDs: [String], platformID: String?) async -> [RoomSearchKind] {
+        let sources = SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedPluginIDs)
+        var kinds = Set<RoomSearchKind>()
+        for source in sources where platformID == nil || source.pluginId == platformID {
+            kinds.formUnion(RoomSearchKind.platformOptions(for: source.liveType))
         }
-        guard kindsByPlugin != searchKindsByPlugin else { return }
-        searchKindsByPlugin = kindsByPlugin
+        return [.share, .keyword].filter(kinds.contains)
+    }
+
+    private func invalidateNativeResults() {
+        nativeRevision &+= 1
         searchRequest.clear()
-        if let platform, let kinds = kindsByPlugin[platform.pluginId],
-           !kinds.contains(platformSearchKind), let replacement = kinds.first {
-            platformSearchKind = replacement
-        }
     }
 
     var body: some View {
         @Bindable var viewModel = viewModel
 
         Group {
-            if platform == nil {
+            if availableSearchKinds?.isEmpty == true {
+                ErrorView.empty(
+                    title: "暂无可搜索的来源",
+                    message: "请在“全部配置”中添加支持搜索的来源。",
+                    symbolName: "magnifyingglass.circle",
+                    tint: .secondary
+                )
+            } else if platform == nil {
                 searchContent
                     .searchable(text: $viewModel.searchText, prompt: searchPrompt)
                     .onSubmit(of: .search, performSearch)
@@ -80,11 +85,41 @@ struct SearchView: View {
                 searchRequest.clear()
             }
         }
-        .onChange(of: viewModel.searchTypeIndex) { _, _ in searchRequest.clear() }
-        .onChange(of: pluginAvailability.catalogRevision, initial: true) { refreshSearchCatalog() }
-        .onChange(of: platformSearchKind) { _, _ in
+        .onChange(of: pluginAvailability.installedPluginIds) { previous, installedIDs in
+            if let platform, previous.contains(platform.pluginId) == installedIDs.contains(platform.pluginId) { return }
             searchRequest.clear()
-            viewModel.searchText = ""
+            if let request = authenticationRecoveryRequest, request.pluginIDs.allSatisfy({ !installedIDs.contains($0) }) {
+                authenticationRecoveryRequest = nil
+            }
+        }
+        .onChange(of: bookmarkService.bookmarks) { previous, current in
+            guard platform == nil || platform?.liveType == DirectStreamPlatformIdentity.liveType else { return }
+            // 播放只更新最近使用时间，保留当前搜索及分页位置。
+            guard !previous.elementsEqual(current, by: {
+                $0.id == $1.id && $0.title == $1.title && $0.url == $1.url
+            }) else { return }
+            invalidateNativeResults()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
+            if let platform, !PlaylistPlatformIdentity.isPlaylist(platform.liveType) { return }
+            invalidateNativeResults()
+        }
+        .task(id: pluginAvailability.catalogRevision &+ nativeRevision) {
+            let kinds = await Self.availableKinds(
+                installedPluginIDs: pluginAvailability.installedPluginIds, platformID: platform?.pluginId
+            )
+            guard !Task.isCancelled else { return }
+            if kinds != availableSearchKinds {
+                searchRequest.clear()
+                availableSearchKinds = kinds
+            }
+            if !kinds.contains(searchKind), let replacement = kinds.first {
+                searchKind = replacement
+            }
+        }
+        .onChange(of: searchKind) { _, _ in
+            searchRequest.clear()
+            if platform != nil { viewModel.searchText = "" }
         }
         .onDisappear { searchRequest.cancel() }
         .sheet(item: $authenticationRecoveryRequest) { request in
@@ -103,13 +138,7 @@ struct SearchView: View {
             VStack(spacing: 0) {
                 Group {
                     if platform == nil {
-                        Picker("搜索类型", selection: $viewModel.searchTypeIndex) {
-                            ForEach(viewModel.searchTypeArray.indices, id: \.self) { index in
-                                Text(viewModel.searchTypeArray[index])
-                                    .tag(index)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        searchKindPicker
                     } else {
                         platformSearchControls(text: $viewModel.searchText)
                     }
@@ -141,72 +170,70 @@ struct SearchView: View {
         }
     }
 
+    @ViewBuilder
+    private var searchKindPicker: some View {
+        if searchKinds.count > 1 {
+            Picker("搜索类型", selection: $searchKind) {
+                ForEach(searchKinds, id: \.self) { kind in
+                    Text(kind == .share ? "链接/口令" : "关键词")
+                        .tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
     private func platformSearchControls(text: Binding<String>) -> some View {
         VStack(spacing: 12) {
-            if platformSearchKinds.count > 1 {
-                Picker("搜索类型", selection: $platformSearchKind) {
-                    ForEach(platformSearchKinds, id: \.self) { kind in
-                        Text(kind == .share ? "链接/口令" : "关键词")
-                            .tag(kind)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
+            searchKindPicker
 
             HStack(spacing: 8) {
-                TextField(isPlatformShareSearch ? "分享链接或口令" : "主播名或直播间标题", text: text)
+                TextField(searchPrompt, text: text)
                     .textFieldStyle(.roundedBorder)
                     .focused($searchFieldFocused)
                     .onSubmit(performSearch)
 
                 Button(action: performSearch) {
-                    Label(isPlatformShareSearch ? "解析" : "搜索", systemImage: "magnifyingglass")
+                    Label(isShareSearch ? "解析" : "搜索", systemImage: "magnifyingglass")
                 }
                 .buttonStyle(.bordered)
-                .disabled(searchInput.isEmpty || platformSearchKinds.isEmpty)
+                .disabled(searchInput.isEmpty || searchKinds.isEmpty)
             }
         }
         .onAppear { searchFieldFocused = true }
     }
 
-    private var isPlatformShareSearch: Bool {
-        platform != nil && platformSearchKind == .share
+    private var isShareSearch: Bool {
+        searchKind == .share && searchKinds.contains(.share)
     }
 
     private var searchPrompt: String {
-        switch viewModel.searchTypeIndex {
-        case 0:
-            return "输入链接、分享口令或房间号..."
-        case 1:
-            return "输入关键词搜索..."
-        default:
-            return "搜索直播间..."
-        }
+        isShareSearch ? "输入链接、分享口令或房间号…" : "输入名称或标题…"
     }
 
     @ViewBuilder
     private func searchEmptyState() -> some View {
         ErrorView.empty(
-            title: isPlatformShareSearch ? "解析分享链接或口令" : "搜索直播间",
+            title: isShareSearch ? "解析分享链接或口令" : "搜索内容",
             message: searchEmptyMessage,
-            symbolName: isPlatformShareSearch ? "link" : "magnifyingglass.circle",
+            symbolName: isShareSearch ? "link" : "magnifyingglass.circle",
             tint: .secondary
         )
     }
 
     private var searchEmptyMessage: String {
-        guard platform != nil else {
-            return "输入链接、分享口令或房间号开始搜索，也可以使用关键词搜索主播名或标题。"
+        if isShareSearch {
+            return platform == nil
+                ? "粘贴分享链接、口令或房间号，按回车解析。"
+                : "粘贴当前平台的分享链接或口令，按回车解析。"
         }
-        return isPlatformShareSearch
-            ? "粘贴当前平台的分享链接或口令，按回车解析。"
-            : "输入主播名或直播间标题，按回车搜索。"
+        return "输入名称或标题，按回车搜索。"
     }
 
     @ViewBuilder
     private func searchNoResultsState() -> some View {
         ErrorView.empty(
-            title: isPlatformShareSearch ? "未找到直播间" : "暂无搜索结果",
+            title: isShareSearch ? "未找到直播间" : "暂无搜索结果",
             message: searchNoResultsMessage,
             symbolName: "magnifyingglass",
             tint: .secondary
@@ -214,10 +241,7 @@ struct SearchView: View {
     }
 
     private var searchNoResultsMessage: String {
-        guard platform != nil else {
-            return "换个关键词，或者改用链接、分享口令和房间号试试。"
-        }
-        return isPlatformShareSearch
+        return isShareSearch
             ? "请检查分享链接或口令是否完整。"
             : "换个关键词试试。"
     }
@@ -287,7 +311,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private func searchErrorState(error: Error) -> some View {
-        let title = isPlatformShareSearch ? "解析失败" : "搜索失败"
+        let title = isShareSearch ? "解析失败" : "搜索失败"
         ErrorView(
             title: error.isAuthRequired ? "\(title)-请登录相关账号并检查官方页面" : title,
             message: error.liveParseMessage,
@@ -312,17 +336,10 @@ struct SearchView: View {
         let input = searchInput
         guard !input.isEmpty else { return }
 
-        let kind: RoomSearchKind
-        if platform != nil {
-            guard platformSearchKinds.contains(platformSearchKind) else { return }
-            kind = platformSearchKind
-        } else {
-            kind = viewModel.searchTypeIndex == 1 ? .keyword : .share
-        }
-
+        guard searchKinds.contains(searchKind) else { return }
         searchRequest.submit(
             input: input,
-            kind: kind,
+            kind: searchKind,
             pluginID: platform?.pluginId
         )
     }
@@ -332,4 +349,5 @@ struct SearchView: View {
     SearchView()
         .environment(SearchViewModel())
         .environment(PluginAvailabilityService())
+        .environment(StreamBookmarkService.shared)
 }

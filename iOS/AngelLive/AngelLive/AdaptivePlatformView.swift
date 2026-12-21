@@ -2,36 +2,28 @@
 //  AdaptivePlatformView.swift
 //  AngelLive
 //
-//  根据插件安装状态自适应显示平台网格或配置页。
-//  有插件时显示平台卡片 + 底部订阅管理，无插件时显示完整配置页。
-//
 
 import SwiftUI
 import AngelLiveCore
 import SharedAssets
 
 struct AdaptivePlatformView: View {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(\.applicationCapabilities) private var capabilities
     @State private var showAddSheet = false
     @State private var navigationPath: [AdaptivePlatformRoute] = []
-    @State private var pendingPluginSourceURLs: [String]?
+    @State private var player = LiveRoomNavigationState()
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
-            Group {
-                if pluginAvailability.hasAvailablePlugins {
-                    IOSPlatformPage(open: { navigationPath.append(.platform($0)) }, addContent: { showAddSheet = true })
-                        .sheet(isPresented: $showAddSheet, onDismiss: openPendingPluginSources) {
-                            NavigationStack {
-                                PluginSourceAddView { sourceURLs in
-                                    pendingPluginSourceURLs = sourceURLs
-                                }
-                            }
-                        }
-                } else {
-                    ShellConfigView(onOpenPluginSources: openPluginSources)
-                }
+            IOSPlatformPage(
+                open: { navigationPath.append(.platform($0)) },
+                addContent: { showAddSheet = true },
+                isEmpty: !capabilities.hasAnyPlayableSource
+            )
+            .sourceAddSheet(isPresented: $showAddSheet, onPlayDirectStream: { player.navigate(to: $0) }) { urls in
+                navigationPath.append(.pluginSources(urls))
             }
+            .modifier(DirectStreamPlayerDestination(player: player))
             .navigationDestination(for: AdaptivePlatformRoute.self) { route in
                 switch route {
                 case .platform(let platform):
@@ -51,16 +43,6 @@ struct AdaptivePlatformView: View {
             .fullUITabBarHidden()
     }
 
-    private func openPluginSources(_ sourceURLs: [String]) {
-        navigationPath.append(.pluginSources(sourceURLs))
-    }
-
-    private func openPendingPluginSources() {
-        guard let sourceURLs = pendingPluginSourceURLs else { return }
-        pendingPluginSourceURLs = nil
-        openPluginSources(sourceURLs)
-    }
-
     private enum AdaptivePlatformRoute: Hashable {
         case platform(Platformdescription)
         case pluginSources([String])
@@ -73,6 +55,7 @@ struct AdaptivePlatformView: View {
 struct IOSPlatformPage: View {
     let open: (Platformdescription) -> Void
     var addContent: (() -> Void)?
+    var isEmpty = false
 
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(PlatformViewModel.self) private var viewModel
@@ -85,10 +68,35 @@ struct IOSPlatformPage: View {
     private var platformIdiom: PlatformDeviceIdiom { horizontalSizeClass == .regular ? .pad : .phone }
 
     var body: some View {
-        IOSPlatformGrid(platforms: viewModel.platformInfo, catalogRevision: pluginAvailability.catalogRevision) {
-            open($0)
-        } customize: {
-            customPlatform = $0
+        Group {
+            if isEmpty, let addContent {
+                FullUIEmptyStateView(
+                    icon: .link, tone: .accent, surface: .page,
+                    title: "还没有内容来源",
+                    message: "支持直接添加 m3u8 / flv 直播流链接、M3U 播放列表或订阅源。"
+                ) {
+                    Button(action: addContent) {
+                        Label {
+                            Text("添加来源或链接")
+                        } icon: {
+                            FullUIKubaiLineTemplateImages.shared.image(
+                                .plus, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: displayScale
+                            )
+                        }
+                        .frame(minHeight: PluginManagementLayout.minimumTarget)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(AppConstants.Colors.accent)
+                    .accessibilityIdentifier("platform.empty.add")
+                }
+            } else {
+                IOSPlatformGrid(platforms: viewModel.platformInfo, catalogRevision: pluginAvailability.catalogRevision) {
+                    open($0)
+                } customize: {
+                    customPlatform = $0
+                }
+            }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
         .fullUITabBarVisibilityRoot()

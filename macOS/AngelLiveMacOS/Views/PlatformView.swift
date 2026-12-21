@@ -7,6 +7,11 @@ struct PlatformView: View {
 
     @Environment(PlatformViewModel.self) private var platforms
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(PluginSourceManager.self) private var sourceManager: PluginSourceManager?
+    @Environment(\.applicationCapabilities) private var capabilities
+    @State private var showingAddSource = false
+    @State private var showingPluginManagement = false
+    @State private var addedSourceURLs: [String] = []
     @State private var showingAppearance = false
     @State private var showingManagement = false
     @State private var selectedCard: Platformdescription?
@@ -16,7 +21,8 @@ struct PlatformView: View {
 
     var body: some View {
         let snapshot = store.snapshot
-        let ordered = store.orderedPlatforms(platforms.platformInfo)
+        let needsSource = library == nil && !capabilities.hasAnyPlayableSource
+        let ordered = needsSource ? [] : store.orderedPlatforms(platforms.platformInfo)
         let order = ordered.map(\.pluginId)
         ScrollView {
             PlatformAppearanceGridLayout(
@@ -24,7 +30,7 @@ struct PlatformView: View {
                 metrics: snapshot.metrics(for: .mac), spacing: 16, horizontalPadding: 20
             ) {
                 ForEach(ordered, id: \.pluginId) { platform in
-                    let appearance = snapshot.appearance(for: platform.pluginId)
+                    let appearance = cardAppearance(for: platform, in: snapshot)
                     Button { open(platform) } label: {
                         PlatformAppearanceCard(
                             pluginID: platform.pluginId, title: platform.title, liveType: platform.liveType,
@@ -46,6 +52,18 @@ struct PlatformView: View {
                 }
             }
             .padding(.vertical, 20)
+        }
+        .overlay {
+            if needsSource {
+                ContentUnavailableView {
+                    Label("还没有内容来源", systemImage: MacPlatformIconProvider.directStreamSymbol)
+                } description: {
+                    Text("支持直接添加 m3u8 / flv 直播流链接、M3U 播放列表或订阅源。")
+                } actions: {
+                    Button("添加来源或链接", systemImage: "plus") { showingAddSource = true }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
         .navigationTitle("全部配置")
@@ -70,7 +88,30 @@ struct PlatformView: View {
                         }
                         .disabled(!store.isReady)
                     }
+
+                if library == nil {
+                    Button("添加来源", systemImage: "plus") { showingAddSource = true }
+                        .labelStyle(.titleAndIcon)
+                        .help("添加来源")
+                }
             }
+        }
+        .sheet(isPresented: $showingAddSource, onDismiss: {
+            showingPluginManagement = !addedSourceURLs.isEmpty
+        }) {
+            if let sourceManager {
+                MacPluginAddSourceView { urls in
+                    await MacPluginManagementView.prepareLocalMetadata(
+                        pluginIDs: pluginAvailability.installedPluginIds + sourceManager.remotePlugins.map(\.id),
+                        manager: sourceManager
+                    )
+                    guard !Task.isCancelled else { return }
+                    addedSourceURLs = urls
+                }
+            }
+        }
+        .sheet(isPresented: $showingPluginManagement, onDismiss: { addedSourceURLs = [] }) {
+            MacPluginManagementView(addedSourceURLs: addedSourceURLs)
         }
         .sheet(isPresented: $showingManagement) {
             MacPlatformAppearanceSettingsSheet(gridWidth: gridWidth)
@@ -83,6 +124,16 @@ struct PlatformView: View {
                 MacPlatformAppearanceCardSheet(platform: selectedCard, gridWidth: gridWidth)
             }
         }
+    }
+
+    private func cardAppearance(
+        for platform: Platformdescription, in snapshot: PlatformAppearanceSnapshot
+    ) -> PlatformCardAppearanceOverride {
+        var appearance = snapshot.appearance(for: platform.pluginId)
+        if DirectStreamPlatformIdentity.isDirectStream(platform.liveType), appearance.logoMode == .auto {
+            appearance.logoMode = .symbol(name: MacPlatformIconProvider.directStreamSymbol, tintHex: nil)
+        }
+        return appearance
     }
 }
 

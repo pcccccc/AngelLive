@@ -16,7 +16,6 @@ struct AccountManagementView: View {
     private let onBack: () -> Void
     private let isAuditFixture: Bool
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var platforms: [LoginPlatformEntry] = []
@@ -49,8 +48,7 @@ struct AccountManagementView: View {
     }
     #endif
 
-    private var usesFullUIBack: Bool { usesFullUI || isAuditFixture }
-    private var isSettingsPanel: Bool { usesFullUIBack && recoveryPluginIDs == nil }
+    private var isSettingsPanel: Bool { recoveryPluginIDs == nil }
 
     enum AccountPage: Equatable {
         case main
@@ -71,15 +69,13 @@ struct AccountManagementView: View {
                 HStack {
                     Text(recoveryTitle).font(.title2.bold())
                     Spacer()
-                    Button("返回") {
-                        if usesFullUIBack { goBack() } else { dismiss() }
-                    }
+                    Button("返回", action: goBack)
                 }
             }
             accountContent
         }
-        .interactiveDismissDisabled(usesFullUIBack && recoveryPluginIDs != nil)
-        .tvFullUIBackCommand(enabled: usesFullUIBack && manualInputEntry == nil && !detailPresentation.isActive) {
+        .interactiveDismissDisabled(recoveryPluginIDs != nil)
+        .tvFullUIBackCommand(enabled: manualInputEntry == nil && !detailPresentation.isActive) {
             goBack()
         }
         .task {
@@ -98,9 +94,9 @@ struct AccountManagementView: View {
     }
 
     private func goBack() {
-        if usesFullUIBack && (manualInputEntry != nil || detailPresentation.isActive) { return }
+        if manualInputEntry != nil || detailPresentation.isActive { return }
         if case .platformDetail(let entry) = currentPage, recoveryPluginIDs?.count != 1 {
-            if usesFullUIBack { returnPlatformID = entry.pluginId }
+            returnPlatformID = entry.pluginId
             currentPage = .main
         } else if recoveryPluginIDs != nil {
             dismiss()
@@ -127,7 +123,6 @@ struct AccountManagementView: View {
             case .platformDetail(let entry):
                 PlatformDetailPageView(
                     entry: entry,
-                    onBack: { goBack() },
                     onManualInput: { e in
                         manualInputEntry = e
                     },
@@ -137,11 +132,10 @@ struct AccountManagementView: View {
                 )
                 .transition(isSettingsPanel
                     ? .tvSettingsSubpage(isDetail: true, reduceMotion: reduceMotion)
-                    : .move(edge: .trailing).combined(with: .opacity))
+                    : .tvSubpagePushTransition(isForward: true, reduceMotion: reduceMotion))
             }
         }
-        .animation(usesFullUIBack ? TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)
-                                  : .easeInOut(duration: 0.25), value: currentPage)
+        .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: currentPage)
         .fullScreenCover(item: $manualInputEntry) { entry in
             PlatformManualInputPageView(
                 entry: entry,
@@ -193,7 +187,7 @@ struct AccountManagementView: View {
             VStack(spacing: 15) {
                 sectionHeader("平台账号")
 
-                if recoveryPluginIDs != nil && platforms.isEmpty {
+                if platforms.isEmpty {
                     if didLoadRecovery {
                         Text("对应插件未安装，或未提供此设备支持的登录方式。")
                             .foregroundStyle(.secondary)
@@ -210,19 +204,12 @@ struct AccountManagementView: View {
 
                 Spacer(minLength: 200)
             }
-            .padding(.horizontal, usesFullUIBack ? 24 : 0)
-            .padding(.vertical, usesFullUIBack ? 8 : 0)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
         }
-        .scrollClipDisabled(!usesFullUIBack)
         .defaultFocus($focusedPlatformID, returnPlatformID)
         .onAppear {
-            if usesFullUIBack, let returnPlatformID { focusedPlatformID = returnPlatformID }
-        }
-        .onExitCommand(perform: !usesFullUIBack && recoveryPluginIDs != nil ? { dismiss() } : nil)
-        .task {
-            guard recoveryPluginIDs == nil else { return }
-            platforms = await PlatformLoginRegistry.shared.availablePlatforms()
-            await PlatformCredentialSyncService.shared.refreshAllLoginStatus()
+            if let returnPlatformID { focusedPlatformID = returnPlatformID }
         }
     }
 
@@ -260,7 +247,7 @@ struct AccountManagementView: View {
                     Image(systemName: "chevron.right")
                         .foregroundStyle(.secondary)
                 }
-                .colorMultiply(usesFullUIBack && focusedPlatformID == entry.pluginId ? .black : .white)
+                .colorMultiply(focusedPlatformID == entry.pluginId ? TVFullUISurface.focusForeground : .white)
             }
             .frame(minHeight: isSettingsPanel ? TVFullUILayout.defaultControlHeight : nil)
             .focused($focusedPlatformID, equals: entry.pluginId)
@@ -306,13 +293,11 @@ private struct TVAccountDetailPresentation {
 
 private struct PlatformDetailPageView: View {
     let entry: LoginPlatformEntry
-    let onBack: () -> Void
     let onManualInput: (LoginPlatformEntry) -> Void
     let isAuditFixture: Bool
     let isSettingsPanel: Bool
     @Binding var presentation: TVAccountDetailPresentation
 
-    @Environment(\.usesFullUI) private var usesFullUI
     @State private var isLoggedIn = false
     @State private var isValidating = false
     @State private var validationMessage: String?
@@ -322,7 +307,6 @@ private struct PlatformDetailPageView: View {
         case account, token, deviceLogin, qrCode
     }
 
-    private var usesScrollableDetail: Bool { usesFullUI || isAuditFixture }
     private var hasAPIAccount: Bool {
         !isAuditFixture && entry.supportsAPICredentials && PlatformAPITokenService.shared.statuses[entry.pluginId] != nil
     }
@@ -334,7 +318,6 @@ private struct PlatformDetailPageView: View {
 
     var body: some View {
         detailPage
-            .onExitCommand(perform: usesScrollableDetail ? nil : onBack)
             .fullScreenCover(isPresented: $presentation.showAPIAccount, onDismiss: { restoreAccountFocus() }) {
                 let closeAccount: () -> Void = { presentation.showAPIAccount = false }
                 PlatformAPIAccountView(entry: entry, onClose: closeAccount, onChangeLogin: closeAccount)
@@ -368,11 +351,10 @@ private struct PlatformDetailPageView: View {
     }
 
     private func restoreFocus(_ target: CredentialFocus) {
-        if usesFullUI { credentialFocus = target }
+        credentialFocus = target
     }
 
     private func restoreAccountFocus() {
-        guard usesFullUI else { return }
         if hasAPIAccount {
             credentialFocus = .account
         } else if entry.supportsDeviceCode {
@@ -388,7 +370,7 @@ private struct PlatformDetailPageView: View {
             TVAccountSyncPanel(title: entry.displayName, subtitle: "账号管理 · 登录方式与登录状态") {
                 detailContent
             }
-        } else if usesScrollableDetail {
+        } else {
             GeometryReader { viewport in
                 ScrollView {
                     detailContent
@@ -398,8 +380,6 @@ private struct PlatformDetailPageView: View {
                 }
                 .clipped()
             }
-        } else {
-            detailContent
         }
     }
 
@@ -579,7 +559,6 @@ private struct TVPlatformLoginQRCodePageView: View {
     let onSucceeded: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.usesFullUI) private var usesFullUI
     @State private var service = PlatformLoginChallengeService()
     @State private var backgroundTimeoutTask: Task<Void, Never>?
     @State private var backgroundedAt: Date?
@@ -589,9 +568,8 @@ private struct TVPlatformLoginQRCodePageView: View {
     var body: some View {
         let cancelChallenge: () -> Void = { cancelChallengeAndGoBack() }
         return challengeLifecycle
-            .interactiveDismissDisabled(usesFullUI)
-            .onExitCommand(perform: usesFullUI ? nil : cancelChallenge)
-            .tvFullUIBackCommand(enabled: usesFullUI, perform: cancelChallenge)
+            .interactiveDismissDisabled()
+            .tvFullUIBackCommand(perform: cancelChallenge)
     }
 
     private var challengeLifecycle: some View {
@@ -855,13 +833,7 @@ private struct TVPlatformLoginQRCodePageView: View {
 
     @ViewBuilder
     private func challengeCode(_ presentation: LoginChallengePresentation) -> some View {
-        if usesFullUI {
-            TVLoginQRCode(payload: presentation.qrContent, suppliedData: presentation.qrImageData)
-        } else {
-            let supplied = presentation.qrImageData.flatMap { UIImage(data: $0) }
-            Image(uiImage: supplied ?? Common.generateQRCode(from: presentation.qrContent))
-                .tvFullUIQRCode(size: 340)
-        }
+        TVLoginQRCode(payload: presentation.qrContent, suppliedData: presentation.qrImageData)
     }
 }
 
@@ -900,7 +872,6 @@ struct PlatformManualInputPageView: View {
     let onBack: () -> Void
 
     @Environment(AppState.self) private var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @State private var cookieInput = ""
     @State private var isValidating = false
@@ -1015,9 +986,8 @@ struct PlatformManualInputPageView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container)
         .background(.thinMaterial)
-        .interactiveDismissDisabled(usesFullUI)
-        .onExitCommand(perform: usesFullUI ? nil : onBack)
-        .tvFullUIBackCommand(enabled: usesFullUI, perform: onBack)
+        .interactiveDismissDisabled()
+        .tvFullUIBackCommand(perform: onBack)
         .onChange(of: appViewModel.remoteInputService.lastEvent?.id) {
             guard let event = appViewModel.remoteInputService.lastEvent,
                   event.field == .cookie else { return }
@@ -1036,14 +1006,8 @@ struct PlatformManualInputPageView: View {
         return VStack(spacing: 16) {
             Spacer()
             if service.isRunning && !service.localIPAddress.isEmpty {
-                Group {
-                    if usesFullUI {
-                        TVRenderedQRCode(payload: url)
-                    } else {
-                        Image(uiImage: Common.generateQRCode(from: url)).tvFullUIQRCode()
-                    }
-                }
-                .accessibilityLabel("在手机上输入登录信息")
+                TVRenderedQRCode(payload: url)
+                    .accessibilityLabel("在手机上输入登录信息")
 
                 Text("扫码用手机输入")
                     .font(.headline)
@@ -1087,32 +1051,24 @@ struct PlatformManualInputPageView: View {
 struct LANSyncPageView: View {
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     let onBack: () -> Void
-    @Environment(\.usesFullUI) private var usesFullUI
 
     @State private var isSuccess = false
     @State private var syncedPlatformSummary = ""
 
     var body: some View {
-        Group {
-            if usesFullUI {
-                TVAccountSyncPanel(title: "局域网同步", subtitle: "数据同步 · 从同一网络中的设备接收登录信息。") {
-                    pageContent
-                }
-            } else {
-                pageContent
-            }
+        TVAccountSyncPanel(title: "局域网同步", subtitle: "数据同步 · 从同一网络中的设备接收登录信息。") {
+            pageContent
         }
-        .onExitCommand(perform: usesFullUI ? nil : onBack)
-        .tvFullUIBackCommand(enabled: usesFullUI, perform: onBack)
+        .tvFullUIBackCommand(perform: onBack)
         .task {
-            guard usesFullUI, !isSuccess else { return }
+            guard !isSuccess else { return }
             syncService.startBonjourListener()
         }
         .onDisappear {
             syncService.stopBonjourListener()
         }
         .onChange(of: syncService.lastBonjourSyncAt) { _, newValue in
-            guard usesFullUI, newValue != nil else { return }
+            guard newValue != nil else { return }
             syncService.stopBonjourListener()
             syncedPlatformSummary = platformSummary(syncService.lastBonjourSyncedPlatformIds)
             isSuccess = true
@@ -1120,8 +1076,8 @@ struct LANSyncPageView: View {
     }
 
     private var pageContent: some View {
-        VStack(spacing: usesFullUI ? 12 : 15) {
-            Spacer(minLength: usesFullUI ? 0 : nil)
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
 
             // 状态区域
             VStack(spacing: 20) {
@@ -1132,7 +1088,7 @@ struct LANSyncPageView: View {
                     Text("同步成功")
                         .font(.title2.bold())
                     Text(syncedPlatformSummary.isEmpty ? "登录信息已保存" : syncedPlatformSummary)
-                        .font(usesFullUI ? TVFullUIType.cardMeta : .subheadline)
+                        .font(TVFullUIType.cardMeta)
                         .foregroundColor(.secondary)
                     Button {
                         onBack()
@@ -1147,7 +1103,7 @@ struct LANSyncPageView: View {
                         .foregroundColor(.blue)
                     Text("等待连接...")
                         .font(.title2.bold())
-                    if usesFullUI, let pairingCode = syncService.pairingCode {
+                    if let pairingCode = syncService.pairingCode {
                         Text("配对码 \(pairingCode)")
                             .font(.title2)
                             .monospacedDigit()
@@ -1162,7 +1118,7 @@ struct LANSyncPageView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, usesFullUI ? 16 : 40)
+            .padding(.vertical, 16)
 
             // 操作步骤
             VStack(alignment: .leading, spacing: 16) {
@@ -1170,15 +1126,9 @@ struct LANSyncPageView: View {
                     .font(.headline)
 
                 StepRow(number: 1, text: "确保 Apple TV 和 iOS 在同一 Wi-Fi 网络")
-                if usesFullUI {
-                    StepRow(number: 2, text: "在 iPhone 或 iPad 上登录平台账号")
-                    StepRow(number: 3, text: "在「设置 > 数据同步」中搜索 tvOS 设备")
-                    StepRow(number: 4, text: "选择此 Apple TV 并输入电视显示的配对码")
-                } else {
-                    StepRow(number: 2, text: "在 iOS/macOS 端 Angel Live 中登录平台账号")
-                    StepRow(number: 3, text: "点击「同步到 tvOS」按钮")
-                    StepRow(number: 4, text: "选择此 Apple TV 设备")
-                }
+                StepRow(number: 2, text: "在 iPhone 或 iPad 上登录平台账号")
+                StepRow(number: 3, text: "在「设置 > 数据同步」中搜索 tvOS 设备")
+                StepRow(number: 4, text: "选择此 Apple TV 并输入电视显示的配对码")
             }
             .padding(.top, 20)
 
@@ -1193,7 +1143,7 @@ struct LANSyncPageView: View {
             }
             .padding(.top, 10)
 
-            Spacer(minLength: usesFullUI ? 0 : 200)
+            Spacer(minLength: 0)
         }
     }
 

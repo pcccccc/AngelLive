@@ -405,7 +405,6 @@ extension View {
 }
 
 struct PluginManagementEmptyState: View {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
     let title: LocalizedStringKey
     let message: LocalizedStringKey
     var icon: KubaiIconName?
@@ -415,14 +414,6 @@ struct PluginManagementEmptyState: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        if pluginAvailability?.hasAvailablePlugins == true {
-            fullUICard.listRowBackground(Color.clear)
-        } else {
-            legacyCard
-        }
-    }
-
-    private var fullUICard: some View {
         var card = FullUIEmptyStateView(
             icon: icon ?? .puzzle, tone: tone, surface: icon == nil ? .cardCompact : .card,
             title: title, message: message, isLoading: isLoading
@@ -437,26 +428,7 @@ struct PluginManagementEmptyState: View {
             }
         }
         card.usesGroupedCardBackground = true
-        return card
-    }
-
-    private var legacyCard: some View {
-        VStack(spacing: PluginManagementLayout.itemSpacing) {
-            if isLoading {
-                ProgressView().accessibilityHidden(true)
-            }
-            Text(title).font(.headline).foregroundStyle(PluginManagementLayout.primaryText)
-            Text(message).font(.subheadline).foregroundStyle(PluginManagementLayout.secondaryText)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action).buttonStyle(.bordered).controlSize(.large)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .multilineTextAlignment(.center).frame(maxWidth: .infinity)
-        .padding(.horizontal, PluginManagementLayout.contentInset)
-        .padding(.vertical, PluginManagementLayout.detailSpacing)
-        .background(PluginManagementLayout.cardBackground, in: RoundedRectangle(cornerRadius: PluginManagementLayout.cardRadius, style: .continuous))
-        .tint(PluginManagementLayout.primaryAction)
+        return card.listRowBackground(Color.clear)
     }
 }
 

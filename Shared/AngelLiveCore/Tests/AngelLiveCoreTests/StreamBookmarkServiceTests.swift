@@ -109,6 +109,44 @@ final class StreamBookmarkServiceTests {
         StreamBookmarkService(defaults: defaults, cloud: cloud)
     }
 
+    @Test("local add, update and removal each publish the new bookmark snapshot")
+    func localChangesNotify() async {
+        let service = service()
+        await confirmation("local changes", expectedCount: 3) { changed in
+            let token = NotificationCenter.default.addObserver(
+                forName: .directStreamsDidChange, object: service, queue: nil
+            ) { _ in changed() }
+            defer { NotificationCenter.default.removeObserver(token) }
+            let inserted = await service.addOrUpdate(title: a.title, url: a.url)
+            var edited = inserted
+            edited.title = "Edited"
+            await service.update(edited)
+            #expect(service.bookmark(id: inserted.id) == edited)
+            #expect(cloud.records.values.contains { $0["title"] as? String == "Edited" })
+            await service.remove(edited)
+            #expect(service.currentBookmarksSnapshot().isEmpty)
+            #expect(cloud.records.isEmpty)
+        }
+    }
+
+    @Test("cloud merges publish a new snapshot and change notification")
+    func cloudMergePublishesSnapshot() async {
+        let service = service()
+        let before = service.versionedSnapshot()
+        cloud.seed(a, name: "legacy-a")
+        await confirmation("bookmark snapshot changed") { changed in
+            let token = NotificationCenter.default.addObserver(
+                forName: .directStreamsDidChange, object: service, queue: nil
+            ) { _ in changed() }
+            defer { NotificationCenter.default.removeObserver(token) }
+            await service.syncFromCloud()
+        }
+        let after = service.versionedSnapshot()
+        #expect(after.revision > before.revision)
+        #expect(after.bookmarks == [a])
+        #expect(service.currentBookmarksSnapshot() == [a])
+    }
+
     #if os(macOS)
     @Test("unsigned helpers keep bookmarks local and never construct a CloudKit container for plugin sources")
     func unentitledLocalOnly() async throws {

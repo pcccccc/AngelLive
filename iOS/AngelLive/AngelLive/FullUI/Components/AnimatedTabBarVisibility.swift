@@ -5,7 +5,6 @@
 
 import SwiftUI
 import UIKit
-import AngelLiveCore
 import os
 
 struct FullUITabBarSelectionContext {
@@ -20,27 +19,20 @@ extension EnvironmentValues {
 }
 
 private struct FullUITabBarSelectionModifier: ViewModifier {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     let tab: TabSelection
     let selection: Binding<TabSelection>
 
     func body(content: Content) -> some View {
-        if pluginAvailability.hasAvailablePlugins {
-            content.environment(
-                \.fullUITabBarSelectionContext,
-                FullUITabBarSelectionContext(tab: tab, selection: selection)
-            )
-        } else {
-            content
-        }
+        content.environment(
+            \.fullUITabBarSelectionContext,
+            FullUITabBarSelectionContext(tab: tab, selection: selection)
+        )
     }
 }
 
 private struct FullUITabBarVisibilityModifier: ViewModifier {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability: PluginAvailabilityService?
-
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), pluginAvailability?.hasAvailablePlugins == true {
+        if #available(iOS 18.0, *) {
             // The navigation root owns FullUI visibility on iOS 18 and later.
             content
         } else {
@@ -50,12 +42,11 @@ private struct FullUITabBarVisibilityModifier: ViewModifier {
 }
 
 private struct FullUITabBarVisibilityRootModifier: ViewModifier {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.fullUITabBarSelectionContext) private var selectionContext
 
     func body(content: Content) -> some View {
         content.background {
-            if #available(iOS 18.0, *), pluginAvailability.hasAvailablePlugins {
+            if #available(iOS 18.0, *) {
                 FullUITabBarVisibilityRootBridge(
                     selectionContext: selectionContext,
                     isActive: selectionContext?.isActive

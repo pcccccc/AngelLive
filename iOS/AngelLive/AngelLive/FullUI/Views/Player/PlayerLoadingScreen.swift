@@ -90,7 +90,7 @@ struct PlayerLoadingScreen: View {
                 .font(.headline)
                 .lineLimit(1)
             if showsTitle {
-                Text(room.roomTitle.orDash)
+                Text(room.isDirectStreamRoom ? DirectStreamPlatformIdentity.displayName : room.roomTitle.orDash)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(2)
@@ -118,7 +118,7 @@ struct PlayerLoadingScreen: View {
     }
 
     private var avatarPlaceholder: some View {
-        KubaiLineIcon(.userRound, progress: 0, size: 18, strokeWidth: 2.0, variant: .fill, color: .white)
+        FullUIPlayerChrome.avatarPlaceholder(for: room, size: 18, color: .white)
             .frame(width: 48, height: 48)
             .background(.white.opacity(0.15), in: Circle())
             .accessibilityHidden(true)

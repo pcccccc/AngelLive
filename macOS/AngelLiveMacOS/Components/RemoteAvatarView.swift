@@ -9,13 +9,12 @@ struct RemoteAvatarView<Placeholder: View>: View {
     let size: CGFloat
     let placeholder: Placeholder
 
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.displayScale) private var displayScale
     @State private var loadState: LoadState = .idle
 
     private struct Request: Equatable {
         let url: URL?
-        let pixelSize: Int?
+        let pixelSize: Int
     }
 
     init(url: URL?, size: CGFloat, @ViewBuilder placeholder: () -> Placeholder) {
@@ -25,7 +24,7 @@ struct RemoteAvatarView<Placeholder: View>: View {
     }
 
     var body: some View {
-        let request = Request(url: url, pixelSize: usesFullUI ? max(1, Int(ceil(size * displayScale))) : nil)
+        let request = Request(url: url, pixelSize: max(1, Int(ceil(size * displayScale))))
         Group {
             switch loadState {
             case .idle, .failed:
@@ -46,15 +45,11 @@ struct RemoteAvatarView<Placeholder: View>: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .task(id: request) {
-            if let pixels = request.pixelSize {
-                await resolveFullUIAvatar(pixelSize: pixels)
-            } else {
-                await resolveImage()
-            }
+            await resolveAvatar(pixelSize: request.pixelSize)
         }
     }
 
-    private func resolveFullUIAvatar(pixelSize: Int) async {
+    private func resolveAvatar(pixelSize: Int) async {
         guard let url else { loadState = .failed; return }
         loadState = .idle
         do {
@@ -68,37 +63,6 @@ struct RemoteAvatarView<Placeholder: View>: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            loadState = .failed
-        }
-    }
-
-    @MainActor
-    private func resolveImage() async {
-        guard let url else {
-            loadState = .failed
-            return
-        }
-
-        loadState = .idle
-
-        do {
-            let data = try await RemoteAvatarDataLoader.shared.data(for: url)
-            try Task.checkCancellation()
-
-            if data.kf.imageFormat == .GIF {
-                loadState = .animated(data: data, cacheKey: url.absoluteString)
-                return
-            }
-
-            guard let image = NSImage(data: data) else {
-                loadState = .failed
-                return
-            }
-
-            loadState = .staticImage(image)
-        } catch is CancellationError {
-            return
-        } catch {
             loadState = .failed
         }
     }

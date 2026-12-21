@@ -139,7 +139,10 @@ extension AnyTransition {
 
 struct SettingView: View {
 
-    @State var titles = ["账号管理", "插件管理", "通用设置", "弹幕设置", "数据同步", "历史记录", "开源许可", "清除缓存", "关于&问题反馈", "问题诊断与反馈", "翻译与字幕", "播放时间轴", "赞助商"]
+    let appearancePlatforms: PlatformViewModel
+    let playlistArtworkRevision: UInt
+
+    private static let titles = ["账号管理", "来源管理", "通用设置", "弹幕设置", "数据同步", "历史记录", "开源许可", "清除缓存", "关于", "问题诊断与反馈", "翻译与字幕", "播放时间轴", "赞助商"]
     private static let sponsorsIndex = 12
     private static let platformAppearanceIndex = 13
     private static let menuIcons: [Int: (icon: KubaiIconName, palette: AngelLiveSettingIconPalette)] = [
@@ -171,11 +174,8 @@ struct SettingView: View {
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @State private var supportDiagnosticsService = SupportDiagnosticsService.shared
     @Environment(AppState.self) var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var appearancePlatforms = PlatformViewModel()
-    @State private var playlistArtworkRevision: UInt = 0
     @FocusState private var focusedIndex: Int?
     @State private var previewIndex: Int?
     @State private var licenseSummary = "正在读取开源许可…"
@@ -186,40 +186,16 @@ struct SettingView: View {
     // 需要在右侧半屏显示的页面索引
     private var halfScreenIndices: Set<Int> { [0, 2, 3, 4, 10, Self.platformAppearanceIndex] }
 
-    private var canEnterPluginManagement: Bool {
-        appViewModel.pluginAvailability.hasAvailablePlugins ||
-        !appViewModel.pluginSourceManager.sourceURLs.isEmpty ||
-        !appViewModel.pluginSourceManager.remotePlugins.isEmpty
-    }
-
     var body: some View {
-        settingsContent
+        fullUIContent
             .fullScreenCover(item: $fullScreenIndex, onDismiss: restoreFullUIScreenFocus) { index in
                 fullScreenContentView(for: index)
             }
-            .onChange(of: appViewModel.pluginAvailability.hasAvailablePlugins) { _, hasPlugins in
-                guard !hasPlugins else { return }
-                if selectedIndex == 0 {
-                    selectedIndex = nil
-                }
-                if fullScreenIndex == 1 && !canEnterPluginManagement {
-                    fullScreenIndex = nil
-                }
-                if fullScreenIndex == Self.sponsorsIndex {
-                    fullScreenIndex = nil
-                }
-                // 数据同步现在走半屏(selectedIndex),失去插件后跟着关闭
-                if selectedIndex == 4 {
-                    selectedIndex = nil
-                }
-                if selectedIndex == 10 || selectedIndex == Self.platformAppearanceIndex {
-                    selectedIndex = nil
-                }
+            .onChange(of: appViewModel.capabilities.supportsPluginAccounts) { _, supported in
+                if !supported, selectedIndex == 0 { closeHalfScreen() }
             }
-            .onChange(of: appViewModel.pluginAvailability.loginRequiredInstalledPluginIds.isEmpty) { _, isEmpty in
-                if isEmpty, selectedIndex == 0 {
-                    selectedIndex = nil
-                }
+            .onChange(of: appViewModel.showPluginManagement) { _, presented in
+                if !presented, appViewModel.selection == 3 { restoreFullUIScreenFocus() }
             }
             .task {
                 await refreshCacheSize()
@@ -233,34 +209,8 @@ struct SettingView: View {
                     Task { await clearAllCaches() }
                 }
             } message: {
-                Text("将清理图片缓存、插件旧版本及网络临时文件,不影响收藏与登录状态。")
+                Text("将清理图片缓存、旧版本和网络临时文件，保留收藏与登录状态。")
             }
-    }
-
-    @ViewBuilder
-    private var settingsContent: some View {
-        if usesFullUI {
-            fullUIContent
-        } else {
-            legacyContent
-        }
-    }
-
-    // MARK: - FullUI 设置
-
-    private struct AppearanceCatalog: Equatable {
-        let installedPluginIds: [String]
-        let catalogRevision: UInt
-        let playlistArtworkRevision: UInt
-    }
-
-    private var activeAppearanceCatalog: AppearanceCatalog? {
-        guard activePreviewIndex == Self.platformAppearanceIndex else { return nil }
-        return AppearanceCatalog(
-            installedPluginIds: appViewModel.pluginAvailability.installedPluginIds,
-            catalogRevision: appViewModel.pluginAvailability.catalogRevision,
-            playlistArtworkRevision: playlistArtworkRevision
-        )
     }
 
     private var fullUIContent: some View {
@@ -289,17 +239,6 @@ struct SettingView: View {
         .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
         .background { TVFullUICanvasBackground() }
         .ignoresSafeArea(.container)
-        // 左右两栏共用平台列表，只有预览可见时才读取目录。
-        .onChange(of: activeAppearanceCatalog, initial: true) { _, catalog in
-            if let catalog {
-                appearancePlatforms.refreshPlatforms(installedPluginIds: catalog.installedPluginIds)
-            }
-        }
-        .onReceive(
-            NotificationCenter.default.publisher(for: .playlistInstancesDidChange).receive(on: RunLoop.main)
-        ) { _ in
-            playlistArtworkRevision &+= 1
-        }
     }
 
     private var preferredMenuIndex: Int {
@@ -341,7 +280,9 @@ struct SettingView: View {
         Button {
             lastFocusedIndex = focusedIndex ?? index
             previewIndex = index
-            if index == 7 {
+            if index == 1 {
+                appViewModel.showPluginManagement = true
+            } else if index == 7 {
                 showClearCacheConfirm = true
             } else if halfScreenIndices.contains(index) {
                 selectedIndex = index
@@ -408,15 +349,14 @@ struct SettingView: View {
     }
 
     private func restoreFullUIScreenFocus() {
-        guard usesFullUI, selectedIndex == nil, fullScreenIndex == nil else { return }
+        guard selectedIndex == nil, fullScreenIndex == nil else { return }
         focusedIndex = preferredMenuIndex
     }
 
     private func fullUITitle(for index: Int) -> String {
         switch index {
         case Self.platformAppearanceIndex: "平台页外观"
-        case 8: "关于"
-        default: titles[index]
+        default: Self.titles[index]
         }
     }
 
@@ -455,13 +395,15 @@ struct SettingView: View {
     private func previewExplanation(for index: Int) -> String {
         switch index {
         case 0: "查看各平台的账号状态，登录账号或退出登录。"
-        case 1: "添加来源，发现、安装和更新插件，管理播放列表。"
+        case 1: "添加和管理直播流链接、M3U 播放列表或订阅源。"
         case 2: "选择打开 AngelLive 时显示的页面，调整播放偏好和应用外观。"
         case 3: "调整弹幕字号、速度和显示区域，设置人像避让和屏蔽关键词。"
-        case 4: "管理收藏、账号和平台页外观的 iCloud 同步，或通过局域网同步数据。"
+        case 4: appViewModel.capabilities.supportsPluginAccounts
+            ? "管理收藏、账号和平台页外观的 iCloud 同步，或通过局域网同步数据。"
+            : "管理收藏和平台页外观的 iCloud 同步。"
         case 5: "查看最近看过的直播、短剧和点播内容，继续观看或删除记录。"
         case 6: "查看 AngelLive 使用的开源组件及其许可条款。"
-        case 7: "清理图片缓存、插件旧版本和网络临时文件，保留收藏与登录状态。"
+        case 7: "清理图片缓存、旧版本和网络临时文件，保留收藏与登录状态。"
         case 8: "查看 AngelLive 版本、使用说明和反馈方式。"
         case 9: "录制出现问题时的操作和诊断信息，帮助排查故障。"
         case 10: "自动翻译房间标题和弹幕，管理实时字幕需要的识别文件和语音包。"
@@ -476,8 +418,13 @@ struct SettingView: View {
         switch index {
         case 0:
             let ids = appViewModel.pluginAvailability.loginRequiredInstalledPluginIds
+            guard !ids.isEmpty else { return nil }
             return ids.contains { syncService.isLoggedIn(pluginId: $0) } ? "已登录" : "未登录"
-        case 1: return "已安装 \(appViewModel.pluginAvailability.installedPluginIds.count) 个"
+        case 1:
+            let count = appearancePlatforms.platformInfo.count
+            if count > 0 { return "\(count) 个平台" }
+            let subscriptions = appViewModel.pluginSourceManager.sourceURLs.count
+            return subscriptions > 0 ? "\(subscriptions) 个订阅源" : "尚未添加"
         case 2: return "启动页：\(appViewModel.fullUIStartupTab.displayTitle)"
         case 3: return appViewModel.danmuSettingsViewModel.showDanmu ? "已开启" : "已关闭"
         case 4: return syncSummary
@@ -515,97 +462,8 @@ struct SettingView: View {
         }
     }
 
-    // MARK: - 原有精简设置
-
-    private var legacyContent: some View {
-        GeometryReader { geometry in
-            HStack(spacing: 0) {
-                // 左侧：Logo 区域
-                if selectedIndex == nil || (selectedIndex != nil && halfScreenIndices.contains(selectedIndex!)) {
-                    VStack {
-                        Spacer()
-                        Image("icon")
-                            .resizable()
-                            .frame(width: 500, height: 500)
-                            .cornerRadius(50)
-                        Text("Angel Live")
-                            .font(.headline)
-                            .padding(.top, 20)
-                        Text("Version: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")
-                            .font(.subheadline)
-                        Spacer()
-                    }
-                    .frame(width: geometry.size.width / 2, height: geometry.size.height)
-                }
-
-                // 右侧：内容区域
-                ZStack {
-                    // 菜单列表
-                    if selectedIndex == nil {
-                        menuScrollView
-                            .frame(width: geometry.size.width / 2 - 50)
-                            .transition(.opacity)
-                    }
-
-                    // 半屏子页面内容（账号管理、通用设置、弹幕设置）
-                    if let index = selectedIndex, halfScreenIndices.contains(index) {
-                        halfScreenContentView(for: index)
-                            .frame(width: geometry.size.width / 2 - 50, height: geometry.size.height)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
-                }
-                .frame(width: geometry.size.width / 2 - 50, height: geometry.size.height)
-                .padding(.trailing, 50)
-            }
-        }
-        .animation(.easeInOut(duration: 0.3), value: selectedIndex)
-        .onChange(of: fullScreenIndex) { _, newValue in
-            guard newValue == nil else { return }
-            if let lastFocusedIndex {
-                focusedIndex = lastFocusedIndex
-            }
-        }
-    }
-
-    private var menuScrollView: some View {
-        ScrollView(.vertical) {
-            VStack(spacing: 15) {
-                ForEach(Array(titles.indices), id: \.self) { index in
-                    if shouldShowMenuItem(index) {
-                        Button {
-                            if index == 7 {
-                                showClearCacheConfirm = true
-                            } else if index == 9 || index == 11 {
-                                lastFocusedIndex = focusedIndex ?? index
-                                fullScreenIndex = index
-                            } else if halfScreenIndices.contains(index) {
-                                selectedIndex = index
-                            } else {
-                                fullScreenIndex = index
-                            }
-                        } label: {
-                            HStack(spacing: 15) {
-                                Text(titles[index]).foregroundColor(.primary)
-                                Spacer()
-                                menuTrailingStatus(for: index)
-                                    .lineLimit(nil)
-                                if index != 7 {
-                                    Image(systemName: "chevron.right")
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .focused($focusedIndex, equals: index)
-                        .disabled(index == 7 && isClearingCache)
-                    }
-                }
-            }
-        }
-    }
-
     private var syncSummary: String {
         let model = appViewModel.favoriteViewModel
-        guard appViewModel.pluginAvailability.hasAvailablePlugins else { return model.syncStatusDisplayText }
         guard model.favoriteICloudSyncEnabled else { return "已关闭" }
         switch model.syncStatus {
         case .syncing: return "同步中"
@@ -615,59 +473,13 @@ struct SettingView: View {
         }
     }
 
-    @ViewBuilder
-    private func menuTrailingStatus(for index: Int) -> some View {
-        let statusColor: Color = .gray
-        if index == 0 {
-            Text(syncService.loggedInByPluginId.values.contains(true) ? "已登录" : "未登录")
-                .font(.system(size: 30))
-                .foregroundStyle(statusColor)
-        } else if index == 4 {
-            Text(syncSummary)
-                .font(.system(size: 30))
-                .foregroundStyle(statusColor)
-        } else if index == 7 {
-            if isClearingCache {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("清理中...")
-                        .font(.system(size: 30))
-                        .foregroundStyle(statusColor)
-                }
-            } else {
-                Text(cacheSizeText)
-                    .font(.system(size: 30))
-                    .foregroundStyle(statusColor)
-            }
-        } else if index == 9, supportDiagnosticsService.isRecording {
-            Text("录制中")
-                .font(.system(size: 30))
-                .foregroundStyle(.red)
-        }
-    }
-
     private func shouldShowMenuItem(_ index: Int) -> Bool {
-        if index == 9 {
-            return supportDiagnosticsEnabled
+        switch index {
+        case 0: appViewModel.capabilities.supportsPluginAccounts
+        case 9: supportDiagnosticsEnabled
+        case 11: appViewModel.generalSettingsViewModel.developerModeEnabled
+        default: true
         }
-        if index == 10 || index == Self.sponsorsIndex || index == Self.platformAppearanceIndex {
-            return appViewModel.pluginAvailability.hasAvailablePlugins
-        }
-        if index == 11 {
-            return appViewModel.generalSettingsViewModel.developerModeEnabled
-        }
-        if appViewModel.pluginAvailability.hasAvailablePlugins {
-            // 已安装插件均无登录入口时,隐藏账号管理(0)
-            if index == 0 {
-                return !appViewModel.pluginAvailability.loginRequiredInstalledPluginIds.isEmpty
-            }
-            return true
-        }
-        if index == 1 {
-            return canEnterPluginManagement
-        }
-        // 无本地插件时隐藏：账号管理(0)、数据同步(4)
-        return index != 0 && index != 4
     }
 
     // MARK: - 半屏内容视图（账号管理、通用设置、弹幕设置）
@@ -680,23 +492,15 @@ struct SettingView: View {
             GeneralSettingView(onClose: { closeHalfScreen() })
                 .environment(appViewModel)
         case 3: // 弹幕设置
-            if usesFullUI {
-                TVFullUIDanmakuSettingsPage(onClose: { closeHalfScreen() })
-                    .environment(appViewModel)
-            } else {
-                DanmuSettingMainView()
-                    .environment(appViewModel)
-                    .onExitCommand { closeHalfScreen() }
-            }
+            TVFullUIDanmakuSettingsPage(onClose: { closeHalfScreen() })
+                .environment(appViewModel)
         case 4: // 数据同步
-            // 三端对齐:聚合 iCloud 同步 / 局域网同步 / Simple Live 老扫码同步入口。
             SyncManagementView(onBack: { closeHalfScreen() })
                 .environment(appViewModel)
-                .onExitCommand(perform: usesFullUI ? nil : { closeHalfScreen() })
         case 10: // 翻译与字幕
             TranslationSettingView(remoteInputService: appViewModel.remoteInputService)
                 .tvFullUIBackCommand { closeHalfScreen() }
-        case Self.platformAppearanceIndex where usesFullUI && appViewModel.pluginAvailability.hasAvailablePlugins:
+        case Self.platformAppearanceIndex:
             TVPlatformAppearanceControls(platforms: appearancePlatforms, isSettingsPage: true, onClose: closeHalfScreen)
         default:
             EmptyView()
@@ -712,7 +516,6 @@ struct SettingView: View {
                 guard supportDiagnosticsEnabled else { return }
                 supportDiagnosticsService.recordAction(.openedAccountManagement)
             }
-            .onExitCommand(perform: usesFullUI ? nil : { closeHalfScreen() })
     }
 
     private func closeHalfScreen() {
@@ -727,93 +530,44 @@ struct SettingView: View {
     @ViewBuilder
     private func fullScreenContentView(for index: Int) -> some View {
         switch index {
-        case 1: // 插件管理
-            pluginSettings
         case 5: // 历史记录
-            HistoryListView(appViewModel: appViewModel, onClose: { closeFullScreen() })
+            TVFullUIHistoryListView(appViewModel: appViewModel, onClose: { closeFullScreen() })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
+                .background { TVFullUICanvasBackground() }
         case 6: // 开源许可
-            openSourceSettings
+            OpenSourceListView()
+                .interactiveDismissDisabled()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { TVFullUICanvasBackground() }
         case 8: // 关于
             AboutUSView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
-                .interactiveDismissDisabled(usesFullUI)
-                .onExitCommand(perform: usesFullUI ? nil : { closeFullScreen() })
-                .tvFullUIBackCommand(enabled: usesFullUI) { closeFullScreen() }
+                .background { TVFullUICanvasBackground() }
+                .interactiveDismissDisabled()
+                .tvFullUIBackCommand { closeFullScreen() }
         case 9: // 问题诊断与反馈
             NavigationStack {
                 SupportDiagnosticsView()
             }
             .preferredColorScheme(.dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.ultraThinMaterial)
+            .background { TVFullUICanvasBackground() }
         case 11: // 播放时间轴
             NavigationStack {
                 PlaybackTimelineView(onClose: { closeFullScreen() })
                     .navigationTitle("播放时间轴")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.ultraThinMaterial)
+            .background { TVFullUICanvasBackground() }
         case Self.sponsorsIndex:
-            if appViewModel.pluginAvailability.hasAvailablePlugins {
-                TVSponsorAcknowledgementsView(onClose: { closeFullScreen() })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
-                        Color.shared("sl-background")
-                            .ignoresSafeArea()
-                    }
-                    .interactiveDismissDisabled()
-                    .tvFullUIBackCommand { closeFullScreen() }
-            }
+            TVSponsorAcknowledgementsView(onClose: { closeFullScreen() })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { TVFullUICanvasBackground() }
+                .interactiveDismissDisabled()
+                .tvFullUIBackCommand { closeFullScreen() }
         default:
             EmptyView()
         }
-    }
-
-    private var pluginSettings: some View {
-        Group {
-            if appViewModel.pluginAvailability.hasAvailablePlugins {
-                TVFullPluginManagementView(
-                    pluginSourceManager: appViewModel.pluginSourceManager,
-                    pluginAvailability: appViewModel.pluginAvailability,
-                    onClose: { closeFullScreen() }
-                )
-            } else {
-                TVPluginManagementView(
-                    pluginSourceManager: appViewModel.pluginSourceManager,
-                    pluginAvailability: appViewModel.pluginAvailability
-                )
-                .onExitCommand { closeFullScreen() }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            if !appViewModel.pluginAvailability.hasAvailablePlugins {
-                Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
-            }
-        }
-        .onAppear {
-            guard supportDiagnosticsEnabled else { return }
-            supportDiagnosticsService.recordAction(.openedPluginManagement)
-        }
-    }
-
-    private var openSourceSettings: some View {
-        Group {
-            if appViewModel.pluginAvailability.hasAvailablePlugins {
-                OpenSourceListView(usesFullUI: true)
-                    .interactiveDismissDisabled()
-            } else {
-                NavigationStack {
-                    OpenSourceListView()
-                }
-                .onExitCommand { closeFullScreen() }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial)
     }
 
     // MARK: - 缓存维护
@@ -827,16 +581,8 @@ struct SettingView: View {
 
     private func clearAllCaches() async {
         await MainActor.run { isClearingCache = true }
-        let total: Int64
-        if usesFullUI {
-            total = await CacheMaintenanceService.purgeAllAndAwaitSettled(imageCache: Self.kingfisherBridge)
-            await PluginAppGroupSync.syncToAppGroupAsync()
-        } else {
-            total = await CacheMaintenanceService.purgeAllAndAwaitSettled(
-                imageCache: Self.kingfisherBridge,
-                extraWork: { PluginAppGroupSync.syncToAppGroup() }
-            )
-        }
+        let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(imageCache: Self.kingfisherBridge)
+        await PluginAppGroupSync.syncToAppGroupAsync()
         await MainActor.run {
             cacheSizeText = CacheMaintenanceService.formatBytes(total)
             isClearingCache = false
@@ -906,7 +652,6 @@ struct TranslationSettingView: View {
     ]
 
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settings: any TVRoomTranslationSettings
     @State private var translationService: any TVRoomTranslationService
@@ -983,7 +728,7 @@ struct TranslationSettingView: View {
                     TVSettingsPanelHeader(title: "翻译与字幕", subtitle: "设置自动翻译，准备实时字幕所需的文件。")
                     translationOptions
                     LiveSubtitleSettingsSection()
-                        .environment(\.tvFullUISubtitlePresentation, usesFullUI)
+                        .environment(\.tvFullUISubtitlePresentation, true)
                         .environment(\.tvSpeechResourcesPresented, $showsSpeechResources)
                     cloudConfiguration
                 }
@@ -1028,7 +773,7 @@ struct TranslationSettingView: View {
     }
 
     private var translationOptions: some View {
-        VStack(alignment: .leading, spacing: usesFullUI ? 14 : 12) {
+        VStack(alignment: .leading, spacing: 14) {
             translationToggle("自动翻译房间标题", isOn: Binding(
                 get: { settings.isEnabled },
                 set: { settings.isEnabled = $0 }
@@ -1066,12 +811,7 @@ struct TranslationSettingView: View {
 
     @ViewBuilder
     private func translationToggle(_ title: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
-        if usesFullUI {
-            TVSettingToggleRow(title, isOn: isOn)
-        } else {
-            Toggle(title, isOn: isOn)
-                .frame(minHeight: TVFullUILayout.defaultControlHeight)
-        }
+        TVSettingToggleRow(title, isOn: isOn)
     }
 
     private var cloudConfiguration: some View {
@@ -1083,14 +823,14 @@ struct TranslationSettingView: View {
             explanation("Apple TV 不支持系统翻译。请使用支持 Chat Completions 的服务，API 地址通常以 /v1 结尾。")
 
             HStack(alignment: .center, spacing: 28) {
-                if usesFullUI, remoteInputService != nil {
+                if remoteInputService != nil {
                     remoteInputCode(inputURL)
                 }
                 configurationFields
             }
             .id(Field.baseURL)
 
-            if usesFullUI && inputURL != nil {
+            if inputURL != nil {
                 explanation("手机扫码填写。内容在局域网内以明文传输，请仅在可信网络中使用，并在电视上核对后保存。")
             }
             if receivedRemoteInput {
@@ -1215,7 +955,7 @@ struct TranslationSettingView: View {
     }
 
     private func updateInputSession() {
-        guard usesFullUI, isVisible, scenePhase == .active, !showsSpeechResources, let remoteInputService else {
+        guard isVisible, scenePhase == .active, !showsSpeechResources, let remoteInputService else {
             endInputSession()
             return
         }
@@ -1367,5 +1107,6 @@ final class TVUIAuditTranslationFixture: TVRoomTranslationSettings, TVRoomTransl
 #endif
 
 #Preview {
-    SettingView()
+    SettingView(appearancePlatforms: PlatformViewModel(), playlistArtworkRevision: 0)
+        .environment(AppState())
 }

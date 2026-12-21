@@ -1069,23 +1069,12 @@ struct PlayerControlView: View {
 
     @ViewBuilder
     private var relatedRoomCards: some View {
-        if usesFullUI {
-            if let section = relatedSections.first(where: { $0.id == selectIndex }) {
-                ForEach(section.rooms.tvIndexedRooms, id: \.element.id) { index, room in
-                    TVRelatedRoomCard(room: room, index: index, section: section.id,
-                                      changeRoom: changeRoom, drawerFocus: $topState)
-                }
-            }
-        } else {
-            ForEach(sectionList.indices, id: \.self) { index in
-                relatedRoomCard(sectionList[index], at: index)
+        if let section = relatedSections.first(where: { $0.id == selectIndex }) {
+            ForEach(section.rooms.tvIndexedRooms, id: \.element.id) { index, room in
+                TVRelatedRoomCard(room: room, index: index, section: section.id,
+                                  changeRoom: changeRoom, drawerFocus: $topState)
             }
         }
-    }
-
-    private func relatedRoomCard(_ room: LiveModel, at index: Int) -> some View {
-        PlayerControlCardView(changeRoom: changeRoom, drawerFocus: $topState)
-            .environment(PlayerControlCardViewModel(liveModel: room, cardIndex: index, selectIndex: selectIndex))
     }
 
     private func handleBackCommand() {
@@ -1650,9 +1639,7 @@ struct PlayerControlView: View {
                 } else {
                     try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: room)
                 }
-                if appViewModel.pluginAvailability.hasAvailablePlugins {
-                    TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
-                }
+                TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
                 guard isCurrentRoom() else { return }
                 roomInfoViewModel.currentRoomIsLiked = isAdding
                 roomInfoViewModel.showToast(true, title: isAdding ? "收藏成功" : "取消收藏成功")

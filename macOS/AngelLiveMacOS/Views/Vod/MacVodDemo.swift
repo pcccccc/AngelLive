@@ -40,7 +40,6 @@ struct MacVodDemoAppRoot: View {
         .environment(sandbox.history)
         .environment(toast)
         .environment(fullscreenPlayer)
-        .environment(\.usesFullUI, true)
         .defaultAppStorage(.shared)
     }
 }

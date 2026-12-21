@@ -231,6 +231,7 @@ private struct PluginSourceLegacySwipeRow<Content: View>: View {
 }
 
 struct PluginSourceListView: View {
+    let onPlayDirectStream: (LiveModel) -> Void
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PluginSourceManager.self) private var manager
@@ -244,6 +245,7 @@ struct PluginSourceListView: View {
     @State private var swipedSourceURLs: Set<String> = []
     @State private var selectedSourceURL: String?
     @State private var editingPlaylist: PlaylistInstance?
+    @State private var editingBookmark: StreamBookmark?
     @State private var expandConfirmationTask: Task<Void, Never>?
     @State private var addedURLs: [String]?
     @State private var removalOperation = PluginSourceRemovalOperation()
@@ -251,7 +253,6 @@ struct PluginSourceListView: View {
     @State private var successFeedbackTrigger = 0
     @State private var errorFeedbackTrigger = 0
 
-    private var hasAnySource: Bool { !manager.sourceURLs.isEmpty || !playlists.isEmpty }
     private var expandAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.26, extraBounce: 0)
     }
@@ -263,13 +264,15 @@ struct PluginSourceListView: View {
     }
 
     var body: some View {
+        let bookmarks = StreamBookmarkService.shared.bookmarks
         ScrollView {
             VStack(alignment: .leading, spacing: PluginManagementLayout.sectionSpacing) {
-                if !hasAnySource {
-                    PluginManagementEmptyState(title: "暂无来源", message: "添加插件来源或 m3u 播放列表。", icon: .link)
+                if manager.sourceURLs.isEmpty && playlists.isEmpty && bookmarks.isEmpty {
+                    PluginManagementEmptyState(title: "暂无来源", message: "可添加直播流链接、M3U 播放列表或订阅源。", icon: .link)
                 } else {
-                    sourcesSection
-                    playlistsSection
+                    if !manager.sourceURLs.isEmpty { sourcesSection }
+                    if !playlists.isEmpty { playlistsSection }
+                    if !bookmarks.isEmpty { directStreamsSection(bookmarks) }
                 }
 
                 if let error = manager.errorMessage, confirmingSourceURL == nil {
@@ -304,16 +307,24 @@ struct PluginSourceListView: View {
                 .disabled(manager.isManagementBusy || removalOperation.isRemoving)
             }
         }
-        .sheet(isPresented: $showAdd) {
-            NavigationStack { PluginSourceAddView { urls in addedURLs = urls } }
+        .sourceAddSheet(isPresented: $showAdd, onPlayDirectStream: onPlayDirectStream) { urls in
+            addedURLs = urls
         }
-        .navigationDestination(item: $addedURLs) { urls in PluginManagementView(entry: .sources(urls)) }
+        .sheet(item: $editingBookmark) { bookmark in
+            NavigationStack { DirectStreamEditorView(bookmark: bookmark) }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .navigationDestination(item: $addedURLs) { urls in
+            PluginManagementView(entry: .sources(urls), onPlayDirectStream: onPlayDirectStream)
+        }
         .navigationDestination(item: $selectedSourceURL) { url in PluginSourceDetailView(sourceURL: url) }
         .navigationDestination(item: $editingPlaylist) { instance in PlaylistEditorView(mode: .edit(instance)) }
         .sensoryFeedback(.warning, trigger: warningFeedbackTrigger)
         .sensoryFeedback(.success, trigger: successFeedbackTrigger)
         .sensoryFeedback(.error, trigger: errorFeedbackTrigger)
-        .task(id: playlists.map(\.id)) {
+        .task(id: showAdd ? nil : playlists.map(\.id)) {
+            guard !showAdd else { return }
             var result: [UUID: PlaylistRefreshStatus] = [:]
             for instance in playlists {
                 guard !Task.isCancelled else { return }
@@ -340,24 +351,20 @@ struct PluginSourceListView: View {
     @ViewBuilder
     private var sourcesSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PluginManagementSectionHeading(title: "插件来源")
-            if manager.sourceURLs.isEmpty {
-                PluginManagementEmptyState(title: "暂无插件来源", message: "添加插件来源后，可以浏览和安装其中的插件。")
-            } else {
-                groupedCard {
-                    VStack(spacing: 0) {
-                        let urls = manager.sourceURLs
-                        ForEach(urls, id: \.self) { url in
-                            sourceItemRow(url: url, isLast: url == urls.last)
-                                .transition(
-                                    reduceMotion
-                                        ? .opacity
-                                        : .asymmetric(
-                                            insertion: .opacity,
-                                            removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
-                                        )
-                                )
-                        }
+            PluginManagementSectionHeading(title: "插件来源", subtitleCount: manager.sourceURLs.count)
+            groupedCard {
+                VStack(spacing: 0) {
+                    let urls = manager.sourceURLs
+                    ForEach(urls, id: \.self) { url in
+                        sourceItemRow(url: url, isLast: url == urls.last)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .asymmetric(
+                                        insertion: .opacity,
+                                        removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+                                    )
+                            )
                     }
                 }
             }
@@ -465,58 +472,95 @@ struct PluginSourceListView: View {
         }
     }
 
-    @ViewBuilder
     private var playlistsSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PluginManagementSectionHeading(title: "m3u 播放列表")
-            if playlists.isEmpty {
-                PluginManagementEmptyState(title: "暂无 m3u 播放列表", message: "添加 m3u 播放列表地址后，这里会显示播放列表。")
-            } else {
-                groupedCard {
-                    VStack(spacing: 0) {
-                        ForEach(playlists) { instance in
-                            VStack(spacing: 0) {
-                                Button {
-                                    editingPlaylist = instance
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        PluginManagementToolIcon(icon: .playlist, palette: .tangerine)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(instance.name).foregroundStyle(.primary)
-                                            Text(pluginSourceHost(instance.sourceURL))
-                                                .font(.footnote)
-                                                .foregroundStyle(.secondary)
-                                            if let status = statuses[instance.id] {
-                                                if let error = status.lastErrorMessage {
-                                                    Text(SupportDiagnosticSanitizer.text(error))
-                                                        .font(.footnote)
-                                                        .foregroundStyle(.orange)
-                                                } else if let count = status.channelCount {
-                                                    Text("\(count) 个频道")
-                                                        .font(.footnote)
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                            }
-                                        }
-                                        Spacer(minLength: 4)
-                                        Image(systemName: "chevron.right")
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(.tertiary)
-                                            .accessibilityHidden(true)
-                                    }
-                                    .padding(.vertical, 4)
-                                    .padding(.horizontal, PluginManagementLayout.contentInset)
-                                    .padding(.vertical, PluginManagementLayout.itemSpacing)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(PluginSourceGroupedRowButtonStyle())
-                                .background(PluginManagementLayout.cardBackground)
+        managedSources(
+            playlists, title: "M3U 播放列表", icon: .playlist, palette: .tangerine,
+            edit: { editingPlaylist = $0 }
+        ) { instance in
+            Text(instance.name).foregroundStyle(.primary)
+            Text(pluginSourceHost(instance.sourceURL))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if let status = statuses[instance.id] {
+                if let error = status.lastErrorMessage {
+                    Text(SupportDiagnosticSanitizer.text(error))
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                } else if let count = status.channelCount {
+                    Text("\(count) 个频道")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
 
-                                if instance.id != playlists.last?.id {
-                                    rowSeparator(fullBleed: false)
+    private static let lastPlayedStyle = Date.RelativeFormatStyle(
+        presentation: .named, locale: Locale(identifier: "zh_Hans")
+    )
+
+    private func directStreamsSection(_ bookmarks: [StreamBookmark]) -> some View {
+        managedSources(
+            bookmarks, title: "我的直链", icon: .bookmark, palette: .mintTeal,
+            edit: { editingBookmark = $0 }
+        ) { bookmark in
+            let address = directStreamDisplayURL(bookmark.url)
+            Text(verbatim: bookmark.title == bookmark.url ? address : bookmark.title)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: address)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Group {
+                if let lastPlayed = bookmark.lastPlayedAt {
+                    Text("上次播放 \(lastPlayed.formatted(Self.lastPlayedStyle))")
+                } else {
+                    Text("尚未播放")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func managedSources<Source: Identifiable, Details: View>(
+        _ items: [Source], title: LocalizedStringResource, icon: KubaiIconName,
+        palette: AngelLiveSettingIconPalette, edit: @escaping (Source) -> Void,
+        @ViewBuilder details: @escaping (Source) -> Details
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PluginManagementSectionHeading(title: title, subtitleCount: items.count)
+            groupedCard {
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        Button {
+                            edit(item)
+                        } label: {
+                            HStack(spacing: PluginManagementLayout.iconTextSpacing) {
+                                PluginManagementToolIcon(icon: icon, palette: palette)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    details(item)
                                 }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, PluginManagementLayout.contentInset)
+                            .padding(.vertical, PluginManagementLayout.itemSpacing)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .accessibilityElement(children: .combine)
+                        }
+                        .buttonStyle(PluginSourceGroupedRowButtonStyle())
+                        .background(PluginManagementLayout.cardBackground)
+                        if item.id != items.last?.id {
+                            rowSeparator(fullBleed: false)
                         }
                     }
                 }

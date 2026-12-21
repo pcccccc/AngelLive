@@ -107,6 +107,46 @@ struct LANFavoriteImportHardeningTests {
 @Suite("Favorite synchronization races", .serialized)
 @MainActor
 struct FavoriteSyncRaceTests {
+    @Test("Direct favorites use local storage and can cancel pending deletes with no installed plugins")
+    func directFavoritesWithoutPlugins() async throws {
+        let fixture = try FavoriteRetryFixture()
+        defer { fixture.cleanUp() }
+        let executor = FavoriteRetryProbe()
+        let coordinator = fixture.coordinator(executor: executor)
+        coordinator.startFavoriteSyncIfNeeded()
+        await coordinator.resumePendingOperations()
+        #expect(!coordinator.isFullUIEnabled)
+        try coordinator.enqueuePluginSources(revision: 1, digest: "fixture")
+        #expect(throws: SyncError.self) {
+            try coordinator.enqueueCredentialUpload(
+                pluginID: "fixture.plugin",
+                version: .init(metadataRevision: "revision", updatedAt: nil, state: nil, isPresent: false)
+            )
+        }
+        #expect(coordinator.pendingMetadataForTesting().isEmpty)
+        let url = "https://stream.example.invalid/live?token=fixture-secret"
+        let room = LiveModel.directStream(from: StreamBookmark(title: url, url: url))
+        #expect(!AppFavoriteModel.consoleRequestBody(for: room).contains("fixture-secret"))
+        #expect(!AppFavoriteModel.consoleSuccessSummary(verb: "Add", room: room, totalCount: 1).contains("fixture-secret"))
+        let resolved = await FavoritePluginIDResolver.catalog.resolve([room])
+        #expect(resolved.first?.pluginId == DirectStreamPlatformIdentity.rawValue)
+        let recorded = try await coordinator.recordFavoriteRemoval(room)
+        let revision = try #require(recorded)
+        #expect(await coordinator.runNowAndCollectFailures(revisions: [revision]).isEmpty)
+        #expect(executor.writePermissions == [true])
+        #expect(executor.executed.isEmpty)
+        #expect(coordinator.pendingFavoriteZoneDeleteIntents().first?.revision == revision)
+        let model = fixture.model(coordinator: coordinator)
+        model.favoriteICloudSyncEnabled = false
+        try await model.addFavorite(room: room)
+        #expect(coordinator.favoriteRemovalsForTesting().isEmpty)
+        #expect(model.isFavorited(room: room))
+        try await model.removeFavoriteRoom(room: room)
+        #expect(!model.isFavorited(room: room))
+        #expect(!coordinator.isFullUIEnabled)
+        try await coordinator.flush()
+    }
+
     @Test("An old delete receipt cannot clear a newer revision")
     func oldDeleteReceiptDoesNotAcknowledgeNewRevision() {
         let session = FavoriteSyncSession()

@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import Combine
 import AngelLiveCore
 import AngelLiveDependencies
 import SharedAssets
@@ -20,8 +21,12 @@ enum TabSelection: Hashable {
     case search
 }
 
-private extension EnvironmentValues {
-    var hasVerticalToolbar: Bool {
+extension EnvironmentValues {
+    @Entry var applicationCapabilities = ApplicationCapabilities(
+        hasInstalledPlugins: false, hasPlaylists: false, hasDirectStreams: false, hasHomeFeed: false
+    )
+
+    fileprivate var hasVerticalToolbar: Bool {
         if #available(iOS 27.1, *) {
             return toolbarVerticalEdge != nil
         }
@@ -57,10 +62,11 @@ struct ContentView: View {
     // 插件检测服务
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
 
-    // 壳 UI 服务
-    @State private var bookmarkService = StreamBookmarkService()
+    // 原生来源独立于插件安装目录。
+    @State private var hasDirectStreams = !StreamBookmarkService.shared.currentBookmarksSnapshot().isEmpty
+    @State private var hasPlaylists = !PlaylistInstanceStore.shared.all().isEmpty
+    @State private var nativeSourceRevision: UInt = 0
     @State private var pluginSourceManager = PluginSourceManager()
-    @State private var shellHistoryService = ShellHistoryService()
 
     // CloudKit 插件源同步
     @State private var pluginSourceSyncService = PluginSourceSyncService()
@@ -82,37 +88,39 @@ struct ContentView: View {
     @Environment(\.displayScale) private var platformDisplayScale
     @Environment(AppFavoriteModel.self) private var favoriteViewModel
     @State private var searchViewModel = SearchViewModel()
+    @State private var searchCatalog = IOSRoomSearchCatalog()
 
     // 触觉反馈生成器
     private let hapticFeedback = UISelectionFeedbackGenerator()
 
-    private var shouldShowIPadHomeTab: Bool {
-        homeRecommendationAvailability.showsHomeTab(
-            hasAvailablePlugins: pluginAvailability.hasAvailablePlugins,
-            keepsUnavailableHome: true
+    private var capabilities: ApplicationCapabilities {
+        ApplicationCapabilities(
+            hasInstalledPlugins: pluginAvailability.hasAvailablePlugins,
+            hasPlaylists: hasPlaylists,
+            hasDirectStreams: hasDirectStreams,
+            hasHomeFeed: homeRecommendationAvailability == .available
         )
     }
 
-    /// iPad 的首页仅存在于 FullUI；模式切换时始终给 TabView 一个有效选择。
+    private var showsHomeTab: Bool {
+        homeRecommendationAvailability.showsHomeTab(hasAvailablePlugins: capabilities.hasInstalledPlugins)
+    }
+
+    /// iPhone 首栏在推荐与收藏间切换，iPad 则始终保留独立的收藏栏。
+    private var resolvedTab: TabSelection {
+        let fallback: TabSelection = AppConstants.Device.isIPad ? .favorites : .home
+        switch selectedTab {
+        case .home where !showsHomeTab, .search where !capabilities.supportsSearch:
+            return fallback
+        case .platform(let id) where !platformViewModel.platformInfo.contains(where: { $0.pluginId == id }):
+            return fallback
+        default:
+            return selectedTab
+        }
+    }
+
     private var tabSelection: Binding<TabSelection> {
-        Binding(
-            get: {
-                if !pluginAvailability.hasAvailablePlugins {
-                    switch selectedTab {
-                    case .home, .search, .platform:
-                        return AppConstants.Device.isIPad ? .favorites : .home
-                    default:
-                        break
-                    }
-                }
-                if case .platform(let pluginId) = selectedTab,
-                   !platformViewModel.platformInfo.contains(where: { $0.pluginId == pluginId }) {
-                    return .home
-                }
-                return selectedTab
-            },
-            set: { selectedTab = $0 }
-        )
+        Binding(get: { resolvedTab }, set: { selectedTab = $0 })
     }
 
     // 动态获取 TabSection 标题
@@ -129,19 +137,9 @@ struct ContentView: View {
         favoriteViewModel.syncStatus
     }
 
-    /// FullUI 中只有确认所有插件都不支持 homeFeed 时才回退到收藏。
     /// 不覆盖持久化偏好，以便以后安装支持推荐页的插件后恢复用户原选择。
     private var effectiveHomePagePreference: HomePagePreference {
-        guard pluginAvailability.hasAvailablePlugins else {
-            return .favorites
-        }
-
-        switch homeRecommendationAvailability {
-        case .unconfirmed, .available:
-            return homePagePreference
-        case .unavailable:
-            return .favorites
-        }
+        showsHomeTab ? homePagePreference : .favorites
     }
 
     private var iPhoneHomeTabLabel: Label<Text, SwiftUI.Image> {
@@ -171,32 +169,24 @@ struct ContentView: View {
         }
     }
 
-    private var recommendationsAvailableForMenu: Bool {
-        homeRecommendationAvailability != .unavailable
-    }
-
     @ViewBuilder
     private var preferredHomePage: some View {
-        if !pluginAvailability.hasAvailablePlugins {
-            AdaptiveFavoriteView()
-        } else {
-            switch effectiveHomePagePreference {
-            case .recommendations:
-                HomeView()
-                    .apiCredentialContentIdentity()
-            case .favorites:
-                AdaptiveFavoriteView()
-            }
+        switch effectiveHomePagePreference {
+        case .recommendations:
+            HomeView()
+                .apiCredentialContentIdentity()
+        case .favorites:
+            FavoriteView()
         }
     }
 
     @ViewBuilder
     private var iPhoneTabBarAccessories: some View {
-        if pluginAvailability.hasAvailablePlugins {
+        if capabilities.hasHomeFeed && showsHomeTab {
             HomeTabContextMenuInstaller(
                 options: homePlatformOptions,
                 catalogRevision: pluginAvailability.catalogRevision,
-                recommendationsAvailable: recommendationsAvailableForMenu,
+                recommendationsAvailable: true,
                 selectedPreference: effectiveHomePagePreference,
                 selectedPluginId: selectedHomePluginId,
                 allowsTipPresentation: selectedTab == .home && !welcomeManager.showWelcome && scenePhase == .active,
@@ -218,7 +208,6 @@ struct ContentView: View {
         @Bindable var manager = welcomeManager
         @Bindable var installation = pluginInstallation
         let themeIdiom: PlatformDeviceIdiom = horizontalSizeClass == .regular ? .pad : .phone
-        let usesFullUI = pluginAvailability.hasAvailablePlugins
 
         Group {
             if #available(iOS 18.0, *) {
@@ -231,22 +220,20 @@ struct ContentView: View {
                         }
                 }
             } else {
-                if AppConstants.Device.isIPad {
-                    iOS17iPadTabView
-                } else {
-                    iOS17iPhoneTabView
-                        .background {
+                iOS17TabView
+                    .background {
+                        if !AppConstants.Device.isIPad {
                             iPhoneTabBarAccessories
                         }
-                }
+                    }
             }
         }
-        .fullUIWindowContext(isEnabled: pluginAvailability.hasAvailablePlugins)
+        .fullUIWindowContext()
         .environment(pluginAvailability)
-        .platformAPICredentialLifecycle(enabled: pluginAvailability.hasAvailablePlugins)
-        .roomTitleTranslationHost(enabled: pluginAvailability.hasAvailablePlugins)
-        .supportDiagnosticsHost(enabled: pluginAvailability.hasAvailablePlugins)
-        .onGeometryChange(for: CGFloat.self) { usesFullUI ? $0.size.width.rounded() : 0 } action: { width in
+        .platformAPICredentialLifecycle(enabled: capabilities.supportsPluginAPICredentials)
+        .roomTitleTranslationHost()
+        .supportDiagnosticsHost(enabled: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
             if themeGridWidth != width { themeGridWidth = width }
         }
         .platformAppearanceThemes(
@@ -254,31 +241,31 @@ struct ContentView: View {
             defaultBackground: .shared("platform-bg"), catalogRevision: pluginAvailability.catalogRevision,
             referenceGridWidth: themeGridWidth, gridSpacing: AppConstants.Spacing.lg,
             gridPadding: themeIdiom == .pad ? AppConstants.Spacing.xl : AppConstants.Spacing.lg,
-            bottomOverlayPadding: usesFullUI ? themeOverlayBottomPadding : 0,
-            isEnabled: usesFullUI
+            bottomOverlayPadding: themeOverlayBottomPadding
         )
-        .environment(bookmarkService)
         .environment(pluginSourceManager)
         .environment(pluginInstallation)
         .environment(consentService)
-        .environment(shellHistoryService)
         .environment(platformViewModel)
         .environment(favoriteViewModel)
         .environment(searchViewModel)
-        .onChange(of: selectedTab) { _, newValue in
+        .onChange(of: resolvedTab, initial: true) { oldValue, newValue in
+            if selectedTab != newValue { selectedTab = newValue }
+            guard oldValue != newValue else { return }
             hapticFeedback.selectionChanged()
-            guard pluginAvailability.hasAvailablePlugins else { return }
             switch newValue {
             case .home:
-                SupportDiagnosticsService.shared.recordAction(.openedHome)
+                let opensFavorites = !AppConstants.Device.isIPad && effectiveHomePagePreference == .favorites
+                SupportDiagnosticsService.shared.recordAction(opensFavorites ? .openedFavorites : .openedHome)
             case .favorites:
                 SupportDiagnosticsService.shared.recordAction(.openedFavorites)
             case .allPlatforms:
                 SupportDiagnosticsService.shared.recordAction(.openedPlatform)
             case .platform(let pluginID):
-                let context = LiveParseJSPlatformManager.platform(forPluginId: pluginID).map {
-                    SupportDiagnosticActionContext.platform($0, additional: ["entryPoint": "tab"])
-                } ?? ["pluginID": pluginID, "entryPoint": "tab"]
+                var context = ["pluginID": pluginID, "entryPoint": "tab"]
+                if pluginAvailability.isPluginInstalled(for: pluginID) {
+                    context["platform"] = platformViewModel.platformInfo.first { $0.pluginId == pluginID }?.title
+                }
                 SupportDiagnosticsService.shared.recordAction(.openedPlatform, context: context)
             case .settings:
                 SupportDiagnosticsService.shared.recordAction(.openedSettings)
@@ -290,7 +277,7 @@ struct ContentView: View {
             selectedTab = .settings
         }
         .sheet(isPresented: $manager.showWelcome, onDismiss: presentCloudPluginPromptIfNeeded) {
-            WelcomeView(usesResizableLayout: pluginAvailability.hasAvailablePlugins) {
+            WelcomeView(usesResizableLayout: true) {
                 welcomeManager.completeWelcome()
                 // 中国区 iOS 首次启动需要用户授权网络权限，
                 // 此时 .task 中的 fetchKeys 可能已因无权限失败，
@@ -312,12 +299,14 @@ struct ContentView: View {
             await pluginAvailability.checkAvailability()
 
             // 无本地插件时，检查 CloudKit 是否有已保存的插件源
-            if !pluginAvailability.hasAvailablePlugins {
+            if capabilities.supportsCloudPluginRestorePrompt {
                 await pluginSourceSyncService.checkCloudForSources()
+                guard !Task.isCancelled else { return }
                 presentCloudPluginPromptIfNeeded()
             }
         }
         .task(id: pluginAvailability.hasCheckedAvailability, priority: .utility) {
+            guard capabilities.supportsPluginSilentUpdates else { return }
             await PluginSilentStartupUpdater.run(
                 availability: pluginAvailability,
                 manager: pluginSourceManager,
@@ -339,8 +328,12 @@ struct ContentView: View {
                 }
             )
         }
+        .onChange(of: capabilities.supportsCloudPluginRestorePrompt) { _, canRestore in
+            if !canRestore { showPluginSyncPrompt = false }
+        }
         .alert("发现 iCloud 订阅源", isPresented: $showPluginSyncPrompt) {
             Button("查看插件") {
+                guard capabilities.supportsCloudPluginRestorePrompt else { return }
                 openPluginInstallation(.cloudSources(pluginSourceSyncService.syncedSourceURLs))
                 pluginSourceSyncService.dismissPrompt()
             }
@@ -350,50 +343,60 @@ struct ContentView: View {
         } message: {
             Text("iCloud 中保存了订阅源。查看其中的插件，选择需要安装的项目。")
         }
-        .sheet(item: $installation.presentation) { presentation in
-            NavigationStack {
-                PluginManagementView(entry: presentation.entry, isPresentedModally: true)
-            }
-            .id(presentation.id)
-            .environment(pluginAvailability)
-            .environment(pluginSourceManager)
-            .environment(pluginInstallation)
-            .environment(consentService)
-        }
+        .pluginInstallationSheet(
+            presentation: $installation.presentation, availability: pluginAvailability,
+            manager: pluginSourceManager, installation: pluginInstallation, consent: consentService
+        )
         .onOpenURL(perform: openURL)
-        .onChange(of: pluginAvailability.installedPluginIds) { _, newIds in
-            if newIds.isEmpty, selectedTab == .search { selectedTab = .home }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .directStreamsDidChange)
+                .merge(with: NotificationCenter.default.publisher(for: .playlistInstancesDidChange))
+                .receive(on: RunLoop.main)
+        ) { notification in
+            if notification.name == .directStreamsDidChange {
+                // 起播只更新书签时间，只有第一条添加和最后一条删除会改变平台目录。
+                let available = !StreamBookmarkService.shared.currentBookmarksSnapshot().isEmpty
+                guard hasDirectStreams != available else { return }
+                hasDirectStreams = available
+            } else {
+                hasPlaylists = !PlaylistInstanceStore.shared.all().isEmpty
+            }
+            nativeSourceRevision &+= 1
         }
-        .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
-            Task { await pluginAvailability.checkAvailability() }
-        }
-        // Every availability check advances this revision, including in-place upgrades.
-        .task(id: pluginAvailability.catalogRevision) {
-            guard pluginAvailability.hasCheckedAvailability else { return }
-            let revision = pluginAvailability.catalogRevision
-            let ids = pluginAvailability.installedPluginIds
-            let snapshot = await Self.readCatalog(installedIDs: ids)
-            guard !Task.isCancelled, revision == pluginAvailability.catalogRevision else { return }
-            let changed = favoriteViewModel.updateFavoriteRefreshCatalog(snapshot.plugins)
+        .task(id: catalogRevision) { await refreshCatalog() }
+        .environment(StreamBookmarkService.shared)
+        .environment(\.applicationCapabilities, capabilities)
+        .fullUINavigationStyle(enabled: true)
+    }
+
+    private struct CatalogRevision: Equatable {
+        let plugins: UInt
+        let nativeSources: UInt
+    }
+
+    private var catalogRevision: CatalogRevision {
+        CatalogRevision(plugins: pluginAvailability.catalogRevision, nativeSources: nativeSourceRevision)
+    }
+
+    private func refreshCatalog() async {
+        guard pluginAvailability.hasCheckedAvailability else { return }
+        let revision = catalogRevision
+        let snapshot = await Self.readCatalog(installedIDs: pluginAvailability.installedPluginIds)
+        guard !Task.isCancelled, revision == catalogRevision else { return }
+
+        // 目录未变时保留现有页面和播放转场。
+        if platformViewModel.platformInfo != snapshot.platforms {
             platformViewModel.platformInfo = snapshot.platforms
-            homePlatformOptions = snapshot.options
-            updateHomeRecommendationAvailability()
-            if !selectedHomePluginId.isEmpty,
-               !snapshot.options.contains(where: { $0.pluginId == selectedHomePluginId }) {
-                selectedHomePluginId = ""
-            }
-            if changed, pluginAvailability.hasAvailablePlugins {
-                await favoriteViewModel.syncWithActor()
-            }
         }
-        .fullUINavigationStyle(enabled: pluginAvailability.hasAvailablePlugins)
-        .onChange(of: platformViewModel.platformInfo) { _, newPlatforms in
-            // Tab 选择只保存稳定的 pluginId；标题或图标更新不应改变身份。
-            // 仅在插件被移除后回退，避免 selection 指向已不存在的 Tab。
-            if case .platform(let pluginId) = selectedTab,
-               !newPlatforms.contains(where: { $0.pluginId == pluginId }) {
-                selectedTab = .home
-            }
+        if searchCatalog != snapshot.search { searchCatalog = snapshot.search }
+        if homePlatformOptions != snapshot.options { homePlatformOptions = snapshot.options }
+        homeRecommendationAvailability = snapshot.options.isEmpty ? .unavailable : .available
+        if !selectedHomePluginId.isEmpty,
+           !snapshot.options.contains(where: { $0.pluginId == selectedHomePluginId }) {
+            selectedHomePluginId = ""
+        }
+        if favoriteViewModel.updateFavoriteRefreshCatalog(snapshot.plugins) {
+            await favoriteViewModel.syncWithActor()
         }
     }
 
@@ -401,6 +404,7 @@ struct ContentView: View {
         let plugins: [String: SandboxPluginMetadata]
         let platforms: [Platformdescription]
         let options: [HomePlatformOption]
+        let search: IOSRoomSearchCatalog
     }
 
     @concurrent
@@ -412,14 +416,16 @@ struct ContentView: View {
             guard PlatformCapability.supports(.homeFeed, for: platform.liveType) else { return nil }
             return HomePlatformOption(pluginId: platform.pluginId, displayName: platform.title, liveType: platform.liveType)
         }
-        return CatalogSnapshot(plugins: plugins, platforms: catalog.platformInfo, options: options)
+        return CatalogSnapshot(
+            plugins: plugins, platforms: catalog.platformInfo, options: options,
+            search: IOSRoomSearchCatalog(platforms: SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedIDs))
+        )
     }
 
     // MARK: - Deep Link Handling
 
     private func openURL(_ url: URL) {
-        if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension,
-           pluginAvailability.hasAvailablePlugins {
+        if url.isFileURL, url.pathExtension.lowercased() == PlatformAppearanceThemeArchive.fileExtension {
             themeFlow.open(url)
             return
         }
@@ -455,24 +461,8 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func updateHomeRecommendationAvailability() {
-        guard pluginAvailability.hasAvailablePlugins else {
-            homeRecommendationAvailability = .unavailable
-            if AppConstants.Device.isIPad, selectedTab == .home {
-                selectedTab = .favorites
-            }
-            return
-        }
-        homeRecommendationAvailability = homePlatformOptions.isEmpty ? .unavailable : .available
-        if AppConstants.Device.isIPad,
-           homeRecommendationAvailability.shouldFallBackToFavorites(isHomeSelected: selectedTab == .home) {
-            selectedTab = .favorites
-        }
-    }
-
-    @MainActor
     private func selectRecommendations() {
-        guard recommendationsAvailableForMenu else { return }
+        guard showsHomeTab else { return }
         selectedHomePluginId = ""
         homePagePreference = .recommendations
         selectedTab = .home
@@ -500,7 +490,7 @@ struct ContentView: View {
             return
         }
         guard !welcomeManager.showWelcome,
-              !pluginAvailability.hasAvailablePlugins,
+              capabilities.supportsCloudPluginRestorePrompt,
               pluginSourceSyncService.hasSyncedSources,
               pluginInstallation.presentation == nil else { return }
         showPluginSyncPrompt = true
@@ -510,12 +500,13 @@ struct ContentView: View {
 
     @available(iOS 18.0, *)
     private var iPadTabView: some View {
-        let appearanceRequest = pluginAvailability.hasAvailablePlugins
-            ? platformSidebarIcons.request(platforms: platformViewModel.platformInfo,
-                                           catalogRevision: pluginAvailability.catalogRevision, dark: platformColorScheme == .dark)
-            : nil
+        let appearanceRequest = platformSidebarIcons.request(
+            platforms: platformViewModel.platformInfo,
+            catalogRevision: pluginAvailability.catalogRevision,
+            dark: platformColorScheme == .dark
+        )
         return TabView(selection: tabSelection) {
-            if shouldShowIPadHomeTab {
+            if showsHomeTab {
                 Tab(value: TabSelection.home) {
                     HomeView(usesPersistedPlatformSelection: false)
                         .apiCredentialContentIdentity()
@@ -526,7 +517,7 @@ struct ContentView: View {
             }
 
             Tab(value: TabSelection.favorites) {
-                AdaptiveFavoriteView()
+                FavoriteView()
                     .fullUITabBarSelection(tab: .favorites, selection: tabSelection)
             } label: {
                 fullUITabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
@@ -534,59 +525,45 @@ struct ContentView: View {
 
             TabSection(platformSectionTitle) {
                 Tab(value: TabSelection.allPlatforms) {
-                    AdaptivePlatformView()
+                    PlatformView()
                         .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
                 } label: {
                     fullUITabLabel(Text("全部配置"), icon: .allPlatforms, for: .allPlatforms)
                 }
 
-                if pluginAvailability.hasAvailablePlugins {
-                    ForEach(PlatformAppearanceStore.shared.orderedPlatforms(platformViewModel.platformInfo), id: \.pluginId) { platform in
-                        Tab(value: TabSelection.platform(platform.pluginId)) {
-                            PlatformDetailTabContainer(platform: platform)
-                                .apiCredentialContentIdentity(pluginId: platform.pluginId)
-                                .fullUITabBarSelection(
-                                    tab: .platform(platform.pluginId),
-                                    selection: tabSelection
-                                )
-                        } label: {
-                            Label {
-                                Text(platform.title)
-                            } icon: {
-                                platformSidebarIcons.image(for: platform, side: 25, displayScale: platformDisplayScale)
-                            }
+                ForEach(PlatformAppearanceStore.shared.orderedPlatforms(platformViewModel.platformInfo), id: \.pluginId) { platform in
+                    Tab(value: TabSelection.platform(platform.pluginId)) {
+                        PlatformDetailTabContainer(platform: platform)
+                            .apiCredentialContentIdentity(pluginId: platform.pluginId)
+                            .fullUITabBarSelection(
+                                tab: .platform(platform.pluginId),
+                                selection: tabSelection
+                            )
+                    } label: {
+                        Label {
+                            Text(platform.title)
+                        } icon: {
+                            platformTabIcon(for: platform)
                         }
                     }
                 }
             }
 
-            if pluginAvailability.hasAvailablePlugins {
-                // iOS 26+ 支持 search role，iOS 18 需要普通 Tab
-                if #available(iOS 26.0, *) {
-                    Tab(value: TabSelection.search, role: .search) {
-                        AdaptiveSearchView()
-                            .fullUITabBarSelection(tab: .search, selection: tabSelection)
-                    } label: {
-                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
-                    }
-                } else {
-                    Tab(value: TabSelection.search) {
-                        AdaptiveSearchView()
-                            .fullUITabBarSelection(tab: .search, selection: tabSelection)
-                    } label: {
-                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
-                    }
-                }
-            }
-
+            searchTab
             settingsTab
         }
         .tabViewStyle(.sidebarAdaptable)
         .task(id: appearanceRequest) {
-            if let appearanceRequest {
-                await platformSidebarIcons.load(appearanceRequest, side: 25, displayScale: platformDisplayScale)
-            }
+            await platformSidebarIcons.load(appearanceRequest, side: 25, displayScale: platformDisplayScale)
         }
+    }
+
+    private func platformTabIcon(for platform: Platformdescription) -> SwiftUI.Image {
+        if DirectStreamPlatformIdentity.isDirectStream(platform.liveType),
+           PlatformAppearanceStore.shared.logoMode(for: platform.pluginId) == .auto {
+            return Image(systemName: PlatformIconProvider.directStreamSymbol)
+        }
+        return platformSidebarIcons.image(for: platform, side: 25, displayScale: platformDisplayScale)
     }
 
     // MARK: - iPhone TabView (iOS 18+)
@@ -618,53 +595,48 @@ struct ContentView: View {
     @available(iOS 18.0, *)
     @TabContentBuilder<TabSelection>
     private var iPhoneTabs: some TabContent<TabSelection> {
-        if pluginAvailability.hasAvailablePlugins {
-            Tab(value: TabSelection.home) {
-                preferredHomePage
-                    .fullUITabBarSelection(tab: .home, selection: tabSelection)
-            } label: {
-                iPhoneHomeTabLabel
-            }
+        Tab(value: TabSelection.home) {
+            preferredHomePage
+                .fullUITabBarSelection(tab: .home, selection: tabSelection)
+        } label: {
+            iPhoneHomeTabLabel
+        }
 
-            Tab(value: TabSelection.allPlatforms) {
-                AdaptivePlatformView()
-                    .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
-            } label: {
-                fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
-            }
+        Tab(value: TabSelection.allPlatforms) {
+            PlatformView()
+                .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
+        } label: {
+            fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
+        }
 
+        searchTab
+        settingsTab
+    }
+
+    private var searchPage: some View {
+        SearchView(catalog: searchCatalog)
+            .apiCredentialContentIdentity()
+            .fullUITabBarSelection(tab: .search, selection: tabSelection)
+    }
+
+    @available(iOS 18.0, *)
+    @TabContentBuilder<TabSelection>
+    private var searchTab: some TabContent<TabSelection> {
+        if capabilities.supportsSearch {
             if #available(iOS 26.0, *) {
-                Tab(value: TabSelection.search, role: iPhoneSearchTabRole) {
-                    AdaptiveSearchView()
-                        .fullUITabBarSelection(tab: .search, selection: tabSelection)
+                Tab(value: TabSelection.search, role: AppConstants.Device.isIPad ? .search : iPhoneSearchTabRole) {
+                    searchPage
                 } label: {
                     fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                 }
             } else {
                 Tab(value: TabSelection.search) {
-                    AdaptiveSearchView()
-                        .fullUITabBarSelection(tab: .search, selection: tabSelection)
+                    searchPage
                 } label: {
                     fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                 }
             }
-        } else {
-            Tab(value: TabSelection.home) {
-                preferredHomePage
-                    .fullUITabBarSelection(tab: .home, selection: tabSelection)
-            } label: {
-                fullUITabLabel(Text("收藏"), icon: .bookmark, for: .home)
-            }
-
-            Tab(value: TabSelection.allPlatforms) {
-                AdaptivePlatformView()
-                    .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
-            } label: {
-                fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
-            }
         }
-
-        settingsTab
     }
 
     @available(iOS 18.0, *)
@@ -680,71 +652,37 @@ struct ContentView: View {
 
     // MARK: - iOS 17 兼容版本
 
-    // iPad iOS 17 TabView
-    private var iOS17iPadTabView: some View {
+    private var iOS17TabView: some View {
         TabView(selection: tabSelection) {
-            if shouldShowIPadHomeTab {
-                HomeView(usesPersistedPlatformSelection: false)
-                    .apiCredentialContentIdentity()
-                    .tabItem {
-                        fullUITabLabel(Text("首页"), icon: .home, for: .home)
-                    }
-                    .tag(TabSelection.home)
-            }
-
-            AdaptiveFavoriteView()
-                .tabItem {
-                    fullUITabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
+            if AppConstants.Device.isIPad {
+                if showsHomeTab {
+                    HomeView(usesPersistedPlatformSelection: false)
+                        .apiCredentialContentIdentity()
+                        .tabItem {
+                            fullUITabLabel(Text("首页"), icon: .home, for: .home)
+                        }
+                        .tag(TabSelection.home)
                 }
-                .tag(TabSelection.favorites)
 
-            AdaptivePlatformView()
-                .tabItem {
-                    iOS17PlatformTabLabel
-                }
-                .tag(TabSelection.allPlatforms)
-
-            if pluginAvailability.hasAvailablePlugins {
-                AdaptiveSearchView()
+                FavoriteView()
                     .tabItem {
-                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
+                        fullUITabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
                     }
-                    .tag(TabSelection.search)
-            }
-
-            SettingView()
-                .tabItem {
-                    iOS17SettingsTabLabel
-                }
-                .tag(TabSelection.settings)
-        }
-    }
-
-    // iPhone iOS 17 TabView
-    private var iOS17iPhoneTabView: some View {
-        TabView(selection: tabSelection) {
-            if pluginAvailability.hasAvailablePlugins {
-                preferredHomePage
-                    .tabItem {
-                        iPhoneHomeTabLabel
-                    }
-                    .tag(TabSelection.home)
+                    .tag(TabSelection.favorites)
             } else {
                 preferredHomePage
-                    .tabItem {
-                        fullUITabLabel(Text("收藏"), icon: .bookmark, for: .home)
-                    }
+                    .tabItem { iPhoneHomeTabLabel }
                     .tag(TabSelection.home)
             }
 
-            AdaptivePlatformView()
+            PlatformView()
                 .tabItem {
-                    iOS17PlatformTabLabel
+                    fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
                 }
                 .tag(TabSelection.allPlatforms)
 
-            if pluginAvailability.hasAvailablePlugins {
-                AdaptiveSearchView()
+            if capabilities.supportsSearch {
+                searchPage
                     .tabItem {
                         fullUITabLabel(Text("搜索"), icon: .search, for: .search)
                     }
@@ -753,18 +691,10 @@ struct ContentView: View {
 
             SettingView()
                 .tabItem {
-                    iOS17SettingsTabLabel
+                    fullUITabLabel(Text("设置"), icon: .settings, for: .settings)
                 }
                 .tag(TabSelection.settings)
         }
-    }
-
-    private var iOS17PlatformTabLabel: Label<Text, SwiftUI.Image> {
-        fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
-    }
-
-    private var iOS17SettingsTabLabel: Label<Text, SwiftUI.Image> {
-        fullUITabLabel(Text("设置"), icon: .settings, for: .settings)
     }
 
 }

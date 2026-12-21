@@ -41,34 +41,80 @@ public final class HistoryModel {
 
     private let writes: WatchHistoryWrites?
     private static let watchListKey = "SimpleLive.History.WatchList"
+    private static let standaloneMigrationKey = "AngelLive.StandaloneHistory.MigratedToUnifiedHistory"
 
-    public var watchList: Array<LiveModel> = []
+    // Some hosts still edit the public list directly before committing their changes.
+    @ObservationIgnored private var hasUnsavedEdits = false
+    public var watchList: [LiveModel] = [] {
+        didSet { hasUnsavedEdits = true }
+    }
 
     private func loadWatchList() {
+        defer { hasUnsavedEdits = false }
         if let pending = writes?.pending {
             watchList = pending
             return
         }
-        guard let data = defaults.data(forKey: Self.watchListKey),
-              let decoded = try? JSONDecoder().decode([LiveModel].self, from: data) else {
+        do {
+            watchList = try persistedWatchList() ?? []
+        } catch {
+            Logger.warning("观看历史暂时无法读取")
             watchList = []
-            return
         }
-        watchList = decoded
     }
 
     private func saveWatchList() {
         if let writes {
             writes.schedule(watchList)
+            hasUnsavedEdits = false
             return
         }
         guard let encoded = try? JSONEncoder().encode(watchList) else { return }
         defaults.set(encoded, forKey: Self.watchListKey)
+        hasUnsavedEdits = false
     }
 
     /// Bypass the debounce and wait for the latest room list to reach UserDefaults.
     public nonisolated(nonsending) func flush() async {
         await writes?.flush()
+    }
+
+    /// Keep the legacy store intact. Unmatched IDs resolve through it on replay.
+    @MainActor
+    public func migrateStandaloneHistoryIfNeeded(
+        store: StandaloneHistoryStore = StandaloneHistoryStore(),
+        bookmarks: [StreamBookmark] = StreamBookmarkService.shared.currentBookmarksSnapshot()
+    ) async {
+        guard !defaults.bool(forKey: Self.standaloneMigrationKey), store.cacheReadable, !store.items.isEmpty else { return }
+        do {
+            // An unreadable watch list must never be treated as an empty destination.
+            let pending = writes?.pending
+            let stored = try persistedWatchList()
+            let byURL = Dictionary(
+                bookmarks.map { ($0.url.trimmingCharacters(in: .whitespacesAndNewlines), $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let imported = store.items.sorted { $0.playedAt > $1.playedAt }.map { item in
+                let url = item.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                return LiveModel.directStream(from: byURL[url] ?? item.asBookmark)
+            }
+            // A different window may already have committed a deletion or scheduled a newer snapshot.
+            let local = pending ?? (hasUnsavedEdits ? watchList : stored ?? watchList)
+            replaceHistories(local + imported)
+            let expected = watchList
+            await writes?.flush()
+            // A superseding write, failed encode, or uncommitted save leaves migration retryable.
+            guard writes?.pending == nil, try persistedWatchList() == expected else { return }
+            defaults.set(true, forKey: Self.standaloneMigrationKey)
+        } catch {
+            Logger.warning("无法读取观看历史，暂不迁移独立播放记录")
+        }
+    }
+
+    private func persistedWatchList() throws -> [LiveModel]? {
+        guard let value = defaults.object(forKey: Self.watchListKey) else { return nil }
+        guard let data = value as? Data else { throw CocoaError(.coderReadCorrupt) }
+        return try JSONDecoder().decode([LiveModel].self, from: data)
     }
 
     public func addHistory(room: LiveModel) {

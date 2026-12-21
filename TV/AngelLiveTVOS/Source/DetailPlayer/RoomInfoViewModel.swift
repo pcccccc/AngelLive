@@ -58,7 +58,7 @@ final class RoomInfoViewModel {
     var watchedPlayerLayer: KSPlayerLayer? {
         guard !playbackDiagnosticsEnded, let layer = playerCoordinator?.playerLayer, layer.url == currentPlayURL else { return nil }
         #if canImport(KSPlayer)
-        if usesFullUI, !livePlayerCallbacks.isBound(to: layer) { return nil }
+        guard livePlayerCallbacks.isBound(to: layer) else { return nil }
         #endif
         return layer
     }
@@ -80,6 +80,15 @@ final class RoomInfoViewModel {
     var playbackDiagnostics: PlaybackDiagnosticsSession {
         if let session = _playbackDiagnostics { return session }
         let session = PlaybackDiagnosticsSession()
+        if DirectStreamPlatformIdentity.isDirectStream(currentRoom.liveType), !isTVUIAuditFixture {
+            // 每次换房创建新会话。首次确认在播且时钟推进时才更新排序，采样与媒体回调共用这一次观察。
+            let roomID = currentRoom.roomId
+            withObservationTracking {
+                _ = session.hasStartedPlayback
+            } onChange: {
+                Task { await DirectStreamPlatformService.shared.markPlaybackStarted(roomId: roomID) }
+            }
+        }
         _playbackDiagnostics = session
         return session
     }
@@ -87,7 +96,7 @@ final class RoomInfoViewModel {
     @MainActor var startupStage: PlaybackStartupStage { playbackDiagnostics.startupStage }
     @MainActor var recoveryNotice: PlaybackRecoveryNotice? { playbackDiagnostics.recoveryNotice }
     @MainActor var hasObservedPlaybackProgress: Bool {
-        usesFullUI ? playbackDiagnostics.hasCurrentSourceProgress : playbackDiagnostics.hasStartedPlayback
+        playbackDiagnostics.hasCurrentSourceProgress
     }
 
     @MainActor
@@ -155,7 +164,7 @@ final class RoomInfoViewModel {
         guard !playbackDiagnosticsEnded,
               let args = currentRoomPlayArgs, args.indices.contains(currentCdnIndex) else { return }
         #if canImport(KSPlayer)
-        if usesFullUI { livePlayerCallbacks.diagnostics = playbackDiagnostics }
+        livePlayerCallbacks.diagnostics = playbackDiagnostics
         #endif
         playbackDiagnostics.sourceAssigned(
             pluginID: SandboxPluginCatalog.platform(for: currentRoom.liveType)?.pluginId ?? currentRoom.liveType.rawValue,
@@ -179,7 +188,7 @@ final class RoomInfoViewModel {
     private func makeRecoveryCoordinator() -> PlaybackRecoveryCoordinator {
         // tvOS:起播 12s。stall 监控开启(KSAVPlayer 路径由采样源内部豁免 → 返回 nil)。
         PlaybackRecoveryFactory.make(host: self, config: .desktopTV(stallMonitoringEnabled: true),
-                                     diagnostics: playbackDiagnostics, observesMediaCallbacks: usesFullUI)
+                                     diagnostics: playbackDiagnostics, observesMediaCallbacks: true)
     }
 
     var isLoading = false
@@ -215,13 +224,7 @@ final class RoomInfoViewModel {
     var showTop = false
     var onceTips = false
     var showDanmuSettingView = false
-    var showControl = false {
-        didSet {
-            if showControl && !usesFullUI {
-                controlViewOptionSecond = 5  // 重置计时器
-            }
-        }
-    }
+    var showControl = false
     var showTips = false {
         didSet {
             if showTips == true {
@@ -249,10 +252,6 @@ final class RoomInfoViewModel {
     private var fullUIDanmakuHintHideTask: Task<Void, Never>?
     /// 自动隐藏气泡的延迟任务
     private var danmuHintHideTask: Task<Void, Never>? = nil
-    /// 是否经历过断开(用于区分"首次连上"与"重连恢复",避免正常进房弹气泡)
-    private var danmuHadDisconnected = false
-    /// 每次观看最多显示三次断开/重连提示；自动重连和手动重试不重置额度。
-    private var danmuFailureHintCount = 0
     var supportsDanmu: Bool {
         isTVUIAuditFixture || PlatformCapability.supports(.danmaku, for: currentRoom.liveType)
     }
@@ -262,8 +261,6 @@ final class RoomInfoViewModel {
 #else
     var isTVUIAuditFixture: Bool { false }
 #endif
-
-    private var usesFullUI: Bool { isTVUIAuditFixture || appViewModel.pluginAvailability.hasAvailablePlugins }
 
 #if DEBUG
     @ObservationIgnored private(set) var tvUIAuditSettings: TVUIAuditSettings?
@@ -321,9 +318,7 @@ final class RoomInfoViewModel {
         self.playerOption = option
         self.currentRoom = currentRoom
         self.appViewModel = appViewModel
-        self.currentRoomIsLiked = appViewModel.pluginAvailability.hasAvailablePlugins
-            ? appViewModel.favoriteViewModel.isFavorited(room: currentRoom)
-            : appViewModel.favoriteViewModel.roomList.contains { $0.roomId == currentRoom.roomId }
+        self.currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: currentRoom)
         self.roomType = roomType
         self.danmakuTranslationPipeline = DanmakuTranslationPipeline()
         getPlayArgs()
@@ -554,7 +549,7 @@ final class RoomInfoViewModel {
             liveReconnectPolicy: .playerManaged
         )
         let plan = applied.plan
-        isOnDemand = usesFullUI && !plan.isLive
+        isOnDemand = !plan.isLive
         recoveryCoordinator.playbackConfigured(isLive: plan.isLive)
 
         return PlayerTypeResult(
@@ -578,9 +573,9 @@ final class RoomInfoViewModel {
         source: String,
         debugContext: RoomPlaybackDebugContext? = nil
     ) {
-        logSelectedStreamBeforePlayback(url, source: source, debugContext: debugContext)
+        logSelectedStreamBeforePlayback(source: source, debugContext: debugContext)
         #if canImport(KSPlayer)
-        if usesFullUI, let layer = playerCoordinator?.playerLayer, layer.url == url {
+        if let layer = playerCoordinator?.playerLayer, layer.url == url {
             recordAssignedSource()
             currentPlayURL = url
             livePlayerCallbacks.reopen(layer, url: url, options: playerOption)
@@ -608,23 +603,19 @@ final class RoomInfoViewModel {
 
     @MainActor
     private func logSelectedStreamBeforePlayback(
-        _ url: URL,
         source: String,
         debugContext: RoomPlaybackDebugContext?
     ) {
         let playerNames = playerOption.playerTypes.map { playerTypeName(for: $0) }
         let selectedPlayers = playerNames.isEmpty ? "未设置" : playerNames.joined(separator: ",")
-        let tappedSummary = RoomPlaybackResolver.debugSelectionSummary(
-            in: currentRoomPlayArgs,
-            selection: debugContext?.tappedSelection
-        )
-        let effectiveSummary = RoomPlaybackResolver.debugSelectionSummary(
-            in: currentRoomPlayArgs,
-            selection: debugContext?.effectiveSelection
-        )
-        let message = "[PlayerDebug][tvOS][WillPlay] source=\(source), platform=\(currentRoom.liveType.rawValue), roomId=\(currentRoom.roomId), tapped=\(tappedSummary), effective=\(effectiveSummary), finalQuality=\(currentPlayQualityString)(qn=\(currentPlayQualityQn)), players=\(selectedPlayers), url=\(url.absoluteString)"
+        let tapped = debugContext?.tappedSelection
+        let effective = debugContext?.effectiveSelection
+        let message = "[PlayerDebug][tvOS][WillPlay] source=\(source), tapped=\(tapped?.qualityIndex ?? -1), line=\(effective?.cdnIndex ?? currentCdnIndex), quality=\(effective?.qualityIndex ?? currentQualityIndex), players=\(selectedPlayers)"
         Logger.debug(message, category: .player)
-        BugsnagBootstrap.setLiveContext(platform: currentRoom.liveType.rawValue, roomID: currentRoom.roomId)
+        let nativeSource = DirectStreamPlatformIdentity.isDirectStream(currentRoom.liveType)
+            || PlaylistPlatformIdentity.isPlaylist(currentRoom.liveType)
+        BugsnagBootstrap.setLiveContext(platform: nativeSource ? nil : currentRoom.liveType.rawValue,
+                                        roomID: nativeSource ? nil : currentRoom.roomId)
         BugsnagBootstrap.setPlayerKernel(selectedPlayers)
     }
 
@@ -771,12 +762,10 @@ final class RoomInfoViewModel {
         let fence = callbackFence
         playbackDiagnostics.fetchingSource()
         if !silent {
-            if usesFullUI {
-                hasError = false
-                currentError = nil
-                errorMessage = ""
-                displayState = .loading
-            }
+            hasError = false
+            currentError = nil
+            errorMessage = ""
+            displayState = .loading
             isLoading = true
         }
         playArgsTask = Task {
@@ -865,7 +854,7 @@ final class RoomInfoViewModel {
         // 重新取参后尽量保持当前线路/清晰度,避免无感续播跳回默认档
         let firstLoad = currentPlayURL == nil
         // 自动选择跳过插件标记为登录/会员才能看的档位（全部被锁时保持原逻辑）
-        let clamped = if !hasSelectedInitialPlayback && appViewModel.pluginAvailability.hasAvailablePlugins {
+        let clamped = if !hasSelectedInitialPlayback {
             RoomPlaybackResolver.initialSelection(
                 in: playArgs,
                 preferredCdnIndex: preferredIndex,
@@ -918,11 +907,9 @@ final class RoomInfoViewModel {
         guard !playbackDiagnosticsEnded else { return }
         self.playerCoordinator = playerCoordinator
         #if canImport(KSPlayer)
-        if usesFullUI {
-            if let layer = playerCoordinator.playerLayer { livePlayerCallbacks.bind(to: layer) }
-            livePlayerCallbacks.onPlaybackTime = { [weak self] layer, time, total in
-                self?.player(layer: layer, currentTime: time, totalTime: total)
-            }
+        if let layer = playerCoordinator.playerLayer { livePlayerCallbacks.bind(to: layer) }
+        livePlayerCallbacks.onPlaybackTime = { [weak self] layer, time, total in
+            self?.player(layer: layer, currentTime: time, totalTime: total)
         }
         #endif
         // Keep the Coordinator as KSPlayerLayerDelegate so its published state,
@@ -963,14 +950,12 @@ final class RoomInfoViewModel {
             for: room, supported: supportsDanmu, delegate: self,
             isCurrent: { [weak self] in self?.playbackDiagnosticsEnded == false && self?.currentRoom == room },
             onCancelled: { [weak self] in
-                guard let self, self.usesFullUI else { return }
-                updateFullUIDanmakuStatus(nil)
+                self?.updateFullUIDanmakuStatus(nil)
             }
         ) { [weak self] _ in
-            guard let self else { return }
-            if usesFullUI { updateFullUIDanmakuStatus(.failed) }
+            self?.updateFullUIDanmakuStatus(.failed)
         }
-        if case .started = result, usesFullUI { updateFullUIDanmakuStatus(.connecting) }
+        if case .started = result { updateFullUIDanmakuStatus(.connecting) }
     }
     
     func disConnectSocket() {
@@ -979,7 +964,7 @@ final class RoomInfoViewModel {
         // §6.2 清空去突发缓冲,避免陈旧弹幕在切房/断流后继续飞出
         danmuShootScheduler.reset()
         danmakuTranslationPipeline?.reset()
-        if usesFullUI { danmuCoordinator.invalidatePendingMessages() }
+        danmuCoordinator.invalidatePendingMessages()
 
         danmuHintHideTask?.cancel()
         danmuHintHideTask = nil
@@ -1018,7 +1003,7 @@ final class RoomInfoViewModel {
             disConnectSocket()
         }
         getPlayArgs(silent: silent, diagnosticAction: .retriedPlayback,
-                    reportRefreshFailure: usesFullUI && reportFailure)
+                    reportRefreshFailure: reportFailure)
     }
 
     @MainActor
@@ -1033,7 +1018,7 @@ final class RoomInfoViewModel {
     }
 
     func showToast(_ success: Bool, title: String, hideAfter: TimeInterval? = 1.5) {
-        if usesFullUI { toastID = UUID() }
+        toastID = UUID()
         self.showToast = true
         self.toastTitle = title
         self.toastTypeIsSuccess = success
@@ -1047,33 +1032,15 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
     func webSocketDidReceiveMessage(_ message: DanmakuDisplayMessage) {
         guard let danmakuTranslationPipeline else { return }
         let settings = appViewModel.danmuSettingsViewModel
-        if usesFullUI {
-            guard settings.showDanmu else { return }
-            danmakuTranslationPipeline.ingest(
-                message, danmuSettings: settings, isTranslationSuspended: isDanmakuTranslationSuspended,
-                onNativeTranslationFailure: { [weak self] _ in
-                    guard let self, self.appViewModel.pluginAvailability.hasAvailablePlugins else { return }
-                    self.showDanmuHint("原生翻译不可用，可在翻译与字幕设置中配置大模型。")
-                }
-            ) { [weak self] message in
-                self?.deliverDanmakuMessage(message)
+        guard settings.showDanmu else { return }
+        danmakuTranslationPipeline.ingest(
+            message, danmuSettings: settings, isTranslationSuspended: isDanmakuTranslationSuspended,
+            onNativeTranslationFailure: { [weak self] _ in
+                guard let self, self.supportsDanmu else { return }
+                self.showDanmuHint("原生翻译不可用，可在翻译与字幕设置中配置大模型。")
             }
-            return
-        }
-        let originalText = message.text
-        guard settings.showDanmu, !settings.shouldBlockDanmu(originalText) else { return }
-        if isDanmakuTranslationSuspended {
-            deliverDanmakuMessage(message)
-            return
-        }
-        danmakuTranslationPipeline.enqueue(message, onNativeTranslationFailure: { [weak self] _ in
-            guard let self, self.appViewModel.pluginAvailability.hasAvailablePlugins else { return }
-            self.showDanmuHint("原生翻译不可用，可在翻译与字幕设置中配置大模型。")
-        }) { [weak self] translatedMessage in
-            guard let self,
-                  !self.appViewModel.danmuSettingsViewModel.shouldBlockDanmu(originalText)
-            else { return }
-            self.deliverDanmakuMessage(translatedMessage)
+        ) { [weak self] message in
+            self?.deliverDanmakuMessage(message)
         }
     }
 
@@ -1084,37 +1051,21 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
         let showColorDanmu = settings.showColorDanmu
         let alpha = settings.danmuAlpha
         let font = CGFloat(settings.danmuFontSize)
-        danmuShootScheduler.enqueue { [danmuCoordinator, usesFullUI] in
-            danmuCoordinator.shoot(message, showColorDanmu: showColorDanmu, alpha: alpha, font: font, usesFullUI: usesFullUI)
+        danmuShootScheduler.enqueue { [danmuCoordinator] in
+            danmuCoordinator.shoot(message, showColorDanmu: showColorDanmu, alpha: alpha, font: font, usesFullUI: true)
         }
     }
     
     func webSocketDidConnect() {
-        // 首次连上提示"已连接",重连成功提示"已恢复"
-        if usesFullUI {
-            updateFullUIDanmakuStatus(.connected)
-        } else {
-            showDanmuHint(danmuHadDisconnected ? "弹幕已恢复" : "弹幕已连接")
-        }
-        danmuHadDisconnected = false
+        updateFullUIDanmakuStatus(.connected)
     }
 
     func webSocketDidDisconnect(error: Error?) {
-        danmuHadDisconnected = true
-        if usesFullUI {
-            updateFullUIDanmakuStatus(.failed)
-        } else if let error {
-            showDanmuHint("弹幕连接已断开:\(error.localizedDescription)", isFailure: true)
-        }
+        updateFullUIDanmakuStatus(.failed)
     }
 
     func webSocketIsReconnecting(attempt: Int, maxAttempts: Int) {
-        danmuHadDisconnected = true
-        if usesFullUI {
-            updateFullUIDanmakuStatus(.reconnecting)
-        } else {
-            showDanmuHint(maxAttempts > 0 ? "弹幕断开,正在重连… (\(attempt)/\(maxAttempts))" : "弹幕断开，正在重连…（第 \(attempt) 次）", isFailure: true)
-        }
+        updateFullUIDanmakuStatus(.reconnecting)
     }
 
     @MainActor
@@ -1141,11 +1092,7 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
 
     /// 显示左下角气泡并安排自动隐藏(默认 3 秒)。重复调用会重置计时。
     @MainActor
-    private func showDanmuHint(_ text: String, autoHideAfter seconds: Double = 3.0, isFailure: Bool = false) {
-        if isFailure {
-            guard danmuFailureHintCount < 3 else { return }
-            danmuFailureHintCount += 1
-        }
+    private func showDanmuHint(_ text: String, autoHideAfter seconds: Double = 3.0) {
         danmuHintHideTask?.cancel()
         withAnimation(.easeInOut(duration: 0.25)) {
             danmuStatusHint = text
@@ -1174,8 +1121,8 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
             guard let self, self.accepts(fence) else { return }
             self.stopLiveStatusPolling()
             NotificationCenter.default.post(name: SimpleLiveNotificationNames.playerEndPlay, object: nil)
-        }, onFailure: { error in
-            Logger.warning("检查直播状态失败:\(error)", category: .network)
+        }, onFailure: { _ in
+            Logger.warning("检查直播状态失败", category: .network)
         })
     }
 
@@ -1210,19 +1157,15 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
         stopLiveStatusPolling()
         currentPlayURL = nil
         currentRoomPlayArgs = nil
-        if usesFullUI {
-            currentCdnIndex = 0
-            currentQualityIndex = 0
-            currentPlayQualityString = "清晰度"
-            currentPlayQualityQn = 0
-            pendingLoginRequest = nil
-            currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: liveModel)
-            currentRoomLikeLoading = false
-            showToast = false
-        }
+        currentCdnIndex = 0
+        currentQualityIndex = 0
+        currentPlayQualityString = "清晰度"
+        currentPlayQualityQn = 0
+        pendingLoginRequest = nil
+        currentRoomIsLiked = appViewModel.favoriteViewModel.isFavorited(room: liveModel)
+        currentRoomLikeLoading = false
+        showToast = false
         disConnectSocket()
-        danmuFailureHintCount = 0
-        danmuHadDisconnected = false
         KSOptions.isAutoPlay = true
         KSOptions.isSecondOpen = true
         subtitlePlayback.stop()
@@ -1242,7 +1185,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
     // A silent refresh leaves the old source playing. If it ends while resolving,
     // a successful replacement supersedes that event; a failed one still needs recovery.
     private func deferPlayerFinishIfResolving(layer: KSPlayerLayer, error: Error?) -> Bool {
-        guard usesFullUI, playArgsTask != nil || qualitySwitchTask != nil else { return false }
+        guard playArgsTask != nil || qualitySwitchTask != nil else { return false }
         if pendingPlayerFinish?.player !== layer.player || pendingPlayerFinish?.error == nil || error != nil {
             pendingPlayerFinish = (layer, layer.player, error)
         }
@@ -1258,14 +1201,14 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
 
     func player(layer: KSPlayer.KSPlayerLayer, state: KSPlayer.KSPlayerState) {
         #if canImport(KSPlayer)
-        if usesFullUI, !playbackDiagnosticsEnded, playerCoordinator?.playerLayer === layer {
+        if !playbackDiagnosticsEnded, playerCoordinator?.playerLayer === layer {
             livePlayerCallbacks.bind(to: layer)
         }
         #endif
         guard acceptsPlayerCallback(from: layer) else { return }
         playbackDiagnostics.engineStateChanged(mapKSPlayerEngineState(state), isPlaying: layer.player.isPlaying)
         #if canImport(KSPlayer)
-        if usesFullUI { playbackDiagnostics.observeMediaState(state, on: layer) }
+        playbackDiagnostics.observeMediaState(state, on: layer)
         #endif
         isPlaying = layer.player.isPlaying
         userPaused = !layer.player.isPlaying
@@ -1283,7 +1226,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
                     return
                 }
                 guard let self, let layer, self.accepts(fence), self.acceptsPlayerCallback(from: layer),
-                      (!self.usesFullUI || layer.player === player), layer.player.isPlaying else { return }
+                      layer.player === player, layer.player.isPlaying else { return }
                 self.showControlView = false
             }
         }
@@ -1297,11 +1240,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
            startPosition > 0,
            state == .readyToPlay {
             #if canImport(KSPlayer)
-            if usesFullUI {
-                livePlayerCallbacks.seekToStartPosition(TimeInterval(startPosition), on: layer)
-            } else {
-                layer.seek(time: TimeInterval(startPosition), autoPlay: true) { _ in }
-            }
+            livePlayerCallbacks.seekToStartPosition(TimeInterval(startPosition), on: layer)
             #else
             layer.seek(time: TimeInterval(startPosition), autoPlay: true) { _ in }
             #endif
@@ -1313,7 +1252,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
 
     func player(layer: KSPlayer.KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
         #if canImport(KSPlayer)
-        guard usesFullUI, acceptsPlayerCallback(from: layer) else { return }
+        guard acceptsPlayerCallback(from: layer) else { return }
         playbackDiagnostics.observeMediaTime(currentTime, on: layer)
         #endif
     }
@@ -1333,11 +1272,11 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
         let errorMsg = error.localizedDescription
         // KSPlayer 内部重连最终失败后，可重试错误交给协调器做整会话阶梯重建。
         if isRetryablePlaybackError(errorMsg) {
-            Logger.warning("========== 🔴 [EOF-RECOVER] 播放中断(可重试)→ 无感续签重取地址续播 · reason=\(errorMsg) ==========", category: .player)
+            Logger.warning("[Playback] 播放中断，尝试重新获取地址", category: .player)
             recoveryCoordinator.finished(error: error)
             return
         }
-        Logger.error("[KSPlayer] non-retryable playback error on tvOS: \(errorMsg)", category: .player)
+        Logger.error("[Playback] 播放出错，检查直播状态", category: .player)
         checkLiveStatusOnError(error: error)
     }
 

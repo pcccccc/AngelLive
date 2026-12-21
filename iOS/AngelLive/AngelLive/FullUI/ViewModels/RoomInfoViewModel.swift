@@ -11,6 +11,15 @@ import Observation
 import AngelLiveCore
 import AngelLiveDependencies
 
+extension LiveModel {
+    /// A bookmark title is private input. Keep only the platform in playback diagnostics.
+    var playbackDiagnosticRoom: LiveModel {
+        guard isDirectStreamRoom else { return self }
+        return LiveModel(userName: "", roomTitle: "", roomCover: "", userHeadImg: "",
+                         liveType: liveType, liveState: nil, userId: "", roomId: "", liveWatchedCount: nil)
+    }
+}
+
 /// 播放器显示状态
 enum PlayerDisplayState {
     case loading
@@ -80,6 +89,7 @@ final class RoomInfoViewModel {
     var lockedQualityNotice: String?
     private var playArgsTask: Task<Void, Never>?
     @ObservationIgnored private var roomSwitchGeneration = UUID()
+    @ObservationIgnored private var markedDirectStreamPlayback = false
     /// 是否已成功加载过当前房间的播放地址
     private var hasLoadedPlayURL = false
 
@@ -98,6 +108,11 @@ final class RoomInfoViewModel {
     var isHLSStream = false  // 当前是否为 HLS 流（支持 AirPlay 投屏）
     private(set) var hasCompanionAudio = false
     var canUseAirPlay: Bool { isHLSStream && !hasCompanionAudio }
+    var showsQualitySelection: Bool {
+        guard currentRoom.isDirectStreamRoom else { return true }
+        guard let lines = currentRoomPlayArgs else { return false }
+        return lines.count > 1 || lines.contains { $0.qualitys.count > 1 }
+    }
 
     /// DLNA 接受电视可直接访问的媒体 URL，不复用 AirPlay 的 HLS 布尔值。
     var dlnaCastResource: DLNAMediaResource? {
@@ -205,13 +220,19 @@ final class RoomInfoViewModel {
     }
 
     @MainActor
-    func endPlaybackDiagnostics() {
-        playbackDiagnosticsEnded = true
+    private func detachPlayerCallbacks() {
+        playerCoordinator = nil
         #if canImport(KSPlayer)
         livePlayerCallbacks.unbind()
         livePlayerCallbacks.onPlaybackTime = nil
         playbackGeometryProbe = nil
         #endif
+    }
+
+    @MainActor
+    func endPlaybackDiagnostics() {
+        playbackDiagnosticsEnded = true
+        detachPlayerCallbacks()
         _recoveryCoordinator?.stop()
         pendingPlayerFinish = nil
         cancelPlaybackRequests()
@@ -219,6 +240,14 @@ final class RoomInfoViewModel {
         playbackSelectionGeneration = UUID()
         playbackRequestGeneration = UUID()
         _playbackDiagnostics?.end()
+    }
+
+    @MainActor
+    private func resetPlaybackMonitoring() {
+        _recoveryCoordinator?.stop()
+        _recoveryCoordinator = nil
+        _playbackDiagnostics?.end()
+        _playbackDiagnostics = nil
     }
 
     @MainActor
@@ -282,6 +311,9 @@ final class RoomInfoViewModel {
     var supportsDanmu: Bool {
         PlatformCapability.supports(.danmaku, for: currentRoom.liveType)
     }
+    var showsInlineRoomSwitcher: Bool {
+        currentRoom.isDirectStreamRoom && !supportsDanmu
+    }
 
     init(room: LiveModel) {
         self.currentRoom = room
@@ -292,6 +324,10 @@ final class RoomInfoViewModel {
         KSOptions.isSecondOpen = false
         // 根据用户设置启用后台播放
         KSOptions.canBackgroundPlay = PlayerSettingModel().enableBackgroundAudio
+        self.playerOption = Self.makePlayerOptions()
+    }
+
+    private static func makePlayerOptions() -> PlayerOptions {
         let option = PlayerOptions()
         #if canImport(KSPlayer)
         // Avoid AVAudioEngine's synchronous RemoteIO creation when opening a room.
@@ -303,7 +339,7 @@ final class RoomInfoViewModel {
 //        option.allowsExternalPlayback = true  //启用 AirPlay 和外部播放
         // The eligible playback surface opts in when its controller is ready.
         option.canStartPictureInPictureAutomaticallyFromInline = false
-        self.playerOption = option
+        return option
     }
 
     /// 恢复协调器是否正在自动续播(重新取参/切源)。用于静默刷新,避免全屏错误页打断。
@@ -347,7 +383,7 @@ final class RoomInfoViewModel {
         let operationID = SupportDiagnosticsService.shared.recordAction(
             force ? .retriedPlayback : .openedRoom,
             context: SupportDiagnosticActionContext.room(
-                currentRoom,
+                currentRoom.playbackDiagnosticRoom,
                 additional: ["silentRefresh": String(silentRefresh)]
             )
         )
@@ -395,7 +431,7 @@ final class RoomInfoViewModel {
 
         let operationID = SupportDiagnosticsService.shared.recordAction(
             .openedRoom,
-            context: SupportDiagnosticActionContext.room(room, additional: ["switchRoom": "true"])
+            context: SupportDiagnosticActionContext.room(room.playbackDiagnosticRoom, additional: ["switchRoom": "true"])
         )
         let fetchedArgs = try await SupportDiagnosticContext.$operationID.withValue(operationID) {
             try await LiveParseJSPlatformManager.getPlayArgs(
@@ -455,12 +491,10 @@ final class RoomInfoViewModel {
 
         subtitlePlayback.stop()
         currentRoom = room
+        markedDirectStreamPlayback = false
         isOnDemand = false
         currentVideoFraming = nil
-        _playbackDiagnostics?.end()
-        _playbackDiagnostics = nil
-        _recoveryCoordinator?.stop()
-        _recoveryCoordinator = nil
+        resetPlaybackMonitoring()
         playbackRequestGeneration = UUID()
         playbackSelectionGeneration = UUID()
         currentRoomPlayArgs = nil
@@ -502,7 +536,8 @@ final class RoomInfoViewModel {
             self.isLoading = false
             // 恢复过程中取参失败:交给协调器继续阶梯,不立刻进错误页
             if silent || self.isPlaybackRecovering {
-                Logger.warning("[PlayerFlow] silent getPlayArgs failed: \(error.localizedDescription)", category: .player)
+                let reason = room.isDirectStreamRoom ? String((error as NSError).code) : error.localizedDescription
+                Logger.warning("[PlayerFlow] silent getPlayArgs failed: \(reason)", category: .player)
                 return
             }
             // 插件明确返回 NOT_LIVE：显示已下播状态，而不是错误页
@@ -665,7 +700,7 @@ final class RoomInfoViewModel {
             selectionOperationID = SupportDiagnosticsService.shared.recordAction(
                 currentCdnIndex != cdnIndex ? .selectedLine : .selectedQuality,
                 context: SupportDiagnosticActionContext.selection(
-                    room: currentRoom,
+                    room: currentRoom.playbackDiagnosticRoom,
                     lineIndex: cdnIndex,
                     lineName: currentCdn.displayName ?? currentCdn.cdn,
                     qualityIndex: urlIndex,
@@ -680,7 +715,7 @@ final class RoomInfoViewModel {
 
         // 逻辑会话 = 本次进房(roomId)。同 key 时 applyEpisode 早退,
         // 故协调器自身的 switchCDN/refreshSameURL/reloadPlayArgs 不会重置熔断预算;
-        // 仅首次进房真正复位,重进房间为新 VM+新协调器。
+        // 进房、换房和直链错误页手动重试时才使用新的协调器。
         recoveryCoordinator.episodeChanged(streamKey: currentRoom.roomId)
 
         let tappedSelection = RoomPlaybackResolver.selection(
@@ -783,7 +818,7 @@ final class RoomInfoViewModel {
         SupportDiagnosticsService.shared.recordAction(
             .playbackConfigured,
             context: SupportDiagnosticActionContext.selection(
-                room: currentRoom,
+                room: currentRoom.playbackDiagnosticRoom,
                 lineIndex: cdnIndex,
                 lineName: cdn.displayName ?? cdn.cdn,
                 qualityIndex: qualityIndex,
@@ -842,7 +877,7 @@ final class RoomInfoViewModel {
         playErrorMessage = nil
         displayState = .playing
         currentVideoFraming = framing
-        logSelectedStreamBeforePlayback(url, source: source, debugContext: debugContext)
+        logSelectedStreamBeforePlayback(source: source, debugContext: debugContext)
         recordAssignedSource()
         currentPlayURL = url
         #if canImport(KSPlayer)
@@ -857,12 +892,16 @@ final class RoomInfoViewModel {
 
     @MainActor
     private func logSelectedStreamBeforePlayback(
-        _ url: URL,
         source: String,
         debugContext: RoomPlaybackDebugContext?
     ) {
         let playerNames = playerOption.playerTypes.map { playerTypeName(for: $0) }
         let selectedPlayers = playerNames.isEmpty ? "未设置" : playerNames.joined(separator: ",")
+        BugsnagBootstrap.setPlayerKernel(selectedPlayers)
+        if currentRoom.isDirectStreamRoom {
+            BugsnagBootstrap.setLiveContext(platform: currentRoom.liveType.rawValue, roomID: nil)
+            return
+        }
         let fallbackSelection = RoomPlaybackResolver.selection(
             in: currentRoomPlayArgs,
             cdnIndex: currentCdnIndex,
@@ -876,10 +915,9 @@ final class RoomInfoViewModel {
             in: currentRoomPlayArgs,
             selection: debugContext?.effectiveSelection ?? fallbackSelection
         )
-        let message = "[PlayerDebug][iOS][WillPlay] source=\(source), platform=\(currentRoom.liveType.rawValue), roomId=\(currentRoom.roomId), tapped=\(tappedSummary), effective=\(effectiveSummary), finalQuality=\(currentPlayQualityString)(qn=\(currentPlayQualityQn)), players=\(selectedPlayers), url=\(url.absoluteString)"
+        let message = "[PlayerDebug][iOS][WillPlay] source=\(source), platform=\(currentRoom.liveType.rawValue), roomId=\(currentRoom.roomId), tapped=\(tappedSummary), effective=\(effectiveSummary), finalQuality=\(currentPlayQualityString)(qn=\(currentPlayQualityQn)), players=\(selectedPlayers)"
         Logger.debug(message, category: .player)
         BugsnagBootstrap.setLiveContext(platform: currentRoom.liveType.rawValue, roomID: currentRoom.roomId)
-        BugsnagBootstrap.setPlayerKernel(selectedPlayers)
     }
 
     private func playerTypeName(for playerType: MediaPlayerProtocol.Type) -> String {
@@ -1039,6 +1077,7 @@ final class RoomInfoViewModel {
     func getDanmuInfo() {
         guard !playbackDiagnosticsEnded else { return }
         let supported = platformSupportsDanmu()
+        guard supported || !currentRoom.isDirectStreamRoom else { return }
         if supported, !danmuConnectionIntent.request() { return }
 
         let room = currentRoom
@@ -1114,6 +1153,30 @@ final class RoomInfoViewModel {
         if chatBatchTask == nil { publishChatBatch() }
         guard danmuConnectionIntent.resume() else { return }
         getDanmuInfo()
+    }
+
+    /// 错误页的显式重试。自动恢复仍走 refreshPlayback，保留本轮恢复预算。
+    @MainActor
+    func retryPlayback(resetDirectPlayer: @MainActor () -> Void) {
+        guard !playbackDiagnosticsEnded else { return }
+        if currentRoom.isDirectStreamRoom {
+            // 同一房间的 episodeChanged 不会重置已耗尽的预算。让播放器重新出现时启动新协调器。
+            detachPlayerCallbacks()
+            resetPlaybackMonitoring()
+            pendingPlayerFinish = nil
+            playbackSelectionGeneration = UUID()
+            currentPlayURL = nil
+            currentRoomPlayArgs = nil
+            currentVideoFraming = nil
+            engineState = .initialized
+            isPlaying = false
+            isHLSStream = false
+            hasCompanionAudio = false
+            resetDirectPlayer()
+            playerOption = Self.makePlayerOptions()
+        }
+        // 清空地址后按前台加载处理，取消旧请求并清除错误，保留用户选中的线路和画质。
+        startLoadingPlayURL(force: true)
     }
 
     /// 刷新当前播放流
@@ -1271,6 +1334,16 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
 
 // MARK: - KSPlayerLayerDelegate
 extension RoomInfoViewModel: KSPlayerLayerDelegate {
+    /// The shared clock only confirms progress after media time advances while playing.
+    /// Quality changes, recovery and PiP keep the same room session.
+    private func markDirectStreamPlaybackIfNeeded() {
+        guard !markedDirectStreamPlayback, currentRoom.isDirectStreamRoom, hasObservedPlaybackProgress else { return }
+        markedDirectStreamPlayback = true
+        Task { [roomID = currentRoom.roomId] in
+            await DirectStreamPlatformService.shared.markPlaybackStarted(roomId: roomID)
+        }
+    }
+
     private func acceptsPlayerCallback(from layer: KSPlayerLayer) -> Bool {
         watchedPlayerLayer === layer
     }
@@ -1302,6 +1375,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
         playbackDiagnostics.engineStateChanged(mapKSPlayerEngineState(state), isPlaying: layer.player.isPlaying)
         #if canImport(KSPlayer)
         playbackDiagnostics.observeMediaState(state, on: layer)
+        markDirectStreamPlaybackIfNeeded()
         #endif
         isPlaying = layer.player.isPlaying
         let engine = mapEngineState(state)
@@ -1334,6 +1408,7 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
         #if canImport(KSPlayer)
         guard acceptsPlayerCallback(from: layer) else { return }
         playbackDiagnostics.observeMediaTime(currentTime, on: layer)
+        markDirectStreamPlaybackIfNeeded()
         playbackGeometryProbe?(layer)
         #endif
     }
@@ -1351,13 +1426,14 @@ extension RoomInfoViewModel: KSPlayerLayerDelegate {
             return
         }
         let errorMsg = error.localizedDescription
+        let reason = currentRoom.isDirectStreamRoom ? String((error as NSError).code) : errorMsg
         // KSPlayer 内部重连最终失败后，可重试错误交给协调器做整会话阶梯重建。
         if isRetryablePlaybackError(errorMsg) {
-            Logger.warning("========== 🔴 [EOF-RECOVER] 播放中断(可重试)→ 无感续签重取地址续播 · reason=\(errorMsg) ==========", category: .player)
+            Logger.warning("========== 🔴 [EOF-RECOVER] 播放中断(可重试)→ 无感续签重取地址续播 · reason=\(reason) ==========", category: .player)
             recoveryCoordinator.finished(error: error)
             return
         }
-        Logger.error("[KSPlayer] non-retryable playback error on iOS: \(errorMsg)", category: .player)
+        Logger.error("[KSPlayer] non-retryable playback error on iOS: \(reason)", category: .player)
         checkLiveStatusOnError(error: error)
     }
 

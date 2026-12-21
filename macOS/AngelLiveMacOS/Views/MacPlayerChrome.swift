@@ -607,7 +607,6 @@ struct MacPlayerSleepTimerMenu: View {
 
 struct MacPlayerAirPlaySheet: View {
     let player: AVPlayer?
-    @Environment(\.usesFullUI) private var usesFullUI
 
     var body: some View {
         Group {
@@ -619,12 +618,9 @@ struct MacPlayerAirPlaySheet: View {
                         .frame(width: 44, height: 44)
                         .accessibilityLabel("选择 AirPlay 设备")
                 }
-            } else if usesFullUI {
+            } else {
                 FullUIEmptyStateView(icon: .cast, tone: .neutral, surface: .overlay,
                                      title: "当前播放源暂不支持 AirPlay", message: "请尝试切换其他线路或清晰度。")
-            } else {
-                ContentUnavailableView("当前播放源暂不支持 AirPlay", systemImage: "airplayvideo",
-                                       description: Text("请尝试切换其他线路或清晰度。"))
             }
         }
         .macSettingsPage("AirPlay 投屏")

@@ -125,8 +125,7 @@ struct MacPluginManagementHeader: View {
                 .buttonStyle(.borderless).help("添加来源").accessibilityLabel("添加来源")
                 .disabled(!canOperate)
                 .popover(isPresented: $showAddSource, arrowEdge: .bottom) {
-                    MacPluginAddSourceView(reloadCatalog: reloadCatalog)
-                        .frame(width: 350)
+                    MacPluginAddSourceView()
                 }
             }
             .fixedSize()
@@ -395,13 +394,13 @@ struct MacPluginSidebar: View {
     private var discoveryEmptyTitle: LocalizedStringKey {
         if !query.isEmpty { return "没有匹配的可安装插件" }
         if hasSourceFailures { return "来源读取失败" }
-        return manager.sourceURLs.isEmpty ? "还没有来源" : "暂无可安装插件"
+        return manager.sourceURLs.isEmpty ? "还没有订阅源" : "暂无可安装插件"
     }
 
     private var discoveryEmptyMessage: LocalizedStringKey {
         if !query.isEmpty { return "请尝试其他名称或清除搜索。" }
         if hasSourceFailures { return "在来源气泡中查看原因并重试。" }
-        return manager.sourceURLs.isEmpty ? "添加来源后，选择需要安装的插件。" : "当前来源中的插件均已安装。"
+        return manager.sourceURLs.isEmpty ? "添加订阅源后，选择需要安装的插件。" : "当前订阅源中没有可安装的插件。"
     }
 }
 
@@ -718,8 +717,6 @@ private struct MacPluginConsentPopover: ViewModifier {
 }
 
 private struct MacPluginConsentPanel: View {
-    @Environment(\.usesFullUI) private var usesFullUI
-    @Environment(\.controlSize) private var inheritedControlSize
     @Environment(PluginInstallConsentService.self) private var consent
     let resolve: (Bool) -> Void
 
@@ -734,12 +731,12 @@ private struct MacPluginConsentPanel: View {
             HStack {
                 Spacer()
                 Button("取消安装") { resolve(false) }
-                    .keyboardShortcut(usesFullUI ? .cancelAction : nil)
+                    .keyboardShortcut(.cancelAction)
                 Button(consent.continueButtonTitle) { resolve(true) }
                     .buttonStyle(.borderedProminent)
             }
         }
-        .controlSize(usesFullUI ? .regular : inheritedControlSize)
+        .controlSize(.regular)
         .padding(16).frame(width: 320)
         .onExitCommand { resolve(false) }
     }

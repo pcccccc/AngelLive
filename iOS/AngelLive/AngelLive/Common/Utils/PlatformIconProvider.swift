@@ -2,7 +2,7 @@
 //  PlatformIconProvider.swift
 //  AngelLive
 //
-//  统一解析平台图标：只读取沙盒已安装插件 assets，不读取 LiveParse 内置资源。
+//  原生来源使用系统图标或本地缓存，插件仅使用已安装资源。
 //
 
 import UIKit
@@ -10,8 +10,17 @@ import ImageIO
 import AngelLiveCore
 
 enum PlatformIconProvider {
+    nonisolated static let directStreamSymbol = "link"
     nonisolated private static let installedTabIconPrefix = "assets/live_card_"
     nonisolated private static let installedListIconPrefix = "assets/pad_live_card_"
+
+    static func cardAppearance(for platform: Platformdescription, in snapshot: PlatformAppearanceSnapshot) -> PlatformCardAppearanceOverride {
+        var appearance = snapshot.appearance(for: platform.pluginId)
+        if DirectStreamPlatformIdentity.isDirectStream(platform.liveType), appearance.logoMode == .auto {
+            appearance.logoMode = .symbol(name: directStreamSymbol, tintHex: nil)
+        }
+        return appearance
+    }
 
     static func tabImage(for liveType: LiveType, displayScale: CGFloat) async -> UIImage? {
         let icon = await installedIcon(liveType, prefixes: [installedTabIconPrefix], targetPixels: 25 * displayScale)
@@ -33,6 +42,7 @@ enum PlatformIconProvider {
     nonisolated private enum Icon: Sendable {
         case bitmap(CGImage)
         case asset(String)
+        case symbol(String)
         case unavailable
 
         @MainActor var image: UIImage? {
@@ -40,6 +50,7 @@ enum PlatformIconProvider {
             switch self {
             case .bitmap(let bitmap): return UIImage(cgImage: bitmap)
             case .asset(let name): return UIImage(named: name)
+            case .symbol(let name): return UIImage(systemName: name)
             case .unavailable: return nil
             }
         }
@@ -59,6 +70,9 @@ enum PlatformIconProvider {
         _ liveType: LiveType, prefixes: [String], targetPixels: CGFloat
     ) async -> Icon {
         guard !Task.isCancelled else { return .unavailable }
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) {
+            return .symbol(directStreamSymbol)
+        }
         let maxPixelSize = Int(targetPixels.rounded(.up))
         if PlaylistPlatformIdentity.isPlaylist(liveType) {
             guard let instance = PlaylistInstanceStore.shared.instance(for: liveType),

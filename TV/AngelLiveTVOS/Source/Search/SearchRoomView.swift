@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import Combine
 import AngelLiveCore
 import AngelLiveDependencies
 import SharedAssets
@@ -52,6 +53,7 @@ struct SearchRoomView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var platformSearchText = ""
     @State private var platformSearchKind: RoomSearchKind
+    @State private var supportsGlobalShare = false
     @State private var authenticationRecovery: AuthenticationRecoveryRequest?
     @State private var isShowingRoomCover = false
     @State private var isVisible = false
@@ -70,13 +72,23 @@ struct SearchRoomView: View {
     private var request: SearchRequestModel { liveViewModel.searchRequest }
 
     private var searchOptions: [RoomSearchKind] {
-        platform.map { RoomSearchKind.platformOptions(for: $0.liveType) } ?? [.share, .keyword]
+        if let platform { return RoomSearchKind.platformOptions(for: platform.liveType) }
+        return supportsGlobalShare && appViewModel.capabilities.hasInstalledPlugins ? [.share, .keyword] : [.keyword]
+    }
+
+    @concurrent
+    private static func hasShareResolver(installedIDs: [String]) async -> Bool {
+        !installedIDs.isEmpty && SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedIDs)
+            .contains { PlatformCapability.supports(.shareResolve, for: $0.liveType) }
     }
 
     private var searchKind: RoomSearchKind {
-        if platform != nil { return platformSearchKind }
+        if platform != nil {
+            let options = searchOptions
+            return options.contains(platformSearchKind) ? platformSearchKind : (options.first ?? .keyword)
+        }
         // 沿用共享搜索模型的顺序，只在电视端替换显示文案。
-        return appViewModel.searchViewModel.searchTypeIndex == 1 ? .keyword : .share
+        return appViewModel.searchViewModel.searchTypeIndex == 1 || !searchOptions.contains(.share) ? .keyword : .share
     }
 
     private var searchText: String {
@@ -84,7 +96,11 @@ struct SearchRoomView: View {
     }
 
     private var searchPrompt: String {
-        if searchKind == .keyword { return "主播名或直播间关键词" }
+        if searchKind == .keyword {
+            if let platform, DirectStreamPlatformIdentity.isDirectStream(platform.liveType) { return "直链名称或地址" }
+            if let platform, PlaylistPlatformIdentity.isPlaylist(platform.liveType) { return "频道名称或关键词" }
+            return "输入名称或关键词"
+        }
         return platform == nil ? "直播间链接、分享口令或房间号" : "当前平台的链接或分享口令"
     }
 
@@ -92,7 +108,7 @@ struct SearchRoomView: View {
         // 两个入口属于不同的 Tab，隐藏的 Tab 仍可能收到同一次远程输入通知。
         scenePhase == .active && appViewModel.selection == (platform == nil ? 2 : 1)
             && authenticationRecovery == nil && !isShowingRoomCover
-            && !appViewModel.showDeepLinkPlayer && !appViewModel.showPluginManagement
+            && !appViewModel.showDeepLinkPlayer && !appViewModel.showPluginManagement && !appViewModel.isAddingSource
     }
 
     private var isActiveSearch: Bool {
@@ -105,8 +121,39 @@ struct SearchRoomView: View {
     }
 
     var body: some View {
-        @Bindable var liveModel = liveViewModel
+        searchWithPresentations
+            .onAppear {
+                appViewModel.remoteInputService.refreshNetworkAddressIfNeeded()
+                if !showsRemoteInput { lastRemoteInputID = appViewModel.remoteInputService.lastEvent?.id }
+                isVisible = true
+            }
+            .onDisappear {
+                isVisible = false
+                cancelPendingRequest()
+            }
+            .task(id: appViewModel.pluginAvailability.catalogRevision) {
+                guard platform == nil else { return }
+                let ids = appViewModel.pluginAvailability.installedPluginIds
+                let supportsShare = await Self.hasShareResolver(installedIDs: ids)
+                guard !Task.isCancelled else { return }
+                supportsGlobalShare = supportsShare
+            }
+            .onChange(of: isActiveSearch) { refreshSearchSources() }
+            .onChange(of: appViewModel.pluginAvailability.catalogRevision) { refreshSearchSources() }
+            .onChange(of: appViewModel.bookmarkService.bookmarks) { refreshSearchSources() }
+            .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
+                refreshSearchSources()
+            }
+            .onPlayPauseCommand {
+                guard request.error == nil else { return }
+                submitSearch()
+            }
+            .onChange(of: appViewModel.remoteInputService.lastEvent?.id) { _, id in
+                if !showsRemoteInput { receiveRemoteInput(id) }
+            }
+    }
 
+    private var searchSurface: some View {
         ZStack {
             if let error = request.error, !isShowingRoomCover {
                 searchError(error)
@@ -122,7 +169,11 @@ struct SearchRoomView: View {
         ) {
             onClose?()
         }
-        .tvFullUIModalPresentation(fullUI: true, isPresented: $showsRemoteInput, onDismiss: {
+    }
+
+    private var searchWithPresentations: some View {
+        @Bindable var liveModel = liveViewModel
+        return searchSurface.tvFullUIModalPresentation(fullUI: true, isPresented: $showsRemoteInput, onDismiss: {
             inputFocus = remoteInputReturnFocus
         }) {
             TVFullUIModalCard(
@@ -165,18 +216,16 @@ struct SearchRoomView: View {
             .foregroundStyle(.white)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .onAppear {
-            appViewModel.remoteInputService.refreshNetworkAddressIfNeeded()
-            if !showsRemoteInput { lastRemoteInputID = appViewModel.remoteInputService.lastEvent?.id }
-            isVisible = true
+    }
+
+    private func refreshSearchSources() {
+        guard isActiveSearch else { return }
+        if let platform, RoomSearchKind.platformOptions(for: platform.liveType).isEmpty {
+            liveViewModel.clearSearch()
+            onClose?()
+            return
         }
-        .onDisappear {
-            isVisible = false
-            cancelPendingRequest()
-        }
-        .onChange(of: appViewModel.remoteInputService.lastEvent?.id) { _, id in
-            if !showsRemoteInput { receiveRemoteInput(id) }
-        }
+        liveViewModel.refreshSearchSourcesIfNeeded()
     }
 
     private func receiveRemoteInput(_ id: UUID?) {
@@ -204,7 +253,7 @@ struct SearchRoomView: View {
             VStack(spacing: 0) {
                 searchHeader
                     .padding(.horizontal, margin)
-                    .padding(.top, max(72, geometry.safeAreaInsets.top))
+                    .padding(.top, max(TVFullUILayout.verticalSafeArea, geometry.safeAreaInsets.top))
                 if !request.hasSearched || (!request.isLoading && request.rooms.isEmpty) {
                     searchEmptyState
                         .padding(.horizontal, margin)
@@ -299,7 +348,7 @@ struct SearchRoomView: View {
         // 方向键交给系统焦点引擎，只有按下确认键才切换搜索模式。
         return Button {
             guard !selected else { return }
-            cancelPendingRequest()
+            liveViewModel.clearSearch()
             if platform == nil {
                 appViewModel.searchViewModel.searchTypeIndex = kind == .keyword ? 1 : 0
             } else {
@@ -308,7 +357,7 @@ struct SearchRoomView: View {
         } label: {
             Group {
                 if kind == .keyword {
-                    Label("主播 / 关键词", systemImage: "magnifyingglass")
+                    Label("名称 / 关键词", systemImage: "magnifyingglass")
                 } else {
                     Label("链接 / 口令", systemImage: "link")
                 }
@@ -395,7 +444,7 @@ struct SearchRoomView: View {
         let service = appViewModel.remoteInputService
         let guide = service.isRunning && !service.localIPAddress.isEmpty
             ? "用遥控器输入，或用同一局域网内的手机扫码，再选择「搜索」"
-            : "请使用遥控器输入关键词或口令，再选择「搜索」"
+            : "请使用遥控器输入内容，再选择「搜索」"
         return HStack(alignment: .center, spacing: 80) {
             VStack(alignment: .leading, spacing: 14) {
                 AngelLiveKubaiBadgeIcon(
@@ -405,7 +454,7 @@ struct SearchRoomView: View {
                     triggerKey: searchKind
                 )
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(hasSearched ? "暂无搜索结果" : (keyword ? "搜索主播和直播间" : "解析分享内容"))
+                    Text(hasSearched ? "暂无搜索结果" : (keyword ? "按名称或关键词搜索" : "解析分享内容"))
                         .font(TVFullUIType.sectionTitle)
                         .foregroundStyle(.white)
                         .accessibilityAddTraits(.isHeader)
@@ -413,7 +462,7 @@ struct SearchRoomView: View {
                         .font(.system(size: 25))
                         .foregroundStyle(Color.white.opacity(0.60))
                         .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.92)
                 }
                 .tvReadableCopy(maxWidth: 452)
             }
@@ -483,7 +532,7 @@ struct SearchRoomView: View {
             onDismiss: {
                 guard authenticationRecovery == nil else { return }
                 if request.rooms.isEmpty {
-                    request.clear()
+                    liveViewModel.clearSearch()
                 } else {
                     request.dismissError()
                 }
@@ -512,19 +561,15 @@ struct SearchRoomView: View {
         } else {
             platformSearchText = text
         }
-        // 输入与取消同步完成，避免延后到 onChange 时误取消同一轮键盘提交的新请求。
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            request.clear()
-        } else {
-            cancelPendingRequest()
-        }
+        // 输入与取消同步完成，不能继续翻页或刷新上一个搜索词的结果。
+        liveViewModel.clearSearch()
     }
 
     private func cancelPendingRequest() {
         guard request.isLoading else { return }
         // cancel 保留 hasSearched，取消首屏请求应回到引导页，翻页取消则保留原房间。
         if request.rooms.isEmpty {
-            request.clear()
+            liveViewModel.clearSearch()
         } else {
             request.cancel()
         }
@@ -563,8 +608,7 @@ struct SearchRoomView: View {
                     Text(verbatim: url.absoluteString)
                         .font(TVFullUIType.cardMeta)
                         .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .lineLimit(2)
                         .frame(maxWidth: 304)
                 } else if service.isStarting {
                     ProgressView("正在准备扫码输入…")

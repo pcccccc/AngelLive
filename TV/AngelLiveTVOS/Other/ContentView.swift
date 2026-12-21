@@ -6,54 +6,70 @@
 //
 
 import SwiftUI
-import SharedAssets
-import GameController
-import Network
-import Foundation
-import Darwin
+import Combine
 import AngelLiveDependencies
 import AngelLiveCore
+import SharedAssets
 
 extension SimpleLiveNotificationNames {
     static let homeRefresh = Notification.Name("SimpleLive.Home.Refresh")
 }
 
 struct ContentView: View {
-    
-    var appViewModel: AppState
-    @State private var searchLiveViewModel: LiveViewModel
-    var favoriteLiveViewModel: LiveViewModel
-    @Environment(\.scenePhase) private var scenePhase
 
+    let appViewModel: AppState
+    @State private var searchLiveViewModel: LiveViewModel
+    @State private var favoriteLiveViewModel: LiveViewModel
+    @State private var platforms = PlatformViewModel()
+    @State private var nativeSourceRevision: UInt = 0
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var showManagementAfterAdding = false
     @State private var showPluginSyncPrompt = false
     @State private var showUpdateToast = false
     @State private var updateToastTitle = ""
     @State private var updateToastSuccess = true
     @State private var hasLoadedTopShelfFavorites = false
-    private var updateToastOptions: SimpleToastOptions {
-        SimpleToastOptions(alignment: presentsFullUI ? .topTrailing : .topLeading, hideAfter: 2.0)
-    }
+    private let updateToastOptions = SimpleToastOptions(alignment: .topTrailing, hideAfter: 2.0)
 
-    private var presentsFullUI: Bool {
-        appViewModel.pluginAvailability.hasAvailablePlugins
-    }
-
-    private var shouldRefreshTopShelfFavorites: Bool {
-        presentsFullUI && scenePhase == .active
-    }
-
-    private var shouldShowHomeTab: Bool {
-        appViewModel.homeRecommendationAvailability.showsHomeTab(hasAvailablePlugins: presentsFullUI)
-    }
+    private var capabilities: ApplicationCapabilities { appViewModel.capabilities }
 
     private var tabSelection: Binding<Int> {
         Binding(
             get: {
-                if !presentsFullUI, appViewModel.selection == 2 { return 1 }
-                return !shouldShowHomeTab && appViewModel.selection == 4 ? 0 : appViewModel.selection
+                switch appViewModel.selection {
+                case 4 where !capabilities.hasHomeFeed: return 0
+                case 2 where !capabilities.supportsSearch: return 1
+                default: return appViewModel.selection
+                }
             },
             set: { appViewModel.selection = $0 }
         )
+    }
+
+    private struct CatalogRevision: Equatable {
+        let plugins: UInt
+        let nativeSources: UInt
+    }
+
+    private var catalogRevision: CatalogRevision {
+        CatalogRevision(plugins: appViewModel.pluginAvailability.catalogRevision, nativeSources: nativeSourceRevision)
+    }
+
+    private var streamTitles: TVDirectStreamTitles {
+        TVDirectStreamTitles(bookmarks: appViewModel.bookmarkService.bookmarks)
+    }
+
+    private var shouldRunStartupUpdater: Bool {
+        appViewModel.pluginAvailability.hasCheckedAvailability && capabilities.supportsPluginSilentUpdates
+    }
+
+    private var canRestoreCloudPlugins: Bool {
+        capabilities.supportsCloudPluginRestorePrompt && appViewModel.pluginSourceSyncService.hasSyncedSources
+            && !appViewModel.showPluginManagement && !appViewModel.isAddingSource
+            && !showManagementAfterAdding && appViewModel.pendingPluginManagementAction == nil
+            && !appViewModel.showDeepLinkPlayer && !appViewModel.pluginSourceSyncService.isInstalling
     }
 
     init(appViewModel: AppState) {
@@ -61,56 +77,166 @@ struct ContentView: View {
         self.searchLiveViewModel = LiveViewModel(roomListType: .search, liveType: .placeholder, appViewModel: appViewModel)
         self.favoriteLiveViewModel = LiveViewModel(roomListType: .favorite, liveType: .placeholder, appViewModel: appViewModel)
     }
-    
+
     var body: some View {
-
         @Bindable var contentVM = appViewModel
-
-        rootTabView(selection: tabSelection)
-        .environment(appViewModel.consentService)
-        .platformAPICredentialLifecycle(enabled: presentsFullUI)
-        .roomTitleTranslationHost(enabled: presentsFullUI)
-        .supportDiagnosticsHost(enabled: presentsFullUI)
-        // 收藏增量结果只通过 listVersion 发布 Top Shelf，不能反过来重启网络同步。
-        .task(id: shouldRefreshTopShelfFavorites) {
-            guard presentsFullUI, scenePhase == .active else { return }
-
-            // 本地缓存可在完整同步前恢复 Top Shelf；空缓存不应覆盖已有共享快照。
-            if appViewModel.favoriteViewModel.roomList.isEmpty {
-                let version = appViewModel.favoriteViewModel.listVersion
-                let cachedFavorites = await FavoriteLocalStore.shared.load()
-                guard !Task.isCancelled, presentsFullUI, scenePhase == .active else { return }
-                if version == appViewModel.favoriteViewModel.listVersion, !cachedFavorites.isEmpty {
-                    TopShelfManager.publish(favorites: cachedFavorites)
-                }
-            } else {
-                TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+        rootTabView
+            .environment(appViewModel)
+            .environment(appViewModel.consentService)
+            .platformAPICredentialLifecycle(enabled: capabilities.supportsPluginAPICredentials)
+            .roomTitleTranslationHost(enabled: true)
+            .supportDiagnosticsHost(enabled: true)
+            .task {
+                await PlaylistInstanceStore.shared.warmUp()
+                guard !Task.isCancelled else { return }
+                appViewModel.refreshCapabilities()
+                await appViewModel.historyViewModel.migrateStandaloneHistoryIfNeeded()
             }
+            .task {
+                guard !appViewModel.pluginAvailability.hasCheckedAvailability else { return }
+                await appViewModel.pluginAvailability.checkAvailability()
+                guard !Task.isCancelled, capabilities.supportsCloudPluginRestorePrompt else { return }
+                await appViewModel.pluginSourceSyncService.checkCloudForSources()
+            }
+            .task(id: appViewModel.pluginAvailability.catalogRevision) {
+                await appViewModel.refreshHomeFeedAvailability()
+            }
+            .task(id: catalogRevision) { await refreshCatalog() }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .directStreamsDidChange)
+                    .merge(with: NotificationCenter.default.publisher(for: .playlistInstancesDidChange))
+                    .receive(on: RunLoop.main)
+            ) { _ in
+                nativeSourceRevision &+= 1
+            }
+            .task(id: shouldRunStartupUpdater, priority: .utility) {
+                guard shouldRunStartupUpdater else { return }
+                await runStartupUpdater()
+            }
+            .onChange(of: canRestoreCloudPlugins, initial: true) { _, canRestore in
+                showPluginSyncPrompt = canRestore
+            }
+            .alert("检测到云端订阅源", isPresented: $showPluginSyncPrompt) {
+                Button("一键安装") {
+                    guard capabilities.supportsCloudPluginRestorePrompt else { return }
+                    appViewModel.pendingPluginManagementAction = .oneClickInstall
+                    appViewModel.showPluginManagement = true
+                }
+                Button("取消", role: .cancel) {
+                    appViewModel.pluginSourceSyncService.dismissPrompt()
+                }
+            } message: {
+                Text("是否从其他设备保存的订阅源安装插件？")
+            }
+            // Both presenters stay mounted as tabs and the source catalog change.
+            .fullScreenCover(isPresented: $contentVM.isAddingSource, onDismiss: finishAddingSource) {
+                TVFullPluginSourceInputView(onAdded: { showManagementAfterAdding = true })
+                    .environment(appViewModel)
+            }
+            .fullScreenCover(isPresented: $contentVM.showPluginManagement) {
+                TVFullPluginManagementView(
+                    pluginSourceManager: appViewModel.pluginSourceManager,
+                    pluginAvailability: appViewModel.pluginAvailability,
+                    onClose: { contentVM.showPluginManagement = false }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(appViewModel)
+                .environment(appViewModel.consentService)
+                .onAppear { SupportDiagnosticsService.shared.recordAction(.openedPluginManagement) }
+            }
+            .overlay {
+                if appViewModel.pluginSourceSyncService.isInstalling {
+                    cloudInstallProgressOverlay
+                }
+            }
+            .simpleToast(isPresented: $showUpdateToast, options: updateToastOptions) {
+                updateToastLabel
+                    .foregroundStyle(.primary)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius))
+                    .padding(.top, TVFullUILayout.verticalSafeArea)
+                    .padding(.trailing, TVFullUILayout.horizontalSafeArea)
+            }
+            .onPlayPauseCommand(perform: handlePlayPause)
+            .fullUIArcLoadingStyle(isEnabled: true)
+    }
 
-            await appViewModel.favoriteViewModel.syncWithActor()
-            guard !Task.isCancelled, presentsFullUI, scenePhase == .active else { return }
-            hasLoadedTopShelfFavorites = true
-            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+    private func finishAddingSource() {
+        // Subscriptions still need the existing install and consent flow.
+        guard showManagementAfterAdding || appViewModel.pendingPluginManagementAction != nil else { return }
+        showManagementAfterAdding = false
+        appViewModel.showPluginManagement = true
+    }
+
+    private func handlePlayPause() {
+        guard scenePhase == .active, !appViewModel.showPluginManagement, !appViewModel.isAddingSource,
+              !showPluginSyncPrompt, !appViewModel.pluginSourceSyncService.isInstalling,
+              !appViewModel.showDeepLinkPlayer else { return }
+        switch appViewModel.selection {
+        case 4 where capabilities.hasHomeFeed:
+            NotificationCenter.default.post(name: SimpleLiveNotificationNames.homeRefresh, object: nil)
+        case 0:
+            NotificationCenter.default.post(name: SimpleLiveNotificationNames.favoriteRefresh, object: nil)
+        default:
+            break
         }
+    }
+
+    private func refreshCatalog() async {
+        let revision = catalogRevision
+        appViewModel.refreshCapabilities()
+        let catalog = await PlatformViewModel.readCatalog(
+            installedPluginIds: appViewModel.pluginAvailability.installedPluginIds
+        )
+        guard !Task.isCancelled, revision == catalogRevision else { return }
+        if platforms.platformInfo != catalog.platforms {
+            platforms.platformInfo = catalog.platforms
+        }
+        if appViewModel.favoriteViewModel.updateFavoriteRefreshCatalog(catalog.installedPlugins) {
+            await appViewModel.favoriteViewModel.syncWithActor()
+        }
+    }
+
+    private func runStartupUpdater() async {
+        await PluginSilentStartupUpdater.run(
+            availability: appViewModel.pluginAvailability,
+            manager: appViewModel.pluginSourceManager,
+            onStart: { presentUpdateToast(success: true, title: "有 \($0) 个插件需要更新，正在更新…") },
+            onRefresh: { Task { await PluginAppGroupSync.syncToAppGroupAsync() } },
+            onSuccess: { presentUpdateToast(success: true, title: "\($0) 个插件已更新完成") },
+            onFailure: { presentUpdateToast(success: false, title: "插件更新失败") }
+        )
+    }
+
+    private var rootTabView: some View {
+        let isInstalling = appViewModel.pluginSourceSyncService.isInstalling
+        return Group {
+            if #available(tvOS 18.0, *) {
+                appTabView.tabViewStyle(.sidebarAdaptable)
+            } else {
+                NavigationView { appTabView }
+            }
+        }
+        .disabled(isInstalling)
+        .allowsHitTesting(!isInstalling)
+        .accessibilityHidden(isInstalling)
+        // 只在收藏内容或直链名称变化时更新 Top Shelf，不因播放时间变化重启网络同步。
+        .task(id: scenePhase == .active) { await refreshTopShelfFavorites() }
         .onChange(of: scenePhase) { _, newPhase in
-            guard presentsFullUI else { return }
             if newPhase == .background {
                 Task { await flushPendingWrites() }
             }
             guard hasLoadedTopShelfFavorites, newPhase == .inactive || newPhase == .background else { return }
             TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
         }
-        .onChange(of: presentsFullUI) { wasFullUI, isFullUI in
-            guard wasFullUI, !isFullUI else { return }
-            hasLoadedTopShelfFavorites = false
-            TopShelfManager.publish(favorites: [])
-        }
         .onChange(of: appViewModel.favoriteViewModel.listVersion) { _, _ in
-            guard presentsFullUI, hasLoadedTopShelfFavorites else { return }
+            guard hasLoadedTopShelfFavorites else { return }
+            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+        }
+        .onChange(of: streamTitles) { _, _ in
+            guard hasLoadedTopShelfFavorites else { return }
             TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
         }
         .onChange(of: appViewModel.selection) { _, selection in
-            guard presentsFullUI else { return }
             appViewModel.rememberFullUITab(selection)
             let action: SupportDiagnosticAction
             switch selection {
@@ -123,231 +249,65 @@ struct ContentView: View {
             SupportDiagnosticsService.shared.recordAction(action)
         }
         .onChange(of: PlatformAPITokenService.shared.contentRevision) { _, _ in
-            guard presentsFullUI else { return }
+            guard capabilities.supportsPluginAPICredentials else { return }
             searchLiveViewModel = LiveViewModel(roomListType: .search, liveType: .placeholder, appViewModel: appViewModel)
         }
-        .onAppear {
-            Task {
-                // 启动时拉取 key 映射（后台静默，不阻塞 UI）
-                Task { await PluginSourceKeyService.shared.fetchKeys() }
-                await appViewModel.pluginAvailability.checkAvailability()
-
-                // 无本地插件时，检查 CloudKit 是否有已保存的插件源
-                if !appViewModel.pluginAvailability.hasAvailablePlugins {
-                    await appViewModel.pluginSourceSyncService.checkCloudForSources()
-                    if appViewModel.pluginSourceSyncService.hasSyncedSources {
-                        showPluginSyncPrompt = true
-                    }
-                }
-            }
-        }
-        .task(id: appViewModel.pluginAvailability.hasCheckedAvailability, priority: .utility) {
-            await PluginSilentStartupUpdater.run(
-                availability: appViewModel.pluginAvailability,
-                manager: appViewModel.pluginSourceManager,
-                onStart: { presentUpdateToast(success: true, title: "有 \($0) 个插件需要更新，正在更新...") },
-                onRefresh: { Task { await PluginAppGroupSync.syncToAppGroupAsync() } },
-                onSuccess: { presentUpdateToast(success: true, title: "\($0) 个插件已更新完成") },
-                onFailure: { presentUpdateToast(success: false, title: "插件更新失败") }
-            )
-        }
-        .alert("检测到云端插件", isPresented: $showPluginSyncPrompt) {
-            Button("一键安装") {
-                // 先打开 cover,等 TVPluginManagementView mount 后由它的 .task 自动跑 performOneClickInstall。
-                // 不在这里直接调,是为了让 consent alert 走 cover 内的绑定,避免双 alert 冲突。
-                appViewModel.pendingPluginManagementAction = .oneClickInstall
-                appViewModel.showPluginManagement = true
-            }
-            Button("取消", role: .cancel) {
-                appViewModel.pluginSourceSyncService.dismissPrompt()
-            }
-        } message: {
-            Text("检测到您已在其他设备安装过插件，是否一键安装？")
-        }
-        // consent alert 不在这里挂 —— 改由 TVPluginManagementView 内部统一处理,
-        // 所有触发 consent 的路径都通过 showPluginManagement 先把 cover 打开。
-        .fullScreenCover(isPresented: $contentVM.showPluginManagement) {
-            Group {
-                if presentsFullUI {
-                    TVFullPluginManagementView(
-                        pluginSourceManager: appViewModel.pluginSourceManager,
-                        pluginAvailability: appViewModel.pluginAvailability,
-                        onClose: { contentVM.showPluginManagement = false }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .environment(appViewModel)
-                    .environment(appViewModel.consentService)
-                } else {
-                    TVPluginManagementView(
-                        pluginSourceManager: appViewModel.pluginSourceManager,
-                        pluginAvailability: appViewModel.pluginAvailability
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.ultraThinMaterial)
-                    .environment(appViewModel)
-                    .environment(appViewModel.consentService)
-                    .onExitCommand {
-                        contentVM.showPluginManagement = false
-                    }
-                }
-            }
-        }
-        .overlay {
-            if appViewModel.pluginSourceSyncService.isInstalling {
-                cloudInstallProgressOverlay
-            }
-        }
-        .simpleToast(isPresented: $showUpdateToast, options: updateToastOptions) {
-            if presentsFullUI {
-                updateToastLabel
-                    .foregroundStyle(.primary)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius))
-                    .padding(.top, 36)
-                    .padding(.trailing, 48)
-            } else {
-                updateToastLabel
-                    .background(.black.opacity(0.6))
-                    .foregroundColor(.white)
-                    .cornerRadius(10)
-            }
-        }
-        .onPlayPauseCommand(perform: {
-            if presentsFullUI {
-                guard !contentVM.showPluginManagement, !showPluginSyncPrompt,
-                      !appViewModel.pluginSourceSyncService.isInstalling, !contentVM.showDeepLinkPlayer,
-                      scenePhase == .active else { return }
-                if contentVM.selection == 4, shouldShowHomeTab {
-                    NotificationCenter.default.post(name: SimpleLiveNotificationNames.homeRefresh, object: nil)
-                }
-            }
-            if contentVM.selection == 0 {
-                NotificationCenter.default.post(name: SimpleLiveNotificationNames.favoriteRefresh, object: nil)
-            }
-        })
-        .onChange(of: appViewModel.pluginAvailability.installedPluginIds) { oldIds, installedIds in
-            // 从无插件变为有插件时，主动触发收藏同步
-            if oldIds.isEmpty && !installedIds.isEmpty {
-                Task {
-                    await appViewModel.favoriteViewModel.syncWithActor()
-                }
-            }
-            if installedIds.isEmpty, contentVM.selection == 2 {
-                contentVM.selection = 1
-            }
-        }
-        .onChange(of: appViewModel.pluginAvailability.catalogRevision) { _, _ in
-            // 每次检测完成后统一重算一次，包含 ID 不变的原地升级。
-            appViewModel.updateHomeRecommendationAvailability()
-            let catalogChanged = appViewModel.favoriteViewModel.updateFavoriteRefreshCatalog(SandboxPluginCatalog.installedPluginMap())
-            if catalogChanged, presentsFullUI {
-                Task { await appViewModel.favoriteViewModel.syncWithActor() }
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.navigateToSettings)) { _ in
-            contentVM.selection = 3
+            appViewModel.selection = 3
         }
-        .fullUIArcLoadingStyle(isEnabled: presentsFullUI)
-        
-//        .simpleToast(isPresented: $contentVM.showToast, options: appViewModel.toastOptions) {
-//            VStack(alignment: .leading) {
-//                Label("提示", systemImage: appViewModel.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
-//                    .font(.headline.bold())
-//                Text(appViewModel.toastTitle)
-//            }
-//            .padding()
-//            .background(.black.opacity(0.6))
-//            .foregroundColor(Color.white)
-//            .cornerRadius(10)
-//        }
     }
 
-    @ViewBuilder
-    private func rootTabView(selection: Binding<Int>) -> some View {
-        if presentsFullUI {
-            let isInstalling = appViewModel.pluginSourceSyncService.isInstalling
-            Group {
-                if #available(tvOS 18.0, *) {
-                    appTabView(selection: selection)
-                        .tabViewStyle(.sidebarAdaptable)
-                } else {
-                    NavigationView {
-                        appTabView(selection: selection)
-                    }
-                }
+    private func refreshTopShelfFavorites() async {
+        guard scenePhase == .active else { return }
+        let favorites = appViewModel.favoriteViewModel
+        // 本地缓存可在完整同步前恢复 Top Shelf，空缓存不应覆盖已有共享快照。
+        if favorites.roomList.isEmpty {
+            let version = favorites.listVersion
+            let cachedFavorites = await FavoriteLocalStore.shared.load()
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            if version == favorites.listVersion, !cachedFavorites.isEmpty {
+                TopShelfManager.publish(favorites: cachedFavorites)
             }
-            .preferredColorScheme(.dark)
-            .disabled(isInstalling)
-            .allowsHitTesting(!isInstalling)
-            .accessibilityHidden(isInstalling)
         } else {
-            NavigationView {
-                appTabView(selection: selection)
-            }
+            TopShelfManager.publish(favorites: favorites.roomList)
         }
+
+        await favorites.syncWithActor()
+        guard !Task.isCancelled, scenePhase == .active else { return }
+        hasLoadedTopShelfFavorites = true
+        TopShelfManager.publish(favorites: favorites.roomList)
     }
 
-    private func appTabView(selection: Binding<Int>) -> some View {
-        TabView(selection: selection) {
-            if shouldShowHomeTab {
-                TVHomeView(appViewModel: appViewModel, enhancesArtwork: presentsFullUI)
+    private var appTabView: some View {
+        TabView(selection: tabSelection) {
+            if capabilities.hasHomeFeed {
+                TVHomeView(appViewModel: appViewModel, enhancesArtwork: true)
                     .apiCredentialContentIdentity()
-                    .tabItem {
-                        Label("推荐", systemImage: "house.fill")
-                    }
+                    .tabItem { Label("推荐", systemImage: "house.fill") }
                     .tag(4)
                     .environment(appViewModel.pluginAvailability)
-                    .environment(appViewModel)
             }
 
-            if presentsFullUI {
-                FavoriteMainView()
-                    .tabItem {
-                        Label("收藏", systemImage: "star.fill")
-                    }
-                    .tag(0)
-                    .environment(favoriteLiveViewModel)
-                    .environment(appViewModel)
-            } else {
-                TVShellFavoriteView()
-                    .tabItem {
-                        Text("收藏")
-                    }
-                    .tag(0)
-                    .environment(appViewModel)
-            }
+            FavoriteMainView(streamTitles: streamTitles)
+                .tabItem { Label("收藏", systemImage: "star.fill") }
+                .tag(0)
+                .environment(favoriteLiveViewModel)
 
-            PlatformView()
-                .tabItem {
-                    if presentsFullUI {
-                        Label("平台", systemImage: "square.stack.3d.up.fill")
-                    } else {
-                        Text("配置")
-                    }
-                }
+            PlatformView(platforms: platforms)
+                .tabItem { Label("平台", systemImage: "square.stack.3d.up.fill") }
                 .tag(1)
-                .environment(appViewModel)
 
-            if presentsFullUI {
+            if capabilities.supportsSearch {
                 SearchRoomView()
                     .apiCredentialContentIdentity()
-                    .tabItem {
-                        Label("搜索", systemImage: "magnifyingglass")
-                    }
+                    .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                     .tag(2)
                     .environment(searchLiveViewModel)
-                    .environment(appViewModel)
             }
 
-            SettingView()
-                .tabItem {
-                    if presentsFullUI {
-                        Label("设置", systemImage: "gearshape.fill")
-                    } else {
-                        Text("设置")
-                    }
-                }
+            SettingView(appearancePlatforms: platforms, playlistArtworkRevision: nativeSourceRevision)
+                .tabItem { Label("设置", systemImage: "gearshape.fill") }
                 .tag(3)
-                .environment(appViewModel)
         }
     }
 
@@ -386,8 +346,7 @@ struct ContentView: View {
 
             VStack(spacing: 24) {
                 ProgressView()
-                    .fullUIArcLoadingStyle(isEnabled: presentsFullUI, size: 64, lineWidth: 2.5)
-                    .scaleEffect(presentsFullUI ? 1 : 2)
+                    .fullUIArcLoadingStyle(isEnabled: true, size: 64, lineWidth: 2.5)
 
                 if let message = appViewModel.pluginSourceSyncService.installStatusMessage {
                     Text(message)
@@ -397,14 +356,15 @@ struct ContentView: View {
 
                 if appViewModel.pluginSourceManager.installTotalCount > 0 {
                     Text("\(appViewModel.pluginSourceManager.installCompletedCount)/\(appViewModel.pluginSourceManager.installTotalCount)")
-                        .font(.headline)
+                        .font(.headline.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.8))
                 }
             }
             .padding(48)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
         }
         .transition(.opacity)
-        .animation(.easeInOut(duration: 0.25), value: appViewModel.pluginSourceSyncService.isInstalling)
+        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion),
+                   value: appViewModel.pluginSourceSyncService.isInstalling)
     }
 }

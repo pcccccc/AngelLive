@@ -4,11 +4,33 @@ import AngelLiveDependencies
 import SharedAssets
 import AppKit
 
-/// FullUI routing must happen before a live room model or player is created.
-enum MacShortDramaRouting {
+extension LiveModel {
+    var isHostProvided: Bool {
+        DirectStreamPlatformIdentity.isDirectStream(liveType) || PlaylistPlatformIdentity.isPlaylist(liveType)
+    }
+
+    var macDisplayTitle: String {
+        isHostProvided ? roomTitle : RoomTitleTranslationService.shared.displayTitle(for: roomTitle)
+    }
+
+    var macPlayerSubtitle: String {
+        DirectStreamPlatformIdentity.isDirectStream(liveType) ? DirectStreamPlatformIdentity.displayName : macDisplayTitle.orDash
+    }
+}
+
+/// 播放列表和直链由宿主提供，只有插件房间需要读取点播或短剧声明。
+enum MacRoomPlaybackRouting {
+    static func isOnDemand(_ room: LiveModel) -> Bool {
+        declaresVod(room) || isShortDrama(room)
+    }
+
+    static func declaresVod(_ room: LiveModel) -> Bool {
+        !room.isHostProvided && VodHostRouting.declaresVod(room)
+    }
+
     static func isShortDrama(_ room: LiveModel) -> Bool {
         #if canImport(KSPlayer)
-        guard let platform = SandboxPluginCatalog.platform(for: room.liveType),
+        guard !room.isHostProvided, let platform = SandboxPluginCatalog.platform(for: room.liveType),
               let plugin = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId) else { return false }
         let behavior = plugin.manifest.hostBehavior
         return behavior?.contentKind == "shortDrama" && behavior?.episodeSelection == "qualityList"
@@ -29,12 +51,13 @@ struct MacRoomPlaybackDestination: View {
     let categoryRooms: CategoryRoomListModel?
     let presentation: MacPlaybackPresentation
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
     @State private var playerWindow: NSWindow?
     @State private var closeCoordinator = MacPlayerCloseCoordinator()
     @State private var windowAspectController = MacPlayerWindowAspectController()
     @State private var routedRoom: LiveModel
+    @State private var windowRequestID: UUID?
+    @State private var windowCategoryRooms: CategoryRoomListModel?
 
     private var isPlayerWindow: Bool {
         if case .playerWindow = presentation { return true }
@@ -42,7 +65,7 @@ struct MacRoomPlaybackDestination: View {
     }
 
     private var activeWindowAspectController: MacPlayerWindowAspectController? {
-        usesFullUI && isPlayerWindow ? windowAspectController : nil
+        isPlayerWindow ? windowAspectController : nil
     }
 
     init(
@@ -59,13 +82,13 @@ struct MacRoomPlaybackDestination: View {
     var body: some View {
         Group {
             #if canImport(KSPlayer)
-            if usesFullUI && VodHostRouting.declaresVod(routedRoom) {
+            if MacRoomPlaybackRouting.declaresVod(routedRoom) {
                 MacVodContainerView(
                     room: routedRoom, presentation: presentation, onClose: requestClose,
                     onExitFullscreen: closeCoordinator.requestExitFullscreen
                 )
                 .id(routedRoom.id)
-            } else if MacShortDramaRouting.isShortDrama(routedRoom) {
+            } else if MacRoomPlaybackRouting.isShortDrama(routedRoom) {
                 MacShortDramaPlayerView(
                     room: routedRoom, onClose: requestClose,
                     onExitFullscreen: closeCoordinator.requestExitFullscreen
@@ -78,22 +101,12 @@ struct MacRoomPlaybackDestination: View {
             livePlayer
             #endif
         }
-        .background {
-            if usesFullUI {
-                MacFullUIWindowProbe(window: $playerWindow)
-            } else {
-                PlayerWindowReferenceView(window: $playerWindow)
-            }
-        }
-        .fullUIArcLoadingStyle(isEnabled: usesFullUI)
+        .background(MacFullUIWindowProbe(window: $playerWindow))
+        .fullUIArcLoadingStyle()
         .environment(\.macPlayerWindowAspectController, activeWindowAspectController)
         .onChange(of: playerWindow, initial: true) { _, window in
-            closeCoordinator.bind(to: usesFullUI ? window : nil)
+            closeCoordinator.bind(to: window)
             windowAspectController.bind(to: activeWindowAspectController != nil ? window : nil)
-        }
-        .onChange(of: usesFullUI) { _, enabled in
-            closeCoordinator.bind(to: enabled ? playerWindow : nil)
-            windowAspectController.bind(to: enabled && isPlayerWindow ? playerWindow : nil)
         }
         .onChange(of: acceptsCommands, initial: true) { _, acceptsCommands in
             closeCoordinator.suppressesFullscreenToolbar = acceptsCommands
@@ -103,29 +116,28 @@ struct MacRoomPlaybackDestination: View {
             windowAspectController.resetForMediaChange()
         }
         .onChange(of: room) { _, newRoom in routedRoom = newRoom }
+        .onChange(of: isPlayerWindow ? MacPlayerCategoryHandoff.shared.requestID(for: room) : nil, initial: true) { _, id in
+            // 同值窗口可能已切到点播，此时直播视图已退出。只接收这个窗口原房间的打开请求。
+            guard id != nil, let entry = MacPlayerCategoryHandoff.shared.take(for: room) else { return }
+            windowCategoryRooms = entry.model
+            windowRequestID = entry.id
+            routedRoom = room
+        }
         .onDisappear {
             closeCoordinator.invalidate()
             windowAspectController.invalidate()
         }
     }
 
-    /// Shell playback keeps its existing dismissal path.
-    private var legacyClose: (@MainActor () -> Void)? {
-        if case let .embedded(close) = presentation { return close }
-        return nil
-    }
-
     private func requestClose() {
-        if usesFullUI {
-            guard let playerWindow else {
-                switch presentation {
-                case .navigation, .playerWindow: dismiss()
-                case let .embedded(close): close()
-                }
-                return
+        guard let playerWindow else {
+            switch presentation {
+            case .navigation, .playerWindow: dismiss()
+            case let .embedded(close): close()
             }
-            closeCoordinator.bind(to: playerWindow)
+            return
         }
+        closeCoordinator.bind(to: playerWindow)
         closeCoordinator.requestClose { window in
             switch presentation {
             case .navigation: dismiss()
@@ -138,10 +150,10 @@ struct MacRoomPlaybackDestination: View {
     private var livePlayer: some View {
         RoomPlayerView(
             room: routedRoom,
-            usesFullUI: usesFullUI,
-            categoryRooms: categoryRooms,
-            onClose: usesFullUI ? requestClose : legacyClose,
-            onExitFullscreen: usesFullUI ? closeCoordinator.requestExitFullscreen : nil,
+            categoryRooms: isPlayerWindow ? windowCategoryRooms : categoryRooms,
+            windowRequestID: windowRequestID,
+            onClose: requestClose,
+            onExitFullscreen: closeCoordinator.requestExitFullscreen,
             onRouteShortDrama: { routedRoom = $0 }
         )
         .id(routedRoom.id)

@@ -149,6 +149,17 @@ class PlatformDetailViewModel {
         )
     }
 
+    @MainActor
+    func updateDirectStreamTitles() {
+        guard DirectStreamPlatformIdentity.isDirectStream(platform.liveType) else { return }
+        for model in roomModels.values {
+            let rooms = model.rooms.refreshingDirectStreamTitles()
+            if !rooms.matchesRoomListContent(model.rooms) {
+                model.replaceRooms(rooms)
+            }
+        }
+    }
+
     /// 切到这个分类：取消其它分类仍在进行的请求，有缓存就先显示再刷新。
     @MainActor
     func activateCategory(mainCategoryIndex: Int, subCategoryIndex: Int) async {
@@ -213,6 +224,10 @@ class PlatformDetailViewModel {
 
         let task = Task { @MainActor in
             await model.load(refresh: refresh)
+            if DirectStreamPlatformIdentity.isDirectStream(liveType), !Task.isCancelled {
+                // An edit may have arrived while the page was resolving.
+                updateDirectStreamTitles()
+            }
         }
         roomTasks[requestKey] = task
         await task.value

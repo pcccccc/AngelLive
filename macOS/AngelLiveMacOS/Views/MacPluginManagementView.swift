@@ -3,8 +3,10 @@ import SharedAssets
 import SwiftUI
 import AngelLiveCore
 
-/// FullUI 的双栏管理界面；安装、更新和延迟卸载仍由共享服务持有。
+/// 安装、更新和延迟卸载仍由共享服务持有。
 struct MacPluginManagementView: View {
+    var addedSourceURLs: [String] = []
+
     @Environment(PluginAvailabilityService.self) private var availability
     @Environment(PluginSourceManager.self) private var manager
     @Environment(PluginInstallConsentService.self) private var consent
@@ -197,9 +199,16 @@ struct MacPluginManagementView: View {
                 .frame(minWidth: 600, minHeight: 480)
         }
         .onAppear { consent.presentationDidAppear(consentHostID) }
-        .task { await reloadCatalog() }
+        .task {
+            if addedSourceURLs.isEmpty { await reloadCatalog() }
+        }
         .onChange(of: visibleIDs, initial: true) { _, ids in
-            if !ids.contains(where: { $0 == selection }) { selection = ids.first }
+            guard !ids.contains(where: { $0 == selection }) else { return }
+            let candidate = discoveredItems.first { item in
+                guard let source = item.sourceURL else { return false }
+                return addedSourceURLs.contains(source)
+            }
+            selection = candidate?.id ?? ids.first
         }
         .onChange(of: consent.isPresenting) { _, presenting in
             if presenting {
@@ -435,9 +444,17 @@ private final class MacPluginUndoRegistration: NSObject {
 }
 
 /// 添加或编辑播放列表。添加前必须解析成功；名称必填，图标可选。
+@MainActor
 struct MacPlaylistEditorView: View {
+    // 存储层会在写入预览缓存前通知目录变更。跨窗口只等待同一实例的保存。
+    private static var pendingEdits: [UUID: Task<Void, Never>] = [:]
+
+    static func waitForSave(id: UUID) async {
+        if let pending = pendingEdits[id] { await pending.value }
+    }
+
     enum Mode {
-        case add(sourceURL: String)
+        case add(sourceURL: String, preview: PlaylistPreview)
         case edit(PlaylistInstance)
     }
 
@@ -445,15 +462,14 @@ struct MacPlaylistEditorView: View {
 
     let mode: Mode
 
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.dismiss) private var dismiss
 
     @State private var sourceURL: String
     @State private var name: String
     @State private var iconURL: String
-    @State private var preview: PlaylistPreview?
+    @State private var fetchedPreview: (source: String, preview: PlaylistPreview)?
     @State private var previewError: String?
-    @State private var isLoadingPreview = false
+    @State private var previewTask: Task<Void, Never>?
     @State private var iconState: IconState = .none
     @State private var isSaving = false
     @State private var saveError: String?
@@ -461,9 +477,9 @@ struct MacPlaylistEditorView: View {
     init(mode: Mode) {
         self.mode = mode
         switch mode {
-        case .add(let url):
+        case .add(let url, let preview):
             _sourceURL = State(initialValue: url)
-            _name = State(initialValue: "")
+            _name = State(initialValue: preview.title ?? "")
             _iconURL = State(initialValue: "")
         case .edit(let instance):
             _sourceURL = State(initialValue: instance.sourceURL)
@@ -480,6 +496,14 @@ struct MacPlaylistEditorView: View {
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedIcon: String { iconURL.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedSource: String { sourceURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var preview: PlaylistPreview? {
+        if case .add(let url, let preview) = mode, trimmedSource == url { return preview }
+        guard let fetchedPreview, fetchedPreview.source == trimmedSource else { return nil }
+        return fetchedPreview.preview
+    }
+
+    private var isLoadingPreview: Bool { previewTask != nil }
 
     private var sourceChanged: Bool {
         guard let editingInstance else { return true }
@@ -522,7 +546,10 @@ struct MacPlaylistEditorView: View {
                     }
                     Spacer(minLength: 0)
                     if isLoadingPreview {
-                        ProgressView().controlSize(.small)
+                        ProgressView("正在读取播放列表").labelsHidden().controlSize(.small)
+                    } else if sourceChanged, preview == nil, previewError == nil {
+                        Button("读取预览", action: loadPreview)
+                            .disabled(trimmedSource.isEmpty)
                     }
                 }
             }
@@ -530,10 +557,10 @@ struct MacPlaylistEditorView: View {
             Section {
                 TextField("地址", text: $sourceURL)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit { Task { await loadPreview() } }
-                TextField("平台名称", text: $name, prompt: Text("必填,例如:我的电视"))
+                    .onSubmit(loadPreview)
+                TextField("平台名称", text: $name, prompt: Text("请输入名称"))
                     .textFieldStyle(.roundedBorder)
-                TextField("图标地址(可选)", text: $iconURL)
+                TextField("图标地址（可选）", text: $iconURL)
                     .textFieldStyle(.roundedBorder)
             } footer: {
                 Text(iconFooter)
@@ -542,10 +569,8 @@ struct MacPlaylistEditorView: View {
             if let previewError {
                 Section {
                     PluginSourceErrorCard(title: "无法读取播放列表", message: previewError)
-                    Button("重试", systemImage: "arrow.clockwise") {
-                        Task { await loadPreview() }
-                    }
-                    .disabled(isLoadingPreview)
+                    Button("重试", systemImage: "arrow.clockwise", action: loadPreview)
+                        .disabled(isLoadingPreview)
                 }
             }
 
@@ -556,6 +581,8 @@ struct MacPlaylistEditorView: View {
             }
         }
         .formStyle(.grouped)
+        .disabled(isSaving)
+        .interactiveDismissDisabled(isSaving)
         .navigationTitle(editingInstance == nil ? "添加播放列表" : "编辑播放列表")
         .macSettingsPage(
             editingInstance == nil ? "添加播放列表" : "编辑播放列表",
@@ -567,21 +594,21 @@ struct MacPlaylistEditorView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canSave)
         }
-        .task {
-            if editingInstance == nil { await loadPreview() }
-        }
         .task(id: trimmedIcon) { await loadIcon() }
-        .onChange(of: sourceURL) { _, _ in
-            preview = nil
+        .onChange(of: trimmedSource) { _, _ in
+            cancelPreview()
+            fetchedPreview = nil
             previewError = nil
+            saveError = nil
         }
+        .onDisappear(perform: cancelPreview)
     }
 
     private var previewSummary: String {
         if isLoadingPreview { return "正在读取播放列表…" }
         if let preview { return "\(preview.channelCount) 个频道 · \(preview.groupCount) 个分组" }
         if previewError != nil { return "未能读取播放列表" }
-        return "m3u 播放列表"
+        return "M3U 播放列表"
     }
 
     private var iconFooter: String {
@@ -592,16 +619,25 @@ struct MacPlaylistEditorView: View {
         }
     }
 
-    private func loadPreview() async {
-        guard !trimmedSource.isEmpty else { return }
-        isLoadingPreview = true
+    private func cancelPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+    }
+
+    private func loadPreview() {
+        let source = trimmedSource
+        guard sourceChanged, !source.isEmpty, preview == nil, !isLoadingPreview, !isSaving else { return }
         previewError = nil
-        defer { isLoadingPreview = false }
-        do {
-            preview = try await PlaylistPlatformService.shared.preview(sourceURL: trimmedSource)
-        } catch {
-            preview = nil
-            previewError = PlaylistPlatformService.userMessage(for: error)
+        previewTask = Task {
+            defer { if !Task.isCancelled { previewTask = nil } }
+            do {
+                let result = try await PlaylistPlatformService.shared.preview(sourceURL: source)
+                guard !Task.isCancelled, source == trimmedSource else { return }
+                fetchedPreview = (source, result)
+            } catch {
+                guard !Task.isCancelled, source == trimmedSource else { return }
+                previewError = PlaylistPlatformService.userMessage(for: error)
+            }
         }
     }
 
@@ -628,19 +664,27 @@ struct MacPlaylistEditorView: View {
     nonisolated private static func reservedPlatformNames() async -> Set<String> {
         Set(LiveParseJSPlatformManager.availablePlatforms
             .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
-            .map(\.displayName))
+            .map(\.displayName)).union([DirectStreamPlatformIdentity.displayName])
     }
 
     private func save() {
         guard canSave else { return }
+        let editingID = editingInstance?.id
+        if let editingID, Self.pendingEdits[editingID] != nil {
+            saveError = "此播放列表正在保存，请稍后再试。"
+            return
+        }
         let name = trimmedName
         let iconURL = trimmedIcon
         let sourceURL = trimmedSource
         let seed = sourceChanged ? preview : nil
         saveError = nil
         isSaving = true
-        Task {
-            defer { isSaving = false }
+        let saveTask = Task { @MainActor in
+            defer {
+                if let editingID { Self.pendingEdits[editingID] = nil }
+                isSaving = false
+            }
             do {
                 let store = PlaylistInstanceStore.shared
                 let reserved = await Self.reservedPlatformNames()
@@ -659,11 +703,11 @@ struct MacPlaylistEditorView: View {
                 if let seed {
                     await PlaylistPlatformService.shared.seed(seed, for: instance)
                 }
-                await pluginAvailability.checkAvailability()
                 dismiss()
             } catch {
                 saveError = (error as? LocalizedError)?.errorDescription ?? "无法保存播放列表。"
             }
         }
+        if let editingID { Self.pendingEdits[editingID] = saveTask }
     }
 }

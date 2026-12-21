@@ -20,8 +20,8 @@ func print(_ items: Any..., separator: String = " ", terminator: String = "\n") 
 
 
 extension EnvironmentValues {
-    /// Presentation mode supplied by this host's FullUI/ShellUI entry point.
-    @Entry var usesFullUI = false
+    /// Existing player and shared view modifiers inherit the unified tvOS presentation.
+    @Entry var usesFullUI = true
 }
 
 private nonisolated enum TVImageCacheSerializer: CacheSerializer {
@@ -156,7 +156,13 @@ struct SimpleLiveTVOSApp: App {
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
         Task { await PlaylistSyncService.shared.start() }
-        Task { await PlatformAppearanceSyncService.shared.start() }
+        Task {
+            await PlatformAppearanceSyncService.shared.start()
+            await PlatformAppearanceSyncService.shared.setFullUIAvailable(true)
+        }
+        let bookmarks = appViewModel.bookmarkService
+        Task { await bookmarks.syncFromCloud() }
+        Task { await PluginSourceKeyService.shared.fetchKeys() }
         // 启动时将 Caches 中的插件同步到 App Group 容器（供 TopShelf 使用）
         Task(priority: .utility) { await PluginAppGroupSync.syncToAppGroupAsync() }
 
@@ -212,28 +218,30 @@ struct SimpleLiveTVOSApp: App {
 
     private var productionRoot: some View {
         ContentView(appViewModel: appViewModel)
-                .task {
-                    // 启动时同步所有平台的 Cookie 到 JS 插件
-                    await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch()
-                    // tvOS 启动时尝试从 iCloud 同步 Cookie
-                    if PlatformCredentialSyncService.shared.iCloudSyncEnabled {
-                        await PlatformCredentialSyncService.shared.syncAllFromICloud()
-                    }
+            .task(id: appViewModel.capabilities.supportsPluginAPICredentials) {
+                guard appViewModel.capabilities.supportsPluginAPICredentials else { return }
+                await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch()
+                guard !Task.isCancelled, appViewModel.capabilities.supportsPluginAPICredentials,
+                      PlatformCredentialSyncService.shared.iCloudSyncEnabled else { return }
+                await PlatformCredentialSyncService.shared.syncAllFromICloud()
+            }
+            .onOpenURL { url in
+                appViewModel.handleDeepLink(url: url)
+            }
+            .fullScreenCover(isPresented: Binding(
+                get: { appViewModel.showDeepLinkPlayer },
+                set: { appViewModel.showDeepLinkPlayer = $0 }
+            ), onDismiss: {
+                if appViewModel.pendingPluginManagementAction != nil {
+                    appViewModel.showPluginManagement = true
                 }
-                .onOpenURL { url in
-                    appViewModel.handleDeepLink(url: url)
-                }
-                .fullScreenCover(isPresented: Binding(
-                    get: { appViewModel.showDeepLinkPlayer },
-                    set: { appViewModel.showDeepLinkPlayer = $0 }
-                )) {
-                    DeepLinkPlayerView(appViewModel: appViewModel)
-                }
-                .environment(\.usesFullUI, appViewModel.pluginAvailability.hasAvailablePlugins)
-                .environment(\.tvFullUIBackNavigation, appViewModel.pluginAvailability.hasAvailablePlugins)
-                .task(id: appViewModel.pluginAvailability.hasAvailablePlugins) {
-                    await PlatformAppearanceSyncService.shared.setFullUIAvailable(appViewModel.pluginAvailability.hasAvailablePlugins)
-                }
+            }) {
+                DeepLinkPlayerView(appViewModel: appViewModel)
+                    .preferredColorScheme(.dark)
+            }
+            .environment(\.usesFullUI, true)
+            .environment(\.tvFullUIBackNavigation, true)
+            .preferredColorScheme(.dark)
     }
 }
 
@@ -269,10 +277,9 @@ private struct TVAppearanceDemoPage: View {
             TVFullPlatformGrid(
                 platforms: platforms,
                 catalogRevision: 0,
-                usesSolidBackground: false,
                 open: { _ in }
             )
-            .tabItem { Label("配置", systemImage: "square.stack.3d.up.fill") }
+            .tabItem { Label("平台", systemImage: "square.stack.3d.up.fill") }
             .tag(2)
 
             Text("搜索")

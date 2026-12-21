@@ -74,7 +74,8 @@ public enum PlatformAppearanceDemo {
 
     static func makeManager(in directory: URL) throws -> LiveParsePluginManager {
         let storage = try LiveParsePluginStorage(baseDirectory: directory.appending(path: "LiveParse"))
-        for item in platforms where !PlaylistPlatformIdentity.isPlaylist(item.liveType) {
+        for item in platforms where !PlaylistPlatformIdentity.isPlaylist(item.liveType)
+            && !DirectStreamPlatformIdentity.isDirectStream(item.liveType) {
             let id = item.pluginId
             let root = storage.pluginVersionDirectory(pluginId: id, version: "1.0.0")
             let assets = root.appending(path: "assets", directoryHint: .isDirectory)

@@ -136,10 +136,8 @@ public enum SandboxPluginCatalog {
         let idFilter = installedPluginIds.map(Set.init)
 
         return LiveParseJSPlatformManager.availablePlatforms.filter { platform in
-            // 播放列表平台由宿主提供，不对应沙盒插件，也不受已安装插件 ID 过滤。
-            if PlaylistPlatformIdentity.isPlaylist(platform.pluginId) {
-                return true
-            }
+            // 原生来源独立于已安装插件列表。
+            if platform.isHostProvided { return true }
             if let idFilter, !idFilter.contains(platform.pluginId) {
                 return false
             }
@@ -155,7 +153,10 @@ public enum SandboxPluginCatalog {
     }
 
     public static func platform(for liveType: LiveType) -> LiveParseJSPlatform? {
-        availablePlatforms().first { $0.liveType == liveType }
+        // An empty bookmark list hides the catalog entry. A migrated history
+        // room can still be opened by ID through the native service.
+        if DirectStreamPlatformIdentity.isDirectStream(liveType) { return DirectStreamPlatformIdentity.platform }
+        return availablePlatforms().first { $0.liveType == liveType }
     }
 
 }

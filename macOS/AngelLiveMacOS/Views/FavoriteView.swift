@@ -12,8 +12,6 @@ import AngelLiveDependencies
 
 struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.usesFullUI) private var usesFullUI
     @State private var searchText = ""
     @State private var isSearching = false
     @State private var contentWidth: CGFloat = 900
@@ -21,7 +19,7 @@ struct FavoriteView: View {
     private static var hasPerformedInitialSync = false
 
     private var gridLayout: FavoriteGridLayout {
-        let density = usesFullUI ? PlatformAppearanceStore.shared.liveRoomDensity(for: .mac) : .standard
+        let density = PlatformAppearanceStore.shared.liveRoomDensity(for: .mac)
         return FavoriteGridLayout(containerWidth: contentWidth, density: density)
     }
 
@@ -88,10 +86,7 @@ struct FavoriteView: View {
         .navigationTitle("收藏")
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
-                if usesFullUI {
-                    MacLiveRoomDensityMenu()
-                }
-
+                MacLiveRoomDensityMenu()
                 FavoriteRefreshButton(viewModel: viewModel)
             }
 
@@ -148,7 +143,7 @@ struct FavoriteView: View {
     private func emptyStateView() -> some View {
         ErrorView.empty(
             title: "暂无收藏",
-            message: "在其他页面添加您喜欢的直播间，这里会自动显示收藏内容。",
+            message: "在“全部配置”中打开来源，收藏喜欢的内容后，就能在这里找到。",
             symbolName: "star",
             tint: .secondary
         )
@@ -236,20 +231,16 @@ struct FavoriteView: View {
                 .frame(width: 120, height: 24)
                 .padding(.horizontal, 20)
 
-            if usesFullUI {
-                let layout = gridLayout
-                // 收藏按最大宽度确定列数，骨架沿用这一列宽，避免自适应网格额外排入一列。
-                LiveRoomSkeletonGrid(
-                    count: 8,
-                    minCardWidth: layout.cardWidth.rounded(.down),
-                    maxCardWidth: layout.maximumCardWidth,
-                    horizontalSpacing: layout.horizontalSpacing,
-                    verticalSpacing: layout.verticalSpacing,
-                    horizontalPadding: layout.horizontalPadding
-                )
-            } else {
-                LiveRoomSkeletonGrid(count: 8)
-            }
+            let layout = gridLayout
+            // 收藏按最大宽度确定列数，骨架沿用这一列宽，避免自适应网格额外排入一列。
+            LiveRoomSkeletonGrid(
+                count: 8,
+                minCardWidth: layout.cardWidth.rounded(.down),
+                maxCardWidth: layout.maximumCardWidth,
+                horizontalSpacing: layout.horizontalSpacing,
+                verticalSpacing: layout.verticalSpacing,
+                horizontalPadding: layout.horizontalPadding
+            )
         }
     }
 

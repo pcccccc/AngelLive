@@ -12,12 +12,10 @@ import AngelLiveCore
 import AngelLiveDependencies
 import Combine
 import AppKit
-import Kingfisher
 import SharedAssets
 
 struct RoomPlayerView: View {
     let room: LiveModel
-    let usesFullUI: Bool
     let onClose: (@MainActor () -> Void)?
     let onExitFullscreen: (@MainActor () -> Bool)?
     let onRouteShortDrama: ((LiveModel) -> Void)?
@@ -39,7 +37,8 @@ struct RoomPlayerView: View {
     @State private var visibleRecoveryNotice: PlaybackRecoveryNotice?
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     @State private var lockedQualityToast: ToastMessage?
-    @State private var categoryRooms: CategoryRoomListModel?
+    let categoryRooms: CategoryRoomListModel?
+    let windowRequestID: UUID?
     @State private var showRoomSwitcher = false
     @State private var showVideoSettings = false
     @State private var roomSwitchTask: Task<Void, Never>?
@@ -49,19 +48,19 @@ struct RoomPlayerView: View {
 
     init(
         room: LiveModel,
-        usesFullUI: Bool,
         categoryRooms: CategoryRoomListModel? = nil,
+        windowRequestID: UUID? = nil,
         onClose: (@MainActor () -> Void)? = nil,
         onExitFullscreen: (@MainActor () -> Bool)? = nil,
         onRouteShortDrama: ((LiveModel) -> Void)? = nil
     ) {
         self.room = room
-        self.usesFullUI = usesFullUI
         self.onClose = onClose
         self.onExitFullscreen = onExitFullscreen
         self.onRouteShortDrama = onRouteShortDrama
-        self._categoryRooms = State(initialValue: categoryRooms)
-        self._viewModel = State(initialValue: RoomInfoViewModel(room: room, usesFullUI: usesFullUI))
+        self.categoryRooms = categoryRooms
+        self.windowRequestID = windowRequestID
+        self._viewModel = State(initialValue: RoomInfoViewModel(room: room))
     }
 
     private var canShowLiveSubtitleSurface: Bool {
@@ -83,7 +82,7 @@ struct RoomPlayerView: View {
                 danmuOverlay(for: geometry.size)
 
                 #if canImport(KSPlayer)
-                if usesFullUI, canShowLiveSubtitleSurface, let url = viewModel.currentPlayURL {
+                if canShowLiveSubtitleSurface, let url = viewModel.currentPlayURL {
                     Color.clear
                         .allowsHitTesting(false)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -96,19 +95,11 @@ struct RoomPlayerView: View {
                 }
                 #endif
 
-                if usesFullUI {
-                    MacFullUIRoomControls(
-                        viewModel: viewModel, coordinator: coordinator, volume: $volume, isMuted: $isMuted,
-                        showVideoInfo: $showVideoSettings, roomSwitcherVisible: $showRoomSwitcher,
-                        window: playerWindow, onClose: onClose, onExitFullscreen: onExitFullscreen
-                    )
-                } else {
-                    PlayerControlView(
-                        room: viewModel.currentRoom, viewModel: viewModel, coordinator: coordinator,
-                        volume: $volume, isMuted: $isMuted, showSettings: $showVideoSettings,
-                        playerWindow: playerWindow, onClose: onClose
-                    )
-                }
+                MacFullUIRoomControls(
+                    viewModel: viewModel, coordinator: coordinator, volume: $volume, isMuted: $isMuted,
+                    showVideoInfo: $showVideoSettings, roomSwitcherVisible: $showRoomSwitcher,
+                    window: playerWindow, onClose: onClose, onExitFullscreen: onExitFullscreen
+                )
 
                 if let notice = visibleRecoveryNotice {
                     VStack {
@@ -121,7 +112,7 @@ struct RoomPlayerView: View {
                     .allowsHitTesting(false)
                 }
 
-                if usesFullUI, showRoomSwitcher {
+                if showRoomSwitcher {
                     ZStack(alignment: .trailing) {
                         Color.black.opacity(0.35)
                             .contentShape(Rectangle())
@@ -142,7 +133,7 @@ struct RoomPlayerView: View {
                 }
             }
         }
-        .modifier(MacRoomNavigationTitle(title: viewModel.currentRoom.roomTitle, usesFullUI: usesFullUI))
+        .modifier(MacRoomNavigationTitle(room: viewModel.currentRoom))
         .toolbar(.hidden, for: .windowToolbar)
         .ignoresSafeArea()
         .focusable()
@@ -155,19 +146,8 @@ struct RoomPlayerView: View {
                 playbackSession.activate()
             }
             disableWindowBackgroundDrag()
-            if usesFullUI {
-                windowAspectController?.setPlaybackActive(true)
-            }
+            windowAspectController?.setPlaybackActive(true)
             historyModel.addHistory(room: viewModel.currentRoom)
-        }
-        .onKeyPress(.space) {
-            guard !usesFullUI else { return .ignored }
-            if viewModel.isPlaying {
-                coordinator.playerLayer?.pause()
-            } else {
-                coordinator.playerLayer?.play()
-            }
-            return .handled
         }
         .onKeyPress(.return) {
             if let window = playerWindow {
@@ -175,67 +155,41 @@ struct RoomPlayerView: View {
             }
             return .handled
         }
-        .gesture(TapGesture(count: 2).onEnded { playerWindow?.toggleFullScreen(nil) },
-                 including: usesFullUI ? .subviews : .all)
-        .onKeyPress(.escape) {
-            guard !usesFullUI else { return .ignored }
-            if showRoomSwitcher {
-                showRoomSwitcher = false
-            } else if let window = playerWindow, window.styleMask.contains(.fullScreen) {
-                if onExitFullscreen == nil { window.toggleFullScreen(nil) }
-            }
-            return .handled
-        }
-        .onKeyPress(.upArrow) {
-            guard !usesFullUI else { return .ignored }
-            adjustVolume(by: 0.05)
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard !usesFullUI else { return .ignored }
-            adjustVolume(by: -0.05)
-            return .handled
-        }
         .task {
             await viewModel.loadPlayURL()
         }
-        .onChange(of: usesFullUI, initial: true) { _, enabled in
-            viewModel.usesFullUI = enabled
-        }
         .onChange(of: room) { _, newRoom in
-            guard usesFullUI, newRoom != viewModel.currentRoom else { return }
+            guard newRoom != viewModel.currentRoom else { return }
             switchRoom(newRoom)
         }
-        .onChange(of: MacPlayerCategoryHandoff.shared.requestID(for: room), initial: true) { _, requestID in
-            guard usesFullUI, requestID != nil,
-                  let entry = MacPlayerCategoryHandoff.shared.take(for: room) else { return }
-            categoryRooms = entry.model
-            // WindowGroup 会激活已有的同值窗口；它可能已在窗口内换到另一个房间。
-            if room != viewModel.currentRoom { switchRoom(room) }
+        .onChange(of: windowRequestID) { _, _ in
+            if room != viewModel.currentRoom {
+                switchRoom(room)
+            } else {
+                roomSwitchTask?.cancel()
+                switchingRoom = nil
+                roomSwitchFailure = nil
+                viewModel.reactivateDirectStreamIfNeeded()
+            }
         }
-        .roomTitleTranslationTask(
-            viewModel.currentRoom.roomTitle,
-            enabled: usesFullUI
-        )
         .onDisappear {
             roomSwitchTask?.cancel()
             SupportDiagnosticsService.shared.recordAction(
                 .closedRoom,
-                context: SupportDiagnosticActionContext.room(viewModel.currentRoom)
+                context: viewModel.currentRoom.macPlaybackDiagnosticContext()
             )
             playbackSession.invalidate()
             cleanupPlayer()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             guard let closedWindow = notification.object as? NSWindow else { return }
-            if usesFullUI, closedWindow === playerWindow {
+            if closedWindow === playerWindow {
                 roomSwitchTask?.cancel()
                 playbackSession.invalidate()
                 cleanupPlayer()
                 return
             }
             // 其他播放窗口关闭时，重新应用当前窗口的音频设置，避免状态被意外重置。
-            guard closedWindow != playerWindow else { return }
             DispatchQueue.main.async {
                 applyAudioSettings()
             }
@@ -286,18 +240,11 @@ struct RoomPlayerView: View {
             viewModel.recoveryCoordinator.start()
         }
         .sheet(item: $authenticationRecoveryRequest) { request in
-            if usesFullUI {
-                NavigationStack {
-                    MacAccountManagementView(recoveryPluginIDs: request.pluginIDs)
-                }
-                .macSettingsSheetPresentation()
-                .frame(minWidth: 600, minHeight: 480)
-            } else {
-                NavigationStack {
-                    MacAccountManagementView(recoveryPluginIDs: request.pluginIDs)
-                        .frame(minWidth: 620, minHeight: 420)
-                }
+            NavigationStack {
+                MacAccountManagementView(recoveryPluginIDs: request.pluginIDs)
             }
+            .macSettingsSheetPresentation()
+            .frame(minWidth: 600, minHeight: 480)
         }
         // 画质菜单点击「登录后可用」档位：复用登录恢复 sheet
         .onChange(of: viewModel.pendingLoginRequest?.id) { _, _ in
@@ -330,8 +277,7 @@ struct RoomPlayerView: View {
     }
 
     private func switchRoom(_ room: LiveModel) {
-        if (usesFullUI && VodHostRouting.declaresVod(room)) || MacShortDramaRouting.isShortDrama(room),
-           let onRouteShortDrama {
+        if MacRoomPlaybackRouting.isOnDemand(room), let onRouteShortDrama {
             roomSwitchTask?.cancel()
             showRoomSwitcher = false
             onRouteShortDrama(room)
@@ -344,7 +290,7 @@ struct RoomPlayerView: View {
             do {
                 try await viewModel.switchRoom(to: room)
                 try Task.checkCancellation()
-                historyModel.addHistory(room: room)
+                historyModel.addHistory(room: viewModel.currentRoom)
                 visibleRecoveryNotice = nil
                 lockedQualityToast = nil
                 switchingRoom = nil
@@ -401,12 +347,6 @@ struct RoomPlayerView: View {
         }
     }
 
-    private func adjustVolume(by delta: Float) {
-        let newValue = min(1.0, max(0.0, volume + delta))
-        guard newValue != volume else { return }
-        volume = newValue
-    }
-
     private func applyAudioSettings() {
         guard let player = coordinator.playerLayer?.player else { return }
         player.isMuted = isMuted
@@ -442,54 +382,19 @@ private extension RoomPlayerView {
     @ViewBuilder
     func playerSurface(for viewModel: RoomInfoViewModel) -> some View {
         if viewModel.displayState == .streamerOffline {
-            if usesFullUI {
-                FullUIEmptyStateView(icon: .tvOff, tone: .neutral, surface: .darkMedia,
-                                     title: String(localized: "主播已下播"), message: viewModel.currentRoom.userName.orDash)
-                    .background(Color.black)
-            } else {
-                VStack(spacing: 20) {
-                    Image(systemName: "tv.slash")
-                        .font(.system(size: 60))
-                        .foregroundColor(.gray)
-                    Text("主播已下播")
-                        .font(.title2)
-                        .foregroundColor(.white)
-                    Text(viewModel.currentRoom.userName.orDash)
-                        .font(.subheadline)
-                        .foregroundColor(.gray)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            FullUIEmptyStateView(icon: .tvOff, tone: .neutral, surface: .darkMedia,
+                                 title: String(localized: "主播已下播"), message: viewModel.currentRoom.userName.orDash)
                 .background(Color.black)
-            }
         } else if viewModel.displayState == .error {
             let message = viewModel.playErrorMessage.map { text in
                 viewModel.playError.map { $0.showsLoginAction ? $0.liveParseMessage : text } ?? text
             }
-            if usesFullUI {
-                FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
-                                     title: String(localized: "播放失败"), message: message) {
-                    HStack { playbackErrorActions(for: viewModel) }
-                }
-                .background(Color.black)
-            } else {
-                VStack(spacing: 20) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 60))
-                        .foregroundColor(.orange)
-                    Text("播放失败")
-                        .font(.title2)
-                        .foregroundColor(.white)
-                    if let message {
-                        Text(message)
-                            .font(.subheadline)
-                            .foregroundColor(.gray)
-                    }
-                    playbackErrorActions(for: viewModel)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black)
+            FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
+                                 title: String(localized: "播放失败"), message: message) {
+                HStack { playbackErrorActions(for: viewModel) }
             }
-        } else if usesFullUI {
+            .background(Color.black)
+        } else {
             let layer = coordinator.playerLayer
             let isCurrentSource = viewModel.currentPlayURL != nil && layer?.url == viewModel.currentPlayURL
             let streamInfo = isCurrentSource && viewModel.startupStage != .fetchingSource
@@ -521,39 +426,6 @@ private extension RoomPlayerView {
                         .allowsHitTesting(false)
                 }
             }
-        } else if let url = viewModel.currentPlayURL {
-            ZStack {
-                videoSurface(url: url, viewModel: viewModel)
-
-                if shouldShowStreamLoading(viewModel: viewModel) {
-                    MacStreamLoadingOverlay(
-                        dynamicInfo: coordinator.playerLayer?.player.dynamicInfo,
-                        stage: viewModel.startupStage
-                    )
-                }
-            }
-        } else {
-            ZStack {
-                Color.black
-                KFImage(URL(string: viewModel.currentRoom.roomCover))
-                    .placeholder {
-                        ZStack {
-                            Color.black
-                            Image("placeholder")
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .opacity(0.5)
-                        }
-                    }
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 24)
-                    .overlay(Color.black.opacity(0.5))
-                    .clipped()
-
-                MacStreamLoadingOverlay(dynamicInfo: nil, stage: viewModel.startupStage)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -564,9 +436,7 @@ private extension RoomPlayerView {
                 applyAudioSettings()
             }
             .onChange(of: viewModel.currentPlayURL) { _, _ in
-                if usesFullUI {
-                    windowAspectController?.resetForMediaChange()
-                }
+                windowAspectController?.resetForMediaChange()
                 // URL 变化时重新绑定业务回调和采样 layer。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     viewModel.setPlayerDelegate(playerCoordinator: coordinator)
@@ -579,8 +449,7 @@ private extension RoomPlayerView {
 
     @MainActor
     private func syncWindowAspectRatio() {
-        guard usesFullUI,
-              let windowAspectController,
+        guard let windowAspectController,
               let url = viewModel.currentPlayURL,
               let player = coordinator.playerLayer?.player else { return }
         let mediaKey = "\(viewModel.currentRoom.roomId)|\(url.absoluteString)"
@@ -602,16 +471,6 @@ private extension RoomPlayerView {
         }
     }
 
-    /// 是否应展示加载层（缓冲或初次加载）。
-    func shouldShowStreamLoading(viewModel: RoomInfoViewModel) -> Bool {
-        // 已进入实际渲染态后,只在用户主动 seek 时再现 —— 直播流 KSPlayer.state 长期停留
-        // 在 .buffering 是常态,不能以此判定"加载中",否则 overlay 永不消失。
-        if viewModel.hasObservedPlaybackProgress {
-            return coordinator.playerLayer?.player.playbackState == .seeking
-        }
-        return isInitialStreamLoading(viewModel: viewModel)
-    }
-
     /// 流首次加载（URL 已就绪但未开始播放）。
     /// 注意：.readyToPlay 是「准备好可以播」而非「已在播」，KSPlayer 此时尚未渲染帧。
     /// 不能用 viewModel.isPlaying 二次过滤，否则 .readyToPlay 与 .buffering 之间会闪一帧黑。
@@ -629,12 +488,12 @@ private extension RoomPlayerView {
     func danmuOverlay(for containerSize: CGSize) -> some View {
         let settings = viewModel.danmuSettings
         if viewModel.supportsDanmu, settings.showDanmu, viewModel.currentPlayURL != nil {
-            let topInset = usesFullUI ? MacPlayerChrome.inset + MacPlayerChrome.controlSize : 0
+            let topInset = MacPlayerChrome.inset + MacPlayerChrome.controlSize
             let config = danmuConfig(for: max(0, containerSize.height - topInset), index: settings.danmuAreaIndex)
             let danmuSize = CGSize(width: containerSize.width, height: config.height)
             let overlay = DanmuView(
                 coordinator: viewModel.danmuCoordinator,
-                usesBitmapRendering: usesFullUI,
+                usesBitmapRendering: true,
                 size: danmuSize,
                 fontSize: CGFloat(settings.danmuFontSize),
                 speed: CGFloat(settings.danmuSpeed),
@@ -646,24 +505,18 @@ private extension RoomPlayerView {
                     Spacer()
                 }
 
-                Group {
-                    if usesFullUI {
-                        let overlayY = config.position == .bottom ? containerSize.height - config.height : topInset
-                        MacDanmakuAvoidanceOverlay(
-                            overlay: overlay,
-                            coordinator: coordinator,
-                            viewModel: viewModel,
-                            roomID: viewModel.currentRoom.id,
-                            playbackURL: viewModel.currentPlayURL,
-                            showsVideo: viewModel.displayState == .playing,
-                            window: playerWindow,
-                            containerSize: containerSize,
-                            overlayRect: CGRect(origin: CGPoint(x: 0, y: overlayY), size: danmuSize)
-                        )
-                    } else {
-                        overlay
-                    }
-                }
+                let overlayY = config.position == .bottom ? containerSize.height - config.height : topInset
+                MacDanmakuAvoidanceOverlay(
+                    overlay: overlay,
+                    coordinator: coordinator,
+                    viewModel: viewModel,
+                    roomID: viewModel.currentRoom.id,
+                    playbackURL: viewModel.currentPlayURL,
+                    showsVideo: viewModel.displayState == .playing,
+                    window: playerWindow,
+                    containerSize: containerSize,
+                    overlayRect: CGRect(origin: CGPoint(x: 0, y: overlayY), size: danmuSize)
+                )
                 .frame(width: containerSize.width, height: config.height)
                 .opacity(settings.showDanmu ? 1 : 0)
 
@@ -705,11 +558,11 @@ private extension RoomPlayerView {
 }
 
 private struct MacRoomNavigationTitle: ViewModifier {
-    let title: String
-    let usesFullUI: Bool
+    let room: LiveModel
 
     func body(content: Content) -> some View {
-        content.navigationTitle(usesFullUI ? RoomTitleTranslationService.shared.displayTitle(for: title) : title)
+        content.navigationTitle(room.macDisplayTitle)
+            .roomTitleTranslationTask(room.roomTitle, enabled: !room.isHostProvided)
     }
 }
 
@@ -1017,8 +870,8 @@ enum SpeedFormatter {
         liveType: .placeholder,
         liveState: "live",
         userId: "",
-        roomId: "12345",
+        roomId: "preview-room",
         liveWatchedCount: "1.2万"
-    ), usesFullUI: false)
+    ))
     .frame(width: 800, height: 600)
 }

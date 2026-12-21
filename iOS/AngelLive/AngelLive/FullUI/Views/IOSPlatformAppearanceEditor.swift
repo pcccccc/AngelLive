@@ -439,7 +439,6 @@ struct IOSPlatformAppearanceSyncRows: View {
                         title: "立即同步外观",
                         subtitle: "同步平台顺序、卡片样式和图片",
                         isLoading: isSyncing,
-                        systemImage: "arrow.clockwise",
                         kubaiIcon: .cloudSync,
                         kubaiPalette: .brandCoral
                     )

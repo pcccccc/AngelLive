@@ -1569,7 +1569,7 @@ private final class SessionStore {
 
     func loadAllSessions() -> [PlatformSession] {
         // 遍历已安装插件 + manifest 可发现插件（防止插件暂时卸载时会话丢失）
-        let manifestPluginIds = LiveParseJSPlatformManager.availablePlatforms.map(\.pluginId)
+        let manifestPluginIds = LiveParseJSPlatformManager.availablePlatforms.filter { !$0.isHostProvided }.map(\.pluginId)
         let pluginIds = Set(SandboxPluginCatalog.installedPluginIds() + manifestPluginIds)
         return pluginIds.compactMap { loadSession(for: $0) }
     }

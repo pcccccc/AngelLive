@@ -41,7 +41,7 @@ public enum PlatformHostBehavior {
     }
 
     public static func declaredOrientation(for liveType: LiveType) -> HostContentOrientation? {
-        guard let platform = SandboxPluginCatalog.platform(for: liveType) else { return nil }
+        guard let platform = SandboxPluginCatalog.platform(for: liveType), !platform.isHostProvided else { return nil }
         if let selected = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId) {
             return selected.manifest.hostBehavior?.declaredOrientation
         }
@@ -58,7 +58,7 @@ public enum PlatformHostBehavior {
 
     public static func isPlayableRoom(_ room: LiveModel, includesOnDemand: Bool) -> Bool {
         let platform = SandboxPluginCatalog.platform(for: room.liveType)
-        let manifest = includesOnDemand
+        let manifest = includesOnDemand && platform?.isHostProvided == false
             ? platform.flatMap { try? LiveParsePlugins.shared.resolveManifest(pluginId: $0.pluginId).manifest }
             : nil
         return isPlayableRoom(room, manifest: manifest, playableLiveStates: platform?.hostBehavior?.playableLiveStates)
@@ -106,6 +106,7 @@ public enum PlatformHostBehavior {
 
     private enum OriginalRoomLink {
         case direct(URL)
+        case directStream
         case playlist(UUID)
         case roomDetail
     }
@@ -114,6 +115,9 @@ public enum PlatformHostBehavior {
     private static func originalRoomLink(for room: LiveModel) -> OriginalRoomLink? {
         guard room.liveType != .placeholder else { return nil }
         let roomId = room.roomId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if DirectStreamPlatformIdentity.isDirectStream(room.liveType) {
+            return roomId.isEmpty ? nil : .directStream
+        }
         if let id = PlaylistPlatformIdentity.instanceID(from: room.liveType.rawValue) {
             guard !roomId.isEmpty, PlaylistInstanceStore.shared.instance(id: id) != nil else { return nil }
             return .playlist(id)
@@ -133,9 +137,15 @@ public enum PlatformHostBehavior {
     }
 
     public static func resolveOriginalRoomURL(for room: LiveModel) async -> URL? {
+        await resolveOriginalRoomURL(for: room, directStreams: .shared)
+    }
+
+    static func resolveOriginalRoomURL(for room: LiveModel, directStreams: DirectStreamPlatformService) async -> URL? {
         switch originalRoomLink(for: room) {
         case .direct(let url):
             return url
+        case .directStream:
+            return await directStreams.originalStreamURL(roomId: room.roomId)
         case .playlist(let id):
             return await PlaylistPlatformService.shared.originalStreamURL(instanceID: id, roomId: room.roomId)
         case .roomDetail:
@@ -154,7 +164,7 @@ public enum PlatformHostBehavior {
     }
 
     private static func behavior(for liveType: LiveType) -> ManifestHostBehavior? {
-        guard let platform = SandboxPluginCatalog.platform(for: liveType) else { return nil }
+        guard let platform = SandboxPluginCatalog.platform(for: liveType), !platform.isHostProvided else { return nil }
         let selected = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId)
         return selected?.manifest.hostBehavior ?? platform.hostBehavior
     }

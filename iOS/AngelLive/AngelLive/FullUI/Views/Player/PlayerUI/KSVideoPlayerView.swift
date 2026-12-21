@@ -388,28 +388,10 @@ public class KSVideoPlayerModel: ObservableObject {
 #if DEBUG
 struct KSVideoPlayerView_Previews: PreviewProvider {
     static var previews: some View {
-        let url = URL(string: "https://raw.githubusercontent.com/kingslay/TestVideo/main/subrip.mkv")!
+        let url = URL(string: "https://media.example.invalid/preview.m3u8")!
         KSVideoPlayerView(url: url, options: KSOptions())
     }
 }
-
-// struct AVContentView: View {
-//    var body: some View {
-//        StructAVPlayerView().frame(width: UIScene.main.bounds.width, height: 400, alignment: .center)
-//    }
-// }
-//
-// struct StructAVPlayerView: UIViewRepresentable {
-//    let playerVC = AVPlayerViewController()
-//    typealias UIViewType = UIView
-//    func makeUIView(context _: Context) -> UIView {
-//        playerVC.view
-//    }
-//
-//    func updateUIView(_: UIView, context _: Context) {
-//        playerVC.player = AVPlayer(url: URL(string: "https://bitmovin-a.akamaihd.net/content/dataset/multi-codec/hevc/stream_fmp4.m3u8")!)
-//    }
-// }
 #endif
 
 #endif

@@ -13,6 +13,9 @@ struct PluginManagementView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let entry: PluginInstallationEntry
     private let isPresentedModally: Bool
+    private let onPlayDirectStream: ((LiveModel) -> Void)?
+    @State private var player = LiveRoomNavigationState()
+    @State private var pendingRoom: LiveModel?
     @State private var searchText = ""
     @State private var showAddSource = false
     @State private var showSources = false
@@ -38,9 +41,14 @@ struct PluginManagementView: View {
     @State private var playlistCount = PlaylistInstanceStore.shared.all().count
     @ScaledMetric(relativeTo: .subheadline) private var undoTextLineHeight: CGFloat = 20
 
-    init(entry: PluginInstallationEntry = .management, isPresentedModally: Bool = false) {
+    init(
+        entry: PluginInstallationEntry = .management,
+        isPresentedModally: Bool = false,
+        onPlayDirectStream: ((LiveModel) -> Void)? = nil
+    ) {
         self.entry = entry
         self.isPresentedModally = isPresentedModally
+        self.onPlayDirectStream = onPlayDirectStream
     }
     private var canOperate: Bool {
         operationTask == nil && stagingTask == nil && !manager.isManagementBusy
@@ -69,8 +77,17 @@ struct PluginManagementView: View {
     }
 
     var body: some View {
-        let searchIsEmpty = availability.hasAvailablePlugins ? searchQuery.isEmpty : searchText.isEmpty
-        let searching = availability.hasAvailablePlugins && !searchIsEmpty
+        if let onPlayDirectStream {
+            managementList(play: onPlayDirectStream)
+        } else {
+            managementList { player.navigate(to: $0) }
+                .modifier(DirectStreamPlayerDestination(player: player))
+        }
+    }
+
+    private func managementList(play: @escaping (LiveModel) -> Void) -> some View {
+        let searchIsEmpty = searchQuery.isEmpty
+        let searching = !searchIsEmpty
         let loadingDiscovery = installation.isPreparing || manager.isFetchingIndex
         let pendingUninstallID = manager.pendingUninstallPluginId
         let updates = installedInventory.filter {
@@ -94,8 +111,8 @@ struct PluginManagementView: View {
         let sourceRowFailureCount = manager.sourceURLs.filter { manager.health(for: $0).isFailed }.count
         let sourceRowCount: LocalizedStringKey = sourceRowFailureCount > 0
             ? "\(sourceRowFailureCount) 个异常"
-            : "\(manager.sourceURLs.count + playlistCount)"
-        List {
+            : "\(manager.sourceURLs.count + playlistCount + StreamBookmarkService.shared.bookmarks.count)"
+        return List {
             Section {
                 statusCard
             }.listRowInsets(PluginManagementLayout.zeroInsets)
@@ -257,18 +274,24 @@ struct PluginManagementView: View {
             }
         }
         .refreshable { await refresh() }
-        .sheet(isPresented: $showAddSource) {
+        .sourceAddSheet(isPresented: $showAddSource, onPlayDirectStream: play) { urls in
+            manager.installBatch.clearResult()
+            context.useSources(urls)
+            searchText = ""
+            check()
+        }
+        .sheet(isPresented: $showSources, onDismiss: {
+            guard let room = pendingRoom else { return }
+            pendingRoom = nil
+            play(room)
+        }) {
             NavigationStack {
-                PluginSourceAddView { urls in
-                    manager.installBatch.clearResult(); context.useSources(urls); searchText = ""
-                    check()
+                PluginSourceListView { room in
+                    pendingRoom = room
+                    showSources = false
                 }
             }
-            .environment(feedback)
-        }
-        .sheet(isPresented: $showSources) {
-            NavigationStack { PluginSourceListView() }
-                .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+            .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
         .sheet(item: $detail) { item in
             NavigationStack {
@@ -475,7 +498,7 @@ struct PluginManagementView: View {
                 applySearch()
                 return
             }
-            func removeRow() {
+            @MainActor func removeRow() {
                 stagedUninstallID = id
                 hiddenInstalledIDs.insert(id)
                 installedItems.removeAll { $0.pluginID == id }
@@ -514,6 +537,57 @@ struct PluginManagementView: View {
         await availability.refresh()
         if manager.pendingUninstallPluginId != id { hiddenInstalledIDs.remove(id) }
         reconcileInventory(ids: [id])
+    }
+}
+
+extension View {
+    func pluginInstallationSheet(
+        presentation: Binding<PluginInstallationPresentation?>,
+        availability: PluginAvailabilityService,
+        manager: PluginSourceManager,
+        installation: PluginInstallationCoordinator,
+        consent: PluginInstallConsentService
+    ) -> some View {
+        modifier(PluginInstallationSheet(
+            presentation: presentation, availability: availability, manager: manager,
+            installation: installation, consent: consent
+        ))
+    }
+}
+
+/// Deep-link and cloud installations live above the tabs, outside a navigation stack.
+private struct PluginInstallationSheet: ViewModifier {
+    @Binding var presentation: PluginInstallationPresentation?
+    let availability: PluginAvailabilityService
+    let manager: PluginSourceManager
+    let installation: PluginInstallationCoordinator
+    let consent: PluginInstallConsentService
+    @State private var player = LiveRoomNavigationState()
+    @State private var pendingRoom: LiveModel?
+    @Namespace private var namespace
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $presentation, onDismiss: {
+                guard let room = pendingRoom else { return }
+                pendingRoom = nil
+                player.navigate(to: room, hasNavigationStack: false)
+            }) { item in
+                NavigationStack {
+                    PluginManagementView(entry: item.entry, isPresentedModally: true) { room in
+                        pendingRoom = room
+                        presentation = nil
+                    }
+                }
+                .id(item.id)
+                .environment(availability)
+                .environment(manager)
+                .environment(installation)
+                .environment(consent)
+            }
+            .roomPlayerZoomCover(player, namespace: namespace) { route in
+                DetailPlayerView(route).roomEntryTransition(route.animation)
+            }
     }
 }
 

@@ -29,10 +29,10 @@ struct StreamerInfoSheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                 }
-                roomInfoSection
+                if !room.isDirectStreamRoom { roomInfoSection }
                 Section {
                     Button(action: copyLink) {
-                        Label { Text("复制直播间链接") } icon: {
+                        Label { Text(room.isDirectStreamRoom ? "复制直链" : "复制直播间链接") } icon: {
                             KubaiLineIcon(.copy, progress: 0, size: 20, strokeWidth: 2.1)
                         }
                     }
@@ -46,8 +46,8 @@ struct StreamerInfoSheet: View {
                 .disabled(!PlatformHostBehavior.canResolveOriginalRoomURL(for: room))
             }
             .listStyle(.insetGrouped)
-            .roomTitleTranslationTask(room.roomTitle)
-            .playerSheetNavigation(Text("主播信息")) { dismiss() }
+            .roomTitleTranslationTask(room.roomTitle, enabled: !room.isDirectStreamRoom)
+            .playerSheetNavigation(Text(room.isDirectStreamRoom ? "直链详情" : "主播信息")) { dismiss() }
         }
     }
 
@@ -93,9 +93,7 @@ struct StreamerInfoSheet: View {
     }
 
     private var avatarPlaceholderIcon: some View {
-        KubaiLineIcon(.userRound, progress: 0, size: 34, strokeWidth: 2.0, variant: .fill,
-                      color: Color(uiColor: .tertiaryLabel))
-            .accessibilityHidden(true)
+        FullUIPlayerChrome.avatarPlaceholder(for: room, size: 34, color: Color(uiColor: .tertiaryLabel))
     }
 
     private var platformBadge: some View {

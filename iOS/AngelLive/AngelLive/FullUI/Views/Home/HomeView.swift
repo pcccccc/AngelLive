@@ -221,13 +221,6 @@ private extension HomeView {
                     .modifier(HomeAfterFavoritesPadding(whenEmpty: -44))
                 }
 
-                if viewModel.hasLoaded,
-                   pluginAvailability.hasCheckedAvailability,
-                   !pluginAvailability.isChecking,
-                   pluginAvailability.installedPluginIds.isEmpty {
-                    HomeConfigurationGuide()
-                }
-
                 if !viewModel.failedPluginNames.isEmpty {
                     HomeFeedFailureCard(
                         pluginNames: viewModel.failedPluginNames,
@@ -247,7 +240,7 @@ private extension HomeView {
             }
             .background {
                 FullUIArcRefreshIndicator(
-                    isEnabled: pluginAvailability.hasAvailablePlugins,
+                    isEnabled: true,
                     isRefreshing: homeNavigationModel.refreshState.isRefreshing
                 )
                 .frame(width: 0, height: 0)
@@ -1871,27 +1864,6 @@ private struct HomeFeedFailureCard: View {
     }
 }
 
-private struct HomeConfigurationGuide: View {
-    var body: some View {
-        FullUIEmptyStateView(
-            icon: .layers, tone: .accent, surface: .card, title: "配置你的首页",
-            message: "添加内容源后，首页会展示它们提供的焦点内容和直播分区。"
-        ) {
-            NavigationLink {
-                AdaptivePlatformView()
-                    .toolbar(.visible, for: .navigationBar)
-            } label: {
-                Text("前往配置")
-                    .font(.headline)
-                    .frame(minWidth: 128, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-        }
-        .padding(.horizontal, AppConstants.Spacing.xl)
-    }
-}
-
 private struct HomeCardButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1913,7 +1885,6 @@ private struct HomeCategoryView: View {
     @State private var navigationState = LiveRoomNavigationState()
     @State private var model: PluginHomeCategoryModel
     @State private var isPullRefreshing = false
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
 
     init(
         route: HomeCategoryRoute,
@@ -1989,7 +1960,7 @@ private struct HomeCategoryView: View {
             .padding(AppConstants.Spacing.xl)
             .background {
                 FullUIArcRefreshIndicator(
-                    isEnabled: pluginAvailability.hasAvailablePlugins,
+                    isEnabled: true,
                     isRefreshing: isPullRefreshing
                 )
                 .frame(width: 0, height: 0)

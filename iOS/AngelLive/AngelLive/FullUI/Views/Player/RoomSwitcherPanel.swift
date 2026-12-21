@@ -11,7 +11,8 @@ struct RoomSwitcherPanel: View {
     var isSheet = false
     var trailingContentInset: CGFloat = 0
     let onSelect: (LiveModel) -> Void
-    let onDismiss: () -> Void
+    /// The inline list stays visible when a room is selected.
+    let onDismiss: (() -> Void)?
 
     @Environment(PlayerDrawerInteraction.self) private var drawerInteraction: PlayerDrawerInteraction?
     @State private var coverWidth: CGFloat = 84
@@ -24,7 +25,7 @@ struct RoomSwitcherPanel: View {
     }
 
     @ViewBuilder private var panel: some View {
-        if isSheet {
+        if let onDismiss, isSheet {
             NavigationStack {
                 panelContent
                     .playerSheetNavigation(Text("换台"), close: onDismiss)
@@ -32,7 +33,7 @@ struct RoomSwitcherPanel: View {
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
                 bottomSafeInset = inset
             }
-        } else {
+        } else if let onDismiss {
             panelContent
                 .environment(\.colorScheme, .dark)
                 .accessibilityElement(children: .contain)
@@ -40,13 +41,15 @@ struct RoomSwitcherPanel: View {
                 .accessibilityActions {
                     Button("关闭换台", action: onDismiss)
                 }
+        } else {
+            panelContent
         }
     }
 
     private var panelContent: some View {
         let horizontalInset = isSheet ? FullUIPlayerChrome.inset : FullUIPlayerDetailChrome.inset
         return VStack(spacing: 0) {
-            if !isSheet {
+            if !isSheet, let onDismiss {
                 FullUIPlayerDrawerHeader(title: "换台", closeLabel: "关闭换台", centersTitle: true, onClose: onDismiss)
             }
             sourcePicker
@@ -166,6 +169,7 @@ struct RoomSwitcherListContent: DynamicProperty {
             category: source == .category ? category.rooms : [], includesOnDemand: true
         )
             .map { $0 == currentRoom ? currentRoom : $0 }
+            .refreshingDirectStreamTitles()
     }
 
     // Switching rooms promotes an existing record in watchList. Keep the
@@ -199,7 +203,7 @@ private struct RoomSwitcherRows: View {
     let coverWidth: CGFloat
     let trailingContentInset: CGFloat
     let onSelect: (LiveModel) -> Void
-    let onDismiss: () -> Void
+    let onDismiss: (() -> Void)?
 
     var body: some View {
         ForEach(rooms) { room in
@@ -208,7 +212,7 @@ private struct RoomSwitcherRows: View {
             Button {
                 guard drawerInteraction?.blocksButtonActivation != true else { return }
                 if isCurrent {
-                    onDismiss()
+                    onDismiss?()
                 } else {
                     onSelect(room)
                 }
@@ -219,7 +223,7 @@ private struct RoomSwitcherRows: View {
             }
             .buttonStyle(RoomSwitcherDrawerRowStyle(isCurrent: isCurrent))
             .foregroundStyle(.primary)
-            .disabled(isSwitching && !isCurrent)
+            .disabled(isCurrent ? onDismiss == nil : isSwitching)
             .accessibilityAddTraits(isCurrent ? .isSelected : [])
             .accessibilityValue(isCurrent ? "正在看" : "")
         }
@@ -317,6 +321,8 @@ private struct RoomSwitcherRow: View {
             Group {
                 if let failureMessage {
                     Text(failureMessage).foregroundStyle(.red)
+                } else if room.isDirectStreamRoom {
+                    Text(DirectStreamPlatformIdentity.displayName).foregroundStyle(.secondary)
                 } else {
                     TranslatedRoomTitle(room.roomTitle.orDash).foregroundStyle(.secondary)
                 }
@@ -358,8 +364,16 @@ private struct RoomSwitcherRow: View {
     private var cover: some View {
         let coverHeight = coverWidth * 9 / 16
         let decodeSize = CGSize(width: ceil(coverWidth * 1.25), height: ceil(coverHeight * 1.25))
-        return KFImage.fullUIDownsampled(URL(string: room.roomCover), size: decodeSize, displayScale: displayScale)
-            .placeholder { Color.primary.opacity(0.05) }
+        let url = room.roomCover.isEmpty ? nil : URL(string: room.roomCover)
+        return KFImage.fullUIDownsampled(url, size: decodeSize, displayScale: displayScale)
+            .placeholder {
+                if room.isDirectStreamRoom {
+                    Image(systemName: PlatformIconProvider.directStreamSymbol)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Color.primary.opacity(0.05)
+                }
+            }
             .resizable()
             .scaledToFill()
             .frame(width: coverWidth, height: coverHeight)
@@ -384,19 +398,19 @@ private struct RoomSwitcherRow: View {
 
 struct RoomActionDock: View {
     let room: LiveModel
-    let onOpenSwitcher: () -> Void
-    let onClearChat: () -> Void
+    let onOpenSwitcher: (() -> Void)?
+    let onClearChat: (() -> Void)?
     var onJumpToLatestChat: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("聊天")
+            Text(onOpenSwitcher == nil ? "换台" : "聊天")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            RoomSwitcherOpenButton(action: onOpenSwitcher)
+            if let onOpenSwitcher { RoomSwitcherOpenButton(action: onOpenSwitcher) }
             MoreActionsButton(
                 room: room,
                 onClearChat: onClearChat,

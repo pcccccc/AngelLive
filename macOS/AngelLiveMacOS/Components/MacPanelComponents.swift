@@ -63,20 +63,11 @@ struct PanelIconTile<Content: View>: View {
     }
 }
 
-extension EnvironmentValues {
-    @Entry var usesFullUISettingsIconColumn = false
-}
-
 struct MacSettingsIconSlot<Content: View>: View {
-    @Environment(\.usesFullUISettingsIconColumn) private var usesFullUISettingsIconColumn
     @ViewBuilder let content: Content
 
     var body: some View {
-        if usesFullUISettingsIconColumn {
-            content.frame(width: 28, height: 28)
-        } else {
-            PanelIconTile { content }
-        }
+        content.frame(width: 28, height: 28)
     }
 }
 
@@ -103,53 +94,40 @@ struct PanelStatusBadge: View {
 }
 
 struct MacFullUIFormControls: ViewModifier {
-    let usesFullUI: Bool
-
     func body(content: Content) -> some View {
-        if usesFullUI {
-            content.toggleStyle(.switch)
-                .tint(AppConstants.Colors.accent)
-        } else {
-            content
-        }
+        content.toggleStyle(.switch)
+            .tint(AppConstants.Colors.accent)
     }
 }
 
 struct MacSettingsRowIcon: View {
-    @Environment(PluginAvailabilityService.self) private var pluginAvailability
     let icon: KubaiIconName
-    let symbol: String
-    let color: Color
-    var palette: AngelLiveSettingIconPalette = .systemBlue
-    var legacySize: CGFloat = 16
+    let palette: AngelLiveSettingIconPalette
 
     var body: some View {
-        if pluginAvailability.hasAvailablePlugins {
-            FullUISettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
-        } else {
-            Image(systemName: symbol)
-                .font(.system(size: legacySize, weight: .semibold))
-                .foregroundStyle(color.gradient)
-        }
+        FullUISettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
     }
 }
 
 struct MacSettingsSwitchRow: View {
+    enum Icon {
+        case symbol(String, Color)
+        case badge(KubaiIconName, AngelLiveSettingIconPalette)
+    }
+
     let title: String
     let subtitle: String
-    let symbol: String
-    let color: Color
-    var kubaiIcon: KubaiIconName? = nil
-    var palette: AngelLiveSettingIconPalette = .systemBlue
+    let icon: Icon
     @Binding var isOn: Bool
 
     var body: some View {
         Toggle(isOn: $isOn) {
             PanelNavigationRow(title: title, subtitle: subtitle, showsChevron: false) {
-                if let kubaiIcon {
-                    MacSettingsRowIcon(icon: kubaiIcon, symbol: symbol, color: color, palette: palette)
-                } else {
-                    Image(systemName: symbol)
+                switch icon {
+                case .badge(let name, let palette):
+                    MacSettingsRowIcon(icon: name, palette: palette)
+                case .symbol(let name, let color):
+                    Image(systemName: name)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(color.gradient)
                 }
@@ -263,51 +241,5 @@ struct PanelNavigationRow: View {
         }
         .frame(minHeight: 34)
         .contentShape(Rectangle())
-    }
-}
-
-struct PanelHintCard: View {
-    let title: String
-    let message: String
-    let systemImage: String
-    let tint: Color
-
-    init(title: String, message: String, systemImage: String, tint: Color = .accentColor) {
-        self.title = title
-        self.message = message
-        self.systemImage = systemImage
-        self.tint = tint
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            PanelIconTile {
-                Image(systemName: systemImage)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.thinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(.white.opacity(0.08), lineWidth: 1)
-                )
-        )
     }
 }

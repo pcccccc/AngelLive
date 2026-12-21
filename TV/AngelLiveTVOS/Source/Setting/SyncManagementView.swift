@@ -40,7 +40,6 @@ struct TVAccountSyncPanel<Content: View>: View {
 struct SyncManagementView: View {
     private let onBack: (() -> Void)?
     @Environment(AppState.self) private var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @AppStorage(PlatformAppearanceSyncService.settingKey) private var platformAppearanceSyncEnabled = true
@@ -52,6 +51,8 @@ struct SyncManagementView: View {
     init(onBack: (() -> Void)? = nil) {
         self.onBack = onBack
     }
+
+    private var supportsAccounts: Bool { appViewModel.capabilities.supportsPluginAccounts }
 
     private enum SyncPage: Hashable {
         case main, lanSync, iCloud, favorite, platformAppearance
@@ -73,16 +74,25 @@ struct SyncManagementView: View {
             }
         }
         .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: currentPage)
-        .tvFullUIBackCommand(enabled: usesFullUI && currentPage == .main && !showSimpleLiveCover && onBack != nil) {
+        .tvFullUIBackCommand(enabled: currentPage == .main && !showSimpleLiveCover && onBack != nil) {
             onBack?()
         }
-        .fullScreenCover(isPresented: $showSimpleLiveCover, onDismiss: { focusedRow = .scan }) {
+        .onChange(of: supportsAccounts) { _, supported in
+            guard !supported else { return }
+            showSimpleLiveCover = false
+            if currentPage == .iCloud || currentPage == .lanSync { currentPage = .main }
+            if lastRow == .page(.iCloud) || lastRow == .page(.lanSync) || lastRow == .scan {
+                lastRow = .page(.favorite)
+            }
+        }
+        .fullScreenCover(isPresented: $showSimpleLiveCover, onDismiss: {
+            focusedRow = supportsAccounts ? .scan : .page(.favorite)
+        }) {
             SyncView()
                 .environment(appViewModel)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
-                .interactiveDismissDisabled(usesFullUI)
-                .onExitCommand(perform: usesFullUI ? nil : { showSimpleLiveCover = false })
+                .background { TVFullUICanvasBackground() }
+                .interactiveDismissDisabled()
         }
     }
 
@@ -98,39 +108,49 @@ struct SyncManagementView: View {
     }
 
     private var mainView: some View {
-        TVAccountSyncPanel(title: "数据同步", subtitle: "管理登录信息、收藏和平台页外观的同步方式。") {
-            VStack(alignment: .leading, spacing: 12) {
-                sectionHeader("登录信息同步")
-                syncRow("局域网同步", status: "推荐", row: .page(.lanSync))
-                syncRow("iCloud 同步", status: syncService.iCloudSyncEnabled ? "已开启" : "已关闭", row: .page(.iCloud))
+        TVAccountSyncPanel(
+            title: "数据同步",
+            subtitle: supportsAccounts ? "管理登录信息、收藏和平台页外观的同步方式。" : "管理收藏和平台页外观的同步方式。"
+        ) {
+            if supportsAccounts {
+                VStack(alignment: .leading, spacing: 12) {
+                    sectionHeader("登录信息同步")
+                    syncRow("局域网同步", status: "推荐", row: .page(.lanSync))
+                    syncRow("iCloud 同步", status: syncService.iCloudSyncEnabled ? "已开启" : "已关闭", row: .page(.iCloud))
+                }
+                .focusSection()
             }
-            .focusSection()
 
             VStack(alignment: .leading, spacing: 12) {
                 sectionHeader("收藏与外观")
                 syncRow("收藏 iCloud 同步", status: appViewModel.favoriteViewModel.favoriteICloudSyncEnabled
                         ? "已开启" : "已关闭", row: .page(.favorite))
-                if appViewModel.pluginAvailability.hasAvailablePlugins {
-                    let enabled = platformAppearanceSyncEnabled && syncService.iCloudSyncEnabled
-                    syncRow("平台页外观同步", status: enabled ? "已开启" : "已关闭", row: .page(.platformAppearance))
-                        .accessibilityIdentifier("settings.platformAppearance.sync")
+                if !supportsAccounts {
+                    TVSettingToggleRow("iCloud 自动同步", isOn: $syncService.iCloudSyncEnabled)
                 }
+                let enabled = platformAppearanceSyncEnabled && syncService.iCloudSyncEnabled
+                syncRow("平台页外观同步", status: enabled ? "已开启" : "已关闭", row: .page(.platformAppearance))
+                    .accessibilityIdentifier("settings.platformAppearance.sync")
             }
-            .padding(.top, 20)
+            .padding(.top, supportsAccounts ? 20 : 0)
             .focusSection()
 
-            VStack(alignment: .leading, spacing: 12) {
-                sectionHeader("其他设备")
-                syncRow("Simple Live 同步", status: "扫码", row: .scan)
+            if supportsAccounts {
+                VStack(alignment: .leading, spacing: 12) {
+                    sectionHeader("其他设备")
+                    syncRow("收藏与历史记录", status: "扫码", row: .scan)
+                }
+                .padding(.top, 20)
+                .focusSection()
             }
-            .padding(.top, 20)
-            .focusSection()
         }
-        .defaultFocus($focusedRow, lastRow ?? .page(.lanSync))
+        .defaultFocus($focusedRow, lastRow ?? .page(supportsAccounts ? .lanSync : .favorite))
         .onAppear {
             if let lastRow { focusedRow = lastRow }
         }
-        .task { await syncService.refreshAllLoginStatus() }
+        .task(id: supportsAccounts) {
+            if supportsAccounts { await syncService.refreshAllLoginStatus() }
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -160,7 +180,6 @@ struct SyncManagementView: View {
 struct ICloudSyncDetailView: View {
     let onBack: () -> Void
 
-    @Environment(\.usesFullUI) private var usesFullUI
     @ObservedObject private var syncService = PlatformCredentialSyncService.shared
 
     @State private var showUploadConfirm = false
@@ -180,12 +199,7 @@ struct ICloudSyncDetailView: View {
                 ? "在已登录同一 iCloud 账号的设备之间同步平台登录信息。"
                 : "自动同步已关闭，登录信息仅保存在本机。"
         ) {
-            if usesFullUI {
-                TVSettingToggleRow("iCloud 自动同步", isOn: $syncService.iCloudSyncEnabled)
-            } else {
-                Toggle("iCloud 自动同步", isOn: $syncService.iCloudSyncEnabled)
-                    .frame(minHeight: TVFullUILayout.defaultControlHeight)
-            }
+            TVSettingToggleRow("iCloud 自动同步", isOn: $syncService.iCloudSyncEnabled)
 
             if syncService.iCloudSyncEnabled {
                 if let lastSync = syncService.lastICloudSyncTime {
@@ -236,9 +250,8 @@ struct ICloudSyncDetailView: View {
                 }
             }
         }
-        .onExitCommand(perform: usesFullUI ? nil : onBack)
         .tvFullUIBackCommand(
-            enabled: usesFullUI && !showUploadConfirm && !showDownloadConfirm && !showClearCloudConfirm,
+            enabled: !showUploadConfirm && !showDownloadConfirm && !showClearCloudConfirm,
             perform: onBack
         )
         .alert("同步到 iCloud", isPresented: $showUploadConfirm) {
@@ -380,7 +393,6 @@ struct FavoriteSyncDetailView: View {
     let onBack: () -> Void
 
     @Environment(AppState.self) private var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
 
     var body: some View {
         let favorite = appViewModel.favoriteViewModel
@@ -397,12 +409,7 @@ struct FavoriteSyncDetailView: View {
                     if enabled { Task { await favorite.pullToRefresh() } }
                 }
             )
-            if usesFullUI {
-                TVSettingToggleRow("收藏 iCloud 同步", isOn: syncEnabled)
-            } else {
-                Toggle("收藏 iCloud 同步", isOn: syncEnabled)
-                    .frame(minHeight: TVFullUILayout.defaultControlHeight)
-            }
+            TVSettingToggleRow("收藏 iCloud 同步", isOn: syncEnabled)
 
             if favorite.favoriteICloudSyncEnabled, let error = favorite.lastSyncError {
                 Label {
@@ -415,8 +422,7 @@ struct FavoriteSyncDetailView: View {
                 .foregroundStyle(.red)
             }
         }
-        .onExitCommand(perform: usesFullUI ? nil : onBack)
-        .tvFullUIBackCommand(enabled: usesFullUI, perform: onBack)
+        .tvFullUIBackCommand(perform: onBack)
     }
 }
 

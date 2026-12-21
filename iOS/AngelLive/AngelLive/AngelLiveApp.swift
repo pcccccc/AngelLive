@@ -79,7 +79,7 @@ private struct HistoryInspectionRoot: View {
 
     var body: some View {
         NavigationStack {
-            HistoryListView(progressStore: context.progress)
+            HistoryListView(progressStore: context.progress, migratesStandaloneHistory: false)
         }
         .environment(context.history)
         .environment(context.favorite)
@@ -93,7 +93,7 @@ private struct AppearanceInspectionSettings: View {
 
     var body: some View {
         List {
-            IOSSettingsSections(hasPlatforms: true)
+            IOSSettingsSections()
         }
         .listStyle(.insetGrouped)
         .navigationTitle("设置")
@@ -133,25 +133,23 @@ private final class ProductionAppModels {
     let pluginAvailability = PluginAvailabilityService(managesAPICredentialPolicy: true)
 
     static func prepare() async -> ProductionAppModels {
-        // The policy initializer reads the revision-keyed catalog synchronously.
-        // Populate it before mounting either mode or starting credential requests.
-        let plugins = await IOSPluginCatalog.installedPlugins()
+        let plugins = await loadInitialCatalog()
         let models = ProductionAppModels()
-        let isFullUI = models.pluginAvailability.hasAvailablePlugins
         PlaybackAudioSessionCoordinator.shared.configureForLaunch(
-            isFullUI: isFullUI,
-            mixWithOthers: isFullUI && PlayerSettingModel().mixWithOtherAudio
+            isFullUI: true,
+            mixWithOthers: PlayerSettingModel().mixWithOtherAudio
         )
         models.favoriteViewModel.updateFavoriteRefreshCatalog(plugins)
         Task { await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch() }
         return models
     }
-}
 
-nonisolated enum IOSPluginCatalog {
+    // Warm up the three local snapshots before the root reads them synchronously.
     @concurrent
-    static func installedPlugins() async -> [String: SandboxPluginMetadata] {
-        SandboxPluginCatalog.installedPluginMap()
+    nonisolated private static func loadInitialCatalog() async -> [String: SandboxPluginMetadata] {
+        _ = StreamBookmarkService.shared.currentBookmarksSnapshot()
+        await PlaylistInstanceStore.shared.warmUp()
+        return SandboxPluginCatalog.installedPluginMap()
     }
 }
 
@@ -217,19 +215,7 @@ private struct ProductionAppRoot: View {
             .onAppear {
                 GeneralSettingModel().globalGeneralSettingFavoriteStyle = AngelLiveFavoriteStyle.liveState.rawValue
             }
-            .fullUIArcLoadingStyle(isEnabled: models.pluginAvailability.hasAvailablePlugins)
-            .onChange(of: models.pluginAvailability.hasAvailablePlugins) { wasFullUI, isFullUI in
-                if wasFullUI, !isFullUI {
-                    PlaybackAudioSessionCoordinator.shared.restoreExclusiveCategoryAfterFullUI()
-                }
-            }
-            .task(id: models.pluginAvailability.hasAvailablePlugins) {
-                let usesFullUI = models.pluginAvailability.hasAvailablePlugins
-                let memory = ImageCache.default.memoryStorage
-                memory.config.totalCostLimit = (usesFullUI ? 96 : 60) * 1024 * 1024
-                memory.config.countLimit = usesFullUI ? 256 : .max
-                await PlatformAppearanceSyncService.shared.setFullUIAvailable(usesFullUI)
-            }
+            .fullUIArcLoadingStyle()
     }
 }
 
@@ -237,19 +223,25 @@ private struct ProductionAppRoot: View {
 private struct AngelLiveSceneView: View {
     @Binding var launchURL: URL?
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(PluginAvailabilityService.self) private var availability
     @State private var historyModel = HistoryModel()
+    @State private var startedHistoryMigration = false
 
     var body: some View {
         ContentView(launchURL: $launchURL)
             .environment(historyModel)
+            .task {
+                guard !startedHistoryMigration else { return }
+                startedHistoryMigration = true
+                await historyModel.migrateStandaloneHistoryIfNeeded()
+            }
+            .task(id: scenePhase == .background) {
+                guard scenePhase != .background else { return }
+                await StreamBookmarkService.shared.syncFromCloud()
+            }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background, availability.hasAvailablePlugins {
+                if phase == .background {
                     FullUIBackgroundSave().start(history: historyModel)
                 }
-            }
-            .onChange(of: availability.hasAvailablePlugins) { previous, current in
-                if previous && !current { FullUIBackgroundSave().start(history: historyModel) }
             }
     }
 }
@@ -311,12 +303,9 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         }
         #if canImport(KSPlayer)
         if VodDemoWork.isEnabled {
-            Task {
-                let isFullUI = !(await IOSPluginCatalog.installedPlugins()).isEmpty
-                PlaybackAudioSessionCoordinator.shared.configureForLaunch(
-                    isFullUI: isFullUI, mixWithOthers: isFullUI && PlayerSettingModel().mixWithOtherAudio
-                )
-            }
+            PlaybackAudioSessionCoordinator.shared.configureForLaunch(
+                isFullUI: true, mixWithOthers: PlayerSettingModel().mixWithOtherAudio
+            )
             configurePlayerOrientations()
             return true
         }
@@ -325,7 +314,10 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
         Task { await PlaylistSyncService.shared.start() }
-        Task { await PlatformAppearanceSyncService.shared.start() }
+        Task {
+            await PlatformAppearanceSyncService.shared.start()
+            await PlatformAppearanceSyncService.shared.setFullUIAvailable(true)
+        }
         BugsnagBootstrap.start(platform: .iOS)
         configureImageCache()
 
@@ -355,6 +347,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         let cache = ImageCache.default
         cache.diskStorage.config.sizeLimit = 200 * 1024 * 1024  // 200 MB
         cache.diskStorage.config.expiration = .days(3)
+        cache.memoryStorage.config.totalCostLimit = 96 * 1024 * 1024
+        cache.memoryStorage.config.countLimit = 256
         cache.memoryStorage.config.expiration = .seconds(300)
         // 启动后异步清理过期文件,不阻塞主线程
         cache.cleanExpiredDiskCache()

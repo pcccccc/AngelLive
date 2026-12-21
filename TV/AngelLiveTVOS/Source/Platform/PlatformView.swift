@@ -8,37 +8,48 @@ extension LiveType: @retroactive Identifiable {
 }
 
 struct PlatformView: View {
-    @State private var platforms = PlatformViewModel()
+    let platforms: PlatformViewModel
     @State private var selectedPlatform: Platformdescription?
+    @FocusState private var firstSourceFocused: Bool
     @Environment(AppState.self) private var appViewModel
 
     var body: some View {
-        Group {
-            if appViewModel.pluginAvailability.hasAvailablePlugins {
+        ZStack {
+            if appViewModel.capabilities.hasAnyPlayableSource {
                 TVFullPlatformGrid(
                     platforms: platforms,
                     catalogRevision: appViewModel.pluginAvailability.catalogRevision,
-                    usesSolidBackground: appViewModel.generalSettingsViewModel.generalDisableMaterialBackground,
-                    open: { selectedPlatform = $0 }
+                    open: { selectedPlatform = $0 },
+                    addSource: addSource
                 )
-                .fullScreenCover(item: $selectedPlatform, content: platformDestination)
             } else {
-                TVShellConfigView()
-                    .environment(appViewModel)
+                FullUIEmptyStateView(icon: .puzzle, surface: .page, title: "还没有内容来源") {
+                    Text("支持直接添加 m3u8 / flv 直播流链接、M3U 播放列表或订阅源，可用手机扫码快速输入。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .tvReadableCopy(centered: true)
+
+                    Button("添加来源或链接", systemImage: "plus", action: addSource)
+                        .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.18)))
+                        .focusEffectDisabled()
+                        .focused($firstSourceFocused)
+                        .accessibilityIdentifier("platform.source.first")
+                }
+                .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+                .padding(.vertical, TVFullUILayout.verticalSafeArea)
+                .ignoresSafeArea(.container)
+                .background { TVFullUICanvasBackground() }
+                .focusSection()
+                .defaultFocus($firstSourceFocused, true)
             }
         }
-        .task {
-            await appViewModel.pluginAvailability.checkAvailability()
-            platforms.refreshPlatforms(installedPluginIds: appViewModel.pluginAvailability.installedPluginIds)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
-            Task { @MainActor in
-                platforms.refreshPlatforms(installedPluginIds: appViewModel.pluginAvailability.installedPluginIds)
-            }
-        }
-        .onChange(of: appViewModel.pluginAvailability.catalogRevision) { _, _ in
-            platforms.refreshPlatforms(installedPluginIds: appViewModel.pluginAvailability.installedPluginIds)
-        }
+        // The detail remains presented if its last local item is removed.
+        .fullScreenCover(item: $selectedPlatform, content: platformDestination)
+    }
+
+    private func addSource() {
+        appViewModel.isAddingSource = true
     }
 
     @ViewBuilder
@@ -57,8 +68,8 @@ struct PlatformView: View {
 struct TVFullPlatformGrid: View {
     let platforms: PlatformViewModel
     let catalogRevision: UInt
-    let usesSolidBackground: Bool
     let open: (Platformdescription) -> Void
+    var addSource: (() -> Void)? = nil
 
     @FocusState private var focus: FocusTarget?
     @State private var drawer: Drawer?
@@ -68,7 +79,7 @@ struct TVFullPlatformGrid: View {
     private var store: PlatformAppearanceStore { library?.store ?? .shared }
 
     private enum FocusTarget: Hashable {
-        case toolbar
+        case toolbar, addSource
         case card(String)
     }
 
@@ -122,7 +133,7 @@ struct TVFullPlatformGrid: View {
         let snapshot = store.snapshot
         let order = ordered.map(\.pluginId)
         return ScrollView {
-            HStack {
+            HStack(spacing: 24) {
                 Spacer(minLength: 0)
                 Button("页面外观", systemImage: "slider.horizontal.3") {
                     openDrawer(.page, from: .toolbar)
@@ -132,6 +143,14 @@ struct TVFullPlatformGrid: View {
                 .disabled(!store.isReady)
                 .focused($focus, equals: .toolbar)
                 .accessibilityIdentifier("platform.appearance.open")
+
+                if let addSource {
+                    Button("添加来源", systemImage: "plus", action: addSource)
+                        .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.18)))
+                        .focusEffectDisabled()
+                        .focused($focus, equals: .addSource)
+                        .accessibilityIdentifier("platform.source.add")
+                }
             }
             .focusSection()
             .padding(.horizontal, horizontalInset)
@@ -144,11 +163,11 @@ struct TVFullPlatformGrid: View {
                 horizontalPadding: horizontalInset
             ) {
                 ForEach(ordered) { platform in
-                    let appearance = snapshot.appearance(for: platform.pluginId)
+                    let appearance = TVPlatformIconProvider.cardAppearance(for: platform, in: snapshot)
                     let target = FocusTarget.card(platform.pluginId)
                     TVPlatformGridButton(
                         platform: platform, appearance: appearance, snapshot: snapshot,
-                        catalogRevision: artworkRevision(for: platform), usesSolidBackground: usesSolidBackground
+                        catalogRevision: artworkRevision(for: platform)
                     ) {
                         if drawer == nil { open(platform) }
                     }
@@ -196,7 +215,6 @@ private struct TVPlatformGridButton: View {
     let appearance: PlatformCardAppearanceOverride
     let snapshot: PlatformAppearanceSnapshot
     let catalogRevision: UInt
-    let usesSolidBackground: Bool
     let open: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var raised = false
@@ -205,7 +223,7 @@ private struct TVPlatformGridButton: View {
         Button(action: open) {
             TVPlatformGridLabel(
                 platform: platform, appearance: appearance, snapshot: snapshot, catalogRevision: catalogRevision,
-                usesSolidBackground: usesSolidBackground, raised: $raised
+                raised: $raised
             )
         }
         .buttonStyle(.card)
@@ -220,7 +238,6 @@ private struct TVPlatformGridLabel: View {
     let appearance: PlatformCardAppearanceOverride
     let snapshot: PlatformAppearanceSnapshot
     let catalogRevision: UInt
-    let usesSolidBackground: Bool
     @Binding var raised: Bool
     @Environment(\.isFocused) private var isFocused
 
@@ -245,7 +262,8 @@ private struct TVPlatformGridLabel: View {
             let headerHeight = min(52, max(44, height * 0.21))
             let arrowSize: CGFloat = 24
             let headerGap: CGFloat = 12
-            let wordmark = context.logoMode == .auto ? context.smallWordmark : nil
+            // Light artwork from a dark card can disappear on the white focus surface.
+            let wordmark = context.logoMode == .auto && !context.usesLightArtwork ? context.smallWordmark : nil
             let description = platform.descripiton.trimmingCharacters(in: .whitespacesAndNewlines)
 
             VStack(alignment: .leading, spacing: 0) {
@@ -264,7 +282,7 @@ private struct TVPlatformGridLabel: View {
                     Spacer(minLength: headerGap)
                     Image(systemName: "arrow.up.forward")
                         .font(.system(size: arrowSize, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(TVFullUISurface.focusForeground)
                         .frame(width: arrowSize)
                 }
                 .frame(height: wordmark == nil ? 44 : headerHeight)
@@ -275,15 +293,15 @@ private struct TVPlatformGridLabel: View {
                     if appearance.titleVisibility != .hidden {
                         Text(verbatim: platform.title)
                             .font(.system(size: 30, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(TVFullUISurface.focusForeground)
                             .lineLimit(1)
                     }
                     if !description.isEmpty {
                         Text(verbatim: description)
                             .font(.system(size: 23, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.78))
-                            .lineSpacing(4)
-                            .lineLimit(height < 210 ? 1 : 2)
+                            .foregroundStyle(TVFullUISurface.focusForeground)
+                            .lineLimit(height < 220 ? 1 : 2)
+                            .tvReadableCopy()
                     }
                 }
             }
@@ -291,10 +309,9 @@ private struct TVPlatformGridLabel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, inset)
             .padding(.vertical, verticalInset)
-            .background(usesSolidBackground
-                        ? AnyShapeStyle(Color("sl-background", bundle: nil)) : AnyShapeStyle(.thinMaterial))
+            .background(TVFullUISurface.focusFill)
         }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, .light)
     }
 }
 

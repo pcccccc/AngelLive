@@ -77,6 +77,12 @@ public enum ApiManager {
     }
 
     public static func fetchLastestLiveInfo(liveModel: LiveModel) async throws -> LiveModel {
+        if DirectStreamPlatformIdentity.isDirectStream(liveModel.liveType) {
+            // Local IDs need neither runtime warmup retries nor logging of user-supplied titles.
+            return try await LiveParseJSPlatformManager.getLiveLastestInfo(
+                platform: DirectStreamPlatformIdentity.platform, roomId: liveModel.roomId, userId: liveModel.userId
+            )
+        }
         Logger.debug("[ApiManager] fetchLastestLiveInfo: \(liveModel.userName) liveType=\(liveModel.liveType.rawValue) roomId=\(liveModel.roomId)", category: .network)
         guard let platform = SandboxPluginCatalog.platform(for: liveModel.liveType) else {
             Logger.warning("[ApiManager] fetchLastestLiveInfo: SandboxPluginCatalog.platform 返回 nil, liveType=\(liveModel.liveType.rawValue)", category: .network)

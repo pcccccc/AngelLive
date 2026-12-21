@@ -62,15 +62,60 @@ public enum M3UPlaylistParser {
 
     private static let playableSchemes: Set<String> = ["http", "https"]
 
-    /// 去掉 BOM 与前导空白后是否以 `#EXTM3U` 开头。只看内容，不看扩展名。
+    // IPTV 也有自定义的 #EXT-X- 指令，只匹配独立行上的完整 HLS 标签名。
+    private static let hlsTags: Set<String> = [
+        "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-DISCONTINUITY-SEQUENCE",
+        "#EXT-X-ENDLIST", "#EXT-X-PLAYLIST-TYPE", "#EXT-X-I-FRAMES-ONLY", "#EXT-X-BYTERANGE",
+        "#EXT-X-DISCONTINUITY", "#EXT-X-KEY", "#EXT-X-MAP", "#EXT-X-PROGRAM-DATE-TIME",
+        "#EXT-X-DATERANGE", "#EXT-X-GAP", "#EXT-X-BITRATE", "#EXT-X-PART", "#EXT-X-PART-INF",
+        "#EXT-X-SERVER-CONTROL", "#EXT-X-SKIP", "#EXT-X-PRELOAD-HINT", "#EXT-X-RENDITION-REPORT",
+        "#EXT-X-MEDIA", "#EXT-X-STREAM-INF", "#EXT-X-I-FRAME-STREAM-INF", "#EXT-X-SESSION-DATA",
+        "#EXT-X-SESSION-KEY", "#EXT-X-CONTENT-STEERING", "#EXT-X-INDEPENDENT-SEGMENTS",
+        "#EXT-X-START", "#EXT-X-DEFINE", "#EXT-X-VERSION"
+    ]
+
+    /// 兼容已有订阅入口，只把频道列表交给播放列表平台。
     public static func looksLikePlaylist(_ data: Data) -> Bool {
-        let prefix = data.prefix(64)
-        var bytes = Array(prefix)
-        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { bytes.removeFirst(3) }
-        while let first = bytes.first, first == 0x20 || first == 0x09 || first == 0x0A || first == 0x0D {
-            bytes.removeFirst()
+        looksLikeChannelPlaylist(data)
+    }
+
+    public static func looksLikeHLSStream(_ data: Data) -> Bool {
+        kind(of: data) == .hls
+    }
+
+    public static func looksLikeChannelPlaylist(_ data: Data) -> Bool {
+        kind(of: data) == .channels
+    }
+
+    enum Kind { case hls, channels }
+
+    /// 标签均为 ASCII，按字节定位，避免要求探测前缀恰好在多字节字符边界结束。
+    static func kind(of data: Data) -> Kind? {
+        guard hasHeader(data) else { return nil }
+        var remaining = data[...]
+        while let newline = remaining.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+            remaining = remaining[(newline + 1)...].drop(while: isWhitespace)
+            if isHLSTag(remaining) { return .hls }
         }
-        return bytes.starts(with: Array("#EXTM3U".utf8))
+        return .channels
+    }
+
+    private static func isWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    private static func hasHeader(_ data: Data) -> Bool {
+        let payload = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data
+        let body = payload.drop(while: isWhitespace)
+        let header = "#EXTM3U".utf8
+        guard body.starts(with: header) else { return false }
+        return body.dropFirst(header.count).first.map(isWhitespace) ?? true
+    }
+
+    private static func isHLSTag<Bytes: Collection>(_ line: Bytes) -> Bool where Bytes.Element == UInt8 {
+        guard line.starts(with: "#EXT-X-".utf8) else { return false }
+        let tag = line.prefix { $0 != UInt8(ascii: ":") && $0 != 0x0A && $0 != 0x0D }
+        return hlsTags.contains(String(decoding: tag, as: UTF8.self).trimmingCharacters(in: .whitespaces))
     }
 
     /// UTF-8 严格解码，失败回退 GB18030；仍失败不做静默乱码解析。
@@ -91,7 +136,7 @@ public enum M3UPlaylistParser {
 
     public static func parse(_ data: Data) throws -> M3UPlaylist {
         guard data.count <= maxByteCount else { throw M3UPlaylistError.tooLarge }
-        guard looksLikePlaylist(data) else { throw M3UPlaylistError.notPlaylist }
+        guard hasHeader(data) else { throw M3UPlaylistError.notPlaylist }
         return try parse(text: decodeText(data))
     }
 
@@ -113,16 +158,18 @@ public enum M3UPlaylistParser {
             pendingHeaders = [:]
         }
 
-        for rawLine in text.split(whereSeparator: \.isNewline) {
+        let body = text.first == "\u{FEFF}" ? text.dropFirst() : text[...]
+        for rawLine in body.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
 
             if !sawHeader {
-                guard line.hasPrefix("#EXTM3U") else { throw M3UPlaylistError.notPlaylist }
+                guard line.prefix(while: { !$0.isWhitespace }) == "#EXTM3U" else { throw M3UPlaylistError.notPlaylist }
                 sawHeader = true
                 continue
             }
 
+            if isHLSTag(line.utf8) { throw M3UPlaylistError.notPlaylist }
             if line.hasPrefix("#EXTINF:") {
                 pending = parseExtInf(String(line.dropFirst("#EXTINF:".count)))
                 continue

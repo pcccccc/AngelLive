@@ -25,6 +25,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>simplelive</string>
+				<string>angellive</string>
 			</array>
 		</dict>
 	</array>

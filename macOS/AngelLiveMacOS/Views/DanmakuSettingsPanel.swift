@@ -10,38 +10,11 @@ import AngelLiveCore
 
 struct DanmakuSettingsPanel: View {
     @Bindable var viewModel: RoomInfoViewModel
-    var usesFullUI = false
-    @Environment(\.dismiss) private var dismiss
-
-    @ViewBuilder private func numericValue(_ text: Text) -> some View {
-        if usesFullUI {
-            text.monospacedDigit()
-        } else {
-            text
-        }
-    }
-
     var body: some View {
-        if usesFullUI {
-            settingsForm
-                .macSettingsPage("弹幕设置")
-                .macSettingsSheetPresentation()
-                .frame(minWidth: 460, idealWidth: 500, minHeight: 480, idealHeight: 540)
-        } else {
-            VStack(spacing: 0) {
-                ZStack {
-                    Text("弹幕设置")
-                        .font(.headline)
-                    HStack {
-                        PanelCloseButton { dismiss() }
-                        Spacer()
-                    }
-                }
-                .padding()
-                settingsForm
-            }
-            .frame(minWidth: 380, minHeight: 420)
-        }
+        settingsForm
+            .macSettingsPage("弹幕设置")
+            .macSettingsSheetPresentation()
+            .frame(minWidth: 460, idealWidth: 500, minHeight: 480, idealHeight: 540)
     }
 
     private var settingsForm: some View {
@@ -59,7 +32,8 @@ struct DanmakuSettingsPanel: View {
                     HStack {
                         Text("字号")
                         Spacer()
-                        numericValue(Text("\(viewModel.danmuSettings.danmuFontSize) pt"))
+                        Text("\(viewModel.danmuSettings.danmuFontSize) pt")
+                            .monospacedDigit()
                             .foregroundColor(.secondary)
                     }
                     Slider(value: Binding(
@@ -78,7 +52,8 @@ struct DanmakuSettingsPanel: View {
                     HStack {
                         Text("透明度")
                         Spacer()
-                        numericValue(Text(String(format: "%.1f", viewModel.danmuSettings.danmuAlpha)))
+                        Text(String(format: "%.1f", viewModel.danmuSettings.danmuAlpha))
+                            .monospacedDigit()
                             .foregroundColor(.secondary)
                     }
                     Slider(value: $viewModel.danmuSettings.danmuAlpha, in: 0.1...1.0, step: 0.1)
@@ -110,12 +85,10 @@ struct DanmakuSettingsPanel: View {
                     viewModel.applyDanmuSettings()
                 }
 
-                if usesFullUI {
-                    Picker("弹幕避让", selection: $viewModel.danmuSettings.avoidanceMode) {
-                        ForEach(DanmakuAvoidanceMode.allCases) { mode in
-                            Text(mode.title)
-                                .tag(mode)
-                        }
+                Picker("弹幕避让", selection: $viewModel.danmuSettings.avoidanceMode) {
+                    ForEach(DanmakuAvoidanceMode.allCases) { mode in
+                        Text(mode.title)
+                            .tag(mode)
                     }
                 }
             }
@@ -125,6 +98,6 @@ struct DanmakuSettingsPanel: View {
             }
         }
         .formStyle(.grouped)
-        .modifier(MacFullUIFormControls(usesFullUI: usesFullUI))
+        .modifier(MacFullUIFormControls())
     }
 }

@@ -57,7 +57,8 @@ struct MacPlayerLoadingScreen: View {
                 .lineLimit(1)
 
             if showsTitle {
-                TranslatedRoomTitle(room.roomTitle.orDash)
+                Text(verbatim: room.macPlayerSubtitle)
+                    .roomTitleTranslationTask(room.roomTitle, enabled: !room.isHostProvided)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(2)

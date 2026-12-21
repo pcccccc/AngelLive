@@ -106,7 +106,7 @@ struct SettingsButton: View {
         }
         .roomPlayerSheet(isPresented: $showDLNAPicker, initialDetent: .medium) {
             if let resource = viewModel.dlnaCastResource {
-                DLNADevicePickerSheet(resource: resource, usesFullUI: true)
+                DLNADevicePickerSheet(resource: resource)
             }
         }
         .roomPlayerSheet(isPresented: $showTimerPicker, initialDetent: .height(timerManager.isTimerActive ? 565 : 470)) {

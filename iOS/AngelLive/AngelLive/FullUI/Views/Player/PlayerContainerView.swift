@@ -431,7 +431,7 @@ struct PlayerContentView: View {
             .task(id: "\(playURL.absoluteString)_\(viewModel.selectedPlayerKernel.rawValue)") { @MainActor in
                 guard !Task.isCancelled, viewModel.currentPlayURL == playURL else { return }
                 Logger.debug(
-                    "[PlayerFlow] player task start, kernel=\(viewModel.selectedPlayerKernel.rawValue), url=\(compactURL(playURL))",
+                    "[PlayerFlow] player task start, kernel=\(viewModel.selectedPlayerKernel.rawValue)",
                     category: .player
                 )
                 detectedVideoSize = nil
@@ -449,7 +449,7 @@ struct PlayerContentView: View {
                 #endif
             }
             .onChange(of: playURL) { _, _ in
-                Logger.debug("[PlayerFlow] playURL changed -> \(compactURL(playURL)), reset detect states", category: .player)
+                Logger.debug("[PlayerFlow] playURL changed, reset detect states", category: .player)
                 // 切换视频时重置为默认 16:9 比例并重新检测
                 if !keepsPortraitLayoutWhileDetecting {
                     videoAspectRatio = 16.0 / 9.0
@@ -581,7 +581,7 @@ struct PlayerContentView: View {
         if playerLayer.isPictureInPictureActive {
             playerLayer.pipStop(restoreUserInterface: true)
         } else {
-            if viewModel.danmuSettings.avoidanceMode == .personPriority,
+            if viewModel.supportsDanmu, viewModel.danmuSettings.avoidanceMode == .personPriority,
                viewModel.danmuSettings.showDanmu, !isVerticalLiveMode {
                 pictureInPicturePreparation = UUID()
             }
@@ -675,7 +675,8 @@ struct PlayerContentView: View {
     }
 
     private func updateDanmakuKSPresentation(from layer: KSPlayerLayer) {
-        guard viewModel.danmuSettings.showDanmu, viewModel.danmuSettings.avoidanceMode != .off else { return }
+        guard viewModel.supportsDanmu, viewModel.danmuSettings.showDanmu,
+              viewModel.danmuSettings.avoidanceMode != .off else { return }
         if pictureInPicturePreparation != nil, layer.isPictureInPictureActive { pictureInPicturePreparation = nil }
         let mode = PlayerVideoGeometry.danmakuDisplayMode(for: layer.player.contentMode)
         if danmakuKSDisplayMode != mode { danmakuKSDisplayMode = mode }
@@ -791,12 +792,6 @@ struct PlayerContentView: View {
         if playerModel.url != playURL {
             playerModel.url = playURL
         }
-    }
-
-    private func compactURL(_ url: URL?) -> String {
-        guard let url else { return "nil" }
-        let host = url.host ?? "unknown-host"
-        return "\(host)\(url.path)"
     }
 
     #if canImport(KSPlayer)

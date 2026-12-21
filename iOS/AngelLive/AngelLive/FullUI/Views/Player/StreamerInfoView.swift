@@ -26,14 +26,32 @@ struct StreamerInfoView: View {
         favoriteModel.isFavorited(room: viewModel.currentRoom)
     }
 
+    private var favoriteLabel: LocalizedStringKey {
+        if viewModel.currentRoom.isDirectStreamRoom { return isFavorited ? "已收藏" : "收藏" }
+        return isFavorited ? "已关注" : "关注"
+    }
+
+    private var favoriteHint: LocalizedStringKey {
+        if viewModel.currentRoom.isDirectStreamRoom { return isFavorited ? "取消收藏直链" : "收藏直链" }
+        return isFavorited ? "取消关注主播" : "关注主播"
+    }
+
     var body: some View {
+        let room = viewModel.currentRoom
+        let title = room.roomTitle.trimmingCharacters(in: .whitespacesAndNewlines).orDash
         VStack(alignment: .leading, spacing: 8) {
-            TranslatedRoomTitle(viewModel.currentRoom.roomTitle.trimmingCharacters(in: .whitespacesAndNewlines).orDash)
-                .font(.headline)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+            Group {
+                if room.isDirectStreamRoom {
+                    Text(verbatim: title)
+                } else {
+                    TranslatedRoomTitle(title)
+                }
+            }
+            .font(.headline)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
 
             // 主播信息行
             HStack(spacing: 8) {
@@ -60,11 +78,11 @@ struct StreamerInfoView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("主播详情")
+                .accessibilityLabel(room.isDirectStreamRoom ? "直链详情" : "主播详情")
                 .padding(.trailing, -4)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(viewModel.currentRoom.userName.orDash)
+                    Text(room.isDirectStreamRoom ? DirectStreamPlatformIdentity.displayName : room.userName.orDash)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
 
@@ -73,7 +91,7 @@ struct StreamerInfoView: View {
 
                 Spacer(minLength: 0)
 
-                if let status = viewModel.danmakuConnectionStatus {
+                if viewModel.supportsDanmu, let status = viewModel.danmakuConnectionStatus {
                     Label {
                         Text(status.title)
                     } icon: {
@@ -99,7 +117,7 @@ struct StreamerInfoView: View {
                                           variant: .fill, color: .white)
                                 .accessibilityHidden(true)
                         }
-                        Text(isFavorited ? "已关注" : "关注")
+                        Text(favoriteLabel)
                     }
                     .font(.footnote.weight(.semibold))
                     .lineLimit(1)
@@ -114,8 +132,8 @@ struct StreamerInfoView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isFavorited ? "已关注" : "关注")
-                .accessibilityHint(isFavorited ? "取消关注主播" : "关注主播")
+                .accessibilityLabel(favoriteLabel)
+                .accessibilityHint(favoriteHint)
                 .changeEffect(
                     .spray(origin: UnitPoint(x: 0.5, y: 0.5)) {
                         Image(systemName: isFavorited ? "heart.fill" : "heart.slash.fill")
@@ -140,9 +158,7 @@ struct StreamerInfoView: View {
         Circle()
             .fill(Color.gray.opacity(0.3))
             .overlay(
-                KubaiLineIcon(.userRound, progress: 0, size: 18, strokeWidth: 2.0, variant: .fill,
-                              color: .white.opacity(0.8))
-                    .accessibilityHidden(true)
+                FullUIPlayerChrome.avatarPlaceholder(for: viewModel.currentRoom, size: 18, color: .white.opacity(0.8))
             )
     }
 

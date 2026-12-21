@@ -335,7 +335,9 @@ nonisolated struct FullRoomImport: Sendable {
     static func availablePlatforms(installedPluginIDs: [String]? = nil) async -> [LiveParseJSPlatform] {
         let pluginState = LiveParsePlugins.shared.storage.loadState()
         return SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedPluginIDs).filter {
-            !PlaylistPlatformIdentity.isPlaylist($0.liveType) && pluginState.plugins[$0.pluginId]?.enabled != false
+            !PlaylistPlatformIdentity.isPlaylist($0.liveType)
+                && !DirectStreamPlatformIdentity.isDirectStream($0.liveType)
+                && pluginState.plugins[$0.pluginId]?.enabled != false
         }
     }
 

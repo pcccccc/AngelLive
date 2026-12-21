@@ -221,7 +221,8 @@ private struct MacRoomSwitcherRow: View {
                         Text(failureMessage)
                             .foregroundStyle(.red)
                     } else {
-                        TranslatedRoomTitle(room.roomTitle.orDash)
+                        Text(verbatim: room.macPlayerSubtitle)
+                            .roomTitleTranslationTask(room.roomTitle, enabled: !room.isHostProvided)
                             .foregroundStyle(.secondary)
                     }
                 }

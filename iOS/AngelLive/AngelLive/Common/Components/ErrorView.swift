@@ -16,7 +16,6 @@ enum ErrorViewPresentationStyle {
 
 /// 全局错误提示视图
 struct ErrorView: View {
-    @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
     let style: ErrorViewPresentationStyle
     let title: String
     let message: String
@@ -34,17 +33,9 @@ struct ErrorView: View {
     let onLogin: (() -> Void)?
 
     @State private var showingDetailSheet = false
-    @State private var showingCookieDebugView = false
     @State private var showingSupportDiagnostics = false
-    @ObservedObject private var syncService = PlatformCredentialSyncService.shared
     @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
-    @Environment(\.fullUIWindowContext) private var fullUIWindowContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    /// 是否有任何平台已登录
-    private var isAnyPlatformLoggedIn: Bool {
-        syncService.loggedInByPluginId.values.contains(true)
-    }
 
     init(
         style: ErrorViewPresentationStyle = .error,
@@ -82,17 +73,13 @@ struct ErrorView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let isFullUI = fullUIWindowContext != nil
-            let usesWideLayout = isFullUI
-                ? horizontalSizeClass == .regular
-                : UIDevice.current.userInterfaceIdiom == .pad
-            let isPadLandscape = usesWideLayout && geometry.size.width > geometry.size.height
+            let isPadLandscape = horizontalSizeClass == .regular && geometry.size.width > geometry.size.height
 
             ZStack {
                 // 使用系统背景色，确保与应用主题一致
                 Color(UIColor.systemBackground).ignoresSafeArea()
 
-                if isFullUI, case .empty(let symbolName, _) = style,
+                if case .empty(let symbolName, _) = style,
                    !hasVisibleActions, (qrCodeURL ?? "").isEmpty {
                     FullUIEmptyStateView(
                         sfSymbol: symbolName, tone: fullUIEmptyTone(for: symbolName), surface: .page,
@@ -114,23 +101,10 @@ struct ErrorView: View {
                 curlCommand: curlCommand
             )
         }
-        .roomPlayerSheet(isPresented: $showingCookieDebugView) {
-            // 调试视图已随旧服务删除
-            Text("调试视图不可用")
-        }
         .roomPlayerSheet(isPresented: $showingSupportDiagnostics) {
             NavigationStack {
                 SupportDiagnosticsView()
-                    .toolbar {
-                        if !usesPlayerSheets {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("关闭") {
-                                    showingSupportDiagnostics = false
-                                }
-                            }
-                        }
-                    }
-                    .playerSheetNavigationWhenPresented(Text("问题诊断与反馈"))
+                    .playerSheetNavigation(Text("问题诊断与反馈")) { showingSupportDiagnostics = false }
             }
         }
     }
@@ -139,7 +113,6 @@ struct ErrorView: View {
 // MARK: - 错误详情弹窗
 
 struct ErrorDetailSheet: View {
-    @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
     let title: String
     let message: String
     let detailMessage: String
@@ -150,133 +123,31 @@ struct ErrorDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if usesPlayerSheets {
-                    List {
-                        Section("错误信息") {
-                            Text(title).font(.headline)
-                            Text(message)
-                        }
-                        if let curlCommand, !curlCommand.isEmpty {
-                            Section("CURL 调试命令") {
-                                Text(curlCommand).font(.caption.monospaced()).textSelection(.enabled)
-                                Button("复制", systemImage: "doc.on.doc") {
-                                    UIPasteboard.general.string = curlCommand
-                                    showCopiedAlert = true
-                                }
-                            }
-                        }
-                        Section("详细信息") {
-                            Text(detailMessage).font(.caption.monospaced()).textSelection(.enabled)
-                        }
-                    }
-                    .listStyle(.insetGrouped)
-                } else {
-                    legacyDetails
+            List {
+                Section("错误信息") {
+                    Text(title).font(.headline)
+                    Text(message)
                 }
-            }
-            .navigationTitle("错误详情")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !usesPlayerSheets {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") {
-                            dismiss()
+                if let curlCommand, !curlCommand.isEmpty {
+                    Section("CURL 调试命令") {
+                        Text(curlCommand).font(.caption.monospaced()).textSelection(.enabled)
+                        Button("复制", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = curlCommand
+                            showCopiedAlert = true
                         }
                     }
                 }
+                Section("详细信息") {
+                    Text(detailMessage).font(.caption.monospaced()).textSelection(.enabled)
+                }
             }
-            .playerSheetNavigationWhenPresented(Text("错误详情"))
+            .listStyle(.insetGrouped)
+            .playerSheetNavigation(Text("错误详情")) { dismiss() }
             .alert("已复制", isPresented: $showCopiedAlert) {
                 Button("好的", role: .cancel) {}
             } message: {
                 Text("CURL 命令已复制到剪贴板")
             }
-        }
-    }
-
-    private var legacyDetails: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // 错误标题
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("错误信息")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Text(title)
-                        .font(.title3.bold())
-                    Text(message)
-                        .font(.body)
-                        .foregroundColor(.secondary)
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemBackground))
-                .cornerRadius(12)
-
-                // CURL 命令（如果有）
-                if let curlCommand = curlCommand, !curlCommand.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("CURL 调试命令")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-
-                            Spacer()
-
-                            Button(action: {
-                                UIPasteboard.general.string = curlCommand
-                                showCopiedAlert = true
-                            }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "doc.on.doc")
-                                        .font(.system(size: 13))
-                                    Text("复制")
-                                        .font(.system(size: 14, weight: .medium))
-                                }
-                                .foregroundColor(.accentColor)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(Color.accentColor.opacity(0.1))
-                                .cornerRadius(8)
-                            }
-                        }
-
-                        Text(curlCommand)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(Color(.tertiarySystemBackground))
-                            .cornerRadius(8)
-
-                        Text("提示：复制此命令到终端执行可以复现请求")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground))
-                    .cornerRadius(12)
-                }
-
-                // 详细信息
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("详细信息")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-
-                    Text(detailMessage)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemBackground))
-                .cornerRadius(12)
-            }
-            .padding()
         }
     }
 }
@@ -405,7 +276,7 @@ private extension ErrorView {
     var hasVisibleActions: Bool {
         (showDismiss && onDismiss != nil)
             || (supportDiagnosticsEnabled && isErrorStyle)
-            || showLoginButton
+            || (showLoginButton && onLogin != nil)
             || (showRetry && onRetry != nil)
             || (showDetailButton && detailMessage?.isEmpty == false)
     }
@@ -467,69 +338,24 @@ private extension ErrorView {
             .buttonStyle(.plain)
         }
 
-        if showLoginButton {
-            if supportDiagnosticsEnabled {
-                // FullUI always opens the current platform's account management action.
-                if let onLogin = onLogin {
-                    Button(action: onLogin) {
-                        HStack(spacing: 6) {
-                            KubaiLineIcon(.userRoundCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
-                                .accessibilityHidden(true)
-                            Text("管理账号")
-                                .font(.system(size: 16, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(
-                            Capsule()
-                                .fill(Color.green)
-                        )
-                    }
-                    .buttonStyle(.plain)
+        if showLoginButton, let onLogin {
+            Button(action: onLogin) {
+                HStack(spacing: 6) {
+                    KubaiLineIcon(.userRoundCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
+                        .accessibilityHidden(true)
+                    Text("管理账号")
+                        .font(.system(size: 16, weight: .semibold))
                 }
-            } else if isAnyPlatformLoggedIn {
-                // ShellUI legacy behavior: keep the existing logged-in path.
-                Button(action: {
-                    showingCookieDebugView = true
-                }) {
-                    HStack(spacing: 6) {
-                        KubaiLineIcon(.circleCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
-                            .accessibilityHidden(true)
-                        Text("查看官方页面")
-                            .font(.system(size: 16, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(
-                        Capsule()
-                            .fill(Color.blue)
-                    )
-                }
-                .buttonStyle(.plain)
-            } else if let onLogin = onLogin {
-                // ShellUI legacy behavior: keep the existing login path.
-                Button(action: onLogin) {
-                    HStack(spacing: 6) {
-                        KubaiLineIcon(.userRoundCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
-                            .accessibilityHidden(true)
-                        Text("去登录")
-                            .font(.system(size: 16, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(
-                        Capsule()
-                            .fill(Color.green)
-                    )
-                }
-                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(
+                    Capsule()
+                        .fill(Color.green)
+                )
             }
+            .buttonStyle(.plain)
         }
 
         if supportDiagnosticsEnabled, isErrorStyle {
@@ -674,7 +500,6 @@ extension ErrorView {
             errorCode: errorCode,
             detailMessage: detailMessage,
             curlCommand: curlCommand,
-            qrCodeURL: "https://github.com/pcccccc/SimpleLiveTVOS",
             showDismiss: true,
             showRetry: onRetry != nil,
             showDetailButton: hasDetail,
@@ -740,7 +565,7 @@ extension ErrorView {
         title: "播放遇到问题",
         message: "该直播需要登录才能观看。",
         errorCode: "AUTH_REQUIRED",
-        qrCodeURL: "https://github.com/pcccccc/SimpleLiveTVOS",
+        qrCodeURL: "https://help.example.invalid",
         showDismiss: true,
         showRetry: false,
         onDismiss: {}

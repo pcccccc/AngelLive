@@ -141,7 +141,6 @@ struct PlaylistEditorView: View {
     }
 
     let mode: Mode
-    var onFinished: () -> Void = {}
 
     @Environment(PluginSourceManager.self) private var pluginSourceManager
     @Environment(\.dismiss) private var dismiss
@@ -151,7 +150,7 @@ struct PlaylistEditorView: View {
     @State private var iconURL: String
     @State private var preview: PlaylistPreview?
     @State private var previewError: String?
-    @State private var isLoadingPreview = false
+    @State private var previewRequest: String?
     @State private var iconState: IconState = .none
     @State private var iconRevision: UInt = 0
     @State private var isSaving = false
@@ -160,13 +159,15 @@ struct PlaylistEditorView: View {
     @State private var status: PlaylistRefreshStatus?
     @State private var actionTask: Task<Void, Never>?
 
-    init(mode: Mode, onFinished: @escaping () -> Void = {}) {
+    init(mode: Mode, initialPreview: PlaylistPreview? = nil) {
         self.mode = mode
-        self.onFinished = onFinished
         switch mode {
         case .add(let sourceURL):
-            _sourceURL = State(initialValue: sourceURL)
-            _name = State(initialValue: "")
+            let address = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            _sourceURL = State(initialValue: address)
+            _preview = State(initialValue: initialPreview)
+            _previewRequest = State(initialValue: initialPreview == nil && !address.isEmpty ? address : nil)
+            _name = State(initialValue: initialPreview?.title ?? "")
             _iconURL = State(initialValue: "")
         case .edit(let instance):
             _sourceURL = State(initialValue: instance.sourceURL)
@@ -183,6 +184,7 @@ struct PlaylistEditorView: View {
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedIcon: String { iconURL.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedSource: String { sourceURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isLoadingPreview: Bool { previewRequest != nil }
 
     /// 编辑时只有地址变化才需要重新解析。
     private var sourceChanged: Bool {
@@ -224,13 +226,14 @@ struct PlaylistEditorView: View {
                     .textContentType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .onSubmit { Task { await loadPreview() } }
+                    .submitLabel(.go)
+                    .onSubmit(requestPreview)
                 if let previewError {
                     FullUIPluginSourceErrorCard(title: "无法读取播放列表", message: previewError)
-                    Button("重试", systemImage: "arrow.clockwise") {
-                        Task { await loadPreview() }
-                    }
-                    .disabled(isLoadingPreview)
+                }
+                if sourceChanged, !trimmedSource.isEmpty, preview == nil, !isLoadingPreview {
+                    Button(previewError == nil ? "读取预览" : "重试", systemImage: "arrow.clockwise", action: requestPreview)
+                        .disabled(isSaving || isRefreshing)
                 }
             } header: {
                 Text("地址")
@@ -316,14 +319,16 @@ struct PlaylistEditorView: View {
         }
         .interactiveDismissDisabled(isSaving)
         .task {
-            if editingInstance == nil {
-                await loadPreview()
-            } else if let editingInstance {
+            if let editingInstance {
                 status = await PlaylistPlatformService.shared.status(instanceID: editingInstance.id)
             }
         }
+        .task(id: previewRequest) {
+            if let previewRequest { await loadPreview(for: previewRequest) }
+        }
         .task(id: trimmedIcon) { await loadIcon() }
-        .onChange(of: sourceURL) { _, _ in
+        .onChange(of: trimmedSource) { _, _ in
+            previewRequest = nil
             preview = nil
             previewError = nil
         }
@@ -333,7 +338,7 @@ struct PlaylistEditorView: View {
     private var previewSummary: String {
         if isLoadingPreview { return "正在读取播放列表…" }
         if let preview { return "\(preview.channelCount) 个频道 · \(preview.groupCount) 个分组" }
-        if let status, let count = status.channelCount {
+        if !sourceChanged, let status, let count = status.channelCount {
             var text = "\(count) 个频道"
             if let fetchedAt = status.fetchedAt {
                 text += " · " + PlaylistIconCache.updatedText(fetchedAt)
@@ -354,12 +359,17 @@ struct PlaylistEditorView: View {
 
     // MARK: Actions
 
-    private func loadPreview() async {
-        guard !trimmedSource.isEmpty else { return }
-        let requestedSource = trimmedSource
-        isLoadingPreview = true
+    private func requestPreview() {
+        guard sourceChanged, !trimmedSource.isEmpty, preview == nil, !isLoadingPreview, !isSaving, !isRefreshing else { return }
+        previewRequest = trimmedSource
+    }
+
+    private func loadPreview(for requestedSource: String) async {
+        guard !Task.isCancelled, requestedSource == trimmedSource else { return }
         previewError = nil
-        defer { isLoadingPreview = false }
+        defer {
+            if !Task.isCancelled, previewRequest == requestedSource { previewRequest = nil }
+        }
         do {
             let loaded = try await PlaylistPlatformService.shared.preview(sourceURL: requestedSource)
             guard !Task.isCancelled, requestedSource == trimmedSource else { return }
@@ -429,7 +439,6 @@ struct PlaylistEditorView: View {
                 }
                 // ContentView refreshes the catalog from the store's change notification.
                 guard !Task.isCancelled else { return }
-                onFinished()
                 dismiss()
             } catch {
                 saveError = (error as? LocalizedError)?.errorDescription ?? "无法保存播放列表。"

@@ -168,16 +168,33 @@ struct TVFullPluginManagementView: View {
 
     private var hostPage: some View {
         TVPluginHostDataReader { page(host: $0) }
+            .onChange(of: readyAutoAction) { runPendingActionIfReady() }
     }
 
-    private func catalogIsEmpty(playlistCount: Int) -> Bool {
+    // Keep the request pending while a form, a detail cover or another installation owns the UI.
+    private var readyAutoAction: PluginManagementAutoAction? {
+        guard loadedCatalog, managementIsVisible, !operationInProgress,
+              !consentService.isPresenting, !pluginSourceManager.isManagementBusy else { return nil }
+        return appViewModel.pendingPluginManagementAction
+    }
+
+    private func runPendingActionIfReady() {
+        guard let action = readyAutoAction else { return }
+        appViewModel.pendingPluginManagementAction = nil
+        startOperation { await runAutoAction(action) }
+    }
+
+    private func catalogIsEmpty(personalSourceCount: Int) -> Bool {
         pluginSourceManager.sourceURLs.isEmpty && installedIDs.isEmpty &&
-            availableIDs.isEmpty && playlistCount == 0
+            availableIDs.isEmpty && personalSourceCount == 0
     }
 
     private func page(host: TVPluginHostData?) -> some View {
-        let playlistCount = host?.playlistCount ?? 0
-        let isEmpty = catalogIsEmpty(playlistCount: playlistCount)
+        let personalSourceCount = host?.personalSourceCount ?? 0
+        let isEmpty = catalogIsEmpty(personalSourceCount: personalSourceCount)
+        let personalOnly = personalSourceCount > 0 && pluginSourceManager.sourceURLs.isEmpty &&
+            installedIDs.isEmpty && availableIDs.isEmpty
+        let initialFocus: TVFullPluginFocus = isEmpty ? .addSource : (personalOnly ? .sources : catalogFocus)
         let blocked = showSources || showsConsent
         return GeometryReader { geometry in
             ZStack {
@@ -185,7 +202,7 @@ struct TVFullPluginManagementView: View {
                     catalog(host: host, isEmpty: isEmpty)
                     undoNotice
                 }
-                .defaultFocus($focusedAction, isEmpty ? .addSource : catalogFocus)
+                .defaultFocus($focusedAction, initialFocus)
                 .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion),
                            value: deferredUninstall.pendingUninstallDeadline)
                 .disabled(blocked)
@@ -217,7 +234,7 @@ struct TVFullPluginManagementView: View {
         .onChange(of: deferredUninstall.pendingUninstallPluginId) { rebuildCatalog() }
         .onChange(of: deferredUninstall.pendingUninstallDeadline) { _, deadline in
             if deadline == nil, (focusedAction ?? lastManagementFocus) == .undo {
-                restoreManagementFocus(catalogIsEmpty(playlistCount: playlistCount) ? .addSource : focusToRestore)
+                restoreManagementFocus(isEmpty ? .addSource : focusToRestore)
             }
         }
         .onChange(of: showSources) { _, showing in
@@ -259,7 +276,7 @@ struct TVFullPluginManagementView: View {
                 VStack(alignment: .leading, spacing: TVPluginLayout.sectionSpacing) {
                     TVPluginManagementHeader(manager: pluginSourceManager, ids: installedIDs,
                         availableCount: availableCount, hasChecked: hasChecked, canStart: canStart,
-                        playlistCount: host?.playlistCount ?? 0, isEmpty: isEmpty, focus: $focusedAction,
+                        personalSourceCount: host?.personalSourceCount ?? 0, isEmpty: isEmpty, focus: $focusedAction,
                         summaryAction: performSummaryAction, sources: openSources, addSource: openAddSource)
                     if !availableIDs.isEmpty {
                         VStack(alignment: .leading, spacing: TVPluginLayout.headingSpacing) {
@@ -278,12 +295,13 @@ struct TVFullPluginManagementView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, TVPluginLayout.pageMargin)
                 .padding(.top, TVPluginLayout.topMargin)
-                .padding(.bottom, TVPluginLayout.pageMargin)
+                .padding(.bottom, TVPluginLayout.topMargin)
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollClipDisabled()
             if isEmpty {
-                TVPluginEmptyGuide(addSource: openAddSource, focus: $focusedAction)
+                TVPluginEmptyGuide(addSource: openAddSource, focus: $focusedAction,
+                    error: pluginSourceManager.errorMessage)
                     .disabled(!canStart)
             }
         }
@@ -347,9 +365,10 @@ struct TVFullPluginManagementView: View {
             } else if !failures.isEmpty {
                 TVPluginEmptyState(title: failures.count == pluginSourceManager.sourceURLs.count
                     ? "来源无法读取" : "部分来源无法读取", message: "请在来源中检查连接并刷新。")
+            } else if pluginSourceManager.sourceURLs.isEmpty {
+                TVPluginEmptyState(title: "已添加来源", message: "在「来源」中编辑直链和播放列表，或前往「平台」选择播放。")
             } else {
-                TVPluginEmptyState(title: "没有可安装的插件", message: pluginSourceManager.sourceURLs.isEmpty
-                    ? "选择上方的「添加来源」以发现插件。" : "可以在来源中刷新目录。")
+                TVPluginEmptyState(title: "没有可安装的插件", message: "可以在来源中刷新目录。")
             }
         }
     }
@@ -378,13 +397,8 @@ struct TVFullPluginManagementView: View {
             return
         }
         #endif
-        if let action = appViewModel.pendingPluginManagementAction {
-            appViewModel.pendingPluginManagementAction = nil
-            startOperation {
-                await reloadCatalog()
-                guard !Task.isCancelled else { return }
-                await runAutoAction(action)
-            }
+        if appViewModel.pendingPluginManagementAction != nil {
+            runPendingActionIfReady()
         } else {
             await reloadCatalog()
             guard !Task.isCancelled, focusedAction == nil || focusedAction == firstFocus else { return }
@@ -434,7 +448,7 @@ struct TVFullPluginManagementView: View {
     }
 
     private func openPlugin(_ id: String) {
-        guard !pluginSourceManager.installBatch.isRunning, !consentService.isPresenting else { return }
+        guard !operationInProgress, !pluginSourceManager.installBatch.isRunning, !consentService.isPresenting else { return }
         #if DEBUG
         if audit != nil {
             if pluginSourceManager.installedVersion(for: id) == nil { installPlugin(id) }
@@ -463,7 +477,7 @@ struct TVFullPluginManagementView: View {
     }
 
     private func openSources() {
-        guard !pluginSourceManager.isManagementBusy, !consentService.isPresenting else { return }
+        guard !operationInProgress, !pluginSourceManager.isManagementBusy, !consentService.isPresenting else { return }
         flushUninstall()
         withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) { showSources = true }
     }
@@ -480,6 +494,7 @@ struct TVFullPluginManagementView: View {
     }
 
     private func closeManagement() {
+        loadedCatalog = false
         consentService.endFullUIPresentation()
         flushUninstall()
         onClose()
@@ -657,10 +672,27 @@ struct TVFullPluginManagementView: View {
             await appViewModel.pluginSourceSyncService.performOneClickInstall(
                 pluginSourceManager: pluginSourceManager, pluginAvailability: pluginAvailability,
                 consentRequester: consentService)
-        case .deepLinkInstall(let input):
+        case .installFromDeepLink(let input):
+            let sourceName: String
+            if let url = URL(string: input), let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty {
+                sourceName = host
+            } else {
+                sourceName = "订阅口令"
+            }
+            let approved = await consentService.requestConsent(reason: .addingSubscriptionSource(url: sourceName))
+            guard !Task.isCancelled else { return }
+            guard approved else {
+                // A deep link can open management before its first catalog fetch.
+                if pluginSourceManager.remotePlugins.isEmpty && !pluginSourceManager.sourceURLs.isEmpty {
+                    await reloadCatalog()
+                }
+                return
+            }
             let added = await pluginSourceManager.addSourceFromInput(input)
-            guard !added.isEmpty else { return }
+            guard !Task.isCancelled, !added.isEmpty else { return }
             await pluginSourceManager.fetchAllSourceIndexes()
+            guard !Task.isCancelled else { return }
             let ids = pluginSourceManager.catalogPlugins(forSourceURLs: added)
                 .filter { pluginSourceManager.installedVersion(for: $0.id) == nil }
                 .map(\.id)
@@ -702,8 +734,9 @@ enum TVFullPluginFocus: Hashable {
     case installed(String), available(String)
     case detailAction, detailLogin, detailUninstall, detailInformation
     case source(String), playlist(UUID), playlistName, playlistIcon, playlistURL
+    case directStream(String), streamTitle, streamURL, saveOnly
     case sourceAdd, sourceRefresh, sourceDelete, sourceDeleteAll, sourceBack, sourceEdit
-    case inputField, inputAdd, inputCancel
+    case inputMode(UnifiedSourceInputMode), inputField, inputAdd, inputCancel
 }
 
 private struct TVFullPluginDetailView: View {
@@ -855,22 +888,22 @@ private struct TVFullPluginDetailView: View {
             if preferredFocus == .detailAction {
                 TVPluginConfirmRow(title: activity.map { canStop ? "\($0.title) · 停止" : $0.title } ?? primaryTitle,
                     symbol: primarySymbol, installation: activity, showsInstallationStop: canStop,
-                    inPluginDetail: true, action: primaryAction)
+                    action: primaryAction)
                     .focused($focus, equals: .detailAction)
                     .accessibilityIdentifier("plugins.detail.primary")
             }
             if canLogin {
-                TVPluginConfirmRow(title: "账号登录", symbol: "person.crop.circle", inPluginDetail: true) {
+                TVPluginConfirmRow(title: "账号登录", symbol: "person.crop.circle") {
                     showLogin = true
                 }
                 .focused($focus, equals: .detailLogin)
             }
             if hasInlineConsent {
-                TVPluginConfirmRow(title: "取消安装", symbol: "xmark", inPluginDetail: true, action: close)
+                TVPluginConfirmRow(title: "取消安装", symbol: "xmark", action: close)
             }
             if installed {
                 TVPluginConfirmRow(title: "卸载插件", symbol: "trash", confirmation: "再按一次卸载",
-                    destructive: true, disabled: manager.isManagementBusy, inPluginDetail: true,
+                    destructive: true, disabled: manager.isManagementBusy,
                     action: { uninstall(pluginID) })
                     .focused($focus, equals: .detailUninstall)
                     .accessibilityIdentifier("plugins.detail.uninstall")
@@ -1115,6 +1148,7 @@ private struct TVFullPluginSourcesDrawer: View {
     @Environment(AppState.self) private var appViewModel
     @State private var selectedSource: TVFullSourceSelection?
     @State private var selectedPlaylist: PlaylistInstance?
+    @State private var selectedStream: StreamBookmark?
     @State private var showAddSource = false
     @State private var playlists: [PlaylistInstance] = []
     @Namespace private var focusScope
@@ -1122,10 +1156,19 @@ private struct TVFullPluginSourcesDrawer: View {
     @State private var savedFocus: TVFullPluginFocus?
     private let rowFocusInset: CGFloat = 12
 
+    private var bookmarks: [StreamBookmark] {
+        isPreview ? [] : appViewModel.bookmarkService.bookmarks
+    }
+
+    private var drawerIsVisible: Bool {
+        selectedSource == nil && selectedPlaylist == nil && selectedStream == nil && !showAddSource
+    }
+
     private var initialFocus: TVFullPluginFocus {
         if isPreview { return .sourceBack }
         if let url = manager.sourceURLs.first { return .source(url) }
         if let playlist = playlists.first { return .playlist(playlist.id) }
+        if let stream = bookmarks.first { return .directStream(stream.id) }
         return manager.isManagementBusy ? .sourceBack : .sourceAdd
     }
 
@@ -1134,7 +1177,7 @@ private struct TVFullPluginSourcesDrawer: View {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    group("插件订阅源") {
+                    group("订阅源") {
                         if manager.sourceURLs.isEmpty { emptyGroup("尚未添加订阅源") }
                         ForEach(manager.sourceURLs, id: \.self) { url in
                             sourceRow(url)
@@ -1144,6 +1187,15 @@ private struct TVFullPluginSourcesDrawer: View {
                         if playlists.isEmpty { emptyGroup("尚未添加播放列表") }
                         ForEach(playlists) { instance in
                             playlistRow(instance)
+                        }
+                    }
+                    group(DirectStreamPlatformIdentity.displayName) {
+                        if !isPreview {
+                            TVSourceFormError(message: appViewModel.bookmarkService.syncError)
+                        }
+                        if bookmarks.isEmpty { emptyGroup("尚未添加直链") }
+                        ForEach(bookmarks) { stream in
+                            streamRow(stream)
                         }
                     }
                 }
@@ -1159,12 +1211,13 @@ private struct TVFullPluginSourcesDrawer: View {
         .tvStaticPanelSurface(cornerRadius: 28)
         .focusScope(focusScope)
         .defaultFocus($focus, initialFocus)
-        .tvFullUIBackCommand(enabled: selectedSource == nil && selectedPlaylist == nil && !showAddSource, perform: onClose)
+        .tvFullUIBackCommand(enabled: drawerIsVisible, perform: onClose)
         .onAppear {
             reloadPlaylists()
             restoreFocus()
         }
         .onChange(of: manager.sourceURLs) { recoverRemovedFocus() }
+        .onChange(of: bookmarks.map(\.id)) { recoverRemovedFocus() }
         .onReceive(
             NotificationCenter.default.publisher(for: .playlistInstancesDidChange).receive(on: RunLoop.main)
         ) { _ in
@@ -1181,6 +1234,10 @@ private struct TVFullPluginSourcesDrawer: View {
                 onClose: { if selectedPlaylist?.id == instance.id { selectedPlaylist = nil } })
                 .environment(appViewModel)
         }
+        .fullScreenCover(item: $selectedStream, onDismiss: restoreFocus) { stream in
+            TVDirectStreamEditView(bookmark: stream)
+                .environment(appViewModel)
+        }
         .fullScreenCover(isPresented: $showAddSource, onDismiss: restoreFocus) {
             TVFullPluginSourceInputView(onAdded: refreshCatalog)
                 .environment(appViewModel)
@@ -1189,20 +1246,20 @@ private struct TVFullPluginSourcesDrawer: View {
 
     private var header: some View {
         HStack(spacing: 16) {
-            Text("订阅来源")
+            Text("来源")
                 .font(.system(size: 34, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            control("刷新全部来源", symbol: "arrow.clockwise", target: .sourceRefresh, action: refreshAll)
+            control("刷新全部订阅源", symbol: "arrow.clockwise", target: .sourceRefresh, action: refreshAll)
                 .disabled(manager.isManagementBusy || manager.sourceURLs.isEmpty)
             control("添加来源", symbol: "plus", target: .sourceAdd) {
                 savedFocus = .sourceAdd
                 showAddSource = true
             }
             .disabled(isPreview || manager.isManagementBusy)
-            control("关闭订阅来源", symbol: "xmark", target: .sourceBack, action: onClose)
+            control("关闭来源", symbol: "xmark", target: .sourceBack, action: onClose)
         }
         .focusSection()
     }
@@ -1281,6 +1338,20 @@ private struct TVFullPluginSourcesDrawer: View {
         .accessibilityHint("查看播放列表详情")
     }
 
+    private func streamRow(_ bookmark: StreamBookmark) -> some View {
+        Button {
+            savedFocus = .directStream(bookmark.id)
+            selectedStream = bookmark
+        } label: {
+            rowLabel(title: bookmark.title, status: "直链", address: abbreviatedURL(bookmark.url),
+                failed: false, isFocused: focus == .directStream(bookmark.id))
+        }
+        .buttonStyle(TVPluginButtonStyle())
+        .focusEffectDisabled()
+        .focused($focus, equals: .directStream(bookmark.id))
+        .accessibilityHint("编辑或删除直链")
+    }
+
     private func rowLabel(title: String, status: String, address: String,
                           failed: Bool, isFocused: Bool) -> some View {
         let muted = isFocused ? TVFullUISurface.focusForeground.opacity(0.68) : .white.opacity(0.68)
@@ -1305,15 +1376,6 @@ private struct TVFullPluginSourcesDrawer: View {
         .padding(20)
     }
 
-    // Paths and query strings can include subscription credentials. Show only the origin in the drawer.
-    private func abbreviatedURL(_ value: String) -> String {
-        guard let url = URL(string: value), let scheme = url.scheme, let host = url.host(), !host.isEmpty else {
-            return "地址已隐藏"
-        }
-        let port = url.port.map { ":\($0)" } ?? ""
-        return "\(scheme)://\(host)\(port)/…"
-    }
-
     private func openSource(_ url: String) {
         savedFocus = .source(url)
         selectedSource = TVFullSourceSelection(id: url)
@@ -1328,14 +1390,14 @@ private struct TVFullPluginSourcesDrawer: View {
         switch savedFocus {
         case .source(let url): !manager.sourceURLs.contains(url)
         case .playlist(let id): !playlists.contains(where: { $0.id == id })
+        case .directStream(let id): !bookmarks.contains(where: { $0.id == id })
         default: false
         }
     }
 
     private func recoverRemovedFocus() {
         // Back can return to the drawer before a confirmed removal finishes.
-        guard selectedSource == nil, selectedPlaylist == nil, !showAddSource,
-              savedRowWasRemoved, focus == nil || focus == savedFocus else { return }
+        guard drawerIsVisible, savedRowWasRemoved, focus == nil || focus == savedFocus else { return }
         restoreFocus()
     }
 
@@ -1354,6 +1416,15 @@ private struct TVFullPluginSourcesDrawer: View {
     }
 }
 
+// Credentials may be embedded in the user info, path, query or fragment.
+private func abbreviatedURL(_ value: String) -> String {
+    guard let url = URL(string: value), let scheme = url.scheme, let host = url.host(), !host.isEmpty else {
+        return "地址已隐藏"
+    }
+    let port = url.port.map { ":\($0)" } ?? ""
+    return "\(scheme)://\(host)\(port)/…"
+}
+
 private struct TVFullSourceSelection: Identifiable { let id: String }
 
 private struct TVFullSourceDetailView: View {
@@ -1369,8 +1440,8 @@ private struct TVFullSourceDetailView: View {
         TVFullDualColumnLayout {
             VStack(alignment: .leading, spacing: TVPluginLayout.infoSpacing) {
                 Image(systemName: "link").font(.system(size: 72)).foregroundStyle(.secondary)
-                Text(URL(string: sourceURL)?.host() ?? sourceURL).font(TVFullUIType.panelTitle).lineLimit(1)
-                Text(sourceURL).font(TVFullUIType.body).foregroundStyle(.secondary)
+                Text(URL(string: sourceURL)?.host() ?? "订阅源").font(TVFullUIType.panelTitle).lineLimit(1)
+                Text(verbatim: abbreviatedURL(sourceURL)).font(TVFullUIType.body).foregroundStyle(.secondary)
                     .lineLimit(2).truncationMode(.middle).tvReadableCopy()
                 if case .failed(let reason) = manager.health(for: sourceURL) {
                     Text(TVPluginStatus.failureReason(reason)).font(TVFullUIType.body)
@@ -1445,7 +1516,7 @@ private struct TVPlaylistDetailView: View {
             VStack(alignment: .leading, spacing: TVPluginLayout.infoSpacing) {
                 Image(systemName: "list.and.film").font(.system(size: 72)).foregroundStyle(.secondary)
                 Text(instance.name).font(TVFullUIType.panelTitle).lineLimit(1)
-                Text(instance.sourceURL).font(TVFullUIType.body).foregroundStyle(.secondary)
+                Text(verbatim: abbreviatedURL(instance.sourceURL)).font(TVFullUIType.body).foregroundStyle(.secondary)
                     .lineLimit(2).truncationMode(.middle).tvReadableCopy()
                 if let count = status?.channelCount {
                     Text("\(count) 个频道").font(TVFullUIType.body).foregroundStyle(.secondary).monospacedDigit()
@@ -1500,7 +1571,6 @@ private struct TVPlaylistDetailView: View {
             do {
                 try await PlaylistInstanceStore.shared.removeAsync(id: instance.id)
                 await PlaylistPlatformService.shared.removeCache(instanceID: instance.id)
-                await appViewModel.pluginAvailability.checkAvailability()
                 onClose()
             } catch { message = PlaylistPlatformService.userMessage(for: error) }
         }
@@ -1512,7 +1582,6 @@ private struct TVPluginRemoteInputLayout<Form: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 64) {
-            TVPluginRemoteInputPanel()
             GeometryReader { geometry in
                 ScrollView {
                     form()
@@ -1521,6 +1590,7 @@ private struct TVPluginRemoteInputLayout<Form: View>: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollClipDisabled()
             }
+            TVPluginRemoteInputPanel()
         }
         .frame(maxWidth: 1440)
         .padding(.horizontal, TVPluginLayout.pageMargin)
@@ -1534,6 +1604,9 @@ private struct TVPluginRemoteInputLayout<Form: View>: View {
 
 private struct TVPluginRemoteInputPanel: View {
     @Environment(AppState.self) private var appViewModel
+    @Environment(\.scenePhase) private var scenePhase
+    private let side: CGFloat = 304
+    private let inset: CGFloat = 28
 
     var body: some View {
         let service = appViewModel.remoteInputService
@@ -1543,28 +1616,48 @@ private struct TVPluginRemoteInputPanel: View {
                 .foregroundStyle(.white)
                 .accessibilityAddTraits(.isHeader)
             if service.isRunning && !service.localIPAddress.isEmpty {
-                let urlString = "http://\(service.localIPAddress):\(service.port)/config?mode=plugins"
-                if let url = URL(string: urlString) {
-                    TVRenderedQRCode(payload: url.absoluteString)
-                        .accessibilityLabel("扫码用手机输入")
-                }
+                let urlString = "http://\(service.localIPAddress):\(service.port)/config"
+                TVRenderedQRCode(payload: urlString, side: side)
+                    .accessibilityLabel("扫码用手机输入")
                 Text(verbatim: urlString)
                     .font(TVFullUIType.cardMeta)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.62)
-                    .frame(maxWidth: 304)
-            } else {
+                    .tvReadableCopy(maxWidth: side, centered: true)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if service.isStarting {
                 ProgressView("正在启动远程输入…")
                     .font(TVFullUIType.cardMeta)
-                    .frame(width: 304, height: 304)
+                    .frame(width: side, height: side)
+            } else {
+                VStack(spacing: TVPluginLayout.actionSpacing) {
+                    Text("暂时无法扫码，请检查网络连接。")
+                        .font(TVFullUIType.cardMeta)
+                        .foregroundStyle(.secondary)
+                        .tvReadableCopy(maxWidth: side, centered: true)
+                    Button("重试", action: service.refreshNetworkAddressIfNeeded)
+                        .buttonStyle(TVFullUIPillButtonStyle(idleFill: TVFullUISurface.cardFill))
+                        .focusEffectDisabled()
+                }
+                .frame(width: side, height: side)
             }
         }
-        .padding(28)
-        .frame(width: 360)
-        .tvInnerGroupSurface(cornerRadius: 28)
+        .padding(inset)
+        .frame(width: side + 2 * inset)
+        .tvInnerGroupSurface(cornerRadius: 16 + inset)
+        .focusSection()
+        .onAppear { service.refreshNetworkAddressIfNeeded() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { service.refreshNetworkAddressIfNeeded() }
+        }
     }
+}
+
+@concurrent
+private func reservedPlaylistNames() async -> Set<String> {
+    Set(LiveParseJSPlatformManager.availablePlatforms
+        .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
+        .map(\.displayName))
 }
 
 private struct TVPlaylistEditView: View {
@@ -1599,12 +1692,12 @@ private struct TVPlaylistEditView: View {
                     TextField("图标地址（可选）", text: $icon).focused($focus, equals: .playlistIcon)
                 }
                 .disabled(isSaving)
-                if let message {
-                    Text(message).font(TVFullUIType.cardMeta).foregroundStyle(TVPluginLayout.failure).tvReadableCopy()
-                }
+                TVSourceFormError(message: message)
                 TVFullOperationRow(title: isSaving ? "保存中" : "保存", symbol: "checkmark",
-                    disabled: isSaving, action: save)
+                    isLoading: isSaving, isPrimary: true, action: save)
+                    .focused($focus, equals: .inputAdd)
                 TVFullOperationRow(title: "取消", symbol: "chevron.left", action: cancel)
+                    .focused($focus, equals: .inputCancel)
             }.focusSection()
         }
         .defaultFocus($focus, .playlistName)
@@ -1639,14 +1732,12 @@ private struct TVPlaylistEditView: View {
             defer { saveTask = nil }
             do {
                 let preview = source != instance.sourceURL ? try await PlaylistPlatformService.shared.preview(sourceURL: source) : nil
+                let reserved = await reservedPlaylistNames()
                 try Task.checkCancellation()
-                let reserved = Set(LiveParseJSPlatformManager.availablePlatforms
-                    .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }.map(\.displayName))
                 let updated = try await PlaylistInstanceStore.shared.updateAsync(id: instance.id, name: name,
                     iconURL: icon, sourceURL: source, reservedNames: reserved)
                 if let preview { await PlaylistPlatformService.shared.seed(preview, for: updated) }
                 if let icon = updated.iconURL, !icon.isEmpty { await PlaylistIconCache.fetch(iconURL: icon) }
-                await appViewModel.pluginAvailability.checkAvailability()
                 guard !Task.isCancelled else { return }
                 dismiss()
                 onSaved()
@@ -1658,199 +1749,316 @@ private struct TVPlaylistEditView: View {
     }
 }
 
-private struct TVFullPluginSourceInputView: View {
-    let onAdded: @MainActor () async -> Void
+private struct TVSourceFormError: View {
+    let message: String?
 
-    @Environment(AppState.self) private var appViewModel
+    var body: some View {
+        if let message, !message.isEmpty {
+            Text(message)
+                .font(TVFullUIType.cardMeta)
+                .foregroundStyle(TVPluginLayout.failure)
+                .tvReadableCopy()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct TVDirectStreamEditView: View {
+    let bookmark: StreamBookmark
     @Environment(\.dismiss) private var dismiss
-    @State private var inputURL = ""
-    @State private var inputTask: Task<Void, Never>?
-    @State private var localErrorMessage: String?
-    @State private var playlistPreview: PlaylistPreview?
-    @State private var playlistURL: String?
-    @State private var playlistName = ""
-    @State private var remoteName: String?
-    @State private var playlistIconURL = ""
-    @FocusState private var focusedField: TVFullPluginFocus?
+    @Environment(AppState.self) private var appViewModel
+    @State private var title: String
+    @State private var address: String
+    @State private var message: String?
+    @State private var changeTask: Task<Void, Never>?
+    @State private var isRemoving = false
+    @FocusState private var focus: TVFullPluginFocus?
 
-    private var trimmedURL: String {
-        inputURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    init(bookmark: StreamBookmark) {
+        self.bookmark = bookmark
+        _title = State(initialValue: bookmark.title)
+        _address = State(initialValue: bookmark.url)
     }
 
-    private var isProcessing: Bool { inputTask != nil }
+    private var isBusy: Bool { changeTask != nil }
+    private var isSaving: Bool { isBusy && !isRemoving }
+    private var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var url: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         TVPluginRemoteInputLayout {
-            inputColumn
+            VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
+                TVFullPluginSectionHeader(title: "编辑直链")
+                TextField("标题", text: $title)
+                    .focused($focus, equals: .streamTitle)
+                    .onSubmit { focus = .streamURL }
+                    .disabled(isBusy)
+                TextField("直链地址", text: $address)
+                    .focused($focus, equals: .streamURL)
+                    .onSubmit { focus = .inputAdd }
+                    .disabled(isBusy)
+                TVSourceFormError(message: message)
+                TVFullOperationRow(title: isSaving ? "保存中" : "保存", symbol: "checkmark",
+                    disabled: isRemoving || name.isEmpty || url.isEmpty, isLoading: isSaving,
+                    isPrimary: true, action: save)
+                    .focused($focus, equals: .inputAdd)
+                TVFullOperationRow(title: isBusy ? "返回" : "取消", symbol: "chevron.left", action: cancel)
+                    .focused($focus, equals: .inputCancel)
+                TVPluginConfirmRow(title: isRemoving ? "删除中" : "删除直链", symbol: "trash",
+                    confirmation: "再按一次删除直链", destructive: true, disabled: isBusy,
+                    action: remove)
+                    .focused($focus, equals: .sourceDelete)
+                    .padding(.top, TVPluginLayout.destructiveSpacing)
+            }
+            .focusSection()
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .defaultFocus($focus, .streamTitle)
         .interactiveDismissDisabled()
         .tvFullUIBackCommand(perform: cancel)
-        .defaultFocus($focusedField, playlistURL == nil ? .inputField : .playlistName)
-        .onDisappear { inputTask?.cancel() }
+        .onDisappear { changeTask?.cancel() }
         .onChange(of: appViewModel.remoteInputService.lastEvent?.id) {
-            guard !isProcessing, let event = appViewModel.remoteInputService.lastEvent else { return }
+            guard !isBusy, let event = appViewModel.remoteInputService.lastEvent else { return }
             switch event.field {
-            case .url:
-                if playlistURL != nil {
-                    playlistIconURL = event.value
-                } else {
-                    inputURL = event.value
-                }
+            case .url: address = event.value
+            case .title: title = event.value
             case .config:
-                if let url = event.url {
-                    if let playlistURL, playlistURL != url {
-                        self.playlistURL = nil
-                        playlistPreview = nil
-                        focusedField = .inputField
-                    }
-                    inputURL = url
-                }
-                if playlistName.isEmpty || playlistName == remoteName {
-                    remoteName = event.title
-                    playlistName = event.title ?? ""
-                }
-                localErrorMessage = nil
-            case .title:
-                playlistName = event.value
-            case .search, .cookie:
-                break
+                if let url = event.url { address = url }
+                if let value = event.title { title = value }
+            case .search, .cookie: return
             }
+            message = nil
         }
     }
 
-    @ViewBuilder
-    private var inputColumn: some View {
-        if let playlistURL {
-            playlistColumn(sourceURL: playlistURL)
-        } else {
-            sourceColumn
+    private func save() {
+        guard !isBusy, !name.isEmpty, !url.isEmpty else { return }
+        message = nil
+        changeTask = Task {
+            defer { changeTask = nil }
+            let classifier = UnifiedSourceInputClassifier(pluginSourceManager: appViewModel.pluginSourceManager)
+            let result = await classifier.resolve(url, mode: .directStream)
+            guard !Task.isCancelled else { return }
+            guard case let .directStream(validatedURL, _) = result else {
+                if case let .failure(reason) = result { message = reason }
+                focus = .streamURL
+                return
+            }
+            let service = appViewModel.bookmarkService
+            guard var updated = service.bookmark(id: bookmark.id) else {
+                message = "此直链已被删除。"
+                return
+            }
+            guard !service.bookmarks.contains(where: {
+                $0.id != bookmark.id && $0.url.trimmingCharacters(in: .whitespacesAndNewlines) == validatedURL
+            }) else {
+                message = "此地址已在「我的直链」中。"
+                focus = .streamURL
+                return
+            }
+            updated.title = name
+            updated.url = validatedURL
+            await service.update(updated)
+            guard !Task.isCancelled else { return }
+            dismiss()
+        }
+    }
+
+    private func remove() {
+        guard !isBusy else { return }
+        isRemoving = true
+        changeTask = Task {
+            defer {
+                changeTask = nil
+                isRemoving = false
+            }
+            await appViewModel.bookmarkService.remove(bookmark)
+            guard !Task.isCancelled else { return }
+            dismiss()
         }
     }
 
     private func cancel() {
-        inputTask?.cancel()
+        changeTask?.cancel()
         dismiss()
     }
+}
 
-    /// 地址内容是 m3u 播放列表：填写平台名称（必填）与图标地址(可选)后添加。
-    private func playlistColumn(sourceURL: String) -> some View {
-        let trimmedName = playlistName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
-            TVFullPluginSectionHeader(title: "添加播放列表")
-            if let preview = playlistPreview {
-                Text("\(preview.channelCount) 个频道 · \(preview.groupCount) 个分组")
-                    .font(TVFullUIType.cardMeta)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            // 两个输入框固定同一字号与宽度，避免随内容长度各自缩放。
-            TextField("平台名称（必填）", text: $playlistName)
-                .font(.body)
-                .disabled(isProcessing)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("平台名称")
-                .focused($focusedField, equals: .playlistName)
-                .onSubmit { focusedField = .playlistIcon }
-            TextField("图标地址（可选）", text: $playlistIconURL)
-                .font(.body)
-                .disabled(isProcessing)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("图标地址(可选)")
-                .focused($focusedField, equals: .playlistIcon)
-                .onSubmit { focusedField = .inputAdd }
-
-            if let localErrorMessage {
-                Text(localErrorMessage)
-                    .font(TVFullUIType.cardMeta)
-                    .foregroundStyle(TVPluginLayout.failure)
-                    .tvReadableCopy()
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            TVFullOperationRow(
-                title: isProcessing ? "添加中…" : "添加",
-                symbol: "plus",
-                disabled: trimmedName.isEmpty || isProcessing,
-                action: { addPlaylist(sourceURL: sourceURL) }
-            )
-            .focused($focusedField, equals: .inputAdd)
-
-            TVFullOperationRow(title: "取消", symbol: "chevron.left", action: cancel)
-                .focused($focusedField, equals: .inputCancel)
+private extension UnifiedSourceInputMode {
+    var tvTitle: String {
+        switch self {
+        case .auto: "自动识别"
+        case .directStream: "直链"
+        case .playlist: "播放列表"
+        case .pluginSource: "订阅源"
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .focusSection()
+    }
+}
+
+struct TVFullPluginSourceInputView: View {
+    let onAdded: @MainActor () async -> Void
+
+    private enum Step {
+        case input
+        case directStream(url: String)
+        case playlist(url: String, preview: PlaylistPreview)
     }
 
-    private func addPlaylist(sourceURL: String) {
-        guard !isProcessing else { return }
-        localErrorMessage = nil
-        inputTask = Task {
-            defer { inputTask = nil }
-            do {
-                let preview: PlaylistPreview
-                if let playlistPreview {
-                    preview = playlistPreview
-                } else {
-                    preview = try await PlaylistPlatformService.shared.preview(sourceURL: sourceURL)
+    @Environment(AppState.self) private var appViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var inputURL = ""
+    @State private var selectedMode: UnifiedSourceInputMode = .auto
+    @State private var step = Step.input
+    @State private var inputTask: Task<Void, Never>?
+    @State private var localErrorMessage: String?
+    @State private var title = ""
+    @State private var suggestedName: String?
+    @State private var playlistIconURL = ""
+    @State private var player: RoomInfoViewModel?
+    @FocusState private var focusedField: TVFullPluginFocus?
+
+    private var trimmedURL: String { inputURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isProcessing: Bool { inputTask != nil }
+
+    private var initialFocus: TVFullPluginFocus {
+        switch step {
+        case .input: .inputField
+        case .directStream: .streamTitle
+        case .playlist: .playlistName
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let player {
+                // Replace the completed form within this cover. The player owns Back and Play/Pause.
+                DetailPlayerView { presented, _ in
+                    if !presented { dismiss() }
                 }
-                try Task.checkCancellation()
-                let reserved = Set(LiveParseJSPlatformManager.availablePlatforms
-                    .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
-                    .map(\.displayName))
-                let icon = playlistIconURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                let instance = try await PlaylistInstanceStore.shared.addAsync(
-                    name: playlistName,
-                    iconURL: icon,
-                    sourceURL: sourceURL,
-                    reservedNames: reserved
-                )
-                await PlaylistPlatformService.shared.seed(preview, for: instance)
-                if !icon.isEmpty { await PlaylistIconCache.fetch(iconURL: icon) }
-                await appViewModel.pluginAvailability.checkAvailability()
-                guard !Task.isCancelled else { return }
-                dismiss()
-            } catch {
-                guard !Task.isCancelled else { return }
-                localErrorMessage = PlaylistPlatformService.userMessage(for: error)
+                .environment(player)
+                .environment(appViewModel)
+                .ignoresSafeArea()
+            } else {
+                TVPluginRemoteInputLayout {
+                    VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
+                        switch step {
+                        case .input:
+                            sourceColumn
+                        case let .directStream(url):
+                            streamColumn(url: url)
+                        case let .playlist(url, preview):
+                            playlistColumn(sourceURL: url, preview: preview)
+                        }
+                        TVFullOperationRow(title: backTitle, symbol: "chevron.left", action: goBack)
+                            .focused($focusedField, equals: .inputCancel)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .focusSection()
+                }
+                .tvFullUIBackCommand(perform: goBack)
+                .defaultFocus($focusedField, initialFocus)
+                .onChange(of: appViewModel.remoteInputService.lastEvent?.id) { receiveInput() }
+                .onDisappear { inputTask?.cancel() }
             }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .interactiveDismissDisabled()
+        .preferredColorScheme(.dark)
+    }
+
+    private var backTitle: String {
+        if case .input = step { return "取消" }
+        return isProcessing ? "关闭" : "返回"
+    }
+
+    private func goBack() {
+        if isProcessing {
+            inputTask?.cancel()
+            dismiss()
+        } else if case .input = step {
+            dismiss()
+        } else {
+            step = .input
+            localErrorMessage = nil
+            focusedField = .inputField
         }
     }
 
-    private var sourceColumn: some View {
-        VStack(alignment: .leading, spacing: TVPluginLayout.actionSpacing) {
-            TVFullPluginSectionHeader(title: "添加来源")
-            TextField("输入订阅地址、兑换码或 M3U 地址", text: $inputURL)
-                .accessibilityLabel("订阅地址、兑换码或 M3U 地址")
-                .disabled(isProcessing)
-                .focused($focusedField, equals: .inputField)
-                .onSubmit(handleAdd)
-
-            if let error = localErrorMessage ?? appViewModel.pluginSourceManager.errorMessage,
-               !error.isEmpty {
-                Text(error)
-                    .font(TVFullUIType.cardMeta)
-                    .foregroundStyle(TVPluginLayout.failure)
-                    .tvReadableCopy()
-                    .fixedSize(horizontal: false, vertical: true)
+    private func receiveInput() {
+        guard !isProcessing, let event = appViewModel.remoteInputService.lastEvent else { return }
+        switch event.field {
+        case .url:
+            if case .playlist = step, focusedField == .playlistIcon {
+                playlistIconURL = event.value
+            } else {
+                replaceAddress(event.value)
             }
-
-            TVFullOperationRow(
-                title: isProcessing ? "正在读取来源…" : "添加",
-                symbol: "plus",
-                disabled: trimmedURL.isEmpty || isProcessing,
-                action: handleAdd
-            )
-            .focused($focusedField, equals: .inputAdd)
-
-            TVFullOperationRow(title: "取消", symbol: "chevron.left", action: cancel)
-                .focused($focusedField, equals: .inputCancel)
+        case .config:
+            if let url = event.url, url != inputURL { title = "" }
+            if let url = event.url { replaceAddress(url) }
+            if let receivedTitle = event.title {
+                title = receivedTitle
+                suggestedName = nil
+            }
+        case .title:
+            title = event.value
+            suggestedName = nil
+        case .search, .cookie:
+            return
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        localErrorMessage = nil
+    }
+
+    private func replaceAddress(_ address: String) {
+        if address.trimmingCharacters(in: .whitespacesAndNewlines) != trimmedURL {
+            playlistIconURL = ""
+            step = .input
+            focusedField = .inputField
+        }
+        inputURL = address
+        localErrorMessage = nil
+    }
+
+    private func suggestName(_ suggestion: String?) {
+        guard trimmedTitle.isEmpty || title == suggestedName else { return }
+        suggestedName = suggestion
+        title = suggestion ?? ""
+    }
+
+    @ViewBuilder
+    private var sourceColumn: some View {
+        TVFullPluginSectionHeader(title: "添加来源")
+        HStack(spacing: TVPluginLayout.infoSpacing) {
+            ForEach(UnifiedSourceInputMode.allCases, id: \.self) { mode in
+                let selected = mode == selectedMode
+                Button {
+                    selectedMode = mode
+                    localErrorMessage = nil
+                } label: {
+                    HStack(spacing: 8) {
+                        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        Text(mode.tvTitle)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(TVFullUIPillButtonStyle(idleFill: selected
+                    ? TVFullUISurface.selectedFill : TVFullUISurface.cardFill))
+                .focusEffectDisabled()
+                .focused($focusedField, equals: .inputMode(mode))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .disabled(isProcessing)
         .focusSection()
+        TextField("输入链接地址或订阅口令", text: Binding(get: { inputURL }, set: replaceAddress))
+            .accessibilityLabel("链接地址或订阅口令")
+            .disabled(isProcessing)
+            .focused($focusedField, equals: .inputField)
+            .onSubmit(handleAdd)
+        TVSourceFormError(message: localErrorMessage)
+        TVFullOperationRow(title: isProcessing ? "正在读取来源…" : "添加", symbol: "plus",
+            disabled: trimmedURL.isEmpty, isLoading: isProcessing, isPrimary: true, action: handleAdd)
+            .focused($focusedField, equals: .inputAdd)
     }
 
     private func handleAdd() {
@@ -1859,30 +2067,123 @@ private struct TVFullPluginSourceInputView: View {
         localErrorMessage = nil
         inputTask = Task {
             defer { inputTask = nil }
-            let addedURLs: [String]
-            switch await appViewModel.pluginSourceManager.addSourceOrDetectPlaylist(input) {
-            case .playlist(let url):
-                guard !Task.isCancelled else { return }
-                do {
-                    playlistPreview = try await PlaylistPlatformService.shared.preview(sourceURL: url)
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    localErrorMessage = PlaylistPlatformService.userMessage(for: error)
-                }
-                guard !Task.isCancelled else { return }
-                playlistURL = url
+            let classifier = UnifiedSourceInputClassifier(pluginSourceManager: appViewModel.pluginSourceManager)
+            let result = await classifier.resolve(input, mode: selectedMode)
+            guard !Task.isCancelled else { return }
+            switch result {
+            case let .directStream(url, suggestedTitle):
+                suggestName(suggestedTitle)
+                step = .directStream(url: url)
+                focusedField = .streamTitle
+            case let .playlist(url, preview):
+                suggestName(preview.title)
+                step = .playlist(url: url, preview: preview)
                 focusedField = .playlistName
-                return
-            case .sources(let urls):
-                addedURLs = urls
-            }
-            if !addedURLs.isEmpty {
+            case .pluginSources:
                 await onAdded()
                 guard !Task.isCancelled else { return }
-                inputURL = ""
                 dismiss()
-            } else if !Task.isCancelled && appViewModel.pluginSourceManager.errorMessage == nil {
-                localErrorMessage = "无法解析为订阅源，请确认地址或兑换码有效。"
+            case let .failure(message):
+                localErrorMessage = message
+                focusedField = .inputField
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func streamColumn(url: String) -> some View {
+        TVFullPluginSectionHeader(title: "添加直链")
+        Text(verbatim: abbreviatedURL(url))
+            .font(TVFullUIType.cardMeta)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        TextField("标题", text: $title)
+            .disabled(isProcessing)
+            .focused($focusedField, equals: .streamTitle)
+            .onSubmit { focusedField = .inputAdd }
+        TVFullOperationRow(title: "保存并播放", symbol: "play.fill",
+            disabled: trimmedTitle.isEmpty || isProcessing, isPrimary: true) {
+                saveStream(url: url, play: true)
+            }
+            .focused($focusedField, equals: .inputAdd)
+        TVFullOperationRow(title: "仅保存", symbol: "bookmark",
+            disabled: trimmedTitle.isEmpty || isProcessing) {
+                saveStream(url: url, play: false)
+            }
+            .focused($focusedField, equals: .saveOnly)
+    }
+
+    private func saveStream(url: String, play: Bool) {
+        let name = trimmedTitle
+        guard !name.isEmpty, !isProcessing else { return }
+        inputTask = Task {
+            defer { inputTask = nil }
+            guard !Task.isCancelled else { return }
+            let bookmark = await StreamBookmarkService.shared.addOrUpdate(title: name, url: url)
+            guard !Task.isCancelled else { return }
+            guard play else { dismiss(); return }
+            let room = LiveModel.directStream(from: bookmark)
+            appViewModel.historyViewModel.addHistory(room: room)
+            let model = RoomInfoViewModel(currentRoom: room, appViewModel: appViewModel,
+                enterFromLive: true, roomType: .live)
+            model.roomList = [room]
+            player = model
+        }
+    }
+
+    @ViewBuilder
+    private func playlistColumn(sourceURL: String, preview: PlaylistPreview) -> some View {
+        TVFullPluginSectionHeader(title: "添加播放列表")
+        Text("\(preview.channelCount) 个频道 · \(preview.groupCount) 个分组")
+            .font(TVFullUIType.cardMeta)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        TextField("播放列表名称（必填）", text: $title)
+            .font(.body)
+            .disabled(isProcessing)
+            .lineLimit(1)
+            .accessibilityLabel("播放列表名称")
+            .focused($focusedField, equals: .playlistName)
+            .onSubmit { focusedField = .playlistIcon }
+        TextField("图标地址（可选）", text: $playlistIconURL)
+            .font(.body)
+            .disabled(isProcessing)
+            .lineLimit(1)
+            .accessibilityLabel("图标地址（可选）")
+            .focused($focusedField, equals: .playlistIcon)
+            .onSubmit { focusedField = .inputAdd }
+        TVSourceFormError(message: localErrorMessage)
+        TVFullOperationRow(title: isProcessing ? "添加中…" : "添加", symbol: "plus",
+            disabled: trimmedTitle.isEmpty, isLoading: isProcessing, isPrimary: true) {
+                addPlaylist(sourceURL: sourceURL, preview: preview)
+            }
+            .focused($focusedField, equals: .inputAdd)
+    }
+
+    private func addPlaylist(sourceURL: String, preview: PlaylistPreview) {
+        guard !trimmedTitle.isEmpty, !isProcessing else { return }
+        localErrorMessage = nil
+        inputTask = Task {
+            defer { inputTask = nil }
+            do {
+                let reserved = await reservedPlaylistNames()
+                try Task.checkCancellation()
+                let icon = playlistIconURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let instance = try await PlaylistInstanceStore.shared.addAsync(
+                    name: trimmedTitle,
+                    iconURL: icon,
+                    sourceURL: sourceURL,
+                    reservedNames: reserved
+                )
+                await PlaylistPlatformService.shared.seed(preview, for: instance)
+                if !icon.isEmpty { await PlaylistIconCache.fetch(iconURL: icon) }
+                guard !Task.isCancelled else { return }
+                dismiss()
+            } catch {
+                guard !Task.isCancelled else { return }
+                localErrorMessage = PlaylistPlatformService.userMessage(for: error)
+                focusedField = .playlistName
             }
         }
     }

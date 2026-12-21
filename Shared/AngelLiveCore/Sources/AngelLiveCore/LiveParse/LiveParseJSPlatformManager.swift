@@ -40,6 +40,11 @@ public struct LiveParseJSPlatform: Hashable, Codable, Sendable {
         let normalized = platformName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return normalized.isEmpty ? pluginId : normalized
     }
+
+    var isHostProvided: Bool {
+        DirectStreamPlatformIdentity.isDirectStream(pluginId)
+            || PlaylistPlatformIdentity.instanceID(from: pluginId) != nil
+    }
 }
 
 public struct LiveParseJSPlatformInfo: Codable, Sendable {
@@ -58,7 +63,7 @@ public enum LiveParseJSPlatformManager {
         let sourcePriority: Int
     }
 
-    private struct PlatformRegistry: Sendable {
+    struct PlatformRegistry: Sendable {
         let platforms: [LiveParseJSPlatform]
         let byLiveType: [LiveType: LiveParseJSPlatform]
         let byPluginId: [String: LiveParseJSPlatform]
@@ -69,6 +74,8 @@ public enum LiveParseJSPlatformManager {
         let bundlePath: String
         let revision: UInt64
         let playlists: [PlaylistInstance]
+        let directStreamsRevision: UInt64
+        let hasDirectStreams: Bool
     }
 
     // Locks own only in-memory snapshots. Manifest enumeration runs outside them.
@@ -232,6 +239,9 @@ public enum LiveParseJSPlatformManager {
         platform: LiveParseJSPlatform, payload: [String: Any],
         pluginManager: LiveParsePluginManager, sessionManager: PlatformSessionManager?
     ) async throws -> [LiveQualityModel] {
+        if platform.isHostProvided {
+            return try await callNativePlatform(platform, function: "getPlayback", payload: payload)
+        }
         let linkedSession = pluginManager.cookieSessionManager(for: platform.pluginId, function: "getPlayback")
         let manager = linkedSession.map { sessionManager ?? $0 }
         await manager?.ensureHydratedToRuntime(pluginId: platform.pluginId)
@@ -459,8 +469,8 @@ public enum LiveParseJSPlatformManager {
         payload: [String: Any],
         pluginManager: LiveParsePluginManager
     ) async throws -> ResultType {
-        if let instanceID = PlaylistPlatformIdentity.instanceID(from: platform.pluginId) {
-            return try await callPlaylist(instanceID: instanceID, function: function, payload: payload)
+        if platform.isHostProvided {
+            return try await callNativePlatform(platform, function: function, payload: payload)
         }
         return try await pluginManager.callDecodable(
             pluginId: platform.pluginId,
@@ -477,16 +487,10 @@ public enum LiveParseJSPlatformManager {
         payload: [String: Any] = [:],
         pluginManager: LiveParsePluginManager = LiveParsePlugins.shared
     ) async throws -> ResultType {
-        if let instanceID = PlaylistPlatformIdentity.instanceID(from: platform.pluginId) {
-            return try await callPlaylist(instanceID: instanceID, function: function, payload: payload)
-        }
         do {
-            let result: ResultType = try await pluginManager.callDecodable(
-                pluginId: platform.pluginId,
-                function: function,
-                payload: payload
+            return try await callDecodable(
+                platform: platform, function: function, payload: payload, pluginManager: pluginManager
             )
-            return result
         } catch let error as LiveParsePluginError {
             // 仅当函数不存在时回退，其他错误直接抛出
             if case .invalidReturnValue(let msg) = error, msg.contains("Missing function") {
@@ -500,18 +504,26 @@ public enum LiveParseJSPlatformManager {
         }
     }
 
-    /// 播放列表平台由宿主原生提供数据，返回与插件同构的 JSON，按同一类型解码。
-    private static func callPlaylist<ResultType: Decodable>(
-        instanceID: UUID,
+    /// 原生平台复用插件的请求和返回格式，不进入 JS 运行时或凭证服务。
+    private static func callNativePlatform<ResultType: Decodable>(
+        _ platform: LiveParseJSPlatform,
         function: String,
         payload: [String: Any]
     ) async throws -> ResultType {
         let request = PlaylistPlatformRequest.make(function: function, payload: payload)
-        let data = try await PlaylistPlatformService.shared.handle(request, instanceID: instanceID)
+        let data: Data
+        if DirectStreamPlatformIdentity.isDirectStream(platform.pluginId) {
+            data = try await DirectStreamPlatformService.shared.handle(request)
+        } else if let instanceID = PlaylistPlatformIdentity.instanceID(from: platform.pluginId) {
+            data = try await PlaylistPlatformService.shared.handle(request, instanceID: instanceID)
+        } else {
+            throw LiveParseError.liveParseError("不支持的平台", "无法识别该来源。")
+        }
         do {
             return try JSONDecoder().decode(ResultType.self, from: data)
         } catch {
-            throw LiveParseError.liveParseError("播放列表数据异常", "无法解析播放列表数据。")
+            let source = DirectStreamPlatformIdentity.isDirectStream(platform.pluginId) ? "直链" : "播放列表"
+            throw LiveParseError.liveParseError("\(source)数据异常", "无法解析\(source)数据。")
         }
     }
 
@@ -564,18 +576,22 @@ public enum LiveParseJSPlatformManager {
         return .unknow
     }
 
-    private static func registry() -> PlatformRegistry {
+    static func registry(bookmarks: StreamBookmarkService = .shared) -> PlatformRegistry {
         let manager = LiveParsePlugins.shared
         let root = manager.storage.pluginsRootDirectory
         let bundle = manager.bundle
         while true {
+            let directStreams = bookmarks.versionedSnapshot()
             let key = RegistryKey(
                 pluginsRootPath: root.standardizedFileURL.path, bundlePath: bundle.bundlePath,
-                revision: LiveParsePluginStorage.currentMutationRevision, playlists: PlaylistInstanceStore.shared.all()
+                revision: LiveParsePluginStorage.currentMutationRevision, playlists: PlaylistInstanceStore.shared.all(),
+                directStreamsRevision: directStreams.revision, hasDirectStreams: !directStreams.bookmarks.isEmpty
             )
             if let cached = registryCache.withLock({ $0 }), cached.0 == key { return cached.1 }
-            let registry = buildRegistry(pluginsRoot: root, bundle: bundle, playlists: key.playlists)
-            guard key.playlists == PlaylistInstanceStore.shared.all() else { continue }
+            let registry = buildRegistry(pluginsRoot: root, bundle: bundle, playlists: key.playlists,
+                                         hasDirectStreams: key.hasDirectStreams)
+            guard key.playlists == PlaylistInstanceStore.shared.all(),
+                  key.directStreamsRevision == bookmarks.versionedSnapshot().revision else { continue }
             let isCurrent = registryCache.withLock {
                 guard key.revision == LiveParsePluginStorage.currentMutationRevision else { return false }
                 $0 = (key, registry)
@@ -585,7 +601,9 @@ public enum LiveParseJSPlatformManager {
         }
     }
 
-    private static func buildRegistry(pluginsRoot: URL, bundle: Bundle, playlists: [PlaylistInstance]) -> PlatformRegistry {
+    private static func buildRegistry(
+        pluginsRoot: URL, bundle: Bundle, playlists: [PlaylistInstance], hasDirectStreams: Bool
+    ) -> PlatformRegistry {
         var candidatesByPluginId: [String: ManifestCandidate] = [:]
 
         for entry in BuiltInPluginIndex.entries(in: bundle) {
@@ -604,7 +622,8 @@ public enum LiveParseJSPlatformManager {
             .map(\.platform)
             .sorted(by: sortPlatform)
         // 播放列表平台排在插件平台之后，按添加顺序。
-        let platforms = pluginPlatforms + playlists.map(\.platform)
+        var platforms = pluginPlatforms + playlists.map(\.platform)
+        if hasDirectStreams { platforms.append(DirectStreamPlatformIdentity.platform) }
 
         var byPluginId: [String: LiveParseJSPlatform] = [:]
         var byLiveType: [LiveType: LiveParseJSPlatform] = [:]
@@ -625,6 +644,7 @@ public enum LiveParseJSPlatformManager {
             .compactMap { LiveType(rawValue: $0) }
             .filter { !PlaylistPlatformIdentity.isPlaylist($0) }
         guard !manifest.pluginId.isEmpty,
+              !manifest.claimsDirectStreamIdentity,
               !PlaylistPlatformIdentity.isPlaylist(manifest.pluginId),
               !liveTypes.isEmpty else { return nil }
 

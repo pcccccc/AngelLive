@@ -114,7 +114,7 @@ public struct KSCorePlayerView: View {
 
     private var player: KSVideoPlayer {
         let player = KSVideoPlayer(coordinator: config, url: url, options: options)
-        // Only FullUI supplies a business observer. Preserve ShellUI's existing callbacks.
+        // 未注入结束事件时，保留播放器自己的回调。
         if let onPlaybackFinished {
             return player.onFinish(onPlaybackFinished)
         }

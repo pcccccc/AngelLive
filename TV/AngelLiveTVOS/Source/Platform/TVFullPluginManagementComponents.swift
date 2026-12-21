@@ -5,7 +5,7 @@ import SharedAssets
 
 enum TVPluginLayout {
     static let pageMargin = TVFullUILayout.horizontalSafeArea
-    static let topMargin: CGFloat = 64
+    static let topMargin = TVFullUILayout.verticalSafeArea
     static let sectionSpacing: CGFloat = 44
     static let headingSpacing: CGFloat = 18
     static let cardWidth = TVFullUILayout.gridCardWidth
@@ -137,10 +137,11 @@ enum TVPluginInstallationActivity: Equatable {
 struct TVPluginButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 18
     var focusScale: CGFloat = 1.02
+    var isPrimary = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.modifier(Surface(
-            cornerRadius: cornerRadius, focusScale: focusScale,
+            cornerRadius: cornerRadius, focusScale: focusScale, isPrimary: isPrimary,
             destructive: configuration.role == .destructive, isPressed: configuration.isPressed
         ))
     }
@@ -148,6 +149,7 @@ struct TVPluginButtonStyle: ButtonStyle {
     private struct Surface: ViewModifier {
         let cornerRadius: CGFloat
         let focusScale: CGFloat
+        let isPrimary: Bool
         let destructive: Bool
         let isPressed: Bool
         @Environment(\.isFocused) private var isFocused
@@ -155,18 +157,14 @@ struct TVPluginButtonStyle: ButtonStyle {
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var foreground: Color {
-            if destructive {
-                return isFocused
-                    ? Color(red: 158 / 255, green: 24 / 255, blue: 21 / 255)
-                    : Color(red: 255 / 255, green: 105 / 255, blue: 97 / 255)
-            }
-            return isFocused ? TVFullUISurface.focusForeground : .white
+            if isFocused { return TVFullUISurface.focusForeground }
+            return destructive ? Color(red: 1, green: 105 / 255, blue: 97 / 255) : .white
         }
 
         func body(content: Content) -> some View {
             content
                 .foregroundStyle(foreground)
-                .tvFullUIRowSurface(isFocused: isFocused, isSelected: false, cornerRadius: cornerRadius,
+                .tvFullUIRowSurface(isFocused: isFocused, isSelected: isPrimary, cornerRadius: cornerRadius,
                     idleFill: destructive ? Color.red.opacity(0.16) : TVFullUISurface.cardFill)
                 .scaleEffect(isFocused && !reduceMotion ? focusScale : 1)
                 .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
@@ -175,9 +173,9 @@ struct TVPluginButtonStyle: ButtonStyle {
     }
 }
 
-/// Only the live host observes credentials and playlist changes. The offline audit has neither.
+/// Only the live host observes credentials and personal sources.
 struct TVPluginHostData {
-    let playlistCount: Int
+    let personalSourceCount: Int
     let loggedInByPluginID: [String: Bool]
 }
 
@@ -187,7 +185,8 @@ struct TVPluginHostDataReader<Content: View>: View {
     let content: (TVPluginHostData) -> Content
 
     var body: some View {
-        content(TVPluginHostData(playlistCount: playlistCount, loggedInByPluginID: credentials.loggedInByPluginId))
+        let count = playlistCount + StreamBookmarkService.shared.bookmarks.count
+        content(TVPluginHostData(personalSourceCount: count, loggedInByPluginID: credentials.loggedInByPluginId))
             .onReceive(
                 NotificationCenter.default.publisher(for: .playlistInstancesDidChange).receive(on: RunLoop.main)
             ) { _ in
@@ -270,7 +269,7 @@ struct TVPluginManagementHeader: View {
     let availableCount: Int
     let hasChecked: Bool
     let canStart: Bool
-    let playlistCount: Int
+    let personalSourceCount: Int
     let isEmpty: Bool
     let focus: FocusState<TVFullPluginFocus?>.Binding
     let summaryAction: () -> Void
@@ -292,12 +291,12 @@ struct TVPluginManagementHeader: View {
         let status = summary(state, sourceFailures: failures)
         HStack(alignment: .center, spacing: 24) {
             HStack(alignment: .firstTextBaseline, spacing: 20) {
-                Text("插件")
+                Text("来源管理")
                     .font(.system(size: 46, weight: .bold))
                     .foregroundStyle(.white)
                     .fixedSize()
                     .accessibilityAddTraits(.isHeader)
-                if !isEmpty {
+                if !isEmpty && (!ids.isEmpty || !manager.sourceURLs.isEmpty) {
                     HStack(alignment: .center, spacing: 10) {
                         if let dot = status.dot {
                             Circle().fill(dot).frame(width: 8, height: 8)
@@ -323,18 +322,20 @@ struct TVPluginManagementHeader: View {
     }
 
     private func tools(_ state: PluginManagementSummaryState, status: Summary, sourceFailures: Int) -> some View {
-        let sourceTotal = manager.sourceURLs.count + playlistCount
+        let sourceTotal = manager.sourceURLs.count + personalSourceCount
         let sourceTitle = sourceFailures == 0 ? "来源 · \(sourceTotal)" : "来源 · \(sourceFailures) 异常"
         return HStack(spacing: 14) {
-            Button(action: summaryAction) {
-                TVPluginCapsuleLabel(title: status.title, symbol: status.symbol, tone: status.tone,
-                                     checking: state == .checking)
+            if !ids.isEmpty || !manager.sourceURLs.isEmpty {
+                Button(action: summaryAction) {
+                    TVPluginCapsuleLabel(title: status.title, symbol: status.symbol, tone: status.tone,
+                                         checking: state == .checking)
+                }
+                .disabled(state == .checking || (state != .running && manager.isManagementBusy))
+                .focused(focus, equals: .summary)
+                .accessibilityIdentifier("plugins.summary")
+                .accessibilityLabel(status.title)
+                .accessibilityValue(status.text)
             }
-            .disabled(state == .checking || (state != .running && manager.isManagementBusy))
-            .focused(focus, equals: .summary)
-            .accessibilityIdentifier("plugins.summary")
-            .accessibilityLabel(status.title)
-            .accessibilityValue(status.text)
 
             Button(action: sources) {
                 TVPluginCapsuleLabel(title: sourceTitle, symbol: "link", warning: sourceFailures > 0)
@@ -342,7 +343,7 @@ struct TVPluginManagementHeader: View {
             .disabled(manager.isManagementBusy)
             .focused(focus, equals: .sources)
             .accessibilityIdentifier("plugins.sources")
-            .accessibilityLabel("订阅来源")
+            .accessibilityLabel("来源")
             .accessibilityValue(sourceFailures == 0 ? "\(sourceTotal) 个来源" : "\(sourceFailures) 个来源异常")
 
             Button(action: addSource) {
@@ -428,22 +429,30 @@ struct TVPluginInstallAllButton: View {
 struct TVPluginEmptyGuide: View {
     let addSource: () -> Void
     let focus: FocusState<TVFullPluginFocus?>.Binding
+    var error: String?
 
     var body: some View {
         VStack(spacing: TVPluginLayout.actionSpacing) {
             AngelLiveKubaiBadgeIcon(.puzzle, tone: .accent, size: 88)
+                .accessibilityHidden(true)
             VStack(spacing: 12) {
-                Text("尚未添加插件来源")
+                Text("尚未添加来源")
                     .font(TVFullUIType.sectionTitle)
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
-                Text("添加订阅来源或使用手机扫码导入地址后，即可在此安装和管理扩展插件。")
+                Text("输入直链、播放列表地址或订阅源，也可以用手机扫码输入。")
                     .font(.system(size: 26))
                     .foregroundStyle(.white.opacity(0.58))
                     .tvReadableCopy(maxWidth: 720, centered: true)
+                if let error {
+                    Text(TVPluginStatus.failureReason(error))
+                        .font(TVFullUIType.cardMeta)
+                        .foregroundStyle(TVPluginLayout.failure)
+                        .tvReadableCopy(maxWidth: 720, centered: true)
+                }
             }
             Button(action: addSource) {
-                TVPluginCapsuleLabel(title: "添加插件来源", symbol: "plus", size: .empty, tone: .primary)
+                TVPluginCapsuleLabel(title: "添加来源", symbol: "plus", size: .empty, tone: .primary)
             }
             .buttonStyle(TVSettingButtonStyle())
             .focusEffectDisabled()
@@ -614,7 +623,6 @@ private struct TVPluginGridCard: View {
                     subtitle
                         .font(status.captionFont)
                         .monospacedDigit()
-                        .minimumScaleFactor(0.85)
                         .truncationMode(.middle)
                 }
                 .lineLimit(1)
@@ -804,11 +812,21 @@ struct TVFullOperationRow: View {
     var trailing: String? = nil
     var trailingColor: Color = .secondary
     var disabled = false
+    var isLoading = false
+    var isPrimary = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             HStack(spacing: 20) {
-                Image(systemName: symbol).frame(width: TVPluginLayout.actionSymbolSide)
+                Group {
+                    if isLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: symbol)
+                    }
+                }
+                .frame(width: TVPluginLayout.actionSymbolSide)
+                .accessibilityHidden(true)
                 Text(title).lineLimit(1)
                 Spacer(minLength: 0)
                 if let trailing {
@@ -817,10 +835,12 @@ struct TVFullOperationRow: View {
                 }
             }
             .font(TVFullUIType.panelSection)
+            .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, minHeight: TVPluginLayout.actionContentHeight, alignment: .leading)
         }
-        .buttonStyle(.bordered)
-        .disabled(disabled)
+        .buttonStyle(TVPluginButtonStyle(isPrimary: isPrimary))
+        .focusEffectDisabled()
+        .disabled(disabled || isLoading)
     }
 }
 
@@ -849,14 +869,13 @@ struct TVPluginConfirmRow: View {
     var showsInstallationStop = false
     var destructive = false
     var disabled = false
-    var inPluginDetail = false
     let action: () -> Void
     @State private var deadline: Date?
     @Environment(\.isFocused) private var isFocused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let button = Button(role: inPluginDetail && destructive ? .destructive : nil) {
+        Button(role: destructive ? .destructive : nil) {
             if confirmation != nil, deadline.map({ $0 <= .now }) ?? true {
                 deadline = .now.addingTimeInterval(3)
             } else {
@@ -876,28 +895,21 @@ struct TVPluginConfirmRow: View {
                 .frame(width: TVPluginLayout.actionSymbolSide)
                 .accessibilityHidden(true)
                 Text(deadline == nil ? title : confirmation ?? title)
-                    .lineLimit(1).monospacedDigit().minimumScaleFactor(0.82)
+                    .lineLimit(1).monospacedDigit().minimumScaleFactor(0.9)
                 Spacer(minLength: 0)
             }
             .font(TVFullUIType.panelSection)
-            .padding(.horizontal, inPluginDetail ? 20 : 0)
+            .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, minHeight: TVPluginLayout.actionContentHeight, alignment: .leading)
             .overlay(alignment: .bottom) {
                 if let deadline, !reduceMotion {
-                    TVPluginCountdown(deadline: deadline, duration: 3, color: inPluginDetail ? .red : .white)
-                        .padding(.horizontal, inPluginDetail ? 18 : 0)
+                    TVPluginCountdown(deadline: deadline, duration: 3, color: .red)
+                        .padding(.horizontal, 18)
                 }
             }
         }
-        Group {
-            if inPluginDetail {
-                button.buttonStyle(TVPluginButtonStyle()).focusEffectDisabled()
-            } else {
-                button.buttonStyle(.bordered)
-                    .tint(deadline != nil ? (destructive ? TVPluginLayout.failure : TVPluginLayout.activity) : nil)
-                    .foregroundStyle(deadline != nil ? .white : (destructive ? TVPluginLayout.failure : .primary))
-            }
-        }
+        .buttonStyle(TVPluginButtonStyle())
+        .focusEffectDisabled()
         .disabled(disabled)
         .task(id: deadline) {
             guard let deadline else { return }

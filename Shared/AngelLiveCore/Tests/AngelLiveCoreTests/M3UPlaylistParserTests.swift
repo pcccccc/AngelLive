@@ -97,6 +97,42 @@ struct M3UPlaylistParserTests {
         #expect(!M3UPlaylistParser.looksLikePlaylist(Data("<html>".utf8)))
     }
 
+    @Test("HLS tags distinguish streams from channel playlists", arguments: [
+        "#EXT-X-STREAM-INF:BANDWIDTH=1000",
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=audio",
+        "#EXT-X-TARGETDURATION:6",
+        "#EXT-X-MEDIA-SEQUENCE:1",
+        "#EXT-X-ENDLIST",
+        "#EXT-X-PART:DURATION=0.3,URI=\"part.ts\"",
+        "#EXT-X-MAP:URI=\"first.mp4\"",
+        "#EXT-X-PLAYLIST-TYPE:VOD",
+        "#EXT-X-I-FRAMES-ONLY",
+        "#EXT-X-BYTERANGE:1000@0",
+        "#EXT-X-KEY:METHOD=NONE",
+        "#EXT-X-DISCONTINUITY",
+        "#EXT-X-INDEPENDENT-SEGMENTS"
+    ])
+    func hlsTags(_ tag: String) {
+        let data = Data([0xEF, 0xBB, 0xBF] + Array("\n  #EXTM3U\n\(tag)\nsegment.ts\n".utf8))
+        #expect(M3UPlaylistParser.looksLikeHLSStream(data))
+        #expect(!M3UPlaylistParser.looksLikeChannelPlaylist(data))
+        #expect(!M3UPlaylistParser.looksLikePlaylist(data))
+    }
+
+    @Test("channel metadata and incidental HLS text do not classify as HLS", arguments: [
+        "#EXT-X-UNKNOWN-IPTV:fixture",
+        "# comment #EXT-X-TARGETDURATION:6",
+        "#EXT-X-TARGETDURATION-EXTRA:6",
+        "https://stream.example.invalid/#EXT-X-STREAM-INF"
+    ])
+    func channelSniffing(_ extra: String) {
+        let text = "\u{feff} \n#EXTM3U\n\(extra)\n#EXTINF:-1,Channel\nhttps://stream.example.invalid/live\n"
+        let data = Data(text.utf8)
+        #expect(!M3UPlaylistParser.looksLikeHLSStream(data))
+        #expect(M3UPlaylistParser.looksLikeChannelPlaylist(data))
+        #expect(M3UPlaylistParser.looksLikePlaylist(data))
+    }
+
     @Test("non playlists and empty playlists are rejected")
     func rejections() {
         #expect(throws: M3UPlaylistError.notPlaylist) { try M3UPlaylistParser.parse(Data("{}".utf8)) }

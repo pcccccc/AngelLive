@@ -88,6 +88,19 @@ public struct LiveParsePluginManifest: Codable, Equatable, Sendable {
         nativeStream = try container.decodeIfPresent(ManifestNativeStream.self, forKey: .nativeStream)
         hostBehavior = try container.decodeIfPresent(ManifestHostBehavior.self, forKey: .hostBehavior)
         sessionMigration = try container.decodeIfPresent(ManifestSessionMigration.self, forKey: .sessionMigration)
+        guard !claimsDirectStreamIdentity else {
+            throw LiveParsePluginError.invalidManifest("The direct stream platform is reserved by the host.")
+        }
+    }
+
+    // Validate at decode time so a spoofed manifest cannot count as an installed
+    // plugin, claim a secondary live type, or redirect a legacy site ID.
+    var claimsDirectStreamIdentity: Bool {
+        func reserved(_ value: String) -> Bool {
+            DirectStreamPlatformIdentity.isDirectStream(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+        return reserved(pluginId) || liveTypes.contains(where: reserved)
+            || sessionMigration?.legacyPluginIds?.contains(where: reserved) == true
     }
 }
 

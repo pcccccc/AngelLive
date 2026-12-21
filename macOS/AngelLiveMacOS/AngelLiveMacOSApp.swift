@@ -58,7 +58,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
         Task { await PlaylistSyncService.shared.start() }
-        Task { await PlatformAppearanceSyncService.shared.start() }
+        Task {
+            await PlatformAppearanceSyncService.shared.start()
+            await PlatformAppearanceSyncService.shared.setFullUIAvailable(true)
+        }
         BugsnagBootstrap.start(platform: .macOS)
         KSOptions.logLevel = .error
         KSOptions.hudLog = false
@@ -66,13 +69,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MacDockIconPreference.applyStoredPreference()
 
         configureImageCache()
-
-        Task {
-            await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch()
-            if PlatformCredentialSyncService.shared.iCloudSyncEnabled {
-                await PlatformCredentialSyncService.shared.syncAllFromICloud()
-            }
-        }
     }
 
     /// 限制 Kingfisher 磁盘缓存上限,避免直播封面图无限堆积。
@@ -80,6 +76,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let cache = ImageCache.default
         cache.diskStorage.config.sizeLimit = 200 * 1024 * 1024  // 200 MB
         cache.diskStorage.config.expiration = .days(3)
+        cache.memoryStorage.config.totalCostLimit = 128 * 1024 * 1024
+        cache.memoryStorage.config.countLimit = 384
         cache.memoryStorage.config.expiration = .seconds(300)
         cache.cleanExpiredDiskCache()
     }
@@ -109,6 +107,13 @@ private final class MacProductionServices {
     lazy var history = HistoryModel()
     lazy var toast = ToastManager()
     lazy var pluginAvailability = PluginAvailabilityService(managesAPICredentialPolicy: true)
+
+    // 首个可用插件出现后才启动，同一进程的多个主窗口共用这次恢复。
+    lazy var pluginSessionRestore = Task { [pluginAvailability] in
+        await PlatformSessionLiveParseBridge.syncFromPersistedSessionsOnLaunch()
+        guard pluginAvailability.hasAvailablePlugins, await PlatformCredentialSyncService.shared.iCloudSyncEnabled else { return }
+        await PlatformCredentialSyncService.shared.syncAllFromICloud()
+    }
 }
 
 #if !APPSTORE
@@ -289,12 +294,10 @@ struct AngelLiveMacOSApp: App {
             .environment(production.favorite)
             .environment(production.history)
             .environment(production.toast)
+            .environment(StreamBookmarkService.shared)
             .task(id: production.pluginAvailability.hasAvailablePlugins) {
-                let usesFullUI = production.pluginAvailability.hasAvailablePlugins
-                let memory = ImageCache.default.memoryStorage
-                memory.config.totalCostLimit = (usesFullUI ? 128 : 80) * 1024 * 1024
-                memory.config.countLimit = usesFullUI ? 384 : .max
-                await PlatformAppearanceSyncService.shared.setFullUIAvailable(usesFullUI)
+                guard production.pluginAvailability.hasAvailablePlugins else { return }
+                await production.pluginSessionRestore.value
             }
             #if !APPSTORE
             .environmentObject(production.updater)
@@ -311,11 +314,7 @@ struct AngelLiveMacOSApp: App {
             MacPlayerCommands()
             CommandGroup(replacing: .appInfo) {
                 Button("关于 AngelLive") {
-                    if production.pluginAvailability.hasAvailablePlugins {
-                        openWindow(id: "about")
-                    } else {
-                        NSApp.orderFrontStandardAboutPanel(nil)
-                    }
+                    openWindow(id: "about")
                 }
                 .disabled(isUITesting || isVodDemo)
             }
@@ -343,25 +342,22 @@ struct AngelLiveMacOSApp: App {
         .restorationBehavior(.disabled)
 
         #if DEBUG
-        DevConsoleScene(pluginAvailability: { production.pluginAvailability })
+        DevConsoleScene()
         #endif
 
         WindowGroup(for: LiveModel.self) { $room in
             if !isUITesting, !isVodDemo, let room = room {
                 MacRoomPlaybackDestination(room: room, presentation: .playerWindow)
-                    .toolbarVisibility(
-                        production.pluginAvailability.hasAvailablePlugins ? .hidden : .automatic,
-                        for: .windowToolbar
-                    )
-                    .environment(\.usesFullUI, production.pluginAvailability.hasAvailablePlugins)
+                    .toolbarVisibility(.hidden, for: .windowToolbar)
                     .environment(production.pluginAvailability)
                     .environment(production.favorite)
                     .environment(production.history)
                     .environment(production.toast)
-                    .roomTitleTranslationHost(enabled: production.pluginAvailability.hasAvailablePlugins)
-                    .supportDiagnosticsHost(enabled: production.pluginAvailability.hasAvailablePlugins)
+                    .environment(StreamBookmarkService.shared)
+                    .roomTitleTranslationHost()
+                    .supportDiagnosticsHost(enabled: true)
                     .background(PlayerWindowChromeView(hidesWindowButtons: true, allowsBackgroundDrag: false))
-                    .background(FullUIWindowTabbingPolicyView(isEnabled: production.pluginAvailability.hasAvailablePlugins))
+                    .background(WindowTabbingPolicyView())
             }
         }
         // 仅作"首次打开"的提示尺寸 —— 真正强制每次新开都用 16:9 默认值

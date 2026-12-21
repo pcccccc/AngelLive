@@ -42,7 +42,6 @@ struct ListMainView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isVisible = false
     @State private var inactiveSince: ContinuousClock.Instant?
@@ -121,7 +120,7 @@ struct ListMainView: View {
     }
 
     private var canRefresh: Bool {
-        usesFullUI && isVisible && scenePhase == .active && !hasPresentedContent &&
+        isVisible && scenePhase == .active && !hasPresentedContent &&
             !liveViewModel.isSidebarExpanded && blockingError == nil &&
             (roomPhase == .content || roomPhase == .empty)
     }
@@ -146,7 +145,7 @@ struct ListMainView: View {
     }
 
     private func updateFocusedPlatformRoom(_ focus: FocusableField?) {
-        guard appViewModel.pluginAvailability.hasAvailablePlugins, !hasPresentedContent,
+        guard !hasPresentedContent,
               !liveViewModel.isSidebarExpanded,
               case .mainContent(let index) = focus else { return }
         let rooms = liveViewModel.roomList
@@ -177,47 +176,23 @@ struct ListMainView: View {
                     }
                 }
                 .lineLimit(1)
-                if usesFullUI {
-                    Spacer(minLength: 0)
-                        .overlay(alignment: .leading) {
-                            if showsSidebarTip && !hidesRefreshControl {
-                                // 长平台名优先占用顶栏，提示只在余量足够时显示。
-                                ViewThatFits(in: .horizontal) {
-                                    sidebarTip.inlineHint
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    Color.clear.allowsHitTesting(false)
-                                }
-                                .transition(.opacity)
-                            }
-                        }
-                        .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: showsSidebarTip)
-                    refreshIndicator
-                        .opacity(hidesRefreshControl ? 0 : 1)
-                } else {
-                    Spacer(minLength: 0)
-                }
-                platformHeaderActions
-            }
-
-            if !usesFullUI {
-                HStack(spacing: headerActionSpacing) {
-                    Label("刷新", systemImage: "playpause")
-                        .font(TVFullUIType.cardMeta)
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .accessibilityLabel("按遥控器播放或暂停键刷新直播列表")
-                    Spacer(minLength: 0)
-                        .overlay(alignment: .leading) {
-                            if showsSidebarTip {
+                Spacer(minLength: 0)
+                    .overlay(alignment: .leading) {
+                        if showsSidebarTip && !hidesRefreshControl {
+                            // 长平台名优先占用顶栏，提示只在余量足够时显示。
+                            ViewThatFits(in: .horizontal) {
                                 sidebarTip.inlineHint
-                                    .transition(.opacity)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Color.clear.allowsHitTesting(false)
                             }
+                            .transition(.opacity)
                         }
-                    refreshIndicator
-                }
-                .opacity(hidesRefreshControl ? 0 : 1)
-                .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: showsSidebarTip)
+                    }
+                    .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: showsSidebarTip)
+                refreshIndicator
+                    .opacity(hidesRefreshControl ? 0 : 1)
+                platformHeaderActions
             }
         }
     }
@@ -235,7 +210,7 @@ struct ListMainView: View {
     }
 
     private var canSearchPlatform: Bool {
-        appViewModel.pluginAvailability.hasAvailablePlugins && !RoomSearchKind.platformOptions(for: liveType).isEmpty
+        appViewModel.capabilities.supportsSearch && !RoomSearchKind.platformOptions(for: liveType).isEmpty
     }
 
     private var platformHeaderActions: some View {
@@ -259,9 +234,7 @@ struct ListMainView: View {
                     focusState = .platformSearch
                 }
             }
-            if usesFullUI {
-                platformRefreshButton
-            }
+            platformRefreshButton
         }
         .fixedSize()
         .focusSection()
@@ -352,7 +325,6 @@ struct ListMainView: View {
               !liveViewModel.isSidebarExpanded || focusState == .leftTrigger,
               blockingError == nil,
               !hasPresentedContent,
-              appViewModel.pluginAvailability.hasAvailablePlugins || !liveViewModel.showAlert,
               !pendingCategoryFocus,
               pendingSidebarFocus == nil else { return false }
         // 焦点移入透明按钮后，保持可聚焦直到侧栏接管，避免回调前先失焦。
@@ -486,31 +458,15 @@ struct ListMainView: View {
         return roomPhase == .empty ? .emptyContent : .mainContent(0)
     }
 
-    @ViewBuilder private var emptyStateView: some View {
-        if appViewModel.pluginAvailability.hasAvailablePlugins {
-            FullUIEmptyStateView(
-                icon: .videoOff, tone: .neutral, surface: .page, title: "暂无直播",
-                message: "当前分类暂时没有正在开播的房间"
-            ) {
-                emptyRetryButton
-                    .focused($focusState, equals: .emptyContent)
-                    .onMoveCommand { handleMoveCommand($0) }
-            }
-        } else {
-            VStack(spacing: 28) {
-                Image(systemName: "video.slash")
-                    .font(.system(size: 64))
-                Text("暂无直播")
-                    .font(.title2.bold())
-                Text("换个分类看看，或稍后再试")
-                    .foregroundStyle(.secondary)
-                emptyRetryButton
-            }
-            .padding()
-            .focused($focusState, equals: .emptyContent)
-            .onMoveCommand { direction in
-                handleMoveCommand(direction)
-            }
+    private var emptyStateView: some View {
+        let direct = DirectStreamPlatformIdentity.isDirectStream(liveType)
+        return FullUIEmptyStateView(
+            icon: .videoOff, tone: .neutral, surface: .page, title: direct ? "暂无直链" : "暂无直播",
+            message: direct ? "请前往「来源」添加直链，或稍后重试。" : "当前分类暂时没有正在开播的房间"
+        ) {
+            emptyRetryButton
+                .focused($focusState, equals: .emptyContent)
+                .onMoveCommand { handleMoveCommand($0) }
         }
     }
 
@@ -565,8 +521,7 @@ struct ListMainView: View {
                     coverHeight: TVFullUILayout.roomCoverHeight(for: layout.cardWidth),
                     cardHeight: TVFullUILayout.roomCardHeight(for: layout.cardWidth)
                 )
-            } else if appViewModel.pluginAvailability.hasAvailablePlugins,
-                      let category = liveViewModel.displayedCategoryModel {
+            } else if let category = liveViewModel.displayedCategoryModel {
                 PlatformRoomGrid(
                     category: category,
                     rooms: coveredRooms?.rooms ?? category.rooms,
@@ -578,16 +533,6 @@ struct ListMainView: View {
                 )
                 .equatable()
                 .environment(liveViewModel)
-            } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(380), spacing: 50), count: 4), spacing: 50) {
-                    ForEach(liveViewModel.roomList.indices, id: \.self) { index in
-                        LiveCardView(index: index, externalFocusState: $focusState, onMoveCommand: { direction in
-                            handleMoveCommand(direction, from: index)
-                        })
-                        .environment(liveViewModel)
-                        .frame(width: 370, height: 280)
-                    }
-                }
             }
 
             if showsLoadMoreFooter {
@@ -608,26 +553,40 @@ struct ListMainView: View {
             coveredRooms = (liveViewModel.roomList, liveViewModel.platformRoomContentRevision)
         } else {
             coveredRooms = nil
+            restoreDirectStreamFocus()
         }
+    }
+
+    private var directBookmarks: [StreamBookmark] {
+        DirectStreamPlatformIdentity.isDirectStream(liveType) ? appViewModel.bookmarkService.bookmarks : []
+    }
+
+    private func restoreDirectStreamFocus() {
+        guard DirectStreamPlatformIdentity.isDirectStream(liveType), !hasPresentedContent,
+              !liveViewModel.isSidebarExpanded, !pendingCategoryFocus,
+              let room = liveViewModel.currentRoom else { return }
+        switch focusState {
+        case .mainContent, nil: break
+        default: return
+        }
+        let rooms = liveViewModel.roomList
+        guard !rooms.isEmpty else { return }
+        // 起播后按房间身份跟随新排序。若已删除，选择原位置的下一张或最后一张。
+        let index = rooms.firstIndex(of: room) ?? min(max(0, liveViewModel.selectedRoomListIndex), rooms.count - 1)
+        liveViewModel.currentRoom = rooms[index]
+        liveViewModel.selectedRoomListIndex = index
+        if focusState != .mainContent(index) { pendingSidebarFocus = .mainContent(index) }
     }
 
     private var listContainerView: some View {
         ZStack(alignment: .leading) {
             // 菜单接到焦点之前保留原卡片，确保快速“左 → 返回”仍有命令接收者。
-            Group {
-                if usesFullUI {
-                    roomListView
-                } else {
-                    roomListView
-                        .blur(radius: liveViewModel.isSidebarExpanded ? 5 : 0)
-                        .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: liveViewModel.isSidebarExpanded)
-                }
-            }
-            .disabled(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
-            .accessibilityHidden(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
+            roomListView
+                .disabled(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
+                .accessibilityHidden(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
 
             if liveViewModel.isSidebarExpanded {
-                (usesFullUI ? TVFullUISurface.drawerScrim : Color.black.opacity(0.4))
+                TVFullUISurface.drawerScrim
                     .ignoresSafeArea()
                     .onTapGesture {
                         logNavigation("dimmingTap")
@@ -635,7 +594,7 @@ struct ListMainView: View {
                         closeSidebar()
                     }
                     .accessibilityHidden(true)
-                    .transition(usesFullUI ? .opacity.animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion)) : .opacity)
+                    .transition(.opacity.animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion)))
             }
 
             if liveViewModel.selectedCategory != nil {
@@ -662,7 +621,7 @@ struct ListMainView: View {
         .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
         .onChange(of: roomPhase) { previous, _ in
             // 刷新可能替换整个内容区。沿用分类切换的挂载时机，不抢走顶栏或弹层的焦点。
-            guard usesFullUI, previous == .empty || previous == .content,
+            guard previous == .empty || previous == .content,
                   !liveViewModel.isSidebarExpanded, !hasPresentedContent,
                   pendingSidebarFocus == nil, blockingError == nil else { return }
             switch focusState {
@@ -758,17 +717,7 @@ struct ListMainView: View {
                 .ignoresSafeArea()
             }
         }
-        .background {
-            if usesFullUI {
-                TVFullUICanvasBackground()
-            } else {
-                Rectangle()
-                    .fill(appViewModel.pluginAvailability.hasAvailablePlugins &&
-                          appViewModel.generalSettingsViewModel.generalDisableMaterialBackground
-                          ? AnyShapeStyle(Color.shared("sl-background")) : AnyShapeStyle(.thinMaterial))
-                    .ignoresSafeArea()
-            }
-        }
+        .background { TVFullUICanvasBackground() }
         .interactiveDismissDisabled()
         .task {
             guard !hasStartedInitialLoad else { return }
@@ -792,6 +741,8 @@ struct ListMainView: View {
         .onReceive(platformRoomMoves) { move in
             handleMoveCommand(move.direction, from: move.index)
         }
+        .onChange(of: directBookmarks) { liveViewModel.refreshDirectStreamRooms() }
+        .onChange(of: liveViewModel.platformRoomContentRevision) { restoreDirectStreamFocus() }
         .onAppear {
             isVisible = true
             logNavigation("listAppeared")
@@ -817,27 +768,6 @@ struct ListMainView: View {
         }
         .onPlayPauseCommand(perform: refreshRooms)
         .onChange(of: scenePhase) { _, phase in handleScenePhase(phase) }
-        .overlay {
-            if !appViewModel.pluginAvailability.hasAvailablePlugins && !liveViewModel.roomList.isEmpty && !liveViewModel.isSidebarExpanded {
-                VStack {
-                    Spacer()
-                    HStack {
-                        ZStack {
-                            HStack(spacing: 10) {
-                                Image(systemName: "playpause.circle")
-                                Text("刷新")
-                            }
-                            .frame(width: 190, height: 60)
-                            .background(Color("hintBackgroundColor", bundle: .main).opacity(0.4))
-                            .font(.callout.bold())
-                            .cornerRadius(8)
-                        }
-                        .frame(width: 200, height: 100)
-                        Spacer()
-                    }
-                }
-            }
-        }
         .fullScreenCover(item: $authenticationRecovery) { request in
             AccountManagementView(recoveryPluginIDs: request.pluginIDs)
                 .frame(maxWidth: 1000)
@@ -848,8 +778,7 @@ struct ListMainView: View {
         .fullScreenCover(isPresented: $showCapabilitySheet, onDismiss: { focusState = .platformInfo }) {
             TVPlatformCapabilitySheet(liveType: liveType)
                 .environment(appViewModel)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
+                .presentationBackground(.clear)
         }
         .fullScreenCover(isPresented: $showPlatformSearch, onDismiss: {
             if canSearchPlatform {
@@ -863,19 +792,14 @@ struct ListMainView: View {
 
 private struct PlatformHeaderButtonModifier: ViewModifier {
     let isFocused: Bool
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        if usesFullUI {
-            content
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .tvFullUIRowSurface(isFocused: isFocused, cornerRadius: TVFullUILayout.minControlSize / 2)
-                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
-        } else {
-            content.buttonBorderShape(.circle)
-        }
+        content
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .tvFullUIRowSurface(isFocused: isFocused, cornerRadius: TVFullUILayout.minControlSize / 2)
+            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
     }
 }
 

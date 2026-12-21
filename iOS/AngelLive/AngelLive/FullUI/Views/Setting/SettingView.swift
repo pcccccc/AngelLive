@@ -16,22 +16,17 @@ struct SettingView: View {
     @State private var cacheSizeText: String = "计算中..."
     @State private var isClearingCache = false
     @State private var showClearCacheConfirm = false
-    @State private var showFullUIClearCacheDialog = false
-    @State private var fullUICacheClearCompletion = false
+    @State private var cacheClearCompletion = false
     @State private var contentWidth: CGFloat = 0
     @State private var supportDiagnosticsService = SupportDiagnosticsService.shared
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
+    @Environment(\.applicationCapabilities) private var capabilities
     @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
 
     var body: some View {
-        let isFullUI = pluginAvailability.hasAvailablePlugins
         NavigationStack {
             List {
-                if isFullUI {
-                    fullUISettingsContent
-                } else {
-                    shellUISettingsContent
-                }
+                settingsContent
             }
             .navigationDestination(for: IOSSettingsRoute.self) { route in
                 Group {
@@ -45,7 +40,7 @@ struct SettingView: View {
                 }
                 .fullUITabBarHidden()
             }
-            .onGeometryChange(for: CGFloat.self) { isFullUI ? $0.size.width.rounded() : 0 } action: { width in
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
                 if contentWidth != width { contentWidth = width }
             }
             .listStyle(.insetGrouped)
@@ -56,25 +51,14 @@ struct SettingView: View {
             .task {
                 await refreshCacheSize()
             }
-            .sensoryFeedback(.success, trigger: fullUICacheClearCompletion) { _, _ in isFullUI }
-            .alert(
-                "确认清除所有缓存?",
-                isPresented: $showClearCacheConfirm
-            ) {
-                Button("取消", role: .cancel) {}
-                Button("清除", role: .destructive) {
-                    Task { await clearAllCaches() }
-                }
-            } message: {
-                Text("将清理图片缓存、插件旧版本及网络临时文件,不影响收藏与登录状态。")
-            }
+            .sensoryFeedback(.success, trigger: cacheClearCompletion)
         }
     }
 
     @ViewBuilder
-    private var fullUISettingsContent: some View {
+    private var settingsContent: some View {
         Section {
-            if !pluginAvailability.loginRequiredInstalledPluginIds.isEmpty {
+            if capabilities.supportsPluginAccounts, !pluginAvailability.loginRequiredInstalledPluginIds.isEmpty {
                 NavigationLink {
                     PlatformAccountLoginView()
                         .fullUITabBarHidden()
@@ -112,7 +96,7 @@ struct SettingView: View {
             historyLink
         }
 
-        IOSSettingsSections(hasPlatforms: true, includeSyncSection: false)
+        IOSSettingsSections(includeSyncSection: false)
 
         Section {
             if supportDiagnosticsEnabled {
@@ -122,17 +106,17 @@ struct SettingView: View {
             developerModeToggle
 
             Button {
-                showFullUIClearCacheDialog = true
+                showClearCacheConfirm = true
             } label: {
                 clearCacheLabel
             }
             .tint(.primary)
             .disabled(isClearingCache)
-            .confirmationDialog("确认清除所有缓存?", isPresented: $showFullUIClearCacheDialog, titleVisibility: .visible) {
+            .confirmationDialog("确认清除所有缓存?", isPresented: $showClearCacheConfirm, titleVisibility: .visible) {
                 Button("清除缓存", role: .destructive) {
                     Task {
                         await clearAllCaches()
-                        fullUICacheClearCompletion.toggle()
+                        cacheClearCompletion.toggle()
                     }
                 }
                 Button("取消", role: .cancel) {}
@@ -157,39 +141,6 @@ struct SettingView: View {
                 FullUISettingRowLabel("赞助商", icon: .heart, palette: .rosePink)
             }
 
-            aboutLink
-        }
-    }
-
-    @ViewBuilder
-    private var shellUISettingsContent: some View {
-        Section {
-            IOSPlaybackSettingsLinks()
-            historyLink
-        }
-
-        Section {
-            if supportDiagnosticsEnabled {
-                diagnosticsLink
-            }
-
-            developerModeToggle
-
-            Button {
-                showClearCacheConfirm = true
-            } label: {
-                clearCacheLabel
-            }
-            .tint(.primary)
-            .disabled(isClearingCache)
-        } header: {
-            Text("存储与调试")
-        } footer: {
-            Text("清除缓存会保留收藏、登录状态和已激活的插件版本。")
-        }
-
-        Section("关于") {
-            licensesLink
             aboutLink
         }
     }
@@ -811,26 +762,23 @@ private struct IOSPlaybackSettingsLinks: View {
 }
 
 struct IOSSettingsSections: View {
-    let hasPlatforms: Bool
     var includeSyncSection = true
 
     var body: some View {
         // 应用设置
         Section {
-            if hasPlatforms {
-                NavigationLink(value: IOSSettingsRoute.appearance) {
-                    FullUISettingRowLabel("配置页外观", icon: .sparkles, palette: .brandCoral)
-                }
-                .accessibilityIdentifier("settings.platformAppearance")
+            NavigationLink(value: IOSSettingsRoute.appearance) {
+                FullUISettingRowLabel("配置页外观", icon: .sparkles, palette: .brandCoral)
             }
+            .accessibilityIdentifier("settings.platformAppearance")
 
             IOSPlaybackSettingsLinks()
         } header: {
-            Text(hasPlatforms ? "播放与外观" : "设置")
+            Text("播放与外观")
         }
 
-        // 数据同步（有插件时可用）
-        if hasPlatforms && includeSyncSection {
+        // 独立展示的同步入口用于外观演示。
+        if includeSyncSection {
             Section {
                 NavigationLink(value: IOSSettingsRoute.sync) {
                     FullUISettingRowLabel("数据同步", icon: .cloudSync, palette: .skyCyan)

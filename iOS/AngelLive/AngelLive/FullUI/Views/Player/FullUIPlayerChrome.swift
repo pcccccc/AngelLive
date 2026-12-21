@@ -18,6 +18,19 @@ enum FullUIPlayerChrome {
         if reduceMotion { return .easeOut(duration: 0.15) }
         return visible ? .easeOut(duration: 0.22) : .easeIn(duration: 0.28)
     }
+
+    @ViewBuilder
+    static func avatarPlaceholder(for room: LiveModel, size: CGFloat, color: Color) -> some View {
+        if room.isDirectStreamRoom {
+            Image(systemName: PlatformIconProvider.directStreamSymbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+        } else {
+            KubaiLineIcon(.userRound, progress: 0, size: size, strokeWidth: 2.0, variant: .fill, color: color)
+                .accessibilityHidden(true)
+        }
+    }
 }
 
 enum FullUIPlayerDetailChrome {
@@ -294,12 +307,11 @@ struct FullUIPlayerRoomIdentity: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            KFImage.fullUIPlayerThumbnail(url: URL(string: room.userHeadImg), size: CGSize(width: 28, height: 28),
+            let avatarURL = room.userHeadImg.isEmpty ? nil : URL(string: room.userHeadImg)
+            KFImage.fullUIPlayerThumbnail(url: avatarURL, size: CGSize(width: 28, height: 28),
                                           displayScale: displayScale, fillsSlot: true)
                 .placeholder {
-                    KubaiLineIcon(.userRound, progress: 0, size: 24, strokeWidth: 2.0, variant: .fill,
-                                  color: .white.opacity(0.7))
-                        .accessibilityHidden(true)
+                    FullUIPlayerChrome.avatarPlaceholder(for: room, size: 24, color: .white.opacity(0.7))
                 }
                 .resizable()
                 .scaledToFill()
@@ -310,7 +322,9 @@ struct FullUIPlayerRoomIdentity: View {
                 if !room.userName.isEmpty {
                     FullUIPlayerName(room.userName, font: .systemFont(ofSize: 15, weight: .semibold))
                 }
-                let title = RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle)
+                let title = room.isDirectStreamRoom
+                    ? DirectStreamPlatformIdentity.displayName
+                    : RoomTitleTranslationService.shared.displayTitle(for: room.roomTitle)
                 if !title.isEmpty {
                     Text(verbatim: title)
                         .font(.system(size: 13))
@@ -321,7 +335,7 @@ struct FullUIPlayerRoomIdentity: View {
         }
         .foregroundStyle(.white)
         .accessibilityElement(children: .combine)
-        .roomTitleTranslationTask(room.roomTitle)
+        .roomTitleTranslationTask(room.roomTitle, enabled: !room.isDirectStreamRoom)
     }
 }
 

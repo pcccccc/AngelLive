@@ -11,7 +11,6 @@ import SwiftUI
 
 struct SyncView: View {
     @Environment(AppState.self) private var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     @StateObject private var playerCoordinator = KSVideoPlayer.Coordinator()
@@ -46,7 +45,7 @@ struct SyncView: View {
                     }
             }
         }
-        .tvFullUIBackCommand(enabled: usesFullUI && !qrCodeStore.isConfirming) { dismiss() }
+        .tvFullUIBackCommand(enabled: !qrCodeStore.isConfirming) { dismiss() }
         .task { await qrCodeStore.setupSyncServer() }
         .onDisappear { qrCodeStore.stopSyncServer() }
     }

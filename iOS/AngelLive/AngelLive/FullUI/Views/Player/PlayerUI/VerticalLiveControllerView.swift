@@ -60,9 +60,11 @@ struct VerticalLiveControllerView: View {
                 ZStack {
                     topBar(availableWidth: geometry.size.width)
 
-                    VerticalLiveChatOverlay(maximumWidth: max(0, geometry.size.width
-                        - 2 * FullUIPlayerChrome.inset - railWidth - 8))
-                        .allowsHitTesting(false)
+                    if viewModel.supportsDanmu {
+                        VerticalLiveChatOverlay(maximumWidth: max(0, geometry.size.width
+                            - 2 * FullUIPlayerChrome.inset - railWidth - 8))
+                            .allowsHitTesting(false)
+                    }
 
                     bottomRightArea
                 }
@@ -75,8 +77,10 @@ struct VerticalLiveControllerView: View {
                 .allowsHitTesting(visible)
                 .accessibilityHidden(!visible)
 
-                FullUIPlayerDanmakuStatus(status: viewModel.danmakuConnectionStatus, controlsVisible: visible)
-                    .animation(FullUIPlayerChrome.visibilityAnimation(visible, reduceMotion: reduceMotion), value: visible)
+                if viewModel.supportsDanmu {
+                    FullUIPlayerDanmakuStatus(status: viewModel.danmakuConnectionStatus, controlsVisible: visible)
+                        .animation(FullUIPlayerChrome.visibilityAnimation(visible, reduceMotion: reduceMotion), value: visible)
+                }
 
             }
             .clipped()
@@ -199,9 +203,7 @@ struct VerticalLiveControllerView: View {
         Circle()
             .fill(Color.gray.opacity(0.3))
             .overlay(
-                KubaiLineIcon(.userRound, progress: 0, size: 18, strokeWidth: 2.0, variant: .fill,
-                              color: .white.opacity(0.8))
-                    .accessibilityHidden(true)
+                FullUIPlayerChrome.avatarPlaceholder(for: viewModel.currentRoom, size: 18, color: .white.opacity(0.8))
             )
     }
 
@@ -234,7 +236,7 @@ struct VerticalLiveControllerView: View {
 
     private var bottomRightArea: some View {
         VStack(alignment: .trailing, spacing: 12) {
-            qualityButton
+            if viewModel.showsQualitySelection { qualityButton }
 
             if let onOpenRoomSwitcher {
                 Button(action: onOpenRoomSwitcher) {

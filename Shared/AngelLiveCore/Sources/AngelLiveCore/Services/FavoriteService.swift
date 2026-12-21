@@ -275,6 +275,8 @@ public struct LANRoomImport: Sendable {
     @MainActor
     public static var isFullUIAvailable: Bool {
         PlatformAPICredentialHostPolicy.shared.isFullUI
+            || !PlaylistInstanceStore.shared.all().isEmpty
+            || !StreamBookmarkService.shared.currentBookmarksSnapshot().isEmpty
     }
 
     public static func decode(_ data: Data, requiresRoomID: Bool = false) throws -> Self {

@@ -45,7 +45,7 @@ struct MacPlatformAppearancePopover: View {
             Button("平台排序与完整设置…", action: openSettings)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .modifier(MacFullUIFormControls(usesFullUI: true))
+        .modifier(MacFullUIFormControls())
         .padding(14)
         .frame(width: 348)
         .onDisappear { (library?.store ?? .shared).flushAfterEditing() }
@@ -131,7 +131,7 @@ struct MacPlatformAppearancePage: View {
             }
         }
         .formStyle(.grouped)
-        .modifier(MacFullUIFormControls(usesFullUI: true))
+        .modifier(MacFullUIFormControls())
         .safeAreaInset(edge: .top, spacing: 0) {
             PlatformAppearanceGridPreviewStage(
                 platforms: platforms.platformInfo,
@@ -262,7 +262,7 @@ struct MacPlatformAppearanceCardEditor: View {
                 )
             }
             .formStyle(.grouped)
-            .modifier(MacFullUIFormControls(usesFullUI: true))
+            .modifier(MacFullUIFormControls())
             .contentMargins(
                 .all,
                 16,

@@ -141,7 +141,13 @@ public struct FavoritePluginIDResolver: Sendable {
             }
         }
         return rooms.map { room in
-            byLiveType[room.liveType.rawValue]
+            if DirectStreamPlatformIdentity.isDirectStream(room.liveType) {
+                return FavoriteResolvedPlugin(pluginId: room.liveType.rawValue, displayName: DirectStreamPlatformIdentity.displayName)
+            }
+            if let playlist = PlaylistInstanceStore.shared.instance(for: room.liveType) {
+                return FavoriteResolvedPlugin(pluginId: room.liveType.rawValue, displayName: playlist.name)
+            }
+            return byLiveType[room.liveType.rawValue]
                 ?? FavoriteResolvedPlugin(pluginId: "unknown:\(room.liveType.rawValue)")
         }
     })

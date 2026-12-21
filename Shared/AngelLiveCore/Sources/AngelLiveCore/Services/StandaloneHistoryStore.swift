@@ -13,6 +13,11 @@ public struct StandaloneHistoryItem: Codable, Sendable, Identifiable, Hashable {
         self.url = url
         self.playedAt = playedAt
     }
+
+    /// A read-only view of this history item for the direct stream resolver.
+    var asBookmark: StreamBookmark {
+        StreamBookmark(id: id, title: title, url: url, addedAt: playedAt, lastPlayedAt: playedAt)
+    }
 }
 
 @MainActor @Observable
@@ -21,6 +26,7 @@ public final class StandaloneHistoryStore {
     nonisolated private static let cacheKey = "AngelLive.ShellHistory.Cache"
     private static let standardWrites = Writes { UserDefaults.standard.set($0, forKey: cacheKey) }
     private let writes: Writes
+    let cacheReadable: Bool
     public private(set) var items: [StandaloneHistoryItem]
 
     public convenience init() {
@@ -31,16 +37,26 @@ public final class StandaloneHistoryStore {
         self.writes = writes
         if let pending = writes.pending {
             items = pending
-        } else if let data = defaults.data(forKey: Self.cacheKey) {
+            cacheReadable = true
+        } else if let value = defaults.object(forKey: Self.cacheKey) {
             do {
-                items = try JSONDecoder().decode([StandaloneHistoryItem].self, from: data)
+                guard let data = value as? Data else { throw CocoaError(.coderReadCorrupt) }
+                let decoded = try JSONDecoder().decode([StandaloneHistoryItem].self, from: data)
+                items = decoded
+                cacheReadable = true
             } catch {
                 Logger.warning("独立播放历史暂时无法读取")
                 items = []
+                cacheReadable = false
             }
         } else {
             items = []
+            cacheReadable = true
         }
+    }
+
+    func bookmark(id: String) -> StreamBookmark? {
+        items.first { $0.id == id }?.asBookmark
     }
 
     public func addHistory(title: String, url: String) {

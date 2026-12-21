@@ -369,9 +369,6 @@ struct DetailPlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.playerEndPlay)) { _ in
             endPlay()
         }
-        .onPlayPauseCommand {
-            if !usesFullUI { roomInfoViewModel.togglePlayPause() }
-        }
         .frame(width: size.width, height: size.height)
     }
 
@@ -500,7 +497,7 @@ struct DetailPlayerView: View {
         }
 
         #if canImport(KSPlayer)
-        if appViewModel.pluginAvailability.hasAvailablePlugins, let url = roomInfoViewModel.currentPlayURL {
+        if let url = roomInfoViewModel.currentPlayURL {
             Color.clear
                 .allowsHitTesting(false)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -705,10 +702,16 @@ private struct TVPlayerLoadingScreen: View {
                     Text(room.userName.orDash)
                         .font(.system(size: 48, weight: .semibold))
                         .lineLimit(1)
-                    TranslatedRoomTitle(room.roomTitle.orDash)
-                        .font(.system(size: 31))
-                        .foregroundStyle(.white.opacity(0.84))
-                        .lineLimit(2)
+                    Group {
+                        if DirectStreamPlatformIdentity.isDirectStream(room.liveType) {
+                            Text(verbatim: DirectStreamPlatformIdentity.displayName)
+                        } else {
+                            TranslatedRoomTitle(room.roomTitle.orDash)
+                        }
+                    }
+                    .font(.system(size: 31))
+                    .foregroundStyle(.white.opacity(0.84))
+                    .lineLimit(2)
                     ArcSpinner(size: 64, lineWidth: 2.5)
                         .tint(.white)
                         .padding(.top, 16)
@@ -774,7 +777,8 @@ private struct TVPlayerLoadingScreen: View {
     }
 
     private var avatarPlaceholder: some View {
-        Image(systemName: "person.fill")
+        Image(systemName: DirectStreamPlatformIdentity.isDirectStream(room.liveType)
+              ? TVPlatformIconProvider.directStreamSymbol : "person.fill")
             .font(.system(size: 52, weight: .medium))
             .foregroundStyle(.white.opacity(0.7))
             .frame(maxWidth: .infinity, maxHeight: .infinity)

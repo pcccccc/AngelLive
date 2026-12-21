@@ -15,7 +15,6 @@ import SharedAssets
 /// 分类筛选面板:左侧竖排一级分类,右侧二级分类网格。
 /// 两栏均为纵向滚动,鼠标滚轮原生可用,无需横向滚轮补丁。
 struct CategoryManagementView: View {
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.displayScale) private var displayScale
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(PlatformDetailViewModel.self) private var viewModel
@@ -62,20 +61,15 @@ struct CategoryManagementView: View {
     @ViewBuilder
     private var subCategoryGrid: some View {
         if currentSubCategories.isEmpty {
-            if usesFullUI {
-                FullUIEmptyStateView(icon: .grid, tone: .neutral, surface: .overlay, title: "该分类下暂无子分类")
-            } else {
-                ContentUnavailableView("该分类下暂无子分类", systemImage: "square.grid.2x2")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            FullUIEmptyStateView(icon: .grid, tone: .neutral, surface: .overlay, title: "该分类下暂无子分类")
         } else {
-            let icon = usesFullUI ? platformIcon : nil
+            let icon = platformIcon
             ScrollView {
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(Array(currentSubCategories.enumerated()), id: \.offset) { index, subCategory in
                         Button { commit(subIndex: index) } label: {
                             CategoryCard(category: subCategory, isSelected: isCommitted(subIndex: index),
-                                         platformIcon: usesFullUI ? icon : platformIcon)
+                                         platformIcon: icon)
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isCommitted(subIndex: index) ? .isSelected : [])
@@ -113,7 +107,7 @@ struct CategoryManagementView: View {
     private var platformIcon: NSImage? {
         MacPlatformIconProvider.tabImage(
             for: viewModel.platform.liveType,
-            catalogRevision: usesFullUI ? pluginAvailability.catalogRevision : nil,
+            catalogRevision: pluginAvailability.catalogRevision,
             pixelSize: max(1, Int(ceil(44 * displayScale)))
         )
     }
@@ -163,14 +157,12 @@ private struct MainCategoryRow: View {
 // MARK: - 二级分类卡片
 
 extension KFImage {
-    static func categoryIcon(_ url: URL, usesFullUI: Bool, displayScale: CGFloat) -> KFImage {
-        guard usesFullUI else { return KFImage(url) }
-        return .fullUIDownsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
+    static func categoryIcon(_ url: URL, displayScale: CGFloat) -> KFImage {
+        .fullUIDownsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
     }
 }
 
 struct CategoryCard: View {
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.displayScale) private var displayScale
     let category: LiveCategoryModel
     let isSelected: Bool
@@ -210,7 +202,7 @@ struct CategoryCard: View {
     @ViewBuilder
     private var icon: some View {
         if let iconURL = categoryIconURL {
-            KFImage.categoryIcon(iconURL, usesFullUI: usesFullUI, displayScale: displayScale)
+            KFImage.categoryIcon(iconURL, displayScale: displayScale)
                 .placeholder { placeholderIcon }
                 .resizable()
                 .aspectRatio(contentMode: .fit)
