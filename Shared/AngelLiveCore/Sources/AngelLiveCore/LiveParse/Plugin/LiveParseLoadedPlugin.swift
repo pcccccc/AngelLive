@@ -32,6 +32,12 @@ public actor LiveParseLoadedPlugin {
     }
 
     public func load() async throws {
+        try await load(afterPreload: nil)
+    }
+
+    // Tests can suspend between scripts without blocking JavaScriptCore's queue.
+    // Only the creator of a shared load runs the hook, scoped to this attempt.
+    func load(afterPreload: (@Sendable () async -> Void)?) async throws {
         if isLoaded { return }
 
         let flight: (id: UUID, task: Task<Void, Error>)
@@ -50,6 +56,7 @@ public actor LiveParseLoadedPlugin {
                         let scriptURL = rootDirectory.appendingPathComponent(scriptName, isDirectory: false)
                         if FileManager.default.fileExists(atPath: scriptURL.path) {
                             try await runtime.evaluate(contentsOf: scriptURL)
+                            if let afterPreload { await afterPreload() }
                         } else {
                             throw LiveParsePluginError.missingEntryFile("preload: \(scriptName)")
                         }

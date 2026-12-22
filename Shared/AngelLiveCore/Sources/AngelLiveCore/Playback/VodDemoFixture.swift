@@ -76,12 +76,20 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
 
     @MainActor
     public func makeModel(progressStore: VodProgressStore) -> VodPlaybackModel {
+        makeModel(progressStore: progressStore) { try await VodDemoMedia.shared.prepare() }
+    }
+
+    @MainActor
+    func makeModel(
+        progressStore: VodProgressStore,
+        prepareMedia: @escaping @Sendable () async throws -> VodDemoMedia.Files
+    ) -> VodPlaybackModel {
         if self == .longVideo,
            let sandbox = try? VodDemoSandbox.current.get(),
            let manifest = try? sandbox.pluginManager.resolveManifest(pluginId: pluginID).manifest,
            VodPluginPolicy.isLongVideoSupported(manifest) {
             let source = VodLongVideoSource(room: room, manifest: manifest, pluginManager: sandbox.pluginManager) {
-                let media = try await VodDemoMedia.shared.prepare()
+                let media = try await prepareMedia()
                 return ["sampleURL": media.directory.appendingPathComponent("sample.mp4").absoluteString]
             }
             return VodPlaybackModel(dependencies: source.dependencies, progressStore: progressStore)
@@ -89,12 +97,12 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
         return VodPlaybackModel(dependencies: .init(
             loadDetail: {
                 guard self == .series || self == .movie else { throw VodCatalogError.unsupportedPlugin }
-                let media = try await VodDemoMedia.shared.prepare()
+                let media = try await prepareMedia()
                 return detail(media: media)
             },
             resolvePlayback: { detail, episode, sourceID in
                 guard self == .series || self == .movie else { throw VodCatalogError.unsupportedPlugin }
-                let media = try await VodDemoMedia.shared.prepare()
+                let media = try await prepareMedia()
                 let url = media.directory.appendingPathComponent("sample.mp4")
                 let subtitles = VodSubtitleFormat.allCases.map {
                     VodExternalSubtitle(subtitleID: $0.rawValue, name: "演示字幕 \($0.rawValue.uppercased())",

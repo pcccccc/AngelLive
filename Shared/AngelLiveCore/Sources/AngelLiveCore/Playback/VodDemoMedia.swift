@@ -15,6 +15,14 @@ public actor VodDemoMedia {
         public let directory: URL
     }
 
+    /// The catalog uses real artwork but doesn't need to encode a minute of video.
+    @concurrent
+    static func prepareCatalogArtwork(in directory: URL) async throws -> Files {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = try DemoWriter.writeArtwork(in: directory)
+        return Files(directory: directory)
+    }
+
     private var files: Files?
 
     public func prepare() async throws -> Files {
@@ -249,7 +257,7 @@ nonisolated private enum DemoWriter {
         return result
     }
 
-    private static func writeArtwork(in directory: URL) throws -> [CGImage] {
+    static func writeArtwork(in directory: URL) throws -> [CGImage] {
         func write(_ image: CGImage?, name: String) throws -> CGImage {
             let url = directory.appendingPathComponent(name)
             guard let image,
