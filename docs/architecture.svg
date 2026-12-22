@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1040" viewBox="0 0 1440 1040"
+     role="img" aria-labelledby="title description" lang="zh-CN"
+     font-family="'PingFang SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif"
+     text-anchor="middle" fill="#0F172A" font-weight="600">
+  <title id="title">AngelLive 四层系统架构</title>
+  <desc id="description">从上到下依次为展现层、接入层、核心层和数据层。三端应用与电视扩展共享核心能力。统一入口接入单流直链、M3U 播放列表和 JS 插件订阅源。核心层中间是房间会话、播放恢复与核心业务，左右两侧分别是界面支撑和播放适配。底部列出云端同步、凭据、本地存储与系统服务。</desc>
+  <defs>
+    <linearGradient id="cylinder">
+      <stop offset="0" stop-color="#FFF9E9"/>
+      <stop offset="0.16" stop-color="#FFFFFF"/>
+      <stop offset="0.84" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFF9E9"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="1438" height="1038" rx="24" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>
+
+  <g id="presentation" font-size="22">
+    <path fill="#0284C7" d="M36 20 H134 Q150 20 150 36 V60 L165 82 Q168 86 165 90 L150 112 V136 Q150 152 134 152 H36 Q20 152 20 136 V36 Q20 20 36 20 Z"/>
+    <rect x="31" y="58" width="108" height="56" rx="12" fill="#FFFFFF"/>
+    <text x="85" y="94" font-size="24">展现层</text>
+
+    <rect x="180" y="20" width="1240" height="132" rx="16" fill="#E0F2FE" stroke="#67B9EA" stroke-width="1.5" stroke-dasharray="7 5"/>
+    <g>
+      <rect x="196" y="36" width="290" height="100" rx="12" fill="#FFFFFF" stroke="#9FD6F5"/>
+      <text x="341" y="80">iOS / iPadOS</text>
+      <text x="341" y="106" font-size="15" font-weight="400" fill="#475569">AngelLive · 手势 / 画中画</text>
+    </g>
+    <g>
+      <rect x="502" y="36" width="290" height="100" rx="12" fill="#FFFFFF" stroke="#9FD6F5"/>
+      <text x="647" y="80">macOS</text>
+      <text x="647" y="106" font-size="15" font-weight="400" fill="#475569">独立版 &amp; App Store · 多窗口</text>
+    </g>
+    <g>
+      <rect x="808" y="36" width="290" height="100" rx="12" fill="#FFFFFF" stroke="#9FD6F5"/>
+      <text x="953" y="80">tvOS</text>
+      <text x="953" y="106" font-size="15" font-weight="400" fill="#475569">AngelLiveTVOS · 遥控器焦点</text>
+    </g>
+    <g>
+      <rect x="1114" y="36" width="290" height="100" rx="12" fill="#FFFFFF" stroke="#9FD6F5"/>
+      <text x="1259" y="80">TopShelfExtension</text>
+      <text x="1259" y="106" font-size="15" font-weight="400" fill="#475569">Apple TV 桌面扩展 · 仅依赖 Core</text>
+    </g>
+  </g>
+
+  <g id="sources" font-size="20">
+    <path fill="#0D9488" d="M36 166 H134 Q150 166 150 182 V206 L165 228 Q168 232 165 236 L150 258 V282 Q150 298 134 298 H36 Q20 298 20 282 V182 Q20 166 36 166 Z"/>
+    <rect x="31" y="204" width="108" height="56" rx="12" fill="#FFFFFF"/>
+    <text x="85" y="240" font-size="24">接入层</text>
+
+    <rect x="180" y="166" width="1240" height="132" rx="16" fill="#CCFBF1" stroke="#5CCBBE" stroke-width="1.5"/>
+    <g>
+      <rect x="196" y="182" width="232" height="100" rx="12" fill="#FFFFFF" stroke="#85DFD2"/>
+      <text x="312" y="226.5">统一来源识别</text>
+      <text x="312" y="252.5" font-size="14" font-weight="400" fill="#475569">自动识别 · 8s / 64KiB 探测</text>
+    </g>
+    <g>
+      <rect x="440" y="182" width="232" height="100" rx="12" fill="#FFFFFF" stroke="#85DFD2"/>
+      <text x="556" y="226.5">单流直链</text>
+      <text x="556" y="252.5" font-size="14" font-weight="400" fill="#475569" textLength="190" lengthAdjust="spacingAndGlyphs">我的直链 · HLS / FLV / RTMP</text>
+    </g>
+    <g>
+      <rect x="684" y="182" width="232" height="100" rx="12" fill="#FFFFFF" stroke="#85DFD2"/>
+      <text x="800" y="226.5">M3U 播放列表</text>
+      <text x="800" y="252.5" font-size="14" font-weight="400" fill="#475569">频道预览 · 分组导入</text>
+    </g>
+    <g>
+      <rect x="928" y="182" width="232" height="100" rx="12" fill="#FFFFFF" stroke="#85DFD2"/>
+      <text x="1044" y="226.5">JS 插件订阅源</text>
+      <text x="1044" y="252.5" font-size="14" font-weight="400" fill="#475569">沙盒安装 · 版本回退</text>
+    </g>
+    <g>
+      <rect x="1172" y="182" width="232" height="100" rx="12" fill="#FFFFFF" stroke="#85DFD2"/>
+      <text x="1288" y="226.5">能力与安全门控</text>
+      <text x="1288" y="252.5" font-size="14" font-weight="400" fill="#475569">零插件可用 · 凭据仅限插件</text>
+    </g>
+  </g>
+
+  <g id="core" font-size="18">
+    <path fill="#4F46E5" d="M36 312 H134 Q150 312 150 328 V546 L165 568 Q168 572 165 576 L150 598 V816 Q150 832 134 832 H36 Q20 832 20 816 V328 Q20 312 36 312 Z"/>
+    <rect x="31" y="544" width="108" height="56" rx="12" fill="#FFFFFF"/>
+    <text x="85" y="580" font-size="24">核心层</text>
+
+    <rect x="180" y="312" width="1240" height="520" rx="16" fill="#EEF2FF" stroke="#ADB9F8" stroke-width="1.5"/>
+    <g id="support">
+      <rect x="196" y="328" width="320" height="324" rx="12" fill="#FFFFFF" stroke="#98A5EF" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <text x="356" y="364" font-size="20">支撑与界面</text>
+      <g>
+        <rect x="208" y="386" width="296" height="78" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="356" y="420">AngelLiveDiagnosticsUI</text>
+        <text x="356" y="442" font-size="14" font-weight="400" fill="#475569">控制台 / 时间轴 / 诊断报告</text>
+      </g>
+      <g>
+        <rect x="208" y="474" width="296" height="78" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="356" y="508">SharedAssets</text>
+        <text x="356" y="530" font-size="14" font-weight="400" fill="#475569">图标 / 颜色 / 空态 / 加载</text>
+      </g>
+      <g>
+        <rect x="208" y="562" width="296" height="78" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="356" y="596">外观与翻译</text>
+        <text x="356" y="618" font-size="14" font-weight="400" fill="#475569">主题导入导出 / 标题弹幕翻译</text>
+      </g>
+    </g>
+
+    <g id="sessions">
+      <rect x="530" y="328" width="540" height="106" rx="12" fill="#FFFFFF" stroke="#ADB9F8" stroke-width="1.5"/>
+      <g>
+        <rect x="542" y="340" width="252" height="82" rx="41" fill="#F7F8FF" stroke="#ADB9F8"/>
+        <text x="668" y="376">RoomSourceSession</text>
+        <text x="668" y="398" font-size="14" font-weight="400" fill="#475569">独立选流 · 切房 · 防串台</text>
+      </g>
+      <g>
+        <rect x="806" y="340" width="252" height="82" rx="41" fill="#F7F8FF" stroke="#ADB9F8"/>
+        <text x="932" y="376">PlaybackRecovery</text>
+        <text x="932" y="398" font-size="14" font-weight="400" fill="#475569">自动恢复 · 失败分类重试</text>
+      </g>
+    </g>
+
+    <g id="business">
+      <rect x="530" y="446" width="540" height="206" rx="12" fill="#FFFFFF" stroke="#ADB9F8" stroke-width="1.5"/>
+      <text x="800" y="480" font-size="21">AngelLiveCore 核心业务</text>
+      <g>
+        <rect x="542" y="500" width="252" height="140" rx="10" fill="#FFFFFF" stroke="#98A5EF" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <rect x="552" y="510" width="232" height="55" rx="8" fill="#EEF2FF" stroke="#C1CCFB"/>
+        <text x="668" y="544">首页聚合与搜索</text>
+        <rect x="552" y="575" width="232" height="55" rx="8" fill="#EEF2FF" stroke="#C1CCFB"/>
+        <text x="668" y="609">收藏、历史与进度</text>
+      </g>
+      <g>
+        <rect x="806" y="500" width="252" height="140" rx="10" fill="#FFFFFF" stroke="#98A5EF" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <rect x="816" y="510" width="232" height="55" rx="8" fill="#EEF2FF" stroke="#C1CCFB"/>
+        <text x="932" y="544">JSRuntime 串行内核</text>
+        <rect x="816" y="575" width="232" height="55" rx="8" fill="#EEF2FF" stroke="#C1CCFB"/>
+        <text x="932" y="609">DanmakuKit 弹幕引擎</text>
+      </g>
+    </g>
+
+    <g id="adapters">
+      <rect x="1084" y="328" width="320" height="324" rx="12" fill="#FFFFFF" stroke="#98A5EF" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <text x="1244" y="353" font-size="20">播放与适配</text>
+      <text x="1244" y="374" font-size="14" font-weight="400" fill="#475569">AngelLiveDependencies</text>
+      <g>
+        <rect x="1096" y="386" width="296" height="78" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="1244" y="420">KSPlayer 双内核</text>
+        <text x="1244" y="442" font-size="14" font-weight="400" fill="#475569">AV / ME · 官方 LGPL / Fork GPL</text>
+      </g>
+      <g>
+        <rect x="1096" y="474" width="296" height="78" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="1244" y="508">双流与分片还原</text>
+        <text x="1244" y="530" font-size="14" font-weight="400" fill="#475569">DualStream / 解密 / MediaTransform</text>
+      </g>
+      <g>
+        <rect x="1096" y="562" width="296" height="78" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="1244" y="596">投屏与实时字幕</text>
+        <text x="1244" y="618" font-size="14" font-weight="400" fill="#475569">DLNA 局域网投播 / 本地字幕</text>
+      </g>
+    </g>
+
+    <g id="engineering">
+      <rect x="196" y="666" width="1208" height="100" rx="12" fill="#FFFFFF" stroke="#98A5EF" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <g>
+        <rect x="208" y="678" width="287" height="76" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="351.5" y="711">Swift 6 并发隔离</text>
+        <text x="351.5" y="733" font-size="14" font-weight="400" fill="#475569">@MainActor / Actor / JS 串行</text>
+      </g>
+      <g>
+        <rect x="507" y="678" width="287" height="76" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="650.5" y="711">零反向依赖红线</text>
+        <text x="650.5" y="733" font-size="14" font-weight="400" fill="#475569">Host → Deps → Core → Assets</text>
+      </g>
+      <g>
+        <rect x="806" y="678" width="287" height="76" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="949.5" y="711">双包单元测试分域</text>
+        <text x="949.5" y="733" font-size="14" font-weight="400" fill="#475569">Core 11 分域 + Deps 6 分域</text>
+      </g>
+      <g>
+        <rect x="1105" y="678" width="287" height="76" rx="10" fill="#F8FAFF" stroke="#CFD7F8"/>
+        <text x="1248.5" y="711">全端 5 Scheme 构建</text>
+        <text x="1248.5" y="733" font-size="14" font-weight="400" fill="#475569">1,409+ 单元测试 · 零警告</text>
+      </g>
+    </g>
+
+    <rect x="196" y="778" width="1208" height="38" rx="9" fill="#FFFDF5" stroke="#E9DFBF"/>
+    <text x="800" y="802" font-size="16">核心包：AngelLiveCore · AngelLiveDiagnosticsUI · AngelLiveDependencies · SharedAssets（单向依赖 · 三源统一入口）</text>
+  </g>
+
+  <g id="data" font-size="21">
+    <path fill="#D97706" d="M36 846 H134 Q150 846 150 862 V907 L165 929 Q168 933 165 937 L150 959 V1004 Q150 1020 134 1020 H36 Q20 1020 20 1004 V862 Q20 846 36 846 Z"/>
+    <rect x="31" y="905" width="108" height="56" rx="12" fill="#FFFFFF"/>
+    <text x="85" y="941" font-size="24">数据层</text>
+
+    <rect x="180" y="846" width="1240" height="174" rx="16" fill="#FEF3C7" stroke="#F2C566" stroke-width="1.5"/>
+    <g>
+      <path fill="url(#cylinder)" stroke="#DF9C35" stroke-width="1.5" d="M196 880 V986 A145 16 0 0 0 486 986 V880 Z"/>
+      <ellipse cx="341" cy="880" rx="145" ry="16" fill="#FFE5AB" stroke="#DF9C35" stroke-width="1.5"/>
+      <text x="341" y="942">CloudKit 私有库</text>
+      <text x="341" y="970" font-size="15" font-weight="400" fill="#475569">收藏 / 书签 / 外观 / 订阅同步</text>
+    </g>
+    <g>
+      <path fill="url(#cylinder)" stroke="#DF9C35" stroke-width="1.5" d="M502 880 V986 A145 16 0 0 0 792 986 V880 Z"/>
+      <ellipse cx="647" cy="880" rx="145" ry="16" fill="#FFE5AB" stroke="#DF9C35" stroke-width="1.5"/>
+      <text x="647" y="942">Keychain 密钥库</text>
+      <text x="647" y="970" font-size="15" font-weight="400" fill="#475569">插件会话与 API 凭据隔离</text>
+    </g>
+    <g>
+      <path fill="url(#cylinder)" stroke="#DF9C35" stroke-width="1.5" d="M808 880 V986 A145 16 0 0 0 1098 986 V880 Z"/>
+      <ellipse cx="953" cy="880" rx="145" ry="16" fill="#FFE5AB" stroke="#DF9C35" stroke-width="1.5"/>
+      <text x="953" y="942">沙盒与 App Group</text>
+      <text x="953" y="970" font-size="15" font-weight="400" fill="#475569">插件包 / 历史 / Top Shelf 快照</text>
+    </g>
+    <g>
+      <path fill="url(#cylinder)" stroke="#DF9C35" stroke-width="1.5" d="M1114 880 V986 A145 16 0 0 0 1404 986 V880 Z"/>
+      <ellipse cx="1259" cy="880" rx="145" ry="16" fill="#FFE5AB" stroke="#DF9C35" stroke-width="1.5"/>
+      <text x="1259" y="942">系统媒体与网络</text>
+      <text x="1259" y="970" font-size="15" font-weight="400" fill="#475569">JSC / AVFoundation / Network</text>
+    </g>
+  </g>
+</svg>

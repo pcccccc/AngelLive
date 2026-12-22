@@ -1,10 +1,11 @@
 # AngelLive 文档索引
 
-维护日期：2026-10-16。当前任务见根目录 [TODO](../TODO.md)，产品与工程约束分别见 [PRODUCT](../PRODUCT.md) 和 [AGENTS](../AGENTS.md)。文档中的实现状态、构建结果和设备验收是不同结论；历史包证据不代表当前工作树已验证。
+维护日期：2026-12-22。当前任务见根目录 [TODO](../TODO.md)，产品与工程约束分别见 [PRODUCT](../PRODUCT.md) 和 [AGENTS](../AGENTS.md)。文档中的实现状态、构建结果和设备验收是不同结论。历史包证据不代表当前工作树已验证。
 
 ## 架构与共享层
 
-- [三端架构与页面联动审查](CrossPlatformArchitectureAudit20261016.md)：当前共享边界、确认问题、提取机会及待验证项。
+- [全局系统架构图](ARCHITECTURE.md) 展示模块依赖、来源与能力门控、播放会话和测试分域。
+- [三端架构与页面联动审查](CrossPlatformArchitectureAudit20261016.md) 记录 2026-10-16 的共享边界、确认问题、提取机会及待验证项。
 - [tvOS 宿主架构](../TV/ARCHITECTURE.md)。
 - [SharedAssets 使用说明](../Shared/SharedAssets/README.md)。
 - [Swift 6 迁移现状与设备验收](Swift6SendableAudit.md)。
