@@ -23,18 +23,9 @@ enum LiveRoomListType {
 @MainActor
 class LiveViewModel {
 
-    // MARK: - Sidebar 相关常量和状态
-    let sidebarWidth: CGFloat = 320
-    let sidebarPeekWidth: CGFloat = 50  // 收起时露出的宽度
+    // MARK: - Sidebar 状态
     var isSidebarExpanded: Bool = false
     var expandedCategoryIndices: Set<Int> = []
-
-    // 旧属性保持兼容（逐步移除）
-    var showOverlay: Bool {
-        get { isSidebarExpanded }
-        set { isSidebarExpanded = newValue }
-    }
-    var menuTitleIcon: UIImage?
 
     //房间列表分类
     var roomListType: LiveRoomListType
@@ -161,7 +152,7 @@ class LiveViewModel {
         alignment: .topLeading, hideAfter: 1.5
     )
     private var catalogRequestGeneration = UUID()
-    private var fullUIHistoryGeneration = UUID()
+    private var historyGeneration = UUID()
     let searchRequest = SearchRequestModel.makeLiveModel()
 
     private struct SearchSources {
@@ -305,24 +296,24 @@ class LiveViewModel {
         submitSearch(input: query.input, kind: query.kind, pluginID: query.pluginID)
     }
 
-    func refreshFullUIHistoryRooms(_ rooms: [LiveModel]) async {
+    func refreshHistoryRooms(_ rooms: [LiveModel]) async {
         let generation = UUID()
-        fullUIHistoryGeneration = generation
+        historyGeneration = generation
         roomList = rooms
         currentRoom = nil
         selectedRoomListIndex = -1
         for room in rooms {
-            guard !Task.isCancelled, fullUIHistoryGeneration == generation else { return }
+            guard !Task.isCancelled, historyGeneration == generation else { return }
             do {
                 var updatedRoom = try await ApiManager.fetchLastestLiveInfo(liveModel: room)
-                guard !Task.isCancelled, fullUIHistoryGeneration == generation,
+                guard !Task.isCancelled, historyGeneration == generation,
                       let index = roomList.firstIndex(where: { $0.id == room.id }) else { return }
                 if updatedRoom.liveState?.isEmpty != false { updatedRoom.liveState = "0" }
                 // A response for another identity must never replace this record.
                 guard updatedRoom.id == room.id else { continue }
                 roomList[index] = updatedRoom
             } catch {
-                guard !Task.isCancelled, fullUIHistoryGeneration == generation else { return }
+                guard !Task.isCancelled, historyGeneration == generation else { return }
                 // The saved card remains available; selection retries its live-state query.
             }
         }

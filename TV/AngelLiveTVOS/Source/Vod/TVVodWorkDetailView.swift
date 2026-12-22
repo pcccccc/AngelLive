@@ -55,13 +55,13 @@ struct TVVodWorkDetailView: View {
         let revision = reload
         let sourceQuery = sourceQuery
         GeometryReader { geometry in
-            let inset = TVFullUILayout.horizontalSafeArea
+            let inset = TVLayout.horizontalSafeArea
             Group {
                 if !supported {
                     status("点播协议不兼容", message: "当前插件版本未提供受支持的点播能力。", canRetry: false)
                 } else if !isPrepared {
                     VStack(spacing: 22) {
-                        ProgressView().fullUIArcLoadingStyle(size: 64, lineWidth: 2.5).tint(.white)
+                        ProgressView().arcLoadingStyle(size: 64, lineWidth: 2.5).tint(.white)
                         Text("正在加载作品").font(.title3)
                     }
                 } else if let error = model.errorMessage, model.detail == nil {
@@ -74,7 +74,7 @@ struct TVVodWorkDetailView: View {
                                 overview(detail, progress: progress, size: geometry.size, inset: inset)
                                     .focusSection()
                                 if let warning = model.progressWarning {
-                                    Text(verbatim: warning).font(TVFullUIType.cardMeta).padding(.horizontal, inset)
+                                    Text(verbatim: warning).font(TVTypography.cardMeta).padding(.horizontal, inset)
                                 }
                                 if detail.kind == .series {
                                     episodeBrowser(detail, progress: progress.snapshot, page: page)
@@ -120,7 +120,7 @@ struct TVVodWorkDetailView: View {
     }
 
     private func status(_ title: String, message: String, canRetry: Bool) -> some View {
-        FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: title, message: message) {
+        AppEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: title, message: message) {
             HStack(spacing: 24) {
                 if canRetry {
                     Button("重试") { reload += 1 }.focused($focus, equals: .retry)
@@ -139,7 +139,7 @@ struct TVVodWorkDetailView: View {
                               tags: detail.displayTags(sourceCount: sourceOptions?.sources.count ?? 0), synopsis: nil,
                               titleFont: .system(size: 50, weight: .bold),
                               height: detail.kind == .series ? min(530, size.height * 0.49) : size.height,
-                              inset: inset, topClearance: TVFullUILayout.verticalSafeArea, landscape: true, fitsPoster: artwork.fitsPoster) {
+                              inset: inset, topClearance: TVLayout.verticalSafeArea, landscape: true, fitsPoster: artwork.fitsPoster) {
             TVVodArtwork(path: artwork.url, contentMode: artwork.fitsPoster ? .fit : .fill)
         } actions: {
             if let synopsis = detail.synopsis, !synopsis.isEmpty {
@@ -220,7 +220,7 @@ struct TVVodWorkDetailView: View {
                 .scrollClipDisabled()
             }
             if episodes.isEmpty {
-                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无可播放剧集")
+                AppEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无可播放剧集")
             }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -254,7 +254,7 @@ struct TVVodWorkDetailView: View {
                 .scrollClipDisabled()
                 .onChange(of: requestedEpisodeID) { _, id in
                     guard isActive, let id, episodes.contains(where: { $0.id == id }) else { return }
-                    withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                    withAnimation(TVMotion.detailCrossfade(reduceMotion: reduceMotion)) {
                         page.scrollTo(SectionID.episodes)
                         proxy.scrollTo(id)
                     }
@@ -419,7 +419,7 @@ struct TVVodEpisodeLabel: View {
                     Text(verbatim: synopsis).font(.system(size: 23)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Text(verbatim: metadata).monospacedDigit()
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
@@ -441,14 +441,14 @@ struct TVVodPillStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(TVPlayerPanelAppearance.foreground(isFocused: focused))
             .padding(.horizontal, 20).padding(.vertical, 9)
-            .frame(minHeight: TVFullUILayout.minControlSize)
+            .frame(minHeight: TVLayout.minControlSize)
             .background(focused ? .white : fill, in: Capsule())
             .overlay { Capsule().strokeBorder(focused ? .clear : border, lineWidth: 1 / displayScale) }
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.8 : 1)
             .scaleEffect(focused && !reduceMotion ? 1.06 : 1)
             .shadow(color: .black.opacity(focused ? 0.4 : 0), radius: 8, y: 3)
-            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+            .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: focused)
     }
 }
 

@@ -6,8 +6,8 @@ import Testing
 @Suite("Persistent sync retry coordinator", .serialized)
 @MainActor
 struct PersistentSyncRetryCoordinatorTests {
-    @Test("FullUI disabled does not create retry work")
-    func fullUIDisabledDoesNotRun() throws {
+    @Test("Disabled plugin sync does not enqueue source retries")
+    func disabledPluginSyncDoesNotEnqueueSources() throws {
         let fixture = try Fixture()
         try fixture.coordinator.enqueuePluginSources(revision: 1, digest: "digest")
         #expect(fixture.coordinator.pendingMetadataForTesting().isEmpty)
@@ -18,7 +18,7 @@ struct PersistentSyncRetryCoordinatorTests {
         let fixture = try Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.stateURL.deletingLastPathComponent()) }
         let coordinator = fixture.coordinator
-        coordinator.setFullUIEnabled(true)
+        coordinator.setPluginSyncEnabled(true)
         coordinator.startFavoriteSyncIfNeeded()
         await coordinator.resumePendingOperations()
         let credential = try coordinator.enqueueCredentialUpload(
@@ -26,7 +26,7 @@ struct PersistentSyncRetryCoordinatorTests {
             version: .init(metadataRevision: "revision", updatedAt: nil, state: nil, isPresent: false)
         )
         try coordinator.enqueuePluginSources(revision: 1, digest: "fixture")
-        coordinator.setFullUIEnabled(false)
+        coordinator.setPluginSyncEnabled(false)
         let room = Self.room(namespace: DirectStreamPlatformIdentity.rawValue, roomID: "stream-a")
         let revision = try await coordinator.recordFavoriteRemoval(room)
         #expect(coordinator.pendingFavoriteZoneDeleteIntents().first?.revision == revision)
@@ -49,7 +49,7 @@ struct PersistentSyncRetryCoordinatorTests {
     @Test("Persisted metadata contains no credential or source values")
     func metadataContainsNoSecrets() async throws {
         let fixture = try Fixture(mode: .scope("account-a"), execution: .paused)
-        fixture.coordinator.setFullUIEnabled(true)
+        fixture.coordinator.setPluginSyncEnabled(true)
         await fixture.coordinator.resumePendingOperations()
         try fixture.coordinator.enqueuePluginSources(
             revision: 4,
@@ -86,7 +86,7 @@ struct PersistentSyncRetryCoordinatorTests {
             execution: .failure(retry),
             now: now
         )
-        fixture.coordinator.setFullUIEnabled(true)
+        fixture.coordinator.setPluginSyncEnabled(true)
         await fixture.coordinator.resumePendingOperations()
         let revision = try fixture.coordinator.enqueueCredentialUpload(
             pluginID: "fixture.plugin",
@@ -109,16 +109,16 @@ struct PersistentSyncRetryCoordinatorTests {
         let stateURL = try Fixture.makeStateURL()
         let offline = MockPersistentSyncExecutor(mode: .unavailable, execution: .paused)
         let first = PersistentSyncRetryCoordinator(executor: offline, stateURL: stateURL, now: Date.init)
-        first.setFullUIEnabled(true)
+        first.setPluginSyncEnabled(true)
         await first.resumePendingOperations()
         try first.enqueuePluginSources(revision: 1, digest: "digest")
         #expect(first.pendingMetadataForTesting().first?.accountScope == nil)
-        first.setFullUIEnabled(false)
+        first.setPluginSyncEnabled(false)
         try await first.flush()
 
         let online = MockPersistentSyncExecutor(mode: .scope("account-b"), execution: .complete)
         let restored = PersistentSyncRetryCoordinator(executor: online, stateURL: stateURL, now: Date.init)
-        restored.setFullUIEnabled(true)
+        restored.setPluginSyncEnabled(true)
         await restored.resumePendingOperations()
         #expect(restored.pendingMetadataForTesting().first?.accountScope == nil)
         #expect(await online.executionCount() == 0)
@@ -128,20 +128,20 @@ struct PersistentSyncRetryCoordinatorTests {
     func changesDuringRestore() async throws {
         let fixture = try Fixture(mode: .unavailable)
         let first = fixture.coordinator
-        first.setFullUIEnabled(true)
+        first.setPluginSyncEnabled(true)
         try first.enqueuePluginSources(revision: 1, digest: "old")
         let credential = try first.enqueueCredentialUpload(
             pluginID: "fixture.plugin",
             version: .init(metadataRevision: "one", updatedAt: nil, state: nil, isPresent: false)
         )
-        first.setFullUIEnabled(false)
+        first.setPluginSyncEnabled(false)
         try await first.flush()
 
         let offline = MockPersistentSyncExecutor(mode: .unavailable, execution: .paused)
         let next = PersistentSyncRetryCoordinator(executor: offline, stateURL: fixture.stateURL, now: Date.init)
-        next.setFullUIEnabled(true)
+        next.setPluginSyncEnabled(true)
         try next.enqueuePluginSources(revision: 2, digest: "new")
-        next.setFullUIEnabled(false)
+        next.setPluginSyncEnabled(false)
         try await next.flush()
         let restored = PersistentSyncRetryCoordinator(executor: offline, stateURL: fixture.stateURL, now: Date.init)
         await restored.prepare()
@@ -160,7 +160,7 @@ struct PersistentSyncRetryCoordinatorTests {
             execution: .paused,
             legacyFailure: retry
         )
-        fixture.coordinator.setFullUIEnabled(true)
+        fixture.coordinator.setPluginSyncEnabled(true)
         await fixture.coordinator.resumePendingOperations()
         let room = Self.room(namespace: "source-a", roomID: "room-1")
         let recordedRevision = try await fixture.coordinator.recordFavoriteRemoval(room)
@@ -182,7 +182,7 @@ struct PersistentSyncRetryCoordinatorTests {
     func failedRemovalDoesNotReachNextSnapshot() async throws {
         let fixture = try Fixture(mode: .unavailable)
         let coordinator = fixture.coordinator
-        coordinator.setFullUIEnabled(true)
+        coordinator.setPluginSyncEnabled(true)
         await coordinator.resumePendingOperations()
         let room = Self.room(namespace: "source-a", roomID: "room-a")
         // A directory in place of the file makes the atomic replacement fail deterministically.
@@ -193,7 +193,7 @@ struct PersistentSyncRetryCoordinatorTests {
         try FileManager.default.removeItem(at: fixture.stateURL)
         try coordinator.enqueuePluginSources(revision: 3, digest: "new")
         try await coordinator.flush()
-        coordinator.setFullUIEnabled(false)
+        coordinator.setPluginSyncEnabled(false)
         let executor = MockPersistentSyncExecutor(mode: .unavailable, execution: .paused)
         let restored = PersistentSyncRetryCoordinator(executor: executor, stateURL: fixture.stateURL, now: Date.init)
         await restored.prepare()
@@ -217,14 +217,14 @@ struct PersistentSyncRetryCoordinatorTests {
             stateURL: try Fixture.makeStateURL(),
             now: Date.init
         )
-        coordinator.setFullUIEnabled(true)
+        coordinator.setPluginSyncEnabled(true)
         await coordinator.resumePendingOperations()
         _ = try await coordinator.recordFavoriteRemoval(Self.room(namespace: "source-a", roomID: "room-1"))
         #expect(coordinator.pendingFavoriteZoneDeleteIntents().count == 1)
 
-        coordinator.setFullUIEnabled(false)
+        coordinator.setPluginSyncEnabled(false)
         await executor.setScope(.scope("account-b"))
-        coordinator.setFullUIEnabled(true)
+        coordinator.setPluginSyncEnabled(true)
         await coordinator.resumePendingOperations()
         #expect(coordinator.pendingFavoriteZoneDeleteIntents().isEmpty)
     }
@@ -232,7 +232,7 @@ struct PersistentSyncRetryCoordinatorTests {
     @Test("A delayed delete receipt cannot complete a newer removal")
     func delayedDeleteReceiptDoesNotCompleteNewRemoval() async throws {
         let fixture = try Fixture(mode: .scope("account-a"), execution: .paused)
-        fixture.coordinator.setFullUIEnabled(true)
+        fixture.coordinator.setPluginSyncEnabled(true)
         await fixture.coordinator.resumePendingOperations()
         let room = Self.room(namespace: "source-a", roomID: "room-1")
         let firstRecorded = try await fixture.coordinator.recordFavoriteRemoval(room)
@@ -260,7 +260,7 @@ struct PersistentSyncRetryCoordinatorTests {
             stateURL: try Fixture.makeStateURL(),
             now: { Date(timeIntervalSince1970: 1_000) }
         )
-        coordinator.setFullUIEnabled(true)
+        coordinator.setPluginSyncEnabled(true)
         await coordinator.resumePendingOperations()
         let revision = try coordinator.enqueueCredentialUpload(
             pluginID: "fixture.plugin",
@@ -283,7 +283,7 @@ struct PersistentSyncRetryCoordinatorTests {
             NSLocalizedDescriptionKey: marker
         ])
         let fixture = try Fixture(mode: .scope("account-a"), execution: .failure(failure))
-        fixture.coordinator.setFullUIEnabled(true)
+        fixture.coordinator.setPluginSyncEnabled(true)
         await fixture.coordinator.resumePendingOperations()
         let revision = try fixture.coordinator.enqueueCredentialUpload(
             pluginID: "fixture.plugin",

@@ -24,18 +24,18 @@ struct MacVodWorkDetailView: View {
         ZStack(alignment: .topLeading) {
             Group {
                 if !isSupported {
-                    FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: "点播协议不兼容",
+                    AppEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: "点播协议不兼容",
                                          message: "当前插件版本未提供受支持的点播能力。")
                 } else if let detail = model.detail {
                     detailContent(detail)
                 } else if let message = model.errorMessage {
-                    FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page,
+                    AppEmptyStateView(icon: .film, tone: .neutral, surface: .page,
                                          title: String(localized: "无法加载作品"), message: message) {
                         Button("重试", action: onRetry)
                             .buttonStyle(.borderedProminent)
                     }
                 } else {
-                    ProgressView("正在加载作品").fullUIArcLoadingStyle()
+                    ProgressView("正在加载作品").arcLoadingStyle()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -43,7 +43,7 @@ struct MacVodWorkDetailView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
-        .background(MacFullUIWindowProbe(window: $window))
+        .background(MacWindowProbe(window: $window))
         .macPlayerWindowState(window) {
             isFullscreen = window?.styleMask.contains(.fullScreen) == true
         }
@@ -119,7 +119,7 @@ struct MacVodWorkDetailView: View {
                                 }
                                 .buttonStyle(.plain)
                             } else {
-                                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay,
+                                AppEmptyStateView(icon: .film, tone: .neutral, surface: .overlay,
                                                      title: "暂无可播放内容")
                                     .fixedSize(horizontal: false, vertical: true)
                             }

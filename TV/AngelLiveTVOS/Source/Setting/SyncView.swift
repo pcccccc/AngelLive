@@ -35,9 +35,9 @@ struct SyncView: View {
                     .simpleToast(isPresented: $qrCodeVM.showToast, options: qrCodeVM.toastOptions) {
                         VStack(alignment: .leading) {
                             Label("提示", systemImage: qrCodeVM.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
-                                .font(TVFullUIType.panelSection)
+                                .font(TVTypography.panelSection)
                             Text(qrCodeVM.toastTitle)
-                                .font(TVFullUIType.cardMeta)
+                                .font(TVTypography.cardMeta)
                                 .tvReadableCopy()
                         }
                         .padding()
@@ -45,7 +45,7 @@ struct SyncView: View {
                     }
             }
         }
-        .tvFullUIBackCommand(enabled: !qrCodeStore.isConfirming) { dismiss() }
+        .tvBackCommand(enabled: !qrCodeStore.isConfirming) { dismiss() }
         .task { await qrCodeStore.setupSyncServer() }
         .onDisappear { qrCodeStore.stopSyncServer() }
     }
@@ -61,7 +61,7 @@ struct SyncView: View {
 
             VStack(alignment: .leading, spacing: 16) {
                 Text(qrCodeStore.currentTaskState.description)
-                    .font(TVFullUIType.panelSection)
+                    .font(TVTypography.panelSection)
                 if qrCodeStore.favoriteSyncTaskStart {
                     let info = appViewModel.favoriteViewModel.syncProgressInfo
                     HStack {
@@ -81,12 +81,12 @@ struct SyncView: View {
                         .progressViewStyle(.linear)
                 }
             }
-            .font(TVFullUIType.cardMeta.monospacedDigit())
+            .font(TVTypography.cardMeta.monospacedDigit())
             .frame(maxWidth: 450, alignment: .leading)
             .padding(30)
             .tvStaticPanelSurface()
-            .padding(.top, TVFullUILayout.verticalSafeArea)
-            .padding(.trailing, TVFullUILayout.horizontalSafeArea)
+            .padding(.top, TVLayout.verticalSafeArea)
+            .padding(.trailing, TVLayout.horizontalSafeArea)
         }
         .ignoresSafeArea(.container)
     }

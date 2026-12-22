@@ -27,7 +27,7 @@ struct SidebarTip: Tip {
         MaxDisplayCount(1)
     }
 
-    /// FullUI 用非交互提示，避免系统气泡抢占遥控器焦点。
+    /// 使用非交互提示，避免系统气泡抢占遥控器焦点。
     @MainActor var inlineHint: some View {
         HStack(spacing: 10) {
             image.accessibilityHidden(true)
@@ -35,7 +35,7 @@ struct SidebarTip: Tip {
                 .fixedSize(horizontal: false, vertical: true)
                 .tvReadableCopy(maxWidth: nil)
         }
-        .font(TVFullUIType.cardMeta)
+        .font(TVTypography.cardMeta)
         .foregroundStyle(.white)
         .padding(.horizontal, 18)
         .padding(.vertical, 6)

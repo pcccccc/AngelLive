@@ -131,11 +131,11 @@ struct ContentView: View {
             }
             // Both presenters stay mounted as tabs and the source catalog change.
             .fullScreenCover(isPresented: $contentVM.isAddingSource, onDismiss: finishAddingSource) {
-                TVFullPluginSourceInputView(onAdded: { showManagementAfterAdding = true })
+                TVPluginSourceInputView(onAdded: { showManagementAfterAdding = true })
                     .environment(appViewModel)
             }
             .fullScreenCover(isPresented: $contentVM.showPluginManagement) {
-                TVFullPluginManagementView(
+                TVPluginManagementView(
                     pluginSourceManager: appViewModel.pluginSourceManager,
                     pluginAvailability: appViewModel.pluginAvailability,
                     onClose: { contentVM.showPluginManagement = false }
@@ -154,11 +154,11 @@ struct ContentView: View {
                 updateToastLabel
                     .foregroundStyle(.primary)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: TVPluginLayout.cornerRadius))
-                    .padding(.top, TVFullUILayout.verticalSafeArea)
-                    .padding(.trailing, TVFullUILayout.horizontalSafeArea)
+                    .padding(.top, TVLayout.verticalSafeArea)
+                    .padding(.trailing, TVLayout.horizontalSafeArea)
             }
             .onPlayPauseCommand(perform: handlePlayPause)
-            .fullUIArcLoadingStyle(isEnabled: true)
+            .arcLoadingStyle(isEnabled: true)
     }
 
     private func finishAddingSource() {
@@ -238,7 +238,7 @@ struct ContentView: View {
             TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
         }
         .onChange(of: appViewModel.selection) { _, selection in
-            appViewModel.rememberFullUITab(selection)
+            appViewModel.rememberTab(selection)
             let action: SupportDiagnosticAction
             switch selection {
             case 0: action = .openedFavorites
@@ -347,7 +347,7 @@ struct ContentView: View {
 
             VStack(spacing: 24) {
                 ProgressView()
-                    .fullUIArcLoadingStyle(isEnabled: true, size: 64, lineWidth: 2.5)
+                    .arcLoadingStyle(isEnabled: true, size: 64, lineWidth: 2.5)
 
                 if let message = appViewModel.pluginSourceSyncService.installStatusMessage {
                     Text(message)
@@ -365,7 +365,7 @@ struct ContentView: View {
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
         }
         .transition(.opacity)
-        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion),
+        .animation(TVMotion.detailCrossfade(reduceMotion: reduceMotion),
                    value: appViewModel.pluginSourceSyncService.isInstalling)
     }
 }

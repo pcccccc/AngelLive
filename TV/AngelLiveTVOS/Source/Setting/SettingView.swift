@@ -27,11 +27,11 @@ struct TVSettingsPanelHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(inSettingsColumn ? .system(size: titleSize, weight: .bold) : TVFullUIType.panelTitle)
+                .font(inSettingsColumn ? .system(size: titleSize, weight: .bold) : TVTypography.panelTitle)
                 .foregroundStyle(inSettingsColumn ? Color.white : Color.primary)
                 .accessibilityAddTraits(.isHeader)
             Text(subtitle)
-                .font(inSettingsColumn ? .system(size: subtitleSize, weight: .regular) : TVFullUIType.cardMeta)
+                .font(inSettingsColumn ? .system(size: subtitleSize, weight: .regular) : TVTypography.cardMeta)
                 .foregroundStyle(inSettingsColumn ? Color.white.opacity(0.58) : Color.secondary)
                 .tvReadableCopy()
         }
@@ -50,16 +50,16 @@ struct TVSettingsMenuPreview<Graphic: View>: View {
         VStack(spacing: 28) {
             graphic
             Text(title)
-                .font(TVFullUIType.panelTitle)
+                .font(TVTypography.panelTitle)
                 .foregroundStyle(.primary)
                 .accessibilityAddTraits(.isHeader)
             Text(explanation)
-                .font(TVFullUIType.body)
+                .font(TVTypography.body)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .tvReadableCopy(maxWidth: 640, centered: true)
             summary
-                .font(TVFullUIType.cardTitle)
+                .font(TVTypography.cardTitle)
                 .foregroundStyle(.primary)
                 .monospacedDigit()
                 .multilineTextAlignment(.center)
@@ -78,7 +78,7 @@ struct TVSettingsColumn<Content: View>: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 28) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, TVFullUILayout.verticalSafeArea)
+                .padding(.top, TVLayout.verticalSafeArea)
         }
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .contentMargins(.bottom, 80, for: .scrollContent)
@@ -93,11 +93,11 @@ struct TVSettingsGroup<Rows: View>: View {
 
     var body: some View {
         let titleGap: CGFloat = 12
-        let rowHeight = TVFullUILayout.settingRowHeight
+        let rowHeight = TVLayout.settingRowHeight
         VStack(alignment: .leading, spacing: titleGap) {
             Text(title)
-                .font(TVFullUIType.groupHeader)
-                .foregroundStyle(TVFullUISurface.groupHeader)
+                .font(TVTypography.groupHeader)
+                .foregroundStyle(TVSurface.groupHeader)
                 .accessibilityAddTraits(.isHeader)
                 // 首行尚在底缘渐隐区外时，一并隐去标题，避免留下孤立的分组名。
                 .visualEffect { effect, geometry in
@@ -124,7 +124,7 @@ extension View {
                         .frame(height: 64)
                 }
                 // 保留原生按钮聚焦后的横向轮廓和阴影。
-                .padding(.horizontal, -TVFullUILayout.horizontalSafeArea)
+                .padding(.horizontal, -TVLayout.horizontalSafeArea)
             }
     }
 }
@@ -188,15 +188,15 @@ struct SettingView: View {
     private var halfScreenIndices: Set<Int> { [0, 2, 3, 4, 10, Self.platformAppearanceIndex] }
 
     var body: some View {
-        fullUIContent
-            .fullScreenCover(item: $fullScreenIndex, onDismiss: restoreFullUIScreenFocus) { index in
+        settingsContent
+            .fullScreenCover(item: $fullScreenIndex, onDismiss: restoreFullScreenFocus) { index in
                 fullScreenContentView(for: index)
             }
             .onChange(of: appViewModel.capabilities.supportsPluginAccounts) { _, supported in
                 if !supported, selectedIndex == 0 { closeHalfScreen() }
             }
             .onChange(of: appViewModel.showPluginManagement) { _, presented in
-                if !presented, appViewModel.selection == 3 { restoreFullUIScreenFocus() }
+                if !presented, appViewModel.selection == 3 { restoreFullScreenFocus() }
             }
             .task {
                 await refreshCacheSize()
@@ -214,31 +214,31 @@ struct SettingView: View {
             }
     }
 
-    private var fullUIContent: some View {
-        HStack(spacing: TVFullUILayout.gridCardSpacing) {
+    private var settingsContent: some View {
+        HStack(spacing: TVLayout.gridCardSpacing) {
             ZStack {
                 preview(for: activePreviewIndex)
                     .id(activePreviewIndex)
                     .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, TVFullUILayout.verticalSafeArea)
-            .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: activePreviewIndex)
+            .padding(.vertical, TVLayout.verticalSafeArea)
+            .animation(TVMotion.detailCrossfade(reduceMotion: reduceMotion), value: activePreviewIndex)
 
             ZStack(alignment: .topLeading) {
                 if let selectedIndex {
                     halfScreenContentView(for: selectedIndex)
                         .transition(.tvSettingsSubpage(isDetail: true, reduceMotion: reduceMotion))
                 } else {
-                    fullUIMenu
+                    settingsMenu
                         .transition(.tvSettingsSubpage(isDetail: false, reduceMotion: reduceMotion))
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: selectedIndex)
+            .animation(TVMotion.panelSubpage(reduceMotion: reduceMotion), value: selectedIndex)
         }
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-        .background { TVFullUICanvasBackground() }
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
+        .background { TVCanvasBackground() }
         .ignoresSafeArea(.container)
     }
 
@@ -254,13 +254,13 @@ struct SettingView: View {
         return preferredMenuIndex
     }
 
-    private var fullUIMenu: some View {
+    private var settingsMenu: some View {
         ScrollViewReader { proxy in
             TVSettingsColumn {
                 ForEach(Self.menuGroups, id: \.title) { group in
                     TVSettingsGroup(title: group.title) {
                         ForEach(group.indices.filter { shouldShowMenuItem($0) }, id: \.self) { index in
-                            fullUIMenuRow(index)
+                            settingsMenuRow(index)
                                 .id(index)
                         }
                     }
@@ -277,7 +277,7 @@ struct SettingView: View {
         }
     }
 
-    private func fullUIMenuRow(_ index: Int) -> some View {
+    private func settingsMenuRow(_ index: Int) -> some View {
         Button {
             lastFocusedIndex = focusedIndex ?? index
             previewIndex = index
@@ -291,7 +291,7 @@ struct SettingView: View {
                 fullScreenIndex = index
             }
         } label: {
-            MenuRowLabel(index: index, title: fullUITitle(for: index), status: rowStatus(for: index),
+            MenuRowLabel(index: index, title: menuTitle(for: index), status: rowStatus(for: index),
                          isClearingCache: index == 7 && isClearingCache) {
                 guard focusedIndex == index, selectedIndex == nil, fullScreenIndex == nil else { return }
                 previewIndex = index
@@ -315,7 +315,7 @@ struct SettingView: View {
         var body: some View {
             TVSettingRowSurface(title: HStack(spacing: 16) {
                 if let entry = SettingView.menuIcons[index] {
-                    FullUISettingRowKubaiIcon(
+                    SettingRowKubaiIcon(
                         entry.icon, palette: entry.palette, size: 28, frameWidth: 36, isActive: focused
                     )
                     .environment(\.colorScheme, focused ? .light : .dark)
@@ -326,18 +326,18 @@ struct SettingView: View {
                     if isClearingCache { ProgressView() }
                     if let status {
                         Text(status)
-                            .font(TVFullUIType.cardMeta)
+                            .font(TVTypography.cardMeta)
                             .monospacedDigit()
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     if index != 7 {
                         Image(systemName: "chevron.forward")
-                            .font(TVFullUIType.badge)
+                            .font(TVTypography.badge)
                             .accessibilityHidden(true)
                     }
                 }
-                .foregroundStyle(isFocused ? TVFullUISurface.focusForeground : .white.opacity(0.66))
+                .foregroundStyle(isFocused ? TVSurface.focusForeground : .white.opacity(0.66))
             }
             .task(id: focused) {
                 guard focused else { return }
@@ -349,12 +349,12 @@ struct SettingView: View {
         }
     }
 
-    private func restoreFullUIScreenFocus() {
+    private func restoreFullScreenFocus() {
         guard selectedIndex == nil, fullScreenIndex == nil else { return }
         focusedIndex = preferredMenuIndex
     }
 
-    private func fullUITitle(for index: Int) -> String {
+    private func menuTitle(for index: Int) -> String {
         switch index {
         case Self.platformAppearanceIndex: "平台页外观"
         default: Self.titles[index]
@@ -363,7 +363,7 @@ struct SettingView: View {
 
     @ViewBuilder
     private func preview(for index: Int) -> some View {
-        let title = fullUITitle(for: index)
+        let title = menuTitle(for: index)
         let explanation = previewExplanation(for: index)
         if index == Self.platformAppearanceIndex {
             TVSettingsPlatformAppearancePreview(
@@ -377,7 +377,7 @@ struct SettingView: View {
         } else {
             TVSettingsMenuPreview(title: title, explanation: explanation, summary: Text(previewSummary(for: index))) {
                 if let entry = Self.menuIcons[index] {
-                    FullUISettingRowKubaiIcon(entry.icon, palette: entry.palette, size: 128, frameWidth: 128)
+                    SettingRowKubaiIcon(entry.icon, palette: entry.palette, size: 128, frameWidth: 128)
                 }
             }
             .task(id: index) {
@@ -426,7 +426,7 @@ struct SettingView: View {
             if count > 0 { return "\(count) 个平台" }
             let subscriptions = appViewModel.pluginSourceManager.sourceURLs.count
             return subscriptions > 0 ? "\(subscriptions) 个订阅源" : "尚未添加"
-        case 2: return "启动页：\(appViewModel.fullUIStartupTab.displayTitle)"
+        case 2: return "启动页：\(appViewModel.startupTab.displayTitle)"
         case 3: return appViewModel.danmuSettingsViewModel.showDanmu ? "已开启" : "已关闭"
         case 4: return syncSummary
         case 7: return isClearingCache ? "清理中…" : cacheSizeText
@@ -437,7 +437,7 @@ struct SettingView: View {
 
     private func previewSummary(for index: Int) -> String {
         switch index {
-        case 2: return "启动默认打开 · \(appViewModel.fullUIStartupTab.displayTitle)"
+        case 2: return "启动默认打开 · \(appViewModel.startupTab.displayTitle)"
         case 3:
             let settings = appViewModel.danmuSettingsViewModel
             return settings.showDanmu ? "已开启 · 字号 \(settings.danmuFontSize)" : "已关闭"
@@ -493,14 +493,14 @@ struct SettingView: View {
             GeneralSettingView(onClose: { closeHalfScreen() })
                 .environment(appViewModel)
         case 3: // 弹幕设置
-            TVFullUIDanmakuSettingsPage(onClose: { closeHalfScreen() })
+            TVDanmakuSettingsPage(onClose: { closeHalfScreen() })
                 .environment(appViewModel)
         case 4: // 数据同步
             SyncManagementView(onBack: { closeHalfScreen() })
                 .environment(appViewModel)
         case 10: // 翻译与字幕
             TranslationSettingView(remoteInputService: appViewModel.remoteInputService)
-                .tvFullUIBackCommand { closeHalfScreen() }
+                .tvBackCommand { closeHalfScreen() }
         case Self.platformAppearanceIndex:
             TVPlatformAppearanceControls(platforms: appearancePlatforms, isSettingsPage: true, onClose: closeHalfScreen)
         default:
@@ -532,40 +532,40 @@ struct SettingView: View {
     private func fullScreenContentView(for index: Int) -> some View {
         switch index {
         case 5: // 历史记录
-            TVFullUIHistoryListView(appViewModel: appViewModel, onClose: { closeFullScreen() })
+            TVHistoryListView(appViewModel: appViewModel, onClose: { closeFullScreen() })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { TVFullUICanvasBackground() }
+                .background { TVCanvasBackground() }
         case 6: // 开源许可
             OpenSourceListView()
                 .interactiveDismissDisabled()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { TVFullUICanvasBackground() }
+                .background { TVCanvasBackground() }
         case 8: // 关于
             AboutUSView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { TVFullUICanvasBackground() }
+                .background { TVCanvasBackground() }
                 .interactiveDismissDisabled()
-                .tvFullUIBackCommand { closeFullScreen() }
+                .tvBackCommand { closeFullScreen() }
         case 9: // 问题诊断与反馈
             NavigationStack {
                 SupportDiagnosticsView()
             }
             .preferredColorScheme(.dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { TVFullUICanvasBackground() }
+            .background { TVCanvasBackground() }
         case 11: // 播放时间轴
             NavigationStack {
                 PlaybackTimelineView(onClose: { closeFullScreen() })
                     .navigationTitle("播放时间轴")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { TVFullUICanvasBackground() }
+            .background { TVCanvasBackground() }
         case Self.sponsorsIndex:
             TVSponsorAcknowledgementsView(onClose: { closeFullScreen() })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { TVFullUICanvasBackground() }
+                .background { TVCanvasBackground() }
                 .interactiveDismissDisabled()
-                .tvFullUIBackCommand { closeFullScreen() }
+                .tvBackCommand { closeFullScreen() }
         default:
             EmptyView()
         }
@@ -729,20 +729,19 @@ struct TranslationSettingView: View {
                     TVSettingsPanelHeader(title: "翻译与字幕", subtitle: "设置自动翻译，准备实时字幕所需的文件。")
                     translationOptions
                     LiveSubtitleSettingsSection()
-                        .environment(\.tvFullUISubtitlePresentation, true)
                         .environment(\.tvSpeechResourcesPresented, $showsSpeechResources)
                     cloudConfiguration
                 }
-                .font(TVFullUIType.body)
+                .font(TVTypography.body)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, TVFullUILayout.verticalSafeArea)
+                .padding(.vertical, TVLayout.verticalSafeArea)
             }
             .tvSettingsScrollFade()
             .defaultFocus($focusedField, .enabled)
             .onChange(of: isEditingConfiguration) { _, editing in
                 guard editing else { return }
                 // 进入任一输入框时，让整张二维码和输入框一起进入可读区域。
-                withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                withAnimation(TVMotion.detailCrossfade(reduceMotion: reduceMotion)) {
                     proxy.scrollTo(Field.baseURL, anchor: .center)
                 }
             }
@@ -803,7 +802,7 @@ struct TranslationSettingView: View {
                 .focused($focusedField, equals: .targetLanguage)
                 .accessibilityLabel("翻译成")
             }
-            .frame(minHeight: TVFullUILayout.defaultControlHeight)
+            .frame(minHeight: TVLayout.defaultControlHeight)
 
             explanation("自动识别标题和弹幕的语言。翻译不成功时显示原文。")
         }
@@ -819,7 +818,7 @@ struct TranslationSettingView: View {
         let inputURL = isInputActive ? remoteInputService?.translationInputURL(id: inputSessionID) : nil
         return VStack(alignment: .leading, spacing: 16) {
             Text("大模型翻译")
-                .font(TVFullUIType.panelSection)
+                .font(TVTypography.panelSection)
                 .accessibilityAddTraits(.isHeader)
             explanation("Apple TV 不支持系统翻译。请使用支持 Chat Completions 的服务，API 地址通常以 /v1 结尾。")
 
@@ -836,7 +835,7 @@ struct TranslationSettingView: View {
             }
             if receivedRemoteInput {
                 Label("已收到手机输入，请核对并保存配置。", systemImage: "checkmark.circle")
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.primary)
                     .tvReadableCopy()
             }
@@ -859,7 +858,7 @@ struct TranslationSettingView: View {
                     if isTesting { ProgressView() }
                 }
             }
-            .frame(minHeight: TVFullUILayout.defaultControlHeight)
+            .frame(minHeight: TVLayout.defaultControlHeight)
             .focused($focusedField, equals: .test)
             .disabled(!canTest)
         }
@@ -875,7 +874,7 @@ struct TranslationSettingView: View {
                 .accessibilityIdentifier("tv.settings.translation.qr")
         } else {
             Text(unavailable)
-                .font(TVFullUIType.cardMeta)
+                .font(TVTypography.cardMeta)
                 .foregroundStyle(.secondary)
                 .tvReadableCopy(maxWidth: 304, centered: true)
                 .frame(width: 304, height: 304)
@@ -917,11 +916,11 @@ struct TranslationSettingView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(TVFullUIType.cardMeta)
+                .font(TVTypography.cardMeta)
                 .foregroundStyle(.secondary)
             input()
-                .font(TVFullUIType.cardTitle)
-                .frame(maxWidth: .infinity, minHeight: TVFullUILayout.defaultControlHeight)
+                .font(TVTypography.cardTitle)
+                .frame(maxWidth: .infinity, minHeight: TVLayout.defaultControlHeight)
                 .focused($focusedField, equals: field)
                 .accessibilityLabel(title)
         }
@@ -942,14 +941,14 @@ struct TranslationSettingView: View {
                     .focused($focusedField, equals: .delete)
             }
         }
-        .font(TVFullUIType.cardTitle)
-        .frame(minHeight: TVFullUILayout.defaultControlHeight)
+        .font(TVTypography.cardTitle)
+        .frame(minHeight: TVLayout.defaultControlHeight)
         .disabled(isBusy)
     }
 
     private func explanation(_ text: String, color: Color = .secondary) -> some View {
         Text(text)
-            .font(TVFullUIType.cardMeta)
+            .font(TVTypography.cardMeta)
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
             .tvReadableCopy()

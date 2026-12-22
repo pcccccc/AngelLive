@@ -9,28 +9,28 @@ struct TVRelatedRoomSection: Identifiable {
 }
 
 extension PlayerControlView {
-    var fullUIRelatedRoomsDrawer: some View {
+    var relatedRoomsDrawer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
+            HStack(spacing: TVPlayerControlMetrics.spacing) {
                 ForEach(relatedSections) { section in
                     relatedRoomTab(section)
                 }
             }
-            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.horizontal, TVLayout.horizontalSafeArea)
             .focusSection()
             .onChange(of: topState) { _, focus in
                 if case .section(let index) = focus { selectIndex = index }
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: TVFullUILayout.gridCardSpacing) {
+                LazyHStack(alignment: .top, spacing: TVLayout.gridCardSpacing) {
                     relatedRoomCards
                 }
                 // 渐隐遮罩内给系统卡片的聚焦放大留出上沿空间。
                 .padding(.top, 24)
             }
             .id(selectIndex)
-            .contentMargins(.horizontal, TVFullUILayout.horizontalSafeArea, for: .scrollContent)
+            .contentMargins(.horizontal, TVLayout.horizontalSafeArea, for: .scrollContent)
             .fixedSize(horizontal: false, vertical: true)
             .scrollClipDisabled()
             .mask {
@@ -43,7 +43,7 @@ extension PlayerControlView {
             .focusSection()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, TVFullUILayout.verticalSafeArea)
+        .padding(.top, TVLayout.verticalSafeArea)
         .padding(.bottom, 64)
         .background {
             LinearGradient(stops: [
@@ -66,12 +66,12 @@ extension PlayerControlView {
             topState = .list(0)
         } label: {
             Text(section.title)
-                .font(TVFullUIType.panelSection)
+                .font(TVTypography.panelSection)
                 .lineLimit(1)
         }
         .buttonStyle(TVLivePlayerControlButtonStyle(isFocused: isFocused, shape: .capsule, isSelected: selected))
         .focusEffectDisabled()
-        .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: selected && !isFocused)
+        .animation(TVMotion.focusCrossfade(reduceMotion: reduceMotion), value: selected && !isFocused)
         .focused($topState, equals: .section(section.id))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .onMoveCommand { direction in
@@ -105,14 +105,14 @@ extension PlayerControlView {
         }
         relatedSections = sections
         selectIndex = initial.id
-        withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) {
+        withAnimation(TVMotion.drawerPresent(reduceMotion: reduceMotion)) {
             roomInfoViewModel.showTop = true
         }
     }
 
     func closeRelatedRoomsDrawer() {
         topState = nil
-        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion)) {
+        withAnimation(TVMotion.drawerDismiss(reduceMotion: reduceMotion)) {
             roomInfoViewModel.showTop = false
         }
     }
@@ -164,28 +164,14 @@ extension PlayerControlView {
         return showsFavoriteTopTab ? 0 : 1
     }
 
-    func changeList(_ index: Int) {
-        selectIndex = index
-        switch index {
-        case 0:
-            sectionList = appViewModel.favoriteViewModel.roomList.filter { $0.liveState == LiveState.live.rawValue }
-        case 1:
-            sectionList = appViewModel.historyViewModel.watchList
-        case 2:
-            sectionList = roomInfoViewModel.roomList
-        default:
-            sectionList = []
-        }
-    }
-
-    // MARK: - Room selection and refresh
+    // MARK: - Room selection
 
     @MainActor func changeRoom(_ liveModel: LiveModel) {
         #if DEBUG
         if roomInfoViewModel.isTVUIAuditFixture { closeRelatedRoomsDrawer(); return }
         #endif
         #if canImport(KSPlayer)
-        if usesFullUI, TVVodRoute.matches(room: liveModel, appViewModel: appViewModel)
+        if TVVodRoute.matches(room: liveModel, appViewModel: appViewModel)
             || TVShortDramaRoute.matches(room: liveModel, appViewModel: appViewModel) {
             closeRelatedRoomsDrawer()
             onRouteOnDemandRoom(liveModel)
@@ -193,36 +179,21 @@ extension PlayerControlView {
         }
         #endif
         if liveModel.liveState == "" || liveModel.liveState == LiveState.unknow.rawValue
-            || (usesFullUI && liveModel.liveState.flatMap(LiveState.init(rawValue:)) == nil) {
+            || liveModel.liveState.flatMap(LiveState.init(rawValue:)) == nil {
             roomInfoViewModel.showToast(false, title: "请等待房间状态同步")
         }else if liveModel.liveState == LiveState.close.rawValue {
             roomInfoViewModel.showToast(false, title: "主播已经下播")
         }else {
-            if usesFullUI { closeRelatedRoomsDrawer() }
+            closeRelatedRoomsDrawer()
             roomInfoViewModel.reloadRoom(liveModel: liveModel)
-            if usesFullUI {
-                // 与 iOS / macOS 一致：换台后把新房间记为最近观看。
-                appViewModel.historyViewModel.addHistory(room: liveModel)
-            }
+            // 与 iOS / macOS 一致：换台后把新房间记为最近观看。
+            appViewModel.historyViewModel.addHistory(room: liveModel)
         }
-    }
-
-    func refreshAction() {
-        guard ensureControlVisible() else { return }
-        roomInfoViewModel.refreshPlayback()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: {
-            if playerCoordinator.playerLayer?.player.isPlaying ?? false == false {
-                playerCoordinator.playerLayer?.play()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: {
-                    roomInfoViewModel.showControlView = false
-                })
-            }
-        })
     }
 
     // MARK: - Favorites
 
-    func toggleFullUIFavorite() {
+    func toggleFavorite() {
         guard !roomInfoViewModel.currentRoomLikeLoading else { return }
         #if DEBUG
         if roomInfoViewModel.isTVUIAuditFixture {
@@ -261,41 +232,5 @@ extension PlayerControlView {
                 roomInfoViewModel.showToast(false, title: isAdding ? "收藏失败：\(detail)" : "取消收藏失败：\(detail)")
             }
         }
-    }
-
-    func favoriteAction() {
-        #if DEBUG
-        if roomInfoViewModel.isTVUIAuditFixture { roomInfoViewModel.currentRoomIsLiked.toggle(); return }
-        #endif
-        roomInfoViewModel.currentRoomLikeLoading = true
-        let isAdding = appViewModel.favoriteViewModel.roomList.contains(where: { roomInfoViewModel.currentRoom == $0 }) == false
-        Task { @MainActor in
-            defer { roomInfoViewModel.currentRoomLikeLoading = false }
-            do {
-                if isAdding {
-                    roomInfoViewModel.currentRoom.liveState = try await ApiManager.getCurrentRoomLiveState(
-                        roomId: roomInfoViewModel.currentRoom.roomId,
-                        userId: roomInfoViewModel.currentRoom.userId,
-                        liveType: roomInfoViewModel.currentRoom.liveType
-                    ).rawValue
-                    try await appViewModel.favoriteViewModel.addFavorite(room: roomInfoViewModel.currentRoom)
-                    roomInfoViewModel.currentRoomIsLiked = true
-                    roomInfoViewModel.showToast(true, title: "收藏成功")
-                } else {
-                    try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: roomInfoViewModel.currentRoom)
-                    roomInfoViewModel.currentRoomIsLiked = false
-                    roomInfoViewModel.showToast(true, title: "取消收藏成功")
-                }
-                TopShelfManager.notifyContentChanged()
-            } catch {
-                let detail = FavoriteService.formatErrorCode(error: error)
-                roomInfoViewModel.showToast(false, title: isAdding ? "收藏失败：\(detail)" : "取消收藏失败：\(detail)")
-            }
-        }
-    }
-
-    func favoriteBtnAction() {
-        guard ensureControlVisible() else { return }
-        favoriteAction()
     }
 }

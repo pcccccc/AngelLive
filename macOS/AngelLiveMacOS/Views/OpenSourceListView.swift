@@ -145,10 +145,10 @@ private struct MacSettingsLicenseDetail: View {
             case .unavailable:
                 let message: LocalizedStringKey = acknowledgement.repository == nil
                     ? "此组件没有提供许可正文或项目地址。" : "可在项目仓库中查看此组件的许可信息。"
-                FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page,
+                AppEmptyStateView(icon: .fileText, tone: .neutral, surface: .page,
                                      title: "暂无许可正文", message: message) { repositoryLink }
             case .failed(let message):
-                FullUIEmptyStateView(icon: .fileText, tone: .warning, surface: .page,
+                AppEmptyStateView(icon: .fileText, tone: .warning, surface: .page,
                                      title: String(localized: "无法加载许可"), message: message) {
                     HStack {
                         Button("重试", action: loadLicense).buttonStyle(.borderedProminent)

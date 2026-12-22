@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// Only presented by the platform hosts' FullUI account settings.
+/// Presented by the hosts' plugin account settings.
 public struct PlatformAPITokenView: View {
     private let entry: LoginPlatformEntry
     private let kind: PlatformAPICredentialKind
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
+    @Environment(\.usesPlayerSheets) private var usesPlayerSheets
     @Environment(\.usesMacSettingsPresentation) private var usesSettingsPresentation
     #if os(tvOS)
-    @Environment(\.tvFullUIBackNavigation) private var tvFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var tvBackNavigation
     private var onTVDismiss: (() -> Void)?
     #endif
     @State private var service = PlatformAPITokenService.shared
@@ -48,11 +48,11 @@ public struct PlatformAPITokenView: View {
             .macSettingsPage("\(entry.displayName) API 凭据")
             .playerSheetNavigationWhenPresented(Text("\(entry.displayName) API 凭据"))
             #if os(tvOS)
-            .tvFullUIBackCommand(enabled: tvFullUIBackNavigation && !isWorking) { close() }
+            .tvBackCommand(enabled: tvBackNavigation && !isWorking) { close() }
             #endif
         }
         #if os(tvOS)
-        .interactiveDismissDisabled(tvFullUIBackNavigation)
+        .interactiveDismissDisabled(tvBackNavigation)
         #endif
         .task { await service.load(pluginId: entry.pluginId) }
         #if os(macOS)
@@ -120,7 +120,7 @@ public struct PlatformAPITokenView: View {
         if !usesSettingsPresentation && !usesPlayerSheets {
             Button("关闭") { close() }
                 #if os(tvOS)
-                .disabled(tvFullUIBackNavigation && isWorking)
+                .disabled(tvBackNavigation && isWorking)
                 #endif
         }
     }
@@ -156,7 +156,7 @@ public struct PlatformAPITokenView: View {
 
     private func close() {
         #if os(tvOS)
-        if tvFullUIBackNavigation {
+        if tvBackNavigation {
             guard !isWorking else { return }
             if let onTVDismiss {
                 onTVDismiss()
@@ -253,7 +253,7 @@ private struct APICredentialContentIdentity: ViewModifier {
 }
 
 public extension View {
-    /// Apply outside a FullUI browsing view that owns its model, so replacement
+    /// Apply outside a browsing view that owns its model, so replacement
     /// cancels view tasks and discards category/page/search state together.
     func apiCredentialContentIdentity(pluginId: String? = nil) -> some View {
         modifier(APICredentialContentIdentity(pluginId: pluginId))

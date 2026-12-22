@@ -340,7 +340,7 @@ public final class PlatformCredentialSyncService: ObservableObject {
     /// 返回明确结果(成功 / 部分失败 / 失败),并写入 `lastSyncError` 供页面展示。
     @discardableResult
     public func syncAllToICloud() async -> OperationOutcome {
-        guard PersistentSyncRetryCoordinator.shared.isFullUIEnabled else {
+        guard PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled else {
             return await syncAllToICloudDirect()
         }
         isSyncing = true
@@ -451,7 +451,7 @@ public final class PlatformCredentialSyncService: ObservableObject {
     /// 网络/权限等错误才计入。
     @discardableResult
     public func syncAllFromICloud() async -> OperationOutcome {
-        guard PersistentSyncRetryCoordinator.shared.isFullUIEnabled else {
+        guard PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled else {
             return await syncAllFromICloudDirect()
         }
         isSyncing = true

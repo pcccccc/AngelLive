@@ -2,20 +2,20 @@
 
 ## 1. 背景与目标
 
-当前三端（iOS / iPadOS、macOS、tvOS）FullUI 下的「配置」页（平台入口网格）存在以下体验短板：
+方案制定时，三端（iOS / iPadOS、macOS、tvOS）的「配置」页（平台入口网格）存在以下体验短板。
 
 1. **无字标插件回退简陋**：当运行时插件未提供宽幅字标大图（`tv_<pluginId>_big`）时，iOS 卡片退化为无标题的固定符号 `play.tv`，多个无字标插件无法区分；tvOS 非播放列表卡片甚至仅剩空白底图；iPad 侧边栏与 macOS 侧边栏分别落回固定 `play.tv` 与 `puzzlepiece.extension`。
 2. **背景单一**：三端卡片背景写死 `Image("platform-bg")`，不支持按插件图标主色提取柔和氛围底、系统材质底、内置克制渐变或用户自定义背景图。
-3. **尺寸与版式固定**：iOS 写死 2/3 列与 `itemWidth * 0.6` 高度，tvOS 写死 4 列 `380×230`，macOS FullUI 侧边栏缺少「全部配置」网格总览页；用户无法调节卡片密度、比例、圆角、常用平台双列跨度（`spansTwoColumns`）及平台排列顺序。
+3. **尺寸与版式固定**：iOS 写死 2/3 列与 `itemWidth * 0.6` 高度，tvOS 写死 4 列 `380×230`，macOS 侧边栏缺少「全部配置」网格总览页；用户无法调节卡片密度、比例、圆角、常用平台双列跨度（`spansTwoColumns`）及平台排列顺序。
 4. **缺少跨端同步**：用户在任一端整理的平台顺序、自定义图标/徽章/图片与背景风格无法自动同步到其他设备。
 
-本方案以已定稿的三端交互原型 [platform-config-customization.html](prototypes/platform-config-customization.html) 为交互与视觉基线，在 `AngelLiveCore` 构建统一的平台外观配置与 CloudKit 同步层，并在 iOS / iPadOS、macOS、tvOS 三端 FullUI 原生落地。
+本方案以已定稿的三端交互原型 [platform-config-customization.html](prototypes/platform-config-customization.html) 为交互与视觉基线，在 `AngelLiveCore` 构建统一的平台外观配置与 CloudKit 同步层，并在 iOS / iPadOS、macOS、tvOS 三端原生落地。
 
 ---
 
 ## 2. 边界与红线约束
 
-1. **仅限 FullUI**：所有入口、网格定制、侧边栏图标同步与设置项仅在 `pluginAvailability.hasAvailablePlugins == true` 分支生效；**严禁修改任何 ShellUI 页面或组件**（`ShellConfigView`、`MacShellConfigView`、`TVShellConfigView`、`ShellFavoriteView`、`MacShellFavoriteView` 等）。
+1. **统一入口**。三端在启动时调用 `PlatformAppearanceSyncService.shared.setSyncAvailable(true)`。外观同步遵循用户开关，直链与播放列表无需插件即可使用。插件账号、凭据、静默更新和插件同步重试仍要求已安装 JS 插件。
 2. **原生内聚交互**：严禁在界面中添加任何调试侧栏或开发开关条；全部定制能力均通过各端原生导航栏工具按钮、卡片上下文菜单（长按 / 右键 / 遥控器菜单）、Sheet / Popover / 半屏抽屉及「设置」「数据同步」二级页承载。
 3. **几何与视觉铁律**：
    - **同心圆公式**：所有嵌套圆角容器严格遵循 $R_{\text{outer}} = R_{\text{inner}} + P$（`innerRadius = max(6, outerRadius - innerPadding)`），统一使用 `.continuous` 圆角曲线。
@@ -178,7 +178,7 @@ iOS 和 iPadOS 按配置页容器的水平尺寸类别（`horizontalSizeClass`�
 
 ---
 
-## 4. 三端 FullUI 界面与交互规范
+## 4. 三端界面与交互规范
 
 ### 4.1 卡片内容智能解析优先级（三端统一）
 
@@ -213,7 +213,7 @@ iOS 和 iPadOS 按配置页容器的水平尺寸类别（`horizontalSizeClass`�
 
 ### 4.2 iOS / iPadOS（`iOS/AngelLive/`）
 
-- **作用范围**：`AdaptivePlatformView.swift`（仅 `pluginAvailability.hasAvailablePlugins` 分支）、`FullUI/Views/PlatformView.swift`、`ContentView.swift`（iPad `TabSection` 平台图标）、`Common/Utils/PlatformIconProvider.swift`、`FullUI/Views/Setting/SettingView.swift`、`FullUI/Views/Setting/SyncView.swift`。
+- iOS 涉及 `AdaptivePlatformView.swift`、`Views/PlatformView.swift`、`ContentView.swift`（iPad `TabSection` 平台图标）、`Common/Utils/PlatformIconProvider.swift`、`Views/Setting/SettingView.swift` 和 `Views/Setting/SyncView.swift`。
 - **交互入口**：
   1. `AdaptivePlatformView` 与 `PlatformView` 顶部导航栏右侧提供「外观」按钮（`Image(systemName: "slider.horizontal.3")`，与原有 `+` 按钮共享原生 ToolbarItemGroup 间距）。
   2. 平台卡片支持 `.contextMenu`：「自定义卡片外观…」「跨两列展示 / 恢复单列展示」「前移一位」「后移一位」「恢复默认外观」。
@@ -227,7 +227,7 @@ iOS 和 iPadOS 按配置页容器的水平尺寸类别（`horizontalSizeClass`�
 ### 4.3 macOS（`macOS/AngelLiveMacOS/`）
 
 - **作用范围**：`ContentView.swift`（仅 `pluginAvailability.hasAvailablePlugins` 分支）、`Views/PlatformView.swift`、`Utils/MacPlatformIconProvider.swift`、`Views/SettingView.swift`、`Views/MacSyncManagementView.swift`。
-- **补齐 FullUI「全部配置」总览页**：
+- **补齐「全部配置」总览页**：
   - 在 `macOS/AngelLiveMacOS/ContentView.swift` 的 `TabSection("平台")` 中，当 `pluginAvailability.hasAvailablePlugins == true` 时：
     - 顶部展示 `Tab(value: TabSelection.allPlatforms)`（标题 `"全部配置"`，图标 `square.grid.2x2.fill`），承载重构后的 `PlatformView`；
     - 下方 `ForEach` 按 `PlatformAppearanceStore.shared.orderedPlatforms(platformViewModel.platformInfo)` 顺序渲染各平台侧边栏项，侧边栏图标（`18×18`）同步应用单平台自定义 Logo 或首字徽章回退（消除 `puzzlepiece.extension` 简陋回退）；
@@ -258,5 +258,5 @@ iOS 和 iPadOS 按配置页容器的水平尺寸类别（`horizontalSizeClass`�
 | --- | --- | --- |
 | `AngelLiveCoreTests` | 新增 `PlatformAppearanceTests.swift` | 覆盖默认编解码、跨端 `idiomMetrics` 独立合并、单平台 `updatedAt` 与 `resetTombstones` 冲突消解、`orderedPluginIds` 保序合并、CloudKit `serverRecordChanged` 重试与缺失 `CKAsset` 按需拉取、主色提取；全部测试 100% 通过，测试数据 100% 使用 `fixture.*` 中性值 |
 | 三端宿主构建 | `AngelLive`（iOS）、`AngelLiveMacOS`（macOS）、`AngelLiveTVOS`（tvOS） | 使用本机最高版本 Xcode（`/Applications/Xcode-27.2.0.app`）完成三端 Debug 构建 0 错误 |
-| 平台中立与静态检查 | 全仓扫描 + `git diff --check` + `ShellUI` 零改动核查 | 新增/修改文件不含任何具体内容平台品牌、域名或私有字段；`ShellUI` 相关文件零 diff；保留工作区既有未提交改动 |
+| 平台中立与静态检查 | 全仓扫描、`git diff --check`、零插件门控核查 | 新增或修改的文件不含具体内容平台品牌、域名或私有字段。零插件时保留直链和播放列表能力，插件凭据及插件重试保持关闭。保留工作区既有未提交改动 |
 | 设备与视觉验收 | Terra 串行执行模拟器/原生运行截图，root 逐张原尺寸复核 | 严格遵守单模拟器运行上限（iOS -> 关机 -> tvOS -> 关机 -> macOS 原生运行）；逐张核验浅色/深色模式、无字标回退卡、自定义背景/徽章、双列跨度对齐、同心圆圆角、内间距与设置页行高对齐 |

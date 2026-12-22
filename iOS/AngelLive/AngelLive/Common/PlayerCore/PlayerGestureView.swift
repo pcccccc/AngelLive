@@ -34,16 +34,16 @@ enum PlayerHorizontalSwipeDirection {
 
 /// 播放器手势处理视图
 struct PlayerGestureView: View {
-    private static let fullUISettings = GeneralSettingModel()
+    private static let generalSettings = GeneralSettingModel()
 
     @Environment(\.isIPadFullscreen) private var isIPadFullscreen: Binding<Bool>
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.safeAreaInsetsCustom) private var safeAreaInsets
-    @Environment(\.fullUIWindowContext) private var fullUIWindowContext
+    @Environment(\.appWindowContext) private var appWindowContext
     @Environment(\.playerBackAction) private var playerBackAction
-    @Environment(\.fullUIPlayerIsFullscreen) private var fullUIPlayerIsFullscreen
-    @Environment(\.fullUIPlayerUsesInPlaceFullscreen) private var fullUIPlayerUsesInPlaceFullscreen
+    @Environment(\.playerIsFullscreen) private var playerIsFullscreen
+    @Environment(\.playerUsesInPlaceFullscreen) private var playerUsesInPlaceFullscreen
 
     /// 单击回调
     var onSingleTap: (() -> Void)?
@@ -117,7 +117,7 @@ struct PlayerGestureView: View {
 
     private func ownsLifecycleNotification(_ notification: Notification) -> Bool {
         guard let scene = notification.object as? UIScene else { return false }
-        return scene === fullUIWindowContext?.windowScene
+        return scene === appWindowContext?.windowScene
     }
 
     var body: some View {
@@ -140,7 +140,7 @@ struct PlayerGestureView: View {
                         .padding(.bottom, blocksCanvasDismissal ? 0 : bottomSafeArea)
                         .padding(.top, blocksCanvasDismissal ? 0 : topSafeArea)
                         .simultaneousGesture(
-                            fullUICanvasDrag(size: geometry.size, topSafeArea: topSafeArea, bottomSafeArea: bottomSafeArea),
+                            canvasDrag(size: geometry.size, topSafeArea: topSafeArea, bottomSafeArea: bottomSafeArea),
                             including: adjustsBrightnessAndVolumeWithDrag || onHorizontalSwipe != nil ? .all : .subviews
                         )
                         .simultaneousGesture(
@@ -272,8 +272,8 @@ struct PlayerGestureView: View {
 
     // MARK: - 手势处理
 
-    private func fullUICanvasDrag(size: CGSize, topSafeArea: CGFloat, bottomSafeArea: CGFloat) -> some Gesture {
-        let allowsAdjustments = adjustsBrightnessAndVolumeWithDrag && Self.fullUISettings.enablePlayerGesture
+    private func canvasDrag(size: CGSize, topSafeArea: CGFloat, bottomSafeArea: CGFloat) -> some Gesture {
+        let allowsAdjustments = adjustsBrightnessAndVolumeWithDrag && Self.generalSettings.enablePlayerGesture
         return DragGesture(minimumDistance: 20)
             .updating($dragIsActive) { _, active, _ in active = true }
             .onChanged { value in
@@ -302,9 +302,9 @@ struct PlayerGestureView: View {
             return
         }
 
-        let wasFullscreen = fullUIPlayerIsFullscreen
+        let wasFullscreen = playerIsFullscreen
         let entersFullscreen = !wasFullscreen
-        if fullUIPlayerUsesInPlaceFullscreen {
+        if playerUsesInPlaceFullscreen {
             withAnimation(.easeInOut(duration: 0.3)) {
                 isIPadFullscreen.wrappedValue = entersFullscreen
             }
@@ -316,7 +316,7 @@ struct PlayerGestureView: View {
 
     /// 切换 iPhone 屏幕方向
     private func toggleiPhoneOrientation(fullscreenBeforeAction: Bool) {
-        if let windowScene = fullUIWindowContext?.windowScene {
+        if let windowScene = appWindowContext?.windowScene {
             let targetOrientation: UIInterfaceOrientationMask = fullscreenBeforeAction ? .portrait : .landscape
             KSOptions.supportedInterfaceOrientations = targetOrientation
 
@@ -370,7 +370,7 @@ struct PlayerGestureView: View {
         if adjustType == .none {
             if adjustsBrightness {
                 // 左半边 - 亮度
-                guard let screen = fullUIWindowContext?.screen else { return }
+                guard let screen = appWindowContext?.screen else { return }
                 adjustType = .brightness
                 startValue = screen.brightness
             } else {
@@ -393,7 +393,7 @@ struct PlayerGestureView: View {
         // 应用调节
         switch adjustType {
         case .brightness:
-            fullUIWindowContext?.screen?.brightness = newValue
+            appWindowContext?.screen?.brightness = newValue
         case .volume:
             setSystemVolume(newValue)
         case .none:

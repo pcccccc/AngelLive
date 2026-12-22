@@ -112,7 +112,7 @@ extension PluginSourceManager {
             sourceHealth[primary] = .failed(sourceErrorDescription(lastError))
         } else {
             sourceHealth[primary] = .failed(
-                PersistentSyncRetryCoordinator.shared.isFullUIEnabled
+                PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled
                     ? "暂时无法加载订阅源，请稍后重试或联系订阅源提供者。"
                     : "暂时无法拉取插件索引"
             )
@@ -173,7 +173,7 @@ extension PluginSourceManager {
             let index = try await fetchIndexWithTimeout(url: url)
             applyFetchedIndex(index, sourceURL: trimmed)
         } catch {
-            errorMessage = PersistentSyncRetryCoordinator.shared.isFullUIEnabled
+            errorMessage = PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled
                 ? sourceErrorDescription(error)
                 : "拉取插件索引失败: \(Self.detailedErrorDescription(error))"
         }
@@ -373,14 +373,14 @@ extension PluginSourceManager {
 
     @MainActor
     private var invalidSourceURLDescription: String {
-        isFullUIEnabled()
+        hasInstalledPlugins()
             ? Self.friendlySourceErrorDescription(URLError(.badURL))
             : "无效的 URL"
     }
 
     @MainActor
     func sourceErrorDescription(_ error: Error) -> String {
-        isFullUIEnabled()
+        hasInstalledPlugins()
             ? Self.friendlySourceErrorDescription(error)
             : Self.detailedErrorDescription(error)
     }

@@ -90,7 +90,7 @@ public enum LiveService {
         }
     }
 
-    /// FullUI opt-in search that preserves host-trusted authentication owners
+    /// Opt-in search that preserves host-trusted authentication owners
     /// without changing the legacy aggregate search contract.
     public static func searchRoomsWithOutcome(
         keyword: String,

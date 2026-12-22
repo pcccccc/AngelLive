@@ -8,7 +8,7 @@
 
 触碰相关页面时，将真正由视图拥有的状态设为 `@State private`，常量使用 `let/static let`，父级输入使用普通存储属性。视图创建并管理生命周期的可观察模型可以由 `@State` 持有。
 
-优先检查 tvOS 收藏、设置、二维码与播放器控制，以及 iOS `FullUI/Views/DetailPlayerView.swift`。修改前按当前调用链判断所有者，不按历史行号机械替换。
+优先检查 tvOS 收藏、设置、二维码与播放器控制，以及 iOS `Views/DetailPlayerView.swift`。修改前按当前调用链判断所有者，不按历史行号机械替换。
 
 ## 大型视图拆分
 

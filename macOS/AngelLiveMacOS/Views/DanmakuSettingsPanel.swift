@@ -98,6 +98,6 @@ struct DanmakuSettingsPanel: View {
             }
         }
         .formStyle(.grouped)
-        .modifier(MacFullUIFormControls())
+        .modifier(MacFormControls())
     }
 }

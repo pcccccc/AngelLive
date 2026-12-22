@@ -62,7 +62,7 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .clipped()
             .padding(.horizontal, -12)
-            .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: page)
+            .animation(TVMotion.panelSubpage(reduceMotion: reduceMotion), value: page)
         }
         .tvPlayerPanelSurface()
         .task(id: page) {
@@ -103,7 +103,7 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
-                .padding(.bottom, page == .danmaku ? TVFullUILayout.verticalSafeArea : 6)
+                .padding(.bottom, page == .danmaku ? TVLayout.verticalSafeArea : 6)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -212,7 +212,7 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
                     item: .favorite, opensPanel: false, leadingIcon: {
                         KubaiLineIcon(.heart, isActive: focusedItem == .favorite,
                                       size: 24, strokeWidth: 2, variant: room.currentRoomIsLiked ? .fill : .outline,
-                                      color: focusedItem == .favorite ? TVFullUISurface.focusForeground : .white)
+                                      color: focusedItem == .favorite ? TVSurface.focusForeground : .white)
                             .frame(width: 30)
                     }, action: onFavorite)
                     .disabled(room.currentRoomLikeLoading)
@@ -328,7 +328,7 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
             groupedRows { keywordRow }
         }
         .monospacedDigit()
-        .tvFullUIModalPresentation(fullUI: true, isPresented: $showsKeywords, onDismiss: {
+        .tvModalPresentation(isPresented: $showsKeywords, onDismiss: {
             focus.wrappedValue = .keywords
         }) {
             settings.keywordSheet(isPresented: $showsKeywords)
@@ -344,7 +344,7 @@ private struct TVDanmakuPanelOptions: View, TVSettingsPanelRows {
             Text(title)
                 .font(.system(size: 26, weight: .semibold).monospacedDigit())
                 .foregroundStyle(focused ? focusedForeground : Color.primary)
-                .frame(maxWidth: .infinity, minHeight: isSettingsPage ? TVFullUILayout.defaultControlHeight : nil)
+                .frame(maxWidth: .infinity, minHeight: isSettingsPage ? TVLayout.defaultControlHeight : nil)
                 .tvPanelRowHighlight(focused, idleOpacity: 0.08, isGrouped: !isSettingsPage)
         }
     }
@@ -370,7 +370,7 @@ private extension TVSettingsPanelRows {
     var isSettingsPage: Bool { false }
 
     var focusedForeground: Color {
-        isSettingsPage ? TVPlayerPanelAppearance.foreground(isFocused: true) : TVFullUISurface.focusForeground
+        isSettingsPage ? TVPlayerPanelAppearance.foreground(isFocused: true) : TVSurface.focusForeground
     }
 
     func optionButton(
@@ -384,7 +384,7 @@ private extension TVSettingsPanelRows {
             } else {
                 // 内行保持 8pt 等距留白，聚焦仅改变表面和投影。
                 button.buttonStyle(TVGroupedPlayerOptionStyle())
-                    .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+                    .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: focused)
             }
         }
         .focused(focus, equals: item)
@@ -406,9 +406,9 @@ private extension TVSettingsPanelRows {
     func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(isSettingsPage ? TVFullUIType.panelSection : TVFullUIType.groupHeader)
-                .foregroundStyle(isSettingsPage ? Color.secondary : TVFullUISurface.groupHeader)
-                .padding(.horizontal, isSettingsPage ? 0 : TVFullUILayout.groupedCardPadding + 20)
+                .font(isSettingsPage ? TVTypography.panelSection : TVTypography.groupHeader)
+                .foregroundStyle(isSettingsPage ? Color.secondary : TVSurface.groupHeader)
+                .padding(.horizontal, isSettingsPage ? 0 : TVLayout.groupedCardPadding + 20)
                 .accessibilityAddTraits(.isHeader)
             if isSettingsPage {
                 VStack(spacing: 4, content: content)
@@ -443,7 +443,7 @@ private extension TVSettingsPanelRows {
                 }
                 if let value {
                     Text(value)
-                        .font(TVFullUIType.cardMeta.monospacedDigit())
+                        .font(TVTypography.cardMeta.monospacedDigit())
                         .foregroundStyle(focused ? focusedForeground : Color.secondary)
                 }
                 if let sleepTimer = countdown {
@@ -455,13 +455,13 @@ private extension TVSettingsPanelRows {
                 }
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(TVFullUIType.badge)
-                        .foregroundStyle(focused ? focusedForeground : (isSettingsPage ? Color.accentColor : TVFullUISurface.brandCoral))
+                        .font(TVTypography.badge)
+                        .foregroundStyle(focused ? focusedForeground : (isSettingsPage ? Color.accentColor : TVSurface.brandCoral))
                         .accessibilityHidden(true)
                 }
                 if opensPanel {
                     Image(systemName: "chevron.forward")
-                        .font(TVFullUIType.badge)
+                        .font(TVTypography.badge)
                         .opacity(0.72)
                         .accessibilityHidden(true)
                 }
@@ -470,7 +470,7 @@ private extension TVSettingsPanelRows {
             .foregroundStyle(focused ? focusedForeground : Color.primary)
             .padding(.horizontal, 20)
             .padding(.vertical, isSettingsPage ? 16 : 0)
-            .frame(minHeight: isSettingsPage ? TVFullUILayout.defaultControlHeight : nil)
+            .frame(minHeight: isSettingsPage ? TVLayout.defaultControlHeight : nil)
             .tvPanelRowHighlight(focused, isSelected: isSelected, isGrouped: !isSettingsPage)
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])

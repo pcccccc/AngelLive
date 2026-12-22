@@ -22,7 +22,7 @@ class ContentProvider: TVTopShelfContentProvider {
     nonisolated override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
         Logger.debug("[TopShelf] loadTopShelfContent() called", category: .app)
 
-        // FullUI 使用宿主已刷新的展示快照。空快照同样是有效结果，不能回退
+        // 优先使用宿主已刷新的展示快照。空快照同样是有效结果，不能回退
         // 到云端旧收藏；未发布过快照的安装仍沿用原有扩展路径。
         if let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: TopShelfSnapshotStore.appGroupIdentifier
@@ -98,7 +98,7 @@ class ContentProvider: TVTopShelfContentProvider {
         }
     }
 
-    /// FullUI 快照只包含标题、图片和跳转地址，不在扩展中初始化插件或云同步。
+    /// 展示快照只包含标题、图片和跳转地址，不在扩展中初始化插件或云同步。
     private nonisolated static func createTopShelfContent(from snapshot: TopShelfSnapshot) -> TVTopShelfSectionedContent? {
         guard !snapshot.items.isEmpty else { return nil }
         let items = snapshot.items.map { entry in

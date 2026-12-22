@@ -7,7 +7,7 @@ enum SupportDiagnosticEnvironment {
     static func snapshot() -> [String: String] {
         let settings = PlayerSettingModel()
         var values = [
-            "界面模式": "FullUI",
+            "界面模式": "统一界面",
             "时区": TimeZone.current.identifier,
             "语言": Locale.current.identifier,
             "后台音频设置": settings.enableBackgroundAudio ? "开启" : "关闭",

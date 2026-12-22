@@ -9,7 +9,7 @@ import Foundation
 import SwiftUI
 import Observation
 
-/// FullUI 首次进入房间时的默认画质偏好。
+/// 首次进入房间时的默认画质偏好。
 public enum DefaultPlaybackQuality: Int, CaseIterable, Sendable {
     case highest = 0
     case balanced = 1

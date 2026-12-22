@@ -2,7 +2,7 @@ import AppKit
 import AngelLiveCore
 import SwiftUI
 
-/// Manages fixed-aspect-ratio resizing exclusively for standalone FullUI player windows.
+/// Manages fixed-aspect-ratio resizing exclusively for standalone player windows.
 ///
 /// Main browsing windows (single-page playback) and non-player surfaces (such as the VOD
 /// work detail page) stay freely resizable. Fullscreen transitions never trigger `setFrame`.

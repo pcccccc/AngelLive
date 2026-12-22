@@ -106,4 +106,6 @@ let capabilities = ApplicationCapabilities(
 | `supportsPluginAccounts`、`supportsPluginSilentUpdates`、`supportsPluginAPICredentials` | 至少有一个已安装 JS 插件 |
 | `supportsCloudPluginRestorePrompt` | 尚无已安装 JS 插件 |
 
-插件凭证策略和 `PersistentSyncRetryCoordinator.setFullUIEnabled(_:)` 保持由实际插件安装状态驱动。收藏同步可按用户偏好独立启动。外观同步的 `PlatformAppearanceSyncService.setFullUIAvailable(_:)` 只控制外观同步，宿主可按统一界面的可用状态传值。直链不声明弹幕、首页、分享解析或点播能力。
+Core 根据 JS 插件安装状态更新 `PlatformAPICredentialHostPolicy.shared.allowsPluginCredentials`，并调用 `PersistentSyncRetryCoordinator.shared.setPluginSyncEnabled(_:)`。直链和播放列表均不会启用插件凭据或插件相关同步重试。局域网导入通过 `LANRoomImport.hasAvailableSources` 判断本地是否已有插件、播放列表或直链书签。
+
+收藏同步可按用户偏好独立启动。三端统一入口调用 `await PlatformAppearanceSyncService.shared.setSyncAvailable(true)`，该调用只影响外观同步，仍遵循用户的同步偏好。直链不声明弹幕、首页、分享解析或点播能力。

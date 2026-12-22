@@ -61,7 +61,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await PlaylistSyncService.shared.start() }
         Task {
             await PlatformAppearanceSyncService.shared.start()
-            await PlatformAppearanceSyncService.shared.setFullUIAvailable(true)
+            await PlatformAppearanceSyncService.shared.setSyncAvailable(true)
         }
         BugsnagBootstrap.start(platform: .macOS)
         KSOptions.logLevel = .error
@@ -85,9 +85,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension KFImage {
-    static func fullUIDownsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
+    static func downsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
         // Kingfisher keys the processor by point size only. Keep thumbnail sources separate at each scale.
-        let key = url.map { "fullui.downsampled.\(displayScale)." + $0.cacheKey }
+        let key = url.map { "app.downsampled.\(displayScale)." + $0.cacheKey }
         return KFImage.url(url, cacheKey: key)
             .setProcessor(DownsamplingImageProcessor(size: size))
             .scaleFactor(displayScale)
@@ -208,7 +208,7 @@ private struct AppearanceInspectionSettings: View {
                 .macSettingsSheetPresentation()
                 .frame(minWidth: 600, minHeight: 520)
             case .translation:
-                FullUIEmptyStateView(icon: .languages, tone: .neutral, surface: .overlay,
+                AppEmptyStateView(icon: .languages, tone: .neutral, surface: .overlay,
                                      title: "此设置未载入演示环境")
                     .macSettingsPage("翻译与字幕")
                     .macSettingsSheetPresentation()
@@ -278,7 +278,7 @@ struct AngelLiveMacOSApp: App {
             case .success(let sandbox):
                 MacVodDemoAppRoot(sandbox: sandbox)
             case .failure:
-                FullUIEmptyStateView(icon: .film, tone: .warning, surface: .page, title: "无法启动点播演示")
+                AppEmptyStateView(icon: .film, tone: .warning, surface: .page, title: "无法启动点播演示")
             }
         } else {
             productionContent

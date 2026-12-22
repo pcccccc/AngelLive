@@ -30,7 +30,7 @@ struct OpenSourceListView: View {
                 loadFailed = true
             }
         }
-        .tvFullUIBackCommand {
+        .tvBackCommand {
             if path.isEmpty {
                 dismiss()
             } else {
@@ -43,7 +43,7 @@ struct OpenSourceListView: View {
     private var listContent: some View {
         if let packages {
             if packages.acknowledgements.isEmpty {
-                FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "暂无开源许可") {
+                AppEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "暂无开源许可") {
                     Button("返回") { dismiss() }
                 }
             } else {
@@ -58,7 +58,7 @@ struct OpenSourceListView: View {
                 }
             }
         } else if loadFailed {
-            FullUIEmptyStateView(icon: .fileText, tone: .warning, surface: .page, title: "无法读取开源许可") {
+            AppEmptyStateView(icon: .fileText, tone: .warning, surface: .page, title: "无法读取开源许可") {
                 Button("返回") { dismiss() }
             }
         } else {
@@ -84,11 +84,11 @@ private struct TVLicenseDetail: View {
             if let text = acknowledgement.text ?? licenseText {
                 TVLicenseTextView(text: text)
             } else if repository == nil {
-                FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "此组件未提供许可正文。") {
+                AppEmptyStateView(icon: .fileText, tone: .neutral, surface: .page, title: "此组件未提供许可正文。") {
                     Button("返回") { dismiss() }
                 }
             } else if loadFailed {
-                FullUIEmptyStateView(icon: .fileText, tone: .warning, surface: .page, title: "许可正文加载失败") {
+                AppEmptyStateView(icon: .fileText, tone: .warning, surface: .page, title: "许可正文加载失败") {
                     Button("重试", action: loadLicense)
                 }
             } else {

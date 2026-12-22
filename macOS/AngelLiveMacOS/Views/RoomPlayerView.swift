@@ -94,7 +94,7 @@ struct RoomPlayerView: View {
                 }
                 #endif
 
-                MacFullUIRoomControls(
+                MacRoomControls(
                     viewModel: viewModel, coordinator: coordinator, volume: $volume, isMuted: $isMuted,
                     showVideoInfo: $showVideoSettings, roomSwitcherVisible: $showRoomSwitcher,
                     window: playerWindow, onClose: onClose, onExitFullscreen: onExitFullscreen
@@ -376,14 +376,14 @@ private extension RoomPlayerView {
     @ViewBuilder
     func playerSurface(for viewModel: RoomInfoViewModel) -> some View {
         if viewModel.displayState == .streamerOffline {
-            FullUIEmptyStateView(icon: .tvOff, tone: .neutral, surface: .darkMedia,
+            AppEmptyStateView(icon: .tvOff, tone: .neutral, surface: .darkMedia,
                                  title: String(localized: "主播已下播"), message: viewModel.currentRoom.userName.orDash)
                 .background(Color.black)
         } else if viewModel.displayState == .error {
             let message = viewModel.playErrorMessage.map { text in
                 viewModel.playError.map { $0.showsLoginAction ? $0.liveParseMessage : text } ?? text
             }
-            FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
+            AppEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
                                  title: String(localized: "播放失败"), message: message) {
                 HStack { playbackErrorActions(for: viewModel) }
             }
@@ -425,7 +425,7 @@ private extension RoomPlayerView {
     }
 
     func videoSurface(url: URL, options: PlayerOptions, fence: PlaybackCallbackFence) -> some View {
-        MacFullUIVideoPlayer(coordinator: coordinator, url: url, options: options) { layer in
+        MacVideoPlayer(coordinator: coordinator, url: url, options: options) { layer in
             guard viewModel.accepts(fence) else { return }
             viewModel.setPlayerDelegate(playerCoordinator: coordinator)
             playbackSession.attach(playerLayer: layer)

@@ -243,7 +243,7 @@ struct SettingView: View {
             subtitle: "选择应用运行期间显示的 Dock 图标",
             showsChevron: false
         ) {
-            Image(nsImage: dockIconPreference.fullUIPreviewImage)
+            Image(nsImage: dockIconPreference.settingsPreviewImage)
                 .resizable()
                 .scaledToFill()
                 .frame(width: 28, height: 28)
@@ -259,7 +259,7 @@ struct SettingView: View {
             .frame(minWidth: 160, alignment: .trailing)
             .onChange(of: dockIconPreference) { _, preference in
                 guard !isVodDemo else { return }
-                preference.applyFullUI()
+                preference.applyFromSettings()
             }
             .help("macOS 仅在应用运行期间更换 Dock 图标。")
         }
@@ -612,7 +612,7 @@ struct TranslationSettingView: View {
                 Text("自动识别标题和弹幕的语言，翻译不成功时显示原文。")
             }
 
-            LiveSubtitleSettingsSection(usesFullUI: true) {
+            LiveSubtitleSettingsSection {
                 MacTranslationSettingLabel(title: "实时字幕", icon: .audioLines, palette: .royalBlue)
             } sourceLanguageLabel: {
                 MacTranslationSettingLabel(title: "系统语音包", icon: .globe, palette: .systemBlue)
@@ -666,7 +666,7 @@ struct TranslationSettingView: View {
                                     }
                                     .accessibilityElement(children: .combine)
                                 case .notDownloaded:
-                                    SubtitleDownloadButton(usesFullUI: true) {
+                                    SubtitleDownloadButton {
                                         prepareNativeLanguages(pair)
                                     }
                                     .accessibilityLabel("下载 \(pair.displayName)")
@@ -788,7 +788,7 @@ struct TranslationSettingView: View {
             }
         }
         .formStyle(.grouped)
-        .modifier(MacFullUIFormControls())
+        .modifier(MacFormControls())
         .navigationTitle("翻译与字幕")
         .macSettingsPage("翻译与字幕")
         .onAppear {

@@ -45,7 +45,7 @@ struct MacPlatformAppearancePopover: View {
             Button("平台排序与完整设置…", action: openSettings)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .modifier(MacFullUIFormControls())
+        .modifier(MacFormControls())
         .padding(14)
         .frame(width: 348)
         .onDisappear { (library?.store ?? .shared).flushAfterEditing() }
@@ -131,7 +131,7 @@ struct MacPlatformAppearancePage: View {
             }
         }
         .formStyle(.grouped)
-        .modifier(MacFullUIFormControls())
+        .modifier(MacFormControls())
         .safeAreaInset(edge: .top, spacing: 0) {
             PlatformAppearanceGridPreviewStage(
                 platforms: platforms.platformInfo,
@@ -154,7 +154,7 @@ struct MacPlatformAppearancePage: View {
             if store.isReady {
                 settingsForm
             } else if store.persistenceFailed {
-                FullUIEmptyStateView(
+                AppEmptyStateView(
                     icon: .triangleAlert, tone: .warning, surface: .overlay, title: "无法读取外观设置"
                 )
             } else {
@@ -262,7 +262,7 @@ struct MacPlatformAppearanceCardEditor: View {
                 )
             }
             .formStyle(.grouped)
-            .modifier(MacFullUIFormControls())
+            .modifier(MacFormControls())
             .contentMargins(
                 .all,
                 16,

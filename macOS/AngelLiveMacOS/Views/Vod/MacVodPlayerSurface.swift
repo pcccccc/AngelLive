@@ -64,7 +64,7 @@ struct MacVodPlayerSurface: View {
     }
 
     var body: some View {
-        MacFullUIVideoPlayer(coordinator: coordinator, url: playback.url, options: options)
+        MacVideoPlayer(coordinator: coordinator, url: playback.url, options: options)
             .onStateChanged(handleState)
             .onFinish(handleFinish)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

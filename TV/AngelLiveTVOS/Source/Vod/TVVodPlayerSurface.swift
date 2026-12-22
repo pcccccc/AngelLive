@@ -69,7 +69,7 @@ struct TVVodPlayerSurface: View {
         let view = layer.subtitleView
         let transform = CGAffineTransform(translationX: 0, y: hidesSubtitles ? 0 : -subtitleBottomOffset)
         guard view.transform != transform else { return }
-        guard let animation = TVFullUIMotion.playerChrome(reduceMotion: reduceMotion) else {
+        guard let animation = TVMotion.playerChrome(reduceMotion: reduceMotion) else {
             view.transform = transform
             return
         }

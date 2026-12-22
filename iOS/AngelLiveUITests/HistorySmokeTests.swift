@@ -1,6 +1,6 @@
 import XCTest
 
-/// Runs against the production FullUI history page with a per-test synthetic store.
+/// Runs against the production history page with a per-test synthetic store.
 /// The test plan is serial: Xcode must not clone the simulator for these tests.
 @MainActor
 final class HistorySmokeTests: XCTestCase {

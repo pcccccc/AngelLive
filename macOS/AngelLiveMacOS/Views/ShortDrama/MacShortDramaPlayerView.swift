@@ -189,7 +189,7 @@ struct MacShortDramaPlayerView: View {
             }
         }
         .background(PlayerWindowReferenceView(window: $playerWindow))
-        .background(FullUIPlayerCursor(keepsVisible: controlsHeld || pointerOverControls))
+        .background(MacPlayerCursor(keepsVisible: controlsHeld || pointerOverControls))
         .macPlayerWindowState(playerWindow) {
             isFullscreen = playerWindow?.styleMask.contains(.fullScreen) == true
             isPinned = playerWindow?.level == .floating
@@ -347,7 +347,7 @@ struct MacShortDramaPlayerView: View {
 
     @ViewBuilder private var statusContent: some View {
         if let error = model.errorMessage {
-            let failure = FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
+            let failure = AppEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
                                                title: String(localized: "播放失败"), message: error) {
                 Button("重试", action: retry).buttonStyle(.borderedProminent)
             }
@@ -360,12 +360,12 @@ struct MacShortDramaPlayerView: View {
             .padding(.vertical, MacPlayerChrome.inset + MacPlayerChrome.controlSize)
         } else if model.isLoading || (model.playback != nil && !isReady && !model.hasFinished) {
             VStack(spacing: 12) {
-                ProgressView().fullUIArcLoadingStyle(size: 34, lineWidth: 1.5).tint(.white)
+                ProgressView().arcLoadingStyle(size: 34, lineWidth: 1.5).tint(.white)
                 Text("正在加载\(episodeText)…").font(.body)
             }
             .foregroundStyle(.white)
         } else if model.episodes.isEmpty {
-            FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay,
+            AppEmptyStateView(icon: .film, tone: .neutral, surface: .overlay,
                                  title: "暂无可播放剧集", message: "可返回选择其他剧目。")
                 .environment(\.colorScheme, .dark)
                 .allowsHitTesting(false)
@@ -864,7 +864,7 @@ private struct MacShortDramaEpisodesPanel: View {
     private var visibleEpisodes: [ShortDramaEpisode] { selectedGroup?.episodes ?? [] }
     private var poster: KFImage {
         let url = URL(string: room.roomCover)
-        return .fullUIDownsampled(url, size: CGSize(width: 75, height: 105), displayScale: displayScale)
+        return .downsampled(url, size: CGSize(width: 75, height: 105), displayScale: displayScale)
     }
 
     private var scrollEpisodeID: String? {

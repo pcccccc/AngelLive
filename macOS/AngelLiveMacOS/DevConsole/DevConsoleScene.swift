@@ -21,7 +21,7 @@ struct DevConsoleScene: Scene {
         Window("插件控制台", id: Self.windowId) {
             if MacUITestBootstrap.context == nil {
                 DeveloperConsoleView()
-                    .fullUIArcLoadingStyle()
+                    .arcLoadingStyle()
                     .frame(minWidth: 540, minHeight: 360)
             }
         }

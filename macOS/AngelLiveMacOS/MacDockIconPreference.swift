@@ -6,9 +6,9 @@ enum MacDockIconPreference: String, CaseIterable, Identifiable {
     @MainActor
     private static var bundledIconImage: NSImage?
 
-    @MainActor private static let fullUICollaborationImage = collaborationIconImage
+    @MainActor private static let cachedCollaborationIconImage = collaborationIconImage
     @MainActor private static let classicPreview = makePreview(NSImage(named: "AngelLiveClassicRuntime"))
-    @MainActor private static let collaborationPreview = makePreview(fullUICollaborationImage)
+    @MainActor private static let collaborationPreview = makePreview(cachedCollaborationIconImage)
 
     // Preserve the stored value for users who explicitly selected the original.
     case classic = "primary"
@@ -24,7 +24,7 @@ enum MacDockIconPreference: String, CaseIterable, Identifiable {
     }
 
     @MainActor
-    var fullUIPreviewImage: NSImage {
+    var settingsPreviewImage: NSImage {
         Self.cacheBundledIconIfNeeded()
         let preview = self == .classic ? Self.classicPreview : Self.collaborationPreview
         return preview ?? Self.bundledIconImage ?? NSApp.applicationIconImage
@@ -40,10 +40,10 @@ enum MacDockIconPreference: String, CaseIterable, Identifiable {
     }
 
     @MainActor
-    func applyFullUI() {
+    func applyFromSettings() {
         guard self == .xiaoShengBiBi else { apply(); return }
         Self.cacheBundledIconIfNeeded()
-        NSApp.applicationIconImage = Self.fullUICollaborationImage
+        NSApp.applicationIconImage = Self.cachedCollaborationIconImage
         NSApp.dockTile.display()
     }
 

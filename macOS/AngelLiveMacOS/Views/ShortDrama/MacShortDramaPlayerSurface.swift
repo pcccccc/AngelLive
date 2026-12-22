@@ -59,7 +59,7 @@ struct MacShortDramaPlayerSurface: View {
     }
 
     var body: some View {
-        MacFullUIVideoPlayer(coordinator: coordinator, url: playback.url, options: options)
+        MacVideoPlayer(coordinator: coordinator, url: playback.url, options: options)
         .onStateChanged { layer, state in handlePlayerState(layer, state) }
         .onFinish { layer, error in handlePlaybackFinished(layer, error) }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

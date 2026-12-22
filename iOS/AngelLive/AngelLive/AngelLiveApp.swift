@@ -12,9 +12,9 @@ import AngelLiveDependencies
 import Kingfisher
 
 extension KFImage {
-    static func fullUIDownsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
+    static func downsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
         // Kingfisher keys the processor by point size only. Keep thumbnail sources separate at each scale.
-        let key = url.map { "fullui.downsampled.\(displayScale)." + $0.cacheKey }
+        let key = url.map { "app.downsampled.\(displayScale)." + $0.cacheKey }
         return KFImage.url(url, cacheKey: key)
             .setProcessor(DownsamplingImageProcessor(size: size))
             .scaleFactor(displayScale)
@@ -136,7 +136,7 @@ private final class ProductionAppModels {
         let plugins = await loadInitialCatalog()
         let models = ProductionAppModels()
         PlaybackAudioSessionCoordinator.shared.configureForLaunch(
-            isFullUI: true,
+            allowsMixing: true,
             mixWithOthers: PlayerSettingModel().mixWithOtherAudio
         )
         models.favoriteViewModel.updateFavoriteRefreshCatalog(plugins)
@@ -215,7 +215,7 @@ private struct ProductionAppRoot: View {
             .onAppear {
                 GeneralSettingModel().globalGeneralSettingFavoriteStyle = AngelLiveFavoriteStyle.liveState.rawValue
             }
-            .fullUIArcLoadingStyle()
+            .arcLoadingStyle()
     }
 }
 
@@ -240,19 +240,19 @@ private struct AngelLiveSceneView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background {
-                    FullUIBackgroundSave().start(history: historyModel)
+                    AppBackgroundSave().start(history: historyModel)
                 }
             }
     }
 }
 
 @MainActor
-private final class FullUIBackgroundSave {
+private final class AppBackgroundSave {
     private var identifier: UIBackgroundTaskIdentifier = .invalid
     private var work: Task<Void, Never>?
 
     func start(history: HistoryModel) {
-        identifier = UIApplication.shared.beginBackgroundTask(withName: "FullUI.Save") { [weak self] in
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "AngelLive.Save") { [weak self] in
             self?.work?.cancel()
             self?.finish()
         }
@@ -304,7 +304,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         #if canImport(KSPlayer)
         if VodDemoWork.isEnabled {
             PlaybackAudioSessionCoordinator.shared.configureForLaunch(
-                isFullUI: true, mixWithOthers: PlayerSettingModel().mixWithOtherAudio
+                allowsMixing: true, mixWithOthers: PlayerSettingModel().mixWithOtherAudio
             )
             configurePlayerOrientations()
             return true
@@ -316,7 +316,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         Task { await PlaylistSyncService.shared.start() }
         Task {
             await PlatformAppearanceSyncService.shared.start()
-            await PlatformAppearanceSyncService.shared.setFullUIAvailable(true)
+            await PlatformAppearanceSyncService.shared.setSyncAvailable(true)
         }
         BugsnagBootstrap.start(platform: .iOS)
         configureImageCache()

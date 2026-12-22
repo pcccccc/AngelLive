@@ -22,7 +22,7 @@ DLNA 可以接入 AngelLive，但它不是 iPhone 屏幕镜像。公开播放源
 
 | 位置 | 当前行为 | 对 DLNA 的影响 |
 |---|---|---|
-| `iOS/AngelLive/AngelLive/FullUI/Views/Player/AirPlayView.swift` | 使用 `AVRoutePickerView` 展示 AirPlay 路由 | 不会自动发现普通 DLNA 电视；DLNA 需要单独的发现和控制链路 |
+| `iOS/AngelLive/AngelLive/Views/Player/AirPlayView.swift` | 使用 `AVRoutePickerView` 展示 AirPlay 路由 | 不会自动发现普通 DLNA 电视；DLNA 需要单独的发现和控制链路 |
 | `SettingsButton.swift` | 仅在 `isHLSStream` 时显示投屏入口 | 可复用入口，但 DLNA 不能简单等同于 AirPlay；应增加独立设备状态和兼容性判断 |
 | `RoomInfoViewModel.swift` | 记录当前 URL、播放器类型和 HLS 状态 | 可作为 Cast 请求的来源，但需要同时读取流格式、请求头和 URL 时效性 |
 | `RoomPlaybackResolver.swift` | 支持自定义 User-Agent、Referer、Cookie 等请求头 | 电视直接取流时通常无法携带这些请求头，是投屏失败的主要来源 |

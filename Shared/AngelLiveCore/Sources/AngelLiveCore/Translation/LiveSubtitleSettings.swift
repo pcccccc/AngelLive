@@ -32,7 +32,7 @@ public final class LiveSubtitleSettings {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         // The legacy global enable preference is intentionally not restored.
-        // Each FullUI room owns a fresh LiveSubtitlePlaybackState instead.
+        // Each room owns a fresh LiveSubtitlePlaybackState instead.
         sourceLanguage = defaults.string(forKey: "liveSubtitle.sourceLanguage")
             .flatMap(LiveSubtitleLanguage.init(rawValue:)) ?? .english
     }

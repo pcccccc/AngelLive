@@ -215,13 +215,12 @@ public final class PersistentSyncRetryCoordinator {
     private var initialRead: Task<PersistentSyncRetryState, Never>?
     private var needsWriteAfterRead = false
     private var credentialPolicySet = false
-    // The legacy FullUI switch is still driven exclusively by installed JS
-    // plugins. A running favorites model may independently need both deletion
-    // paths, including after the last plugin is removed.
-    private var fullUIEnabled = false
+    // Only installed JS plugins enable credential and subscription retries.
+    // Favorites may still need both deletion paths after the last plugin is removed.
+    private var pluginSyncEnabled = false
     private var favoritesStarted = false
     private var favoriteRetriesEnabled: Bool
-    private var hasActiveSync: Bool { fullUIEnabled || (favoritesStarted && favoriteRetriesEnabled) }
+    private var hasActiveSync: Bool { pluginSyncEnabled || (favoritesStarted && favoriteRetriesEnabled) }
     private var credentialBackgroundRetriesEnabled = true
     private var verifiedAccountScope: String?
     private var accountEpoch = UUID()
@@ -309,9 +308,9 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     /// Pass plugin availability here. Native sources must never enable credential or subscription retries.
-    public func setFullUIEnabled(_ enabled: Bool) {
-        guard fullUIEnabled != enabled else { return }
-        fullUIEnabled = enabled
+    public func setPluginSyncEnabled(_ enabled: Bool) {
+        guard pluginSyncEnabled != enabled else { return }
+        pluginSyncEnabled = enabled
         if enabled {
             requestResume()
         } else if hasActiveSync {
@@ -329,7 +328,7 @@ public final class PersistentSyncRetryCoordinator {
     func startFavoriteSyncIfNeeded() {
         guard !favoritesStarted, favoriteRetriesEnabled else { return }
         favoritesStarted = true
-        if !fullUIEnabled { requestResume() }
+        if !pluginSyncEnabled { requestResume() }
     }
 
     private func requestResume() {
@@ -345,10 +344,10 @@ public final class PersistentSyncRetryCoordinator {
         favoriteRetriesEnabled = enabled
         if enabled {
             favoritesStarted = true
-            if !fullUIEnabled { requestResume() }
+            if !pluginSyncEnabled { requestResume() }
             scheduleEligibleOperations(epoch: accountEpoch)
         } else {
-            if !fullUIEnabled { invalidateAccountEpoch() }
+            if !pluginSyncEnabled { invalidateAccountEpoch() }
             for operation in state.operations where operation.domain == .favoriteLegacyDelete {
                 // Keep ownership until the cancelled task unwinds. A rapid re-enable retries
                 // the same revision only after its previous attempt has finished.
@@ -361,7 +360,7 @@ public final class PersistentSyncRetryCoordinator {
     private func canRun(_ domain: PersistentSyncRetryMetadata.Domain) -> Bool {
         switch domain {
         case .favoriteLegacyDelete: hasActiveSync && favoriteRetriesEnabled
-        case .credentialUpload, .credentialDownload, .pluginSources: fullUIEnabled
+        case .credentialUpload, .credentialDownload, .pluginSources: pluginSyncEnabled
         }
     }
 
@@ -435,7 +434,7 @@ public final class PersistentSyncRetryCoordinator {
         }
     }
 
-    var isFullUIEnabled: Bool { fullUIEnabled }
+    var isPluginSyncEnabled: Bool { pluginSyncEnabled }
 
     @discardableResult
     func recordFavoriteRemoval(_ room: LiveModel) async throws -> UUID? {
@@ -517,7 +516,7 @@ public final class PersistentSyncRetryCoordinator {
 
     @discardableResult
     func enqueueCredentialUpload(pluginID: String, version: SyncSessionVersion) throws -> UUID {
-        guard fullUIEnabled else { throw disabledError() }
+        guard pluginSyncEnabled else { throw disabledError() }
         let revision = UUID()
         upsertOperation(.init(
             revision: revision,
@@ -537,7 +536,7 @@ public final class PersistentSyncRetryCoordinator {
 
     @discardableResult
     func enqueueCredentialDownload(pluginID: String, version: SyncSessionVersion) throws -> UUID {
-        guard fullUIEnabled else { throw disabledError() }
+        guard pluginSyncEnabled else { throw disabledError() }
         let revision = UUID()
         upsertOperation(.init(
             revision: revision,
@@ -589,7 +588,7 @@ public final class PersistentSyncRetryCoordinator {
     }
 
     func enqueuePluginSources(revision: UInt64, digest: String) throws {
-        guard fullUIEnabled else { return }
+        guard pluginSyncEnabled else { return }
         let operationRevision = UUID()
         upsertOperation(.init(
             revision: operationRevision,
@@ -845,9 +844,9 @@ public final class PersistentSyncRetryCoordinator {
         SyncError(
             code: -301,
             kind: .configuration,
-            title: "当前界面模式未启用持久同步",
+            title: "未启用插件同步重试",
             advice: nil,
-            rawDescription: "PersistentSyncRetryCoordinator.fullUIEnabled=false"
+            rawDescription: "PersistentSyncRetryCoordinator.pluginSyncEnabled=false"
         )
     }
 

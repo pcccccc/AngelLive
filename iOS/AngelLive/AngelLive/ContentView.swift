@@ -145,22 +145,22 @@ struct ContentView: View {
 
     private var iPhoneHomeTabLabel: Label<Text, SwiftUI.Image> {
         let showsFavorites = effectiveHomePagePreference == .favorites
-        return fullUITabLabel(
+        return tabLabel(
             showsFavorites ? Text("收藏") : Text("首页"),
             icon: showsFavorites ? .favorites(favoriteTabSyncStatus) : .home,
             for: .home
         )
     }
 
-    private func fullUITabLabel(
+    private func tabLabel(
         _ title: Text,
-        icon: FullUITabBarIconKind,
+        icon: TabBarIconKind,
         for tab: TabSelection
     ) -> Label<Text, SwiftUI.Image> {
         Label {
             title
         } icon: {
-            FullUITabBarKubaiIcons.shared.image(
+            TabBarKubaiIcons.shared.image(
                 for: icon,
                 isSelected: tabSelection.wrappedValue == tab,
                 colorScheme: platformColorScheme,
@@ -229,7 +229,7 @@ struct ContentView: View {
                     }
             }
         }
-        .fullUIWindowContext()
+        .appWindowContext()
         .environment(pluginAvailability)
         .platformAPICredentialLifecycle(enabled: capabilities.supportsPluginAPICredentials)
         .roomTitleTranslationHost()
@@ -313,7 +313,7 @@ struct ContentView: View {
                 manager: pluginSourceManager,
                 onStart: { count in
                     presentToast(ToastValue(
-                        icon: FullUIKubaiLineTemplateImages.shared.image(
+                        icon: KubaiMenuTemplateImages.shared.image(
                             .rotateCw, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
                         ),
                         message: "有 \(count) 个插件需要更新，正在更新..."
@@ -321,7 +321,7 @@ struct ContentView: View {
                 },
                 onSuccess: { count in
                     presentToast(ToastValue(
-                        icon: FullUIKubaiLineTemplateImages.shared.image(
+                        icon: KubaiMenuTemplateImages.shared.image(
                             .circleCheck, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
                         ),
                         message: "\(count) 个插件已更新完成"
@@ -367,7 +367,7 @@ struct ContentView: View {
         .task(id: catalogRevision) { await refreshCatalog() }
         .environment(StreamBookmarkService.shared)
         .environment(\.applicationCapabilities, capabilities)
-        .fullUINavigationStyle(enabled: true)
+        .appNavigationStyle()
     }
 
     private struct CatalogRevision: Equatable {
@@ -451,7 +451,7 @@ struct ContentView: View {
         guard !pluginInstallation.isPreparing, !pluginInstallation.isInstalling,
               !pluginSourceManager.isManagementBusy else {
             presentToast(ToastValue(
-                icon: FullUIKubaiLineTemplateImages.shared.image(
+                icon: KubaiMenuTemplateImages.shared.image(
                     .info, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: platformDisplayScale
                 ),
                 message: "正在处理插件，请完成后再打开安装入口"
@@ -511,32 +511,32 @@ struct ContentView: View {
                 Tab(value: TabSelection.home) {
                     HomeView(usesPersistedPlatformSelection: false)
                         .apiCredentialContentIdentity()
-                        .fullUITabBarSelection(tab: .home, selection: tabSelection)
+                        .tabBarSelection(tab: .home, selection: tabSelection)
                 } label: {
-                    fullUITabLabel(Text("首页"), icon: .home, for: .home)
+                    tabLabel(Text("首页"), icon: .home, for: .home)
                 }
             }
 
             Tab(value: TabSelection.favorites) {
                 FavoriteView()
-                    .fullUITabBarSelection(tab: .favorites, selection: tabSelection)
+                    .tabBarSelection(tab: .favorites, selection: tabSelection)
             } label: {
-                fullUITabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
+                tabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
             }
 
             TabSection(platformSectionTitle) {
                 Tab(value: TabSelection.allPlatforms) {
                     PlatformView()
-                        .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
+                        .tabBarSelection(tab: .allPlatforms, selection: tabSelection)
                 } label: {
-                    fullUITabLabel(Text("全部配置"), icon: .allPlatforms, for: .allPlatforms)
+                    tabLabel(Text("全部配置"), icon: .allPlatforms, for: .allPlatforms)
                 }
 
                 ForEach(PlatformAppearanceStore.shared.orderedPlatforms(platformViewModel.platformInfo), id: \.pluginId) { platform in
                     Tab(value: TabSelection.platform(platform.pluginId)) {
                         PlatformDetailTabContainer(platform: platform)
                             .apiCredentialContentIdentity(pluginId: platform.pluginId)
-                            .fullUITabBarSelection(
+                            .tabBarSelection(
                                 tab: .platform(platform.pluginId),
                                 selection: tabSelection
                             )
@@ -572,7 +572,7 @@ struct ContentView: View {
     @available(iOS 26.0, *)
     private var iPhoneSearchTabRole: TabRole {
         if #available(iOS 27.0, *) {
-            // Keep the FullUI search destination separate from the main tab group.
+            // Keep the search destination separate from the main tab group.
             return .prominent
         }
         return .search
@@ -598,16 +598,16 @@ struct ContentView: View {
     private var iPhoneTabs: some TabContent<TabSelection> {
         Tab(value: TabSelection.home) {
             preferredHomePage
-                .fullUITabBarSelection(tab: .home, selection: tabSelection)
+                .tabBarSelection(tab: .home, selection: tabSelection)
         } label: {
             iPhoneHomeTabLabel
         }
 
         Tab(value: TabSelection.allPlatforms) {
             PlatformView()
-                .fullUITabBarSelection(tab: .allPlatforms, selection: tabSelection)
+                .tabBarSelection(tab: .allPlatforms, selection: tabSelection)
         } label: {
-            fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
+            tabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
         }
 
         searchTab
@@ -617,7 +617,7 @@ struct ContentView: View {
     private var searchPage: some View {
         SearchView(catalog: searchCatalog)
             .apiCredentialContentIdentity()
-            .fullUITabBarSelection(tab: .search, selection: tabSelection)
+            .tabBarSelection(tab: .search, selection: tabSelection)
     }
 
     @available(iOS 18.0, *)
@@ -628,13 +628,13 @@ struct ContentView: View {
                 Tab(value: TabSelection.search, role: AppConstants.Device.isIPad ? .search : iPhoneSearchTabRole) {
                     searchPage
                 } label: {
-                    fullUITabLabel(Text("搜索"), icon: .search, for: .search)
+                    tabLabel(Text("搜索"), icon: .search, for: .search)
                 }
             } else {
                 Tab(value: TabSelection.search) {
                     searchPage
                 } label: {
-                    fullUITabLabel(Text("搜索"), icon: .search, for: .search)
+                    tabLabel(Text("搜索"), icon: .search, for: .search)
                 }
             }
         }
@@ -645,9 +645,9 @@ struct ContentView: View {
     private var settingsTab: some TabContent<TabSelection> {
         Tab(value: TabSelection.settings) {
             SettingView()
-                .fullUITabBarSelection(tab: .settings, selection: tabSelection)
+                .tabBarSelection(tab: .settings, selection: tabSelection)
         } label: {
-            fullUITabLabel(Text("设置"), icon: .settings, for: .settings)
+            tabLabel(Text("设置"), icon: .settings, for: .settings)
         }
     }
 
@@ -660,14 +660,14 @@ struct ContentView: View {
                     HomeView(usesPersistedPlatformSelection: false)
                         .apiCredentialContentIdentity()
                         .tabItem {
-                            fullUITabLabel(Text("首页"), icon: .home, for: .home)
+                            tabLabel(Text("首页"), icon: .home, for: .home)
                         }
                         .tag(TabSelection.home)
                 }
 
                 FavoriteView()
                     .tabItem {
-                        fullUITabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
+                        tabLabel(Text("收藏"), icon: .favorites(favoriteTabSyncStatus), for: .favorites)
                     }
                     .tag(TabSelection.favorites)
             } else {
@@ -678,21 +678,21 @@ struct ContentView: View {
 
             PlatformView()
                 .tabItem {
-                    fullUITabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
+                    tabLabel(Text("配置"), icon: .allPlatforms, for: .allPlatforms)
                 }
                 .tag(TabSelection.allPlatforms)
 
             if capabilities.supportsSearch {
                 searchPage
                     .tabItem {
-                        fullUITabLabel(Text("搜索"), icon: .search, for: .search)
+                        tabLabel(Text("搜索"), icon: .search, for: .search)
                     }
                     .tag(TabSelection.search)
             }
 
             SettingView()
                 .tabItem {
-                    fullUITabLabel(Text("设置"), icon: .settings, for: .settings)
+                    tabLabel(Text("设置"), icon: .settings, for: .settings)
                 }
                 .tag(TabSelection.settings)
         }
@@ -708,7 +708,7 @@ private struct PlatformDetailTabContainer: View {
             PlatformDetailViewControllerWrapper(platform: platform)
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationTitle(platform.title)
-                .fullUITabBarVisibilityRoot()
+                .tabBarVisibilityRoot()
         }
     }
 }

@@ -56,7 +56,7 @@ final class PlayerIdleWait {
     }
 }
 
-struct FullUIPlayerCursor: NSViewRepresentable {
+struct MacPlayerCursor: NSViewRepresentable {
     let keepsVisible: Bool
 
     func makeNSView(context: Context) -> CursorView { CursorView() }
@@ -629,7 +629,7 @@ struct MacPlayerAirPlaySheet: View {
                         .accessibilityLabel("选择 AirPlay 设备")
                 }
             } else {
-                FullUIEmptyStateView(icon: .cast, tone: .neutral, surface: .overlay,
+                AppEmptyStateView(icon: .cast, tone: .neutral, surface: .overlay,
                                      title: "当前播放源暂不支持 AirPlay", message: "请尝试切换其他线路或清晰度。")
             }
         }

@@ -4,7 +4,7 @@
 //
 //  检测 sandbox 中是否有用户安装的远程 LiveParse JS 插件。
 //  只检查 sandbox（用户安装的），不检查 builtIn（bundle 内置的）。
-//  根据检测结果决定显示完整 UI 还是壳 UI。
+//  检测结果用于控制插件凭据和插件相关同步重试。
 //
 
 import Foundation
@@ -68,11 +68,11 @@ public final class PluginAvailabilityService: @unchecked Sendable {
             pluginManager: LiveParsePlugins.shared,
             initializeHostPolicy: { enabled in
                 PlatformAPICredentialHostPolicy.shared.initializeIfNeeded(hasInstalledPlugins: enabled)
-                PersistentSyncRetryCoordinator.shared.setFullUIEnabled(enabled)
+                PersistentSyncRetryCoordinator.shared.setPluginSyncEnabled(enabled)
             },
             updateHostPolicy: { enabled in
                 PlatformAPICredentialHostPolicy.shared.update(hasInstalledPlugins: enabled)
-                PersistentSyncRetryCoordinator.shared.setFullUIEnabled(enabled)
+                PersistentSyncRetryCoordinator.shared.setPluginSyncEnabled(enabled)
             }
         )
     }
@@ -108,7 +108,7 @@ public final class PluginAvailabilityService: @unchecked Sendable {
             snapshot = await Self.readAvailability(pluginManager: pluginManager)
         } while snapshot.revision != LiveParsePluginStorage.currentMutationRevision
 
-        // Publish authorization policy before publishing a mode/catalog change.
+        // Publish authorization policy before publishing a catalog change.
         updateHostPolicy?(!snapshot.ids.isEmpty)
         installedPluginIds = snapshot.ids
         installedLoginMetadata = snapshot.loginMetadata
@@ -128,7 +128,7 @@ public final class PluginAvailabilityService: @unchecked Sendable {
         let revision = LiveParsePluginStorage.currentMutationRevision
         let manager = pluginManager()
         let ids = SandboxPluginCatalog.installedPluginMap(storage: manager.storage).keys.sorted()
-        // Keep Shell/Full UI availability driven strictly by sandbox presence,
+        // Determine installation strictly from the sandbox,
         // but derive login metadata from the same effective version that will
         // execute (enabled, pinned, last-good, sandbox/built-in precedence).
         let loginMetadata = ids.reduce(into: [String: (version: String, requiresLogin: Bool)]()) { result, id in

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Shared information hierarchy for FullUI plugin management. Platform hosts
+/// Shared information hierarchy for plugin management. Platform hosts
 /// own navigation, source editing, and tvOS App Group synchronization.
 public struct PluginUpdateOverview: View {
     let manager: PluginSourceManager

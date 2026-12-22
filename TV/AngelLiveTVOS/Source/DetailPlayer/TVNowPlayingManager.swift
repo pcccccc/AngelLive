@@ -167,24 +167,19 @@ enum TVNowPlayingManager {
 }
 
 private struct TVNowPlayingModifier: ViewModifier {
-    @Environment(\.usesFullUI) private var usesFullUI
     @State private var surfaceID = PlaybackSurfaceID()
     let item: TVNowPlayingManager.Item?
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                if usesFullUI { TVNowPlayingManager.activate(surfaceID, item: item) }
-            }
-            .onChange(of: usesFullUI) { _, enabled in
-                if enabled { TVNowPlayingManager.activate(surfaceID, item: item) }
-                else { TVNowPlayingManager.clear(surfaceID: surfaceID) }
+                TVNowPlayingManager.activate(surfaceID, item: item)
             }
             .onChange(of: item) { _, value in
-                if usesFullUI { TVNowPlayingManager.update(value, surfaceID: surfaceID) }
+                TVNowPlayingManager.update(value, surfaceID: surfaceID)
             }
             .onDisappear {
-                if usesFullUI { TVNowPlayingManager.clear(surfaceID: surfaceID) }
+                TVNowPlayingManager.clear(surfaceID: surfaceID)
             }
     }
 }

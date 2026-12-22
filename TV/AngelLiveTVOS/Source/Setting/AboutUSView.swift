@@ -20,20 +20,20 @@ struct AboutUSView: View {
                     .accessibilityHidden(true)
 
                 Text("AngelLive")
-                    .font(TVFullUIType.pageTitle)
+                    .font(TVTypography.pageTitle)
                     .accessibilityAddTraits(.isHeader)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text("v: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")
-                    .font(TVFullUIType.cardMeta.monospacedDigit())
+                    .font(TVTypography.cardMeta.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
 
             Spacer(minLength: 8)
 
             Text("交流与反馈")
-                .font(TVFullUIType.panelSection)
+                .font(TVTypography.panelSection)
 
             HStack(alignment: .top, spacing: 40) {
                 TVAboutQRCodeCard(imageName: "qrcode-telegram", title: "Telegram")
@@ -44,14 +44,14 @@ struct AboutUSView: View {
             Spacer(minLength: 8)
 
             Text("本软件完全免费，仅用于学习交流编程技术，严禁将本项目用于商业目的。如有任何商业行为，均与本项目无关！")
-                .font(TVFullUIType.cardMeta)
+                .font(TVTypography.cardMeta)
                 .foregroundStyle(.secondary)
                 .tvReadableCopy(centered: true)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-        .padding(.vertical, TVFullUILayout.verticalSafeArea)
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
+        .padding(.vertical, TVLayout.verticalSafeArea)
         .ignoresSafeArea(.container)
     }
 }
@@ -63,11 +63,11 @@ private struct TVAboutQRCodeCard: View {
     var body: some View {
         VStack(spacing: 14) {
             Image(imageName)
-                .tvFullUIQRCode()
+                .tvQRCode()
                 .accessibilityLabel("\(Text(title)) 二维码")
 
             Text(title)
-                .font(TVFullUIType.cardTitle)
+                .font(TVTypography.cardTitle)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }

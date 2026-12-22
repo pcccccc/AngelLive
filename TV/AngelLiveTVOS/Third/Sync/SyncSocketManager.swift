@@ -34,7 +34,7 @@ protocol SyncManagerDelegate: AnyObject {
     func syncManagerDidStart(address: String)
     func syncManagerDidConnectError(error: Error)
     func syncManagerDidReceiveRequest(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel]) -> SyncRoomImportResponse
-    func syncManagerDidReceiveImport(_ request: FullRoomImport) -> SyncRoomImportResponse
+    func syncManagerDidReceiveImport(_ request: ResolvedRoomImport) -> SyncRoomImportResponse
 }
 
 nonisolated enum SyncRoomImportResponse: String, Sendable {
@@ -133,23 +133,23 @@ final class SyncManager {
     }
 
     private func receiveImport(type: SimpleSyncType, needOverlay: Bool, data: Data?) async -> SyncRoomImportResponse? {
-        if LANRoomImport.isFullUIAvailable {
+        if LANRoomImport.hasAvailableSources {
             guard let data, let request = await Self.decodeImport(data, type: type, needOverlay: needOverlay) else {
                 return .invalidPayload
             }
-            guard LANRoomImport.isFullUIAvailable, let delegate else { return .unavailable }
+            guard LANRoomImport.hasAvailableSources, let delegate else { return .unavailable }
             return delegate.syncManagerDidReceiveImport(request)
         }
 
         guard let data, let rooms = await Self.decodeLegacyImport(data) else { return nil }
-        guard !LANRoomImport.isFullUIAvailable, let delegate else { return .unavailable }
+        guard !LANRoomImport.hasAvailableSources, let delegate else { return .unavailable }
         return delegate.syncManagerDidReceiveRequest(type: type, needOverlay: needOverlay, rooms: rooms)
     }
 
     @concurrent
-    nonisolated private static func decodeImport(_ data: Data, type: SimpleSyncType, needOverlay: Bool) async -> FullRoomImport? {
+    nonisolated private static func decodeImport(_ data: Data, type: SimpleSyncType, needOverlay: Bool) async -> ResolvedRoomImport? {
         guard let payload = try? LANRoomImport.decode(data, requiresRoomID: type == .history) else { return nil }
-        return await FullRoomImport(type: type, needOverlay: needOverlay, payload: payload)
+        return await ResolvedRoomImport(type: type, needOverlay: needOverlay, payload: payload)
     }
 
     @concurrent

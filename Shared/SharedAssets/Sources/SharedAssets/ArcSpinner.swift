@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The player's existing 22%-circle loading mark, shared by opt-in FullUI surfaces.
+/// The player's 22%-circle loading mark, shared across the app.
 /// Inherits `.tint`; use `.tint(.white)` for the original white-at-90% player appearance.
 public struct ArcSpinner: View {
     public let size: CGFloat
@@ -93,8 +93,8 @@ public struct ArcProgressViewStyle: ProgressViewStyle {
 
 public extension View {
     /// Install outside presentation modifiers so sheets inherit the same style.
-    /// Pass the FullUI availability condition directly; do not conditionally wrap the content.
-    func fullUIArcLoadingStyle(
+    /// Use isEnabled to switch styles while preserving the content's identity.
+    func arcLoadingStyle(
         isEnabled: Bool = true,
         size: CGFloat? = nil,
         lineWidth: CGFloat? = nil

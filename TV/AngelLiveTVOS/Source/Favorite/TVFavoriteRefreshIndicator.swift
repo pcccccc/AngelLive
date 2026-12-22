@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// FullUI 的悬浮圆环与 iOS 一样只跟随前台刷新，后台回写不延长提示。
+/// 悬浮圆环与 iOS 一样只跟随前台刷新，后台回写不延长提示。
 struct TVFavoriteRefreshIndicator: View {
     let isRefreshing: Bool
     let refreshCycle: Int

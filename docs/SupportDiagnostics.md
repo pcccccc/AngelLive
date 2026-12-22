@@ -1,6 +1,6 @@
 # 问题诊断与反馈
 
-FullUI 的设置页和错误页提供“问题诊断与反馈”。用户无需打开开发者模式；ShellUI 不提供此入口。报告仅在本机保存，分享由用户主动发起。
+统一界面的设置页和错误页提供“问题诊断与反馈”。用户无需打开开发者模式。报告仅在本机保存，分享由用户主动发起。
 
 ## 用户流程
 
@@ -50,7 +50,7 @@ JavaScript Promise 的后续回调无法证明原始调用归属时，HTTP 单�
 - `Shared/AngelLiveCore/Sources/AngelLiveCore/Diagnostics/`：录制生命周期、脱敏、报告模型与缓存、公共界面、临时局域网下载。
 - `LiveParse/Plugin/JSRuntime.swift` 与 `LiveParsePluginManager.swift`：插件异常及 HTTP 上下文。
 - `Services/PluginConsoleService.swift`：有界记录及录制会话标识。
-- 三端 FullUI 设置、错误视图与操作发起位置：入口、导航及操作关联。
+- 三端设置、错误视图与操作发起位置：入口、导航及操作关联。
 
 自动化测试覆盖脱敏、报告冻结与恢复、录制会话隔离、并发请求归属、异常信息和下载路径限制。设备验收应使用最后编辑后的新包，分别验证录制、复现、停止、预览、分享入口及 tvOS 遥控器焦点；构建通过不能替代这些交互验证。
 

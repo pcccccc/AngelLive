@@ -3,7 +3,7 @@
 // sdk=$(xcrun --sdk macosx --show-sdk-path)
 // support="$sdk/System/iOSSupport"
 // out=$(mktemp -d)
-// cat iOS/AngelLive/AngelLive/FullUI/Views/Home/HomeHeroScrollActivityProbe.swift scripts/tests/HomeHeroScrollViewportTests.swift |
+// cat iOS/AngelLive/AngelLive/Views/Home/HomeHeroScrollActivityProbe.swift scripts/tests/HomeHeroScrollViewportTests.swift |
 //   xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-ios17.0-macabi" -sdk "$sdk" \
 //   -F "$support/System/Library/Frameworks" -I "$support/usr/include" -L "$support/usr/lib" - -o "$out/test" && "$out/test"
 import UIKit

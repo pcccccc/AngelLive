@@ -194,7 +194,7 @@ public actor PlatformAppearanceSyncService {
     @MainActor public static let status = PlatformAppearanceSyncStatus()
     @MainActor public static let shared = PlatformAppearanceSyncService(
         store: .shared, assets: .shared, cloud: CloudKitPlatformAppearanceStore(),
-        status: status, fullUIAvailable: false,
+        status: status, syncAvailable: false,
         isEnabled: { syncEnabled && PlatformCredentialSyncService.iCloudSyncSettingEnabled }
     )
 
@@ -203,7 +203,7 @@ public actor PlatformAppearanceSyncService {
     private let cloud: any PlatformAppearanceCloudStoring
     private let status: PlatformAppearanceSyncStatus?
     private let isEnabled: @Sendable () -> Bool
-    private var fullUIAvailable: Bool
+    private var syncAvailable: Bool
     private var configuredEnabled = false
     private var observers: [any NSObjectProtocol] = []
     private var running: Task<Outcome, Never>?
@@ -212,13 +212,13 @@ public actor PlatformAppearanceSyncService {
     private var lastOrphanCleanup: Date?
 
     init(store: PlatformAppearanceStore, assets: PlatformAppearanceAssetCache, cloud: any PlatformAppearanceCloudStoring,
-         status: PlatformAppearanceSyncStatus? = nil, fullUIAvailable: Bool = true,
+         status: PlatformAppearanceSyncStatus? = nil, syncAvailable: Bool = true,
          isEnabled: @escaping @Sendable () -> Bool) {
         self.store = store
         self.assets = assets
         self.cloud = cloud
         self.status = status
-        self.fullUIAvailable = fullUIAvailable
+        self.syncAvailable = syncAvailable
         self.isEnabled = isEnabled
     }
 
@@ -243,15 +243,15 @@ public actor PlatformAppearanceSyncService {
                 Task { await self?.sync() }
             })
         }
-        if fullUIAvailable { Task { await sync() } }
+        if syncAvailable { Task { await sync() } }
     }
 
     /// Controls appearance sync only. A unified host can enable it for native
     /// sources without enabling plugin accounts or background plugin work.
     /// Pausing preserves local appearance and the user's sync preference.
-    public func setFullUIAvailable(_ available: Bool) async {
-        guard !Task.isCancelled, available != fullUIAvailable else { return }
-        fullUIAvailable = available
+    public func setSyncAvailable(_ available: Bool) async {
+        guard !Task.isCancelled, available != syncAvailable else { return }
+        syncAvailable = available
         if available {
             await sync()
         } else {
@@ -261,7 +261,7 @@ public actor PlatformAppearanceSyncService {
 
     @discardableResult
     public func sync() async -> Outcome {
-        guard fullUIAvailable, isEnabled() else { return .disabled }
+        guard syncAvailable, isEnabled() else { return .disabled }
         if let running {
             pending = true
             return await running.value
@@ -291,7 +291,7 @@ public actor PlatformAppearanceSyncService {
     }
 
     private func scheduleLocalChange() {
-        guard fullUIAvailable else { return }
+        guard syncAvailable else { return }
         localChangeTask?.cancel()
         localChangeTask = Task {
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
@@ -324,11 +324,11 @@ public actor PlatformAppearanceSyncService {
 
     private func validateSession(_ scope: String? = nil) async throws {
         try Task.checkCancellation()
-        guard fullUIAvailable, isEnabled() else { throw CancellationError() }
+        guard syncAvailable, isEnabled() else { throw CancellationError() }
         if let scope {
             guard try await cloud.accountScope() == scope else { throw PlatformAppearanceStorageError.accountChanged }
             try Task.checkCancellation()
-            guard fullUIAvailable, isEnabled() else { throw CancellationError() }
+            guard syncAvailable, isEnabled() else { throw CancellationError() }
         }
     }
 

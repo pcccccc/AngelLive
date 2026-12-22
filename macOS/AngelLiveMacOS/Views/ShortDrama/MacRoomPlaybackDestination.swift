@@ -101,8 +101,8 @@ struct MacRoomPlaybackDestination: View {
             livePlayer
             #endif
         }
-        .background(MacFullUIWindowProbe(window: $playerWindow))
-        .fullUIArcLoadingStyle()
+        .background(MacWindowProbe(window: $playerWindow))
+        .arcLoadingStyle()
         .environment(\.macPlayerWindowAspectController, activeWindowAspectController)
         .onChange(of: playerWindow, initial: true) { _, window in
             closeCoordinator.bind(to: window)
@@ -160,7 +160,7 @@ struct MacRoomPlaybackDestination: View {
     }
 }
 
-struct MacFullUIWindowProbe: NSViewRepresentable {
+struct MacWindowProbe: NSViewRepresentable {
     @Binding var window: NSWindow?
 
     func makeNSView(context: Context) -> Probe { Probe(frame: .zero) }

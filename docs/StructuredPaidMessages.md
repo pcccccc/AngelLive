@@ -1,6 +1,6 @@
 # 结构化付费留言宿主接口方案
 
-> 状态：设计提案，尚未实现；2026-10-04。仅覆盖 FullUI。外部插件协议、插件输出与宿主渲染需分别验收，本文不宣称已具备真实消息来源。
+> 2026-10-04 设计提案，尚未实现。仅覆盖插件弹幕。外部插件协议、插件输出与宿主渲染需分别验收，本文不宣称已具备真实消息来源。
 
 目标是让插件明确声明付费留言，宿主按统一展示数据渲染。宿主不根据正文、金额格式、来源名称或专用事件字段猜测付费身份，不解释币种，不处理购买或礼物转换。
 
@@ -15,7 +15,7 @@
 | 两种传输 | 同目录 `WebSocketConnection.swift`、`HTTPPollingDanmakuConnection.swift` | 均转换为 `DanmakuDisplayMessage` 交给 delegate，扩展不能仅接 WebSocket |
 | 翻译 | `Shared/AngelLiveCore/Sources/AngelLiveCore/Translation/DanmakuTranslationPipeline.swift` | 翻译后重新创建展示模型；新元数据必须显式透传，否则会被丢失 |
 | 共享飞屏样式 | `Shared/AngelLiveCore/Sources/AngelLiveCore/DanmakuKit/Core/DanmakuDisplayModelFactory.swift` | 当前三处正文关键字判断共同控制白字与橙色背景，已集中到共享工厂，不是三端各自持有 |
-| iOS FullUI | `FullUI/ViewModels/RoomInfoViewModel.swift` | 屏蔽词 → 翻译 → `deliverDanmakuMessage` → 聊天列表与飞屏调度；聊天模型支持 `segments` |
+| iOS | `ViewModels/RoomInfoViewModel.swift` | 屏蔽词 → 翻译 → `deliverDanmakuMessage` → 聊天列表与飞屏调度；聊天模型支持 `segments` |
 | macOS | `ViewModels/RoomInfoViewModel.swift`、`Models/ChatMessage.swift` | 相同 delegate 主链；当前聊天模型没有 `segments`，不能宣称聊天与飞屏混排已完全对等 |
 | tvOS | `Source/DetailPlayer/RoomInfoViewModel.swift` | delegate/翻译后进入飞屏调度；付费卡片需独立宿主展示状态 |
 
@@ -108,11 +108,11 @@ public final class PaidMessagePresentationStore {
 1. 解码与展示模型同时携带可选元数据；WebSocket 和 HTTP polling 使用同一转换。
 2. 原屏蔽词仍先作用于正文。付费身份不能绕过用户屏蔽规则。
 3. 翻译只翻译正文文本片段。昵称、价格、ID、档位、头像和时长原样保留；不能把价格交给翻译模型重新表达。队列记录使用原接收时间，翻译延迟不延长置顶。
-4. FullUI `deliverDanmakuMessage` 中先判断结构化块：有块进入 paid store，无块走普通飞屏；付费内容不得同时飞屏一遍。
+4. 在 `deliverDanmakuMessage` 中先判断结构化块：有块进入 paid store，无块走普通飞屏；付费内容不得同时飞屏一遍。
 5. iOS/macOS 已有聊天列表可保留一条对应消息，显示“付费留言”和可用金额，不另外新增永久历史数据库。使用相同展示 ID 避免翻译完成或重连重复插入。macOS 混排能力差异必须单独实现或明确降级为现有文本，不默认扩大本期范围。
 6. 关闭飞屏弹幕时同时隐藏播放器内付费 overlay，尊重现有弹幕开关；聊天列表原可见性不改变。隐藏时仍按接收时间到期，重新打开不重放已过期条目。
 
-当前共享工厂的正文嗅探移除属于行为变更。应仅对明确 FullUI 消费者启用新样式策略；若 ShellUI 存在任何间接调用，保留默认旧策略或拆 FullUI 专用路径，不能通过共享工厂全局改动改变 ShellUI。新 FullUI 无结构化块的消息一律按普通内容显示，不因出现某些字符高亮；老插件兼容保证“内容能看见”，不保证旧启发式橙底仍存在。
+移除共享工厂的正文嗅探会改变现有行为。新样式策略仅用于接入结构化路由的弹幕，其他调用方保留原有行为。接入后，没有结构化块的消息按普通内容显示，不因出现某些字符高亮。老插件的消息仍然可见，不保证沿用旧启发式橙底。
 
 ## 5. 三端承载边界
 
@@ -148,7 +148,7 @@ public final class PaidMessagePresentationStore {
 
 ## 7. 测试与验收
 
-纯测试：旧消息/空块/null/错误块/各字段错误/未知档位/无效头像/非法时长；坏付费字段不丢消息及同帧兄弟；segments 既有规则不变；两个传输同转换；翻译完整保留元数据；ID 去重不延长到期；无 ID 两条同文不合并；跨房间隔离；后台到期；有界容量；关闭/恢复开关不重放；ShellUI原路径不变。
+纯测试：旧消息/空块/null/错误块/各字段错误/未知档位/无效头像/非法时长；坏付费字段不丢消息及同帧兄弟；segments 既有规则不变；两个传输同转换；翻译完整保留元数据；ID 去重不延长到期；无 ID 两条同文不合并；跨房间隔离；后台到期；有界容量；关闭/恢复开关不重放；零插件播放行为不变。
 
 UI：三端真实新包，覆盖无头像、无价格、长昵称/长正文、图片失败、多条并发、过期、屏蔽词、翻译延迟、横竖/窗口尺寸、深浅色、大字体、Reduce Motion。tvOS 实际确认方向键焦点与 Menu 返回；iOS/macOS确认卡片不盖字幕或恢复提示。
 

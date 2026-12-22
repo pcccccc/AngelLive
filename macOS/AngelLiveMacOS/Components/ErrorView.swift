@@ -102,10 +102,10 @@ struct ErrorView: View {
                (curlCommand ?? "").isEmpty, (detailMessage ?? "").isEmpty {
                 switch layout {
                 case .fill:
-                    fullUIEmptyState(symbol, surface: .page)
+                    emptyState(symbol, surface: .page)
                         .background(AppConstants.Colors.primaryBackground)
                 case .compact(let minHeight):
-                    fullUIEmptyState(symbol, surface: .overlay)
+                    emptyState(symbol, surface: .overlay)
                         .frame(minHeight: minHeight)
                 }
             } else {
@@ -129,8 +129,8 @@ struct ErrorView: View {
         }
     }
 
-    private func fullUIEmptyState(_ symbol: String, surface: FullUIEmptySurface) -> some View {
-        FullUIEmptyStateView(sfSymbol: symbol, tone: fullUIEmptyTone(for: symbol),
+    private func emptyState(_ symbol: String, surface: AppEmptySurface) -> some View {
+        AppEmptyStateView(sfSymbol: symbol, tone: emptyIconTone(for: symbol),
                              surface: surface, title: title, message: message) {
             if hasVisibleActions {
                 HStack(spacing: 10) { actionButtons }
@@ -139,7 +139,7 @@ struct ErrorView: View {
         }
     }
 
-    private func fullUIEmptyTone(for symbol: String) -> AngelLiveEmptyIconTone {
+    private func emptyIconTone(for symbol: String) -> AngelLiveEmptyIconTone {
         switch symbol {
         case "star", "sparkles", "magnifyingglass.circle", "link": .accent
         case _ where symbol.contains("exclamationmark"): .warning
@@ -185,7 +185,7 @@ struct ErrorView: View {
             VStack(spacing: 12) {
                 AngelLiveKubaiBadgeIcon(
                     isErrorStyle ? .triangleAlert : AngelLiveKubaiBadgeIcon.mapSFSymbol(style.symbolName),
-                    tone: isErrorStyle ? .warning : fullUIEmptyTone(for: style.symbolName), size: 52
+                    tone: isErrorStyle ? .warning : emptyIconTone(for: style.symbolName), size: 52
                 )
 
                 VStack(spacing: 10) {

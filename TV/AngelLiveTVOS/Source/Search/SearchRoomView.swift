@@ -161,9 +161,9 @@ struct SearchRoomView: View {
                 searchContent
             }
         }
-        .background { TVFullUICanvasBackground() }
+        .background { TVCanvasBackground() }
         // 平台内搜索的关闭动作与弹层状态在同一层判定，全局搜索把返回交给系统侧栏。
-        .tvFullUIBackCommand(
+        .tvBackCommand(
             enabled: onClose != nil && request.error == nil && authenticationRecovery == nil
                 && !isShowingRoomCover && !showsRemoteInput
         ) {
@@ -173,10 +173,10 @@ struct SearchRoomView: View {
 
     private var searchWithPresentations: some View {
         @Bindable var liveModel = liveViewModel
-        return searchSurface.tvFullUIModalPresentation(fullUI: true, isPresented: $showsRemoteInput, onDismiss: {
+        return searchSurface.tvModalPresentation(isPresented: $showsRemoteInput, onDismiss: {
             inputFocus = remoteInputReturnFocus
         }) {
-            TVFullUIModalCard(
+            TVModalCard(
                 title: "手机扫码输入",
                 subtitle: "将手机和电视连接到同一局域网，扫码发送内容后在电视上选择「搜索」。",
                 closeIdentifier: "tv.search.scan.close",
@@ -199,7 +199,7 @@ struct SearchRoomView: View {
         .fullScreenCover(item: $authenticationRecovery) { request in
             AccountManagementView(recoveryPluginIDs: request.pluginIDs)
                 .frame(maxWidth: 1000)
-                .padding(TVFullUILayout.horizontalSafeArea)
+                .padding(TVLayout.horizontalSafeArea)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.ultraThinMaterial)
         }
@@ -208,7 +208,7 @@ struct SearchRoomView: View {
                 Label("提示", systemImage: liveModel.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
                     .font(.headline.bold())
                 Text(liveModel.toastTitle)
-                    .font(TVFullUIType.body)
+                    .font(TVTypography.body)
                     .tvReadableCopy()
             }
             .padding()
@@ -244,20 +244,20 @@ struct SearchRoomView: View {
 
     private var searchContent: some View {
         GeometryReader { geometry in
-            let inset = TVFullUILayout.horizontalSafeArea
+            let inset = TVLayout.horizontalSafeArea
             let available = geometry.size.width - 2 * inset
-            let width = TVFullUILayout.roomCardWidth(in: available)
-            let columns = CGFloat(TVFullUILayout.gridColumns)
-            let gridWidth = columns * width + (columns - 1) * TVFullUILayout.gridCardSpacing
+            let width = TVLayout.roomCardWidth(in: available)
+            let columns = CGFloat(TVLayout.gridColumns)
+            let gridWidth = columns * width + (columns - 1) * TVLayout.gridCardSpacing
             let margin = max(inset, (geometry.size.width - gridWidth) / 2)
             VStack(spacing: 0) {
                 searchHeader
                     .padding(.horizontal, margin)
-                    .padding(.top, max(TVFullUILayout.verticalSafeArea, geometry.safeAreaInsets.top))
+                    .padding(.top, max(TVLayout.verticalSafeArea, geometry.safeAreaInsets.top))
                 if !request.hasSearched || (!request.isLoading && request.rooms.isEmpty) {
                     searchEmptyState
                         .padding(.horizontal, margin)
-                        .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                        .padding(.bottom, TVLayout.verticalSafeArea)
                 } else {
                     resultGrid(cardWidth: width, margin: margin)
                 }
@@ -284,7 +284,7 @@ struct SearchRoomView: View {
             HStack(spacing: 0) {
                 if let platform {
                     Text(verbatim: platform.title)
-                        .font(TVFullUIType.cardTitle)
+                        .font(TVTypography.cardTitle)
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
@@ -304,7 +304,7 @@ struct SearchRoomView: View {
                 .frame(height: 64)
                 .background(Color.white.opacity(0.08), in: slot)
                 .overlay {
-                    slot.strokeBorder(TVFullUISurface.cardBorder, lineWidth: 0.5)
+                    slot.strokeBorder(TVSurface.cardBorder, lineWidth: 0.5)
                         .allowsHitTesting(false)
                 }
                 .layoutPriority(1)
@@ -316,7 +316,7 @@ struct SearchRoomView: View {
                     Button(showsScanButton ? "平台登录" : "部分平台需要登录") {
                         presentLogin(pluginIDs: loginIDs)
                     }
-                    .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                    .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.08)))
                     .focusEffectDisabled()
                     .accessibilityLabel("部分平台需要登录")
                 }
@@ -330,7 +330,7 @@ struct SearchRoomView: View {
                         Label("扫码输入", systemImage: "qrcode")
                             .labelStyle(.titleAndIcon)
                     }
-                    .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                    .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.08)))
                     .focusEffectDisabled()
                     .focused($inputFocus, equals: .scan)
                     .accessibilityHint("显示手机输入二维码和局域网地址")
@@ -363,13 +363,13 @@ struct SearchRoomView: View {
                 }
             }
             .labelStyle(.titleAndIcon)
-            .font(TVFullUIType.cardTitle)
+            .font(TVTypography.cardTitle)
             .lineLimit(1)
             .padding(.horizontal, 24)
             .frame(height: 52)
-            .tvFullUIRowSurface(isFocused: focused, isSelected: selected, cornerRadius: 26, idleFill: .clear)
-            .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: selected)
-            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+            .tvRowSurface(isFocused: focused, isSelected: selected, cornerRadius: 26, idleFill: .clear)
+            .animation(TVMotion.focusCrossfade(reduceMotion: reduceMotion), value: selected)
+            .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: focused)
         }
         .buttonStyle(SearchButtonStyle())
         .focusEffectDisabled()
@@ -393,7 +393,7 @@ struct SearchRoomView: View {
                 inputFocus == .field ? Color.black.opacity(0.50) : Color.white.opacity(0.45)
             )
         )
-        .font(TVFullUIType.body)
+        .font(TVTypography.body)
         .focused($inputFocus, equals: .field)
         .accessibilityLabel(searchPrompt)
         .submitLabel(.search)
@@ -406,24 +406,24 @@ struct SearchRoomView: View {
         let isSearching = request.isLoading && request.rooms.isEmpty
         let enabled = canSubmit
         let focused = enabled && inputFocus == .submit
-        let fill = enabled ? TVFullUISurface.brandCoral : Color.white.opacity(0.05)
+        let fill = enabled ? TVSurface.brandCoral : Color.white.opacity(0.05)
         let shape = Capsule()
         return Button(action: submitSearch) {
             Text("搜索")
-                .font(TVFullUIType.cardTitle)
-                .foregroundStyle(focused ? TVFullUISurface.focusForeground : Color.white.opacity(enabled ? 1 : 0.28))
+                .font(TVTypography.cardTitle)
+                .foregroundStyle(focused ? TVSurface.focusForeground : Color.white.opacity(enabled ? 1 : 0.28))
                 .opacity(isSearching ? 0 : 1)
                 .overlay {
                     if isSearching { ProgressView().controlSize(.small) }
                 }
                 .frame(width: 168, height: Layout.inputHeight)
                 .background {
-                    shape.fill(focused ? TVFullUISurface.focusFill : fill)
-                        .shadow(color: focused ? TVFullUISurface.focusShadow : .clear, radius: 22, y: 12)
+                    shape.fill(focused ? TVSurface.focusFill : fill)
+                        .shadow(color: focused ? TVSurface.focusShadow : .clear, radius: 22, y: 12)
                 }
                 .contentShape(shape)
                 .scaleEffect(focused && !reduceMotion ? 1.03 : 1)
-                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+                .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: focused)
         }
         .buttonStyle(SearchButtonStyle())
         .focusEffectDisabled()
@@ -455,7 +455,7 @@ struct SearchRoomView: View {
                 )
                 VStack(alignment: .leading, spacing: 10) {
                     Text(hasSearched ? "暂无搜索结果" : (keyword ? "按名称或关键词搜索" : "解析分享内容"))
-                        .font(TVFullUIType.sectionTitle)
+                        .font(TVTypography.sectionTitle)
                         .foregroundStyle(.white)
                         .accessibilityAddTraits(.isHeader)
                     Text(hasSearched ? "请检查输入内容，或换个搜索词再试。" : guide)
@@ -471,7 +471,7 @@ struct SearchRoomView: View {
 
             VStack(alignment: .center, spacing: 16) {
                 Text("手机扫码输入")
-                    .font(TVFullUIType.panelSection)
+                    .font(TVTypography.panelSection)
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 RemoteInputCode(service: service)
@@ -485,10 +485,10 @@ struct SearchRoomView: View {
     }
 
     private func resultGrid(cardWidth: CGFloat, margin: CGFloat) -> some View {
-        let spacing = TVFullUILayout.gridCardSpacing
-        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVFullUILayout.gridColumns)
-        let coverHeight = TVFullUILayout.roomCoverHeight(for: cardWidth)
-        let cardHeight = TVFullUILayout.roomCardHeight(for: cardWidth)
+        let spacing = TVLayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
+        let coverHeight = TVLayout.roomCoverHeight(for: cardWidth)
+        let cardHeight = TVLayout.roomCardHeight(for: cardWidth)
         return ScrollView {
             Group {
                 if request.isLoading && request.rooms.isEmpty {
@@ -516,7 +516,7 @@ struct SearchRoomView: View {
             }
             .padding(.horizontal, margin)
             .padding(.top, 32)
-            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+            .padding(.bottom, TVLayout.verticalSafeArea)
         }
         .focusSection()
     }
@@ -606,7 +606,7 @@ struct SearchRoomView: View {
                         }
                     }
                     Text(verbatim: url.absoluteString)
-                        .font(TVFullUIType.cardMeta)
+                        .font(TVTypography.cardMeta)
                         .monospacedDigit()
                         .lineLimit(2)
                         .frame(maxWidth: 304)
@@ -616,12 +616,12 @@ struct SearchRoomView: View {
                 } else {
                     VStack(spacing: 16) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(TVFullUIType.sectionTitle)
+                            .font(TVTypography.sectionTitle)
                             .accessibilityHidden(true)
                         Text(service.isRunning ? "未获取到局域网地址，请检查电视的网络连接。" : "扫码输入暂时不可用，请稍后重试。")
                             .tvReadableCopy(maxWidth: 304, centered: true)
                         Button("重试", action: service.refreshNetworkAddressIfNeeded)
-                            .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                            .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.08)))
                             .focusEffectDisabled()
                             .accessibilityLabel("重新连接扫码输入服务")
                             .accessibilityIdentifier("tv.search.scan.retry")
@@ -629,7 +629,7 @@ struct SearchRoomView: View {
                     .frame(minHeight: 304)
                 }
             }
-            .font(TVFullUIType.cardMeta)
+            .font(TVTypography.cardMeta)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .frame(width: 304)

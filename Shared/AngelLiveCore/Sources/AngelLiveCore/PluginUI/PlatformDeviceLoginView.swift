@@ -16,16 +16,16 @@ private actor DeviceLoginQRCodeRenderer {
     }
 }
 
-/// FullUI-only presentation. The view receives challenge/status data, never tokens.
+/// The view receives challenge/status data, never tokens.
 public struct PlatformDeviceLoginView: View {
     private let entry: LoginPlatformEntry
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
+    @Environment(\.usesPlayerSheets) private var usesPlayerSheets
     @Environment(\.usesMacSettingsPresentation) private var usesSettingsPresentation
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(tvOS)
-    @Environment(\.tvFullUIBackNavigation) private var tvFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var tvBackNavigation
     private var onTVDismiss: (() -> Void)?
     #endif
     @State private var loginId = UUID().uuidString
@@ -67,9 +67,9 @@ public struct PlatformDeviceLoginView: View {
                             if let challenge, !finished {
                                 if let qrImage {
                                     #if os(tvOS)
-                                    if tvFullUIBackNavigation {
+                                    if tvBackNavigation {
                                         Image(qrImage, scale: 1, label: Text("用手机扫描以打开授权页面"))
-                                            .tvFullUIQRCode()
+                                            .tvQRCode()
                                     } else {
                                         standardQRCode(qrImage)
                                     }
@@ -102,7 +102,7 @@ public struct PlatformDeviceLoginView: View {
                             if !usesSettingsPresentation && !usesPlayerSheets {
                                 Button(connected ? "完成" : "关闭") { close() }
                                     #if os(tvOS)
-                                    .disabled(tvFullUIBackNavigation && clearing)
+                                    .disabled(tvBackNavigation && clearing)
                                     #endif
                             }
                         }
@@ -113,11 +113,11 @@ public struct PlatformDeviceLoginView: View {
             .macSettingsPage("\(entry.displayName) 登录", closeTitle: connected ? "完成" : "关闭", closeDisabled: clearing)
             .playerSheetNavigationWhenPresented(Text("\(entry.displayName) 登录"), closeDisabled: clearing)
             #if os(tvOS)
-            .tvFullUIBackCommand(enabled: tvFullUIBackNavigation && !clearing) { close() }
+            .tvBackCommand(enabled: tvBackNavigation && !clearing) { close() }
             #endif
         }
         #if os(tvOS)
-        .interactiveDismissDisabled(tvFullUIBackNavigation)
+        .interactiveDismissDisabled(tvBackNavigation)
         #endif
         #if os(iOS)
         .presentationDetents(offersCompactDetent ? [.height(400), .large] : [.large], selection: $selectedDetent)
@@ -148,7 +148,7 @@ public struct PlatformDeviceLoginView: View {
 
     private func close() {
         #if os(tvOS)
-        if tvFullUIBackNavigation {
+        if tvBackNavigation {
             guard !clearing else { return }
             if let onTVDismiss {
                 onTVDismiss()
@@ -227,7 +227,7 @@ public struct PlatformDeviceLoginView: View {
 }
 
 private struct DeviceLoginSuccessContent: View {
-    @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
+    @Environment(\.usesPlayerSheets) private var usesPlayerSheets
     @Environment(\.usesMacSettingsPresentation) private var usesSettingsPresentation
     let displayName: String
     let clearing: Bool

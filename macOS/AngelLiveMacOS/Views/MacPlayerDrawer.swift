@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// FullUI player drawers share their chrome, while each player owns its overlay and dismissal.
+/// Player drawers share their chrome, while each player owns its overlay and dismissal.
 struct MacPlayerDrawer<Subtitle: View, Content: View>: View {
     let title: LocalizedStringKey
     let onClose: () -> Void

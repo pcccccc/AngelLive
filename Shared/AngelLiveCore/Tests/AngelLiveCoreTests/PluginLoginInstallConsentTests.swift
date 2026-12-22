@@ -328,15 +328,15 @@ struct PluginLoginInstallConsentTests {
 
     enum InstallAllEntry { case noArguments, explicitRequester, oneClick }
 
-    @Test("Legacy and shell install-all entries continue after login denial and stop on task cancellation", arguments: [
+    @Test("Install-all with the skip policy continues after login denial and stops on task cancellation", arguments: [
         (InstallAllEntry.noArguments, false, false),
         (.noArguments, true, false),
         (.noArguments, false, true),
         (.explicitRequester, false, false),
         (.oneClick, false, false)
     ])
-    func installAllSkippingDeclinedLogin(entry: InstallAllEntry, fullUIEnabled: Bool, cancelTask: Bool) async throws {
-        let fixture = try CatalogFixture(fullUIEnabled: fullUIEnabled)
+    func installAllSkippingDeclinedLogin(entry: InstallAllEntry, hasInstalledPlugins: Bool, cancelTask: Bool) async throws {
+        let fixture = try CatalogFixture(hasInstalledPlugins: hasInstalledPlugins)
         defer { fixture.cleanUp() }
         let indexed = try fixture.archive("source-a", indexed: true)
         let free = try fixture.archive("source-free")
@@ -605,7 +605,7 @@ private struct CatalogFixture {
     let otherSource: URL
     var staging: URL { root.appendingPathComponent("staging") }
 
-    init(fullUIEnabled: Bool = true) throws {
+    init(hasInstalledPlugins: Bool = true) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         source = root.appendingPathComponent("index.json")
         otherSource = root.appendingPathComponent("second.json")
@@ -619,7 +619,7 @@ private struct CatalogFixture {
         updater = LiveParsePluginUpdater(storage: storage, session: session)
         manager = PluginSourceManager(
             pluginManager: runtime, defaults: defaults, syncSourceChanges: false,
-            isFullUIEnabled: { fullUIEnabled }
+            hasInstalledPlugins: { hasInstalledPlugins }
         )
         try publish([], to: otherSource)
     }

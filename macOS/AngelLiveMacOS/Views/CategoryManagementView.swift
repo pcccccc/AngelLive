@@ -61,7 +61,7 @@ struct CategoryManagementView: View {
     @ViewBuilder
     private var subCategoryGrid: some View {
         if currentSubCategories.isEmpty {
-            FullUIEmptyStateView(icon: .grid, tone: .neutral, surface: .overlay, title: "该分类下暂无子分类")
+            AppEmptyStateView(icon: .grid, tone: .neutral, surface: .overlay, title: "该分类下暂无子分类")
         } else {
             let icon = platformIcon
             ScrollView {
@@ -158,7 +158,7 @@ private struct MainCategoryRow: View {
 
 extension KFImage {
     static func categoryIcon(_ url: URL, displayScale: CGFloat) -> KFImage {
-        .fullUIDownsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
+        .downsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
     }
 }
 

@@ -108,14 +108,13 @@ struct DanmuView: UIViewRepresentable {
     var protectedZonesInPlayer: [DanmakuProtectedZone] = []
     var danmakuOriginInPlayer: CGPoint = .zero
     @Environment(AppState.self) var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
 
     func makeUIView(context: Context) -> TVDanmakuContainerView {
         let container = TVDanmakuContainerView(
             frame: .init(x: 0, y: 0, width: 1920, height: height)
         )
         let view = container.danmakuView
-        if usesFullUI { view.enableCellReusable = true }
+        view.enableCellReusable = true
         // 各端统一采用顶部首个安全轨道;此处显式设置以固定 tvOS 行为。
         view.floatingTrackPolicy = .topPriority
         view.playingSpeed = Float(appViewModel.danmuSettingsViewModel.danmuSpeed)
@@ -126,9 +125,7 @@ struct DanmuView: UIViewRepresentable {
 
     func updateUIView(_ uiView: TVDanmakuContainerView, context: Context) {
         uiView.bottomControlBand = bottomControlBand
-        if usesFullUI {
-            uiView.updateProtectedZones(protectedZonesInPlayer, danmakuOriginInPlayer: danmakuOriginInPlayer)
-        }
+        uiView.updateProtectedZones(protectedZonesInPlayer, danmakuOriginInPlayer: danmakuOriginInPlayer)
         let danmakuView = uiView.danmakuView
         danmakuView.paddingTop = 5
         danmakuView.trackHeight = CGFloat(Double(appViewModel.danmuSettingsViewModel.danmuFontSize) * 1.35)
@@ -154,9 +151,8 @@ struct DanmuView: UIViewRepresentable {
 
         /// 发射弹幕。共享工厂负责图文片段取图、局部降级、布局模型和样式。
         @MainActor
-        func shoot(_ message: DanmakuDisplayMessage, showColorDanmu: Bool, alpha: CGFloat, font: CGFloat,
-                   usesFullUI: Bool) {
-            if usesFullUI, let model = DanmakuDisplayModelFactory.makeImmediateModelIfAvailable(
+        func shoot(_ message: DanmakuDisplayMessage, showColorDanmu: Bool, alpha: CGFloat, font: CGFloat) {
+            if let model = DanmakuDisplayModelFactory.makeImmediateModelIfAvailable(
                 for: message, showColorDanmu: showColorDanmu, alpha: alpha, fontSize: font
             ) {
                 uiView?.shoot(danmaku: model)
@@ -171,9 +167,7 @@ struct DanmuView: UIViewRepresentable {
                     fontSize: font
                 )
                 guard let self else { return }
-                if usesFullUI {
-                    guard generation == requestGeneration, uiView === view else { return }
-                }
+                guard generation == requestGeneration, uiView === view else { return }
                 uiView?.shoot(danmaku: model)
             }
         }

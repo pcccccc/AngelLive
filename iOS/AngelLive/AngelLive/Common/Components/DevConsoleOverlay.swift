@@ -23,7 +23,7 @@ final class DevConsoleWindowManager {
 
     private var overlayWindow: DevConsolePassthroughWindow?
     private var developerModeEnabled = false
-    private weak var fullUIWindowContext: FullUIWindowContext?
+    private weak var appWindowContext: AppWindowContext?
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -38,9 +38,9 @@ final class DevConsoleWindowManager {
         }
     }
 
-    func setup(windowContext: FullUIWindowContext?) {
+    func setup(windowContext: AppWindowContext?) {
         let sceneChanged = overlayWindow != nil && overlayWindow?.windowScene !== windowContext?.windowScene
-        fullUIWindowContext = windowContext
+        appWindowContext = windowContext
         if sceneChanged {
             hide()
         }
@@ -57,7 +57,7 @@ final class DevConsoleWindowManager {
     }
 
     private func show() {
-        guard overlayWindow == nil, let scene = fullUIWindowContext?.windowScene else { return }
+        guard overlayWindow == nil, let scene = appWindowContext?.windowScene else { return }
         let window = DevConsolePassthroughWindow(windowScene: scene)
         window.windowLevel = .alert + 100
         window.backgroundColor = .clear
@@ -114,7 +114,7 @@ private class DevConsoleContainerView: UIView {
     private let floatingButton = UIButton(type: .custom)
     private var buttonCenter: CGPoint = .zero
     private var isPanelOpen = false
-    private var lastFullUILayoutFrame: CGRect?
+    private var lastSafeAreaFrame: CGRect?
     private var isButtonOnTrailingEdge = false
 
     private var dimmingView: UIView?
@@ -133,15 +133,15 @@ private class DevConsoleContainerView: UIView {
         super.layoutSubviews()
         let safeFrame = safeAreaLayoutGuide.layoutFrame
         guard safeFrame.width > 0, safeFrame.height > 0,
-              safeFrame != lastFullUILayoutFrame else { return }
-        lastFullUILayoutFrame = safeFrame
+              safeFrame != lastSafeAreaFrame else { return }
+        lastSafeAreaFrame = safeFrame
         if buttonCenter == .zero {
             buttonCenter = CGPoint(x: safeFrame.minX + 28 + 4, y: safeFrame.maxY - 80)
         }
         buttonCenter = snapToEdge(buttonCenter, preservingEdge: true)
         floatingButton.center = buttonCenter
         if isPanelOpen {
-            panelHosting?.view.frame = fullUIPanelFrame
+            panelHosting?.view.frame = panelFrame
         }
     }
 
@@ -150,7 +150,7 @@ private class DevConsoleContainerView: UIView {
         setNeedsLayout()
     }
 
-    private var fullUIPanelFrame: CGRect {
+    private var panelFrame: CGRect {
         let safeFrame = safeAreaLayoutGuide.layoutFrame
         let height = safeFrame.height * 0.5
         return CGRect(
@@ -297,7 +297,7 @@ private class DevConsoleContainerView: UIView {
         self.dimmingView = dimming
 
         let panel = ConsolePanel { [weak self] in self?.dismissPanel() }
-        let hosting = UIHostingController(rootView: AnyView(panel.fullUIArcLoadingStyle()))
+        let hosting = UIHostingController(rootView: AnyView(panel.arcLoadingStyle()))
         hosting.view.backgroundColor = .clear
 
         let parentVC = findViewController()
@@ -305,14 +305,14 @@ private class DevConsoleContainerView: UIView {
         addSubview(hosting.view)
         hosting.didMove(toParent: parentVC)
 
-        var startFrame = fullUIPanelFrame
+        var startFrame = panelFrame
         startFrame.origin.y = bounds.maxY
         hosting.view.frame = startFrame
         self.panelHosting = hosting
 
         UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.5) {
             dimming.alpha = 1
-            hosting.view.frame = self.fullUIPanelFrame
+            hosting.view.frame = self.panelFrame
         }
     }
 
@@ -416,12 +416,12 @@ private struct PanelBackgroundModifier: ViewModifier {
 struct DevConsoleOverlay: View {
     var body: some View {
         DevConsoleVisibilityObserver()
-            .fullUIWindowContext()
+            .appWindowContext()
     }
 }
 
 private struct DevConsoleVisibilityObserver: View {
-    @Environment(\.fullUIWindowContext) private var windowContext
+    @Environment(\.appWindowContext) private var windowContext
 
     var body: some View {
         Color.clear

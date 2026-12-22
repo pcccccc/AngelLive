@@ -17,7 +17,7 @@ extension Array where Element == LiveModel {
 
 /// Each view retains only the projection of its current immutable array.
 @MainActor
-final class TVFullUIArrayProjection<Input, Output> {
+final class TVArrayProjection<Input, Output> {
     private let build: @MainActor ([Input]) -> [Output]
     private var snapshot: (source: [Input], result: [Output])?
 
@@ -44,7 +44,7 @@ struct TVHomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var model = PluginHomeFeedModel()
-    @State private var railProjection = TVFullUIArrayProjection(TVHomeView.makePluginRails)
+    @State private var railProjection = TVArrayProjection(TVHomeView.makePluginRails)
     @State private var artworkFilter = TVHomeArtworkFilter()
     @State private var artworkProcessor: TVHomeArtworkProcessor?
     @State private var playback: TVHomePlaybackCoordinator
@@ -114,7 +114,7 @@ struct TVHomeView: View {
         .overlay(alignment: .top) {
             if manualRefreshTask != nil && isHomeActive {
                 ProgressView("正在刷新推荐")
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .padding(20)
                     .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
                     .allowsHitTesting(false)
@@ -215,7 +215,7 @@ private extension TVHomeView {
 
     func homeScrollView(artworkSize: CGSize, processor: TVHomeArtworkProcessor?) -> some View {
         let rails = self.rails
-        let cardWidth = TVFullUILayout.roomCardWidth(in: artworkSize.width - 2 * TVFullUILayout.horizontalSafeArea)
+        let cardWidth = TVLayout.roomCardWidth(in: artworkSize.width - 2 * TVLayout.horizontalSafeArea)
         // 没有通过画质检查的大图时，首个货架直接进入顶部安全区。
         let showsHero = !enhancesArtwork || !displayedBannerEntries.isEmpty || isAwaitingFirstContent || rails.isEmpty
         return ScrollView(.vertical) {
@@ -233,7 +233,7 @@ private extension TVHomeView {
                         playback: playback
                     )
                     .focusedValue(\.tvHomeRailFocused, true)
-                    .padding(.top, rail.id == rails.first?.id ? 0 : TVFullUILayout.gridCardSpacing)
+                    .padding(.top, rail.id == rails.first?.id ? 0 : TVLayout.gridCardSpacing)
                 }
                 if !model.failedPluginNames.isEmpty {
                     TVHomeFailureCard(
@@ -242,13 +242,13 @@ private extension TVHomeView {
                         retry: refreshHome
                     )
                     .focusedValue(\.tvHomeRailFocused, true)
-                    .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+                    .padding(.horizontal, TVLayout.horizontalSafeArea)
                     .padding(.top, 32)
                 }
             }
             .frame(width: artworkSize.width, alignment: .leading)
             .padding(.top, showsHero ? 0 : TVHomeMetrics.topInset)
-            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+            .padding(.bottom, TVLayout.verticalSafeArea)
             .onGeometryChange(for: Bool.self) { geometry in
                 geometry.frame(in: .scrollView(axis: .vertical)).minY < -40
             } action: { pastThreshold in
@@ -256,7 +256,7 @@ private extension TVHomeView {
             }
         }
         .scrollClipDisabled()
-        .background { TVFullUICanvasBackground() }
+        .background { TVCanvasBackground() }
         .accessibilityAction(named: "刷新推荐", refreshHome)
     }
 
@@ -434,10 +434,10 @@ private extension TVHomeView {
 
                 if canPageBanners {
                     TVHomePageIndicator(entries: entries, selectedID: activeBanner.id, progress: autoplayProgress)
-                        .padding(.trailing, TVFullUILayout.horizontalSafeArea)
-                        .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                        .padding(.trailing, TVLayout.horizontalSafeArea)
+                        .padding(.bottom, TVLayout.verticalSafeArea)
                         .opacity(showsControls ? 1 : 0)
-                        .animation(TVFullUIMotion.playerChrome(reduceMotion: reduceMotion), value: showsControls)
+                        .animation(TVMotion.playerChrome(reduceMotion: reduceMotion), value: showsControls)
                         .allowsHitTesting(false)
                         .accessibilityHidden(!showsControls)
                 }
@@ -847,8 +847,8 @@ private struct TVHomeHeroContent: View {
                         .frame(minWidth: 164)
                 }
                 // 只淡出胶囊的绘制内容，保留货架向上返回的原生焦点目标。
-                .buttonStyle(TVFullUIPillButtonStyle(
-                    idleFill: reduceTransparency ? TVFullUISurface.focusForeground : .white.opacity(0.18),
+                .buttonStyle(TVPillButtonStyle(
+                    idleFill: reduceTransparency ? TVSurface.focusForeground : .white.opacity(0.18),
                     isVisible: showsControls
                 ))
                 .focusEffectDisabled()
@@ -868,7 +868,7 @@ private struct TVHomeHeroContent: View {
             .offset(x: canPageBanners ? -TVHomeMetrics.bannerFocusProxyWidth : 0)
             .padding(.top, 32)
         }
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
         .padding(.bottom, TVHomeMetrics.heroContentBottomInset)
         .defaultFocus($focusedControl, .primary)
         .onChange(of: focusedControl) { previousControl, newControl in
@@ -993,10 +993,10 @@ private struct TVHomePageIndicator: View {
             }
             Image(systemName: "chevron.right")
         }
-        .font(TVFullUIType.cardMeta)
+        .font(TVTypography.cardMeta)
         .foregroundStyle(.secondary)
         .frame(height: 34)
-        .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: selectedID)
+        .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: selectedID)
         .accessibilityElement()
         .accessibilityLabel("焦点内容")
         .accessibilityValue(pageDescription)
@@ -1071,15 +1071,15 @@ private struct TVHomeSeeAllButtonStyle: ButtonStyle {
                 .padding(.horizontal, 20)
                 .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
                 .frame(minHeight: 48)
-                .foregroundStyle(isFocused ? TVFullUISurface.focusForeground : Color.white.opacity(0.88))
+                .foregroundStyle(isFocused ? TVSurface.focusForeground : Color.white.opacity(0.88))
                 .background {
                     Capsule()
-                        .fill(isFocused ? TVFullUISurface.focusFill : Color.white.opacity(0.10))
-                        .shadow(color: isFocused ? TVFullUISurface.focusShadow : .clear, radius: 12, y: 6)
+                        .fill(isFocused ? TVSurface.focusFill : Color.white.opacity(0.10))
+                        .shadow(color: isFocused ? TVSurface.focusShadow : .clear, radius: 12, y: 6)
                 }
                 .contentShape(Capsule())
                 .scaleEffect(isFocused && !reduceMotion ? 1.04 : 1)
-                .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+                .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
                 .opacity(isEnabled ? (isPressed ? 0.8 : 1) : 0.45)
         }
     }
@@ -1123,13 +1123,13 @@ private struct TVHomeRoomRail: View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(alignment: .firstTextBaseline, spacing: 22) {
                 Text(rail.title)
-                    .font(dynamicTypeSize.isAccessibilitySize ? .title3.bold() : TVFullUIType.sectionTitle)
+                    .font(dynamicTypeSize.isAccessibilitySize ? .title3.bold() : TVTypography.sectionTitle)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
 
                 if let subtitle = rail.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(dynamicTypeSize.isAccessibilitySize ? .body.weight(.medium) : TVFullUIType.cardMeta)
+                        .font(dynamicTypeSize.isAccessibilitySize ? .body.weight(.medium) : TVTypography.cardMeta)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -1152,10 +1152,10 @@ private struct TVHomeRoomRail: View {
                     .accessibilityLabel("查看全部，\(route.title)")
                 }
             }
-            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.horizontal, TVLayout.horizontalSafeArea)
 
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: TVFullUILayout.gridCardSpacing) {
+                LazyHStack(alignment: .top, spacing: TVLayout.gridCardSpacing) {
                     ForEach(rail.items) { item in
                         let card = TVHomePlaybackCoordinator.Card.rail(rail.id, item.id)
                         LiveCardView(
@@ -1163,7 +1163,7 @@ private struct TVHomeRoomRail: View {
                             currentLiveModel: item.room,
                             onToast: playback.show,
                             cardWidth: cardWidth,
-                            coverHeight: TVFullUILayout.roomCoverHeight(for: cardWidth),
+                            coverHeight: TVLayout.roomCoverHeight(for: cardWidth),
                             homeSelection: {
                                 playback.open(room: item.room, rooms: rail.rooms, mode: rail.playbackMode, card: card)
                             },
@@ -1175,10 +1175,10 @@ private struct TVHomeRoomRail: View {
                         .environment(liveViewModel)
                         .environment(appViewModel)
                         .frame(width: cardWidth)
-                        .frame(minHeight: TVFullUILayout.roomCardHeight(for: cardWidth), alignment: .top)
+                        .frame(minHeight: TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
                     }
                 }
-                .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+                .padding(.horizontal, TVLayout.horizontalSafeArea)
             }
             .scrollClipDisabled()
         }
@@ -1201,9 +1201,9 @@ private struct TVHomeHeroLoadingContent: View {
                 .frame(width: 420, height: 34)
             Capsule()
                 .fill(.white.opacity(0.16))
-                .frame(width: 228, height: TVFullUILayout.defaultControlHeight)
+                .frame(width: 228, height: TVLayout.defaultControlHeight)
         }
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
         .padding(.bottom, TVHomeMetrics.heroContentBottomInset)
         .redacted(reason: .placeholder)
         .accessibilityElement(children: .ignore)
@@ -1227,10 +1227,10 @@ private struct TVHomeEmptyHeroContent: View {
             Button(action: retry) {
                 if isRefreshing {
                     ProgressView()
-                        .frame(minWidth: 180, minHeight: TVFullUILayout.defaultControlHeight)
+                        .frame(minWidth: 180, minHeight: TVLayout.defaultControlHeight)
                 } else {
                     Label("重新加载", systemImage: "arrow.clockwise")
-                        .frame(minWidth: 180, minHeight: TVFullUILayout.defaultControlHeight)
+                        .frame(minWidth: 180, minHeight: TVLayout.defaultControlHeight)
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -1238,7 +1238,7 @@ private struct TVHomeEmptyHeroContent: View {
             .disabled(isRefreshing)
             Spacer()
         }
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
     }
 }
 
@@ -1255,7 +1255,7 @@ private struct TVHomeFailureCard: View {
                 Text("部分内容加载失败")
                     .font(.headline)
                 Text(pluginNames.joined(separator: "、"))
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
@@ -1299,13 +1299,13 @@ private struct TVHomeCategoryView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let contentWidth = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
-            categoryContent(cardWidth: TVFullUILayout.roomCardWidth(in: contentWidth))
+            let contentWidth = geometry.size.width - 2 * TVLayout.horizontalSafeArea
+            categoryContent(cardWidth: TVLayout.roomCardWidth(in: contentWidth))
         }
         .ignoresSafeArea(.container, edges: TVHomeMetrics.ignoredEdges)
-        .background { TVFullUICanvasBackground() }
+        .background { TVCanvasBackground() }
         .toolbar(.hidden, for: .navigationBar)
-        .tvFullUIBackCommand(enabled: playback.acceptsInput, perform: goBack)
+        .tvBackCommand(enabled: playback.acceptsInput, perform: goBack)
         .task(id: retryGeneration) {
             if model.rooms.isEmpty {
                 await model.load(refresh: true)
@@ -1324,7 +1324,7 @@ private struct TVHomeCategoryView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 34) {
                 Text(route.title)
-                    .font(TVFullUIType.pageTitle)
+                    .font(TVTypography.pageTitle)
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
 
@@ -1341,9 +1341,9 @@ private struct TVHomeCategoryView: View {
                     }
                 }
             }
-            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
+            .padding(.horizontal, TVLayout.horizontalSafeArea)
             .padding(.top, TVHomeMetrics.topInset)
-            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+            .padding(.bottom, TVLayout.verticalSafeArea)
         }
         .scrollClipDisabled()
     }
@@ -1359,7 +1359,7 @@ private struct TVHomeCategoryView: View {
                     .font(.title3)
                     .lineLimit(4)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: TVFullUILayout.maxReadableMeasure)
+                    .frame(maxWidth: TVLayout.maxReadableMeasure)
             }
             HStack(spacing: 28) {
                 if !waitingForRooms {
@@ -1377,8 +1377,8 @@ private struct TVHomeCategoryView: View {
     }
 
     private func roomGrid(cardWidth: CGFloat) -> some View {
-        let spacing = TVFullUILayout.gridCardSpacing
-        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVFullUILayout.gridColumns)
+        let spacing = TVLayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
         return LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
             ForEach(model.rooms.tvIndexedRooms, id: \.element.id) { index, room in
                 let card = TVHomePlaybackCoordinator.Card.category(route, room)
@@ -1387,7 +1387,7 @@ private struct TVHomeCategoryView: View {
                     currentLiveModel: room,
                     onToast: playback.show,
                     cardWidth: cardWidth,
-                    coverHeight: TVFullUILayout.roomCoverHeight(for: cardWidth),
+                    coverHeight: TVLayout.roomCoverHeight(for: cardWidth),
                     homeSelection: { playback.open(room: room, rooms: model.rooms, mode: .direct, card: card) },
                     onCoverPresentationChange: playback.cardCoverChanged,
                     isCheckingHomeRoom: playback.validatingCard == card,
@@ -1396,9 +1396,9 @@ private struct TVHomeCategoryView: View {
                 .environment(liveViewModel)
                 .environment(appViewModel)
                 .frame(width: cardWidth)
-                .frame(minHeight: TVFullUILayout.roomCardHeight(for: cardWidth), alignment: .top)
+                .frame(minHeight: TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
                 .task {
-                    if index >= model.rooms.count - TVFullUILayout.gridColumns, model.errorMessage == nil {
+                    if index >= model.rooms.count - TVLayout.gridColumns, model.errorMessage == nil {
                         await model.loadMore()
                     }
                 }
@@ -1616,7 +1616,7 @@ extension View {
             options: SimpleToastOptions(alignment: .top, hideAfter: 1.8)
         ) {
             Label(title, systemImage: symbol)
-                .font(TVFullUIType.cardMeta)
+                .font(TVTypography.cardMeta)
                 .padding(20)
                 .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
                 .foregroundStyle(.white)
@@ -1637,13 +1637,13 @@ private enum TVHomeMetrics {
     }
 
     static var topInset: CGFloat {
-        if #available(tvOS 18.0, *) { return TVFullUILayout.rootContentTopInset }
+        if #available(tvOS 18.0, *) { return TVLayout.rootContentTopInset }
         return 0
     }
 
     static let heroContentBottomInset: CGFloat = 96
     static let bannerFocusProxyWidth: CGFloat = 72
-    static let bannerFocusProxyHeight: CGFloat = TVFullUILayout.defaultControlHeight
+    static let bannerFocusProxyHeight: CGFloat = TVLayout.defaultControlHeight
     static let autoplayInterval: TimeInterval = 6
 }
 

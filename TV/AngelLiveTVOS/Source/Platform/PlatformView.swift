@@ -16,14 +16,14 @@ struct PlatformView: View {
     var body: some View {
         ZStack {
             if appViewModel.capabilities.hasAnyPlayableSource {
-                TVFullPlatformGrid(
+                TVPlatformGrid(
                     platforms: platforms,
                     catalogRevision: appViewModel.pluginAvailability.catalogRevision,
                     open: { selectedPlatform = $0 },
                     addSource: addSource
                 )
             } else {
-                FullUIEmptyStateView(icon: .puzzle, surface: .page, title: "还没有内容来源") {
+                AppEmptyStateView(icon: .puzzle, surface: .page, title: "还没有内容来源") {
                     Text("支持直接添加 m3u8 / flv 直播流链接、M3U 播放列表或订阅源，可用手机扫码快速输入。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -31,15 +31,15 @@ struct PlatformView: View {
                         .tvReadableCopy(centered: true)
 
                     Button("添加来源或链接", systemImage: "plus", action: addSource)
-                        .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.18)))
+                        .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.18)))
                         .focusEffectDisabled()
                         .focused($firstSourceFocused)
                         .accessibilityIdentifier("platform.source.first")
                 }
-                .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-                .padding(.vertical, TVFullUILayout.verticalSafeArea)
+                .padding(.horizontal, TVLayout.horizontalSafeArea)
+                .padding(.vertical, TVLayout.verticalSafeArea)
                 .ignoresSafeArea(.container)
-                .background { TVFullUICanvasBackground() }
+                .background { TVCanvasBackground() }
                 .focusSection()
                 .defaultFocus($firstSourceFocused, true)
             }
@@ -65,7 +65,7 @@ struct PlatformView: View {
     }
 }
 
-struct TVFullPlatformGrid: View {
+struct TVPlatformGrid: View {
     let platforms: PlatformViewModel
     let catalogRevision: UInt
     let open: (Platformdescription) -> Void
@@ -95,15 +95,15 @@ struct TVFullPlatformGrid: View {
         }
     }
 
-    private let horizontalInset = TVFullUILayout.horizontalSafeArea
+    private let horizontalInset = TVLayout.horizontalSafeArea
 
     var body: some View {
         let ordered = platforms.orderedPlatforms(in: store)
         GeometryReader { geometry in
-            grid(ordered, topInset: max(0, TVFullUILayout.verticalSafeArea - geometry.safeAreaInsets.top))
+            grid(ordered, topInset: max(0, TVLayout.verticalSafeArea - geometry.safeAreaInsets.top))
         }
         .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
-        .background { TVFullUICanvasBackground() }
+        .background { TVCanvasBackground() }
         .fullScreenCover(item: $drawer, onDismiss: restoreFocus) { presentedDrawer in
             TVPlatformAppearanceDrawer(
                 platforms: platforms,
@@ -138,7 +138,7 @@ struct TVFullPlatformGrid: View {
                 Button("页面外观", systemImage: "slider.horizontal.3") {
                     openDrawer(.page, from: .toolbar)
                 }
-                .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.08)))
+                .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.08)))
                 .focusEffectDisabled()
                 .disabled(!store.isReady)
                 .focused($focus, equals: .toolbar)
@@ -146,7 +146,7 @@ struct TVFullPlatformGrid: View {
 
                 if let addSource {
                     Button("添加来源", systemImage: "plus", action: addSource)
-                        .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(0.18)))
+                        .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.18)))
                         .focusEffectDisabled()
                         .focused($focus, equals: .addSource)
                         .accessibilityIdentifier("platform.source.add")
@@ -159,7 +159,7 @@ struct TVFullPlatformGrid: View {
 
             PlatformAppearanceGridLayout(
                 idiom: .tv, density: snapshot.gridDensity, aspect: snapshot.cardAspect,
-                metrics: snapshot.metrics(for: .tv), spacing: TVFullUILayout.gridCardSpacing,
+                metrics: snapshot.metrics(for: .tv), spacing: TVLayout.gridCardSpacing,
                 horizontalPadding: horizontalInset
             ) {
                 ForEach(ordered) { platform in
@@ -186,7 +186,7 @@ struct TVFullPlatformGrid: View {
                 }
             }
             .focusSection()
-            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+            .padding(.bottom, TVLayout.verticalSafeArea)
         }
         .scrollClipDisabled()
     }
@@ -282,7 +282,7 @@ private struct TVPlatformGridLabel: View {
                     Spacer(minLength: headerGap)
                     Image(systemName: "arrow.up.forward")
                         .font(.system(size: arrowSize, weight: .regular))
-                        .foregroundStyle(TVFullUISurface.focusForeground)
+                        .foregroundStyle(TVSurface.focusForeground)
                         .frame(width: arrowSize)
                 }
                 .frame(height: wordmark == nil ? 44 : headerHeight)
@@ -293,13 +293,13 @@ private struct TVPlatformGridLabel: View {
                     if appearance.titleVisibility != .hidden {
                         Text(verbatim: platform.title)
                             .font(.system(size: 30, weight: .bold))
-                            .foregroundStyle(TVFullUISurface.focusForeground)
+                            .foregroundStyle(TVSurface.focusForeground)
                             .lineLimit(1)
                     }
                     if !description.isEmpty {
                         Text(verbatim: description)
                             .font(.system(size: 23, weight: .regular))
-                            .foregroundStyle(TVFullUISurface.focusForeground)
+                            .foregroundStyle(TVSurface.focusForeground)
                             .lineLimit(height < 220 ? 1 : 2)
                             .tvReadableCopy()
                     }
@@ -309,7 +309,7 @@ private struct TVPlatformGridLabel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, inset)
             .padding(.vertical, verticalInset)
-            .background(TVFullUISurface.focusFill)
+            .background(TVSurface.focusFill)
         }
         .environment(\.colorScheme, .light)
     }
@@ -326,7 +326,7 @@ private struct TVPlatformAppearanceDrawer: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .trailing) {
-                TVFullUISurface.drawerScrim
+                TVSurface.drawerScrim
                     .opacity(isVisible ? 1 : 0)
                     .accessibilityHidden(true)
 
@@ -347,7 +347,7 @@ private struct TVPlatformAppearanceDrawer: View {
         .task {
             await Task.yield()
             guard !Task.isCancelled else { return }
-            withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) {
+            withAnimation(TVMotion.drawerPresent(reduceMotion: reduceMotion)) {
                 isVisible = true
             }
         }
@@ -355,7 +355,7 @@ private struct TVPlatformAppearanceDrawer: View {
 
     private func dismissDrawer() {
         guard isVisible else { return }
-        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion), completionCriteria: .removed) {
+        withAnimation(TVMotion.drawerDismiss(reduceMotion: reduceMotion), completionCriteria: .removed) {
             isVisible = false
         } completion: {
             onClose()

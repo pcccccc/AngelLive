@@ -31,8 +31,7 @@ struct TVUIAuditDemoApp: App {
     var body: some Scene {
         WindowGroup {
             TVUIAuditMenu(fixtures: .current)
-                .environment(\.usesFullUI, true)
-                .environment(\.tvFullUIBackNavigation, true)
+                .environment(\.tvBackNavigation, true)
                 .environment(\.tvUIAuditSubtitleLanguages, TVUIAuditFixtures.subtitleLanguages)
                 .supportDiagnosticsEnabled(false)
         }
@@ -113,7 +112,7 @@ private struct TVUIAuditMenu: View {
                 }
                 .background(Color.black.ignoresSafeArea())
                 .interactiveDismissDisabled()
-                .tvFullUIBackCommand { destination = nil }
+                .tvBackCommand { destination = nil }
             }
         }
     }
@@ -127,8 +126,8 @@ private struct TVUIAuditPluginInstallAll: View {
     var body: some View {
         ZStack {
             if let fixture {
-                // The management view supplies its own TVFullUICanvasBackground.
-                TVFullPluginManagementView(audit: fixture, onClose: onClose)
+                // The management view supplies its own TVCanvasBackground.
+                TVPluginManagementView(audit: fixture, onClose: onClose)
             } else {
                 VStack {
                     if failed {
@@ -138,10 +137,10 @@ private struct TVUIAuditPluginInstallAll: View {
                         ProgressView("正在准备插件审查")
                     }
                 }
-                .frame(maxWidth: TVFullUILayout.maxReadableMeasure)
+                .frame(maxWidth: TVLayout.maxReadableMeasure)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { TVFullUICanvasBackground() }
-                .tvFullUIBackCommand(perform: onClose)
+                .background { TVCanvasBackground() }
+                .tvBackCommand(perform: onClose)
             }
         }
         .task {

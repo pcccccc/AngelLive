@@ -34,8 +34,7 @@ public final class PluginSourceManager: @unchecked Sendable {
     /// 正在更新中的插件 ID
     public internal(set) var updatingPluginIds: Set<String> = []
 
-    /// Used only by FullUI management pages; legacy ShellUI operations retain
-    /// their existing entry points and presentation.
+    /// Keeps update progress available across plugin management pages.
     @ObservationIgnored @MainActor
     public private(set) lazy var updateBatch = PluginUpdateBatch()
 
@@ -73,7 +72,7 @@ public final class PluginSourceManager: @unchecked Sendable {
 
     @MainActor var activeUninstalls = 0
 
-    /// Legacy ShellUI automatic installation total. FullUI uses activeInstallationCount.
+    /// Number of candidates in the current install-all batch.
     public internal(set) var installTotalCount: Int = 0
 
     /// 错误信息
@@ -118,7 +117,7 @@ public final class PluginSourceManager: @unchecked Sendable {
     @ObservationIgnored let pluginManager: LiveParsePluginManager
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let syncSourceChanges: Bool
-    @ObservationIgnored let isFullUIEnabled: @MainActor () -> Bool
+    @ObservationIgnored let hasInstalledPlugins: @MainActor () -> Bool
 
     @ObservationIgnored let indexFetchTimeout: Duration
 
@@ -134,13 +133,13 @@ public final class PluginSourceManager: @unchecked Sendable {
     init(
         pluginManager: LiveParsePluginManager, defaults: UserDefaults, syncSourceChanges: Bool = true,
         indexFetchTimeout: Duration = .seconds(30),
-        isFullUIEnabled: @escaping @MainActor () -> Bool = { PersistentSyncRetryCoordinator.shared.isFullUIEnabled }
+        hasInstalledPlugins: @escaping @MainActor () -> Bool = { PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled }
     ) {
         self.pluginManager = pluginManager
         self.defaults = defaults
         self.syncSourceChanges = syncSourceChanges
         self.indexFetchTimeout = indexFetchTimeout
-        self.isFullUIEnabled = isFullUIEnabled
+        self.hasInstalledPlugins = hasInstalledPlugins
         updater = LiveParsePluginUpdater(storage: pluginManager.storage, session: pluginManager.session)
         loadSourceURLs()
         loadSourcePluginIds()
@@ -160,7 +159,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         defaults.set(sourceURLs, forKey: sourceURLsKey)
         guard syncSourceChanges else { return }
         let urls = sourceURLs
-        if PersistentSyncRetryCoordinator.shared.isFullUIEnabled {
+        if PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled {
             let revision = UInt64(max(0, defaults.integer(forKey: sourceRevisionKey))) &+ 1
             defaults.set(revision, forKey: sourceRevisionKey)
             do {
@@ -179,7 +178,7 @@ public final class PluginSourceManager: @unchecked Sendable {
                 errorMessage = SyncError.from(error).displayText
             }
         } else {
-            // ShellUI 保留既有一次性同步路径。
+            // 未安装插件时仅同步一次，不加入持久重试队列。
             Task {
                 await PluginSourceSyncService.syncToCloudStatic(sourceURLs: urls)
             }

@@ -13,12 +13,10 @@ struct PlayerControlView: View {
 
     @Environment(RoomInfoViewModel.self) var roomInfoViewModel
     @Environment(AppState.self) var appViewModel
-    @Environment(\.usesFullUI) var usesFullUI
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
-    @State var sectionList: [LiveModel] = []
     @State var selectIndex = 0
     @State var relatedSections: [TVRelatedRoomSection] = []
     @State var relatedRoomsRequest: UUID?
@@ -31,9 +29,6 @@ struct PlayerControlView: View {
     @State var showSubtitleLanguages = false
     @State private(set) var languageSheetDismissal = 0
     @State var subtitleActivationID = UUID()
-    @State private(set) var subtitleFocusGeneration = UUID()
-    @State var suppressHiddenFocusActivation = false
-    @State var pendingVisibleFocusAfterReveal: PlayControlFocusableField?
     @State var showVolumeHUD = false
     @State var volumeHUDHideTask: Task<Void, Never>?
     @State private var timeline = KSRoomSeekTimeline()
@@ -42,7 +37,6 @@ struct PlayerControlView: View {
 
     @FocusState var state: PlayControlFocusableField?
     @FocusState var topState: PlayControlTopField?
-    @FocusState var showDanmuSetting: Bool
 
     @ObservedObject var playerCoordinator: KSVideoPlayer.Coordinator
     let showsRoomBanner: Bool
@@ -54,96 +48,73 @@ struct PlayerControlView: View {
     @Binding var aspectMode: TVPlayerAspectMode
     let onPanelVisibilityChange: (Bool) -> Void
 
-    var legacyDanmuSettings: DanmuSettingMainView {
-        DanmuSettingMainView(showDanmuView: _showDanmuSetting)
-    }
-
     var body: some View {
         controlLayers
         .onAppear {
             Logger.debug("[VolumeHUD] PlayerControlView appeared, initial volume=\(systemVolumeObserver.volume)", category: .ui)
-            guard !usesFullUI || (!showQualityPanel && !accountRecoveryIsActive) else { return }
+            guard !showQualityPanel, !accountRecoveryIsActive else { return }
             roomInfoViewModel.showControl = true
             restoreControlFocus()
         }
-        .onChange(of: showsFullUIBottomControls, initial: true) { _, visible in
-            guard usesFullUI else { return }
+        .onChange(of: showsBottomControls, initial: true) { _, visible in
             onBottomControlVisibilityChange(visible)
             if !visible { timeline.cancelScrubbing() }
         }
         .onChange(of: hasOpenPanel || timeline.target != nil, initial: true) { _, visible in
-            if usesFullUI {
-                if visible { relatedRoomsRequest = nil }
-                onPanelVisibilityChange(visible)
-            }
+            if visible { relatedRoomsRequest = nil }
+            onPanelVisibilityChange(visible)
         }
         .task(id: relatedRoomsRequest) { [request = relatedRoomsRequest] in
-            guard usesFullUI, let request else { return }
+            guard let request else { return }
             await openRelatedRoomsDrawer(request: request)
         }
         .task(id: roomInfoViewModel.showTop) {
-            guard usesFullUI, roomInfoViewModel.showTop else { return }
+            guard roomInfoViewModel.showTop else { return }
             await Task.yield()
             guard !Task.isCancelled, roomInfoViewModel.showTop, topState == nil else { return }
             topState = .section(selectIndex)
         }
         .onChange(of: roomInfoViewModel.showTop) { _, isOpen in
-            guard usesFullUI, !isOpen else { return }
+            guard !isOpen else { return }
             if roomInfoViewModel.showControl { restoreControlFocus() }
             else { restoreHiddenControlFocus() }
         }
         .onChange(of: timeline.target != nil) { _, _ in hideGeneration = UUID() }
-        .onChange(of: roomInfoViewModel.currentPlayURL) { if usesFullUI { timeline.reset() } }
+        .onChange(of: roomInfoViewModel.currentPlayURL) { timeline.reset() }
         .onChange(of: roomInfoViewModel.currentRoom.id) {
-            if usesFullUI {
-                relatedRoomsRequest = nil
-                timeline.reset()
-            }
+            relatedRoomsRequest = nil
+            timeline.reset()
         }
-        .task(id: showsFullUIBottomControls && roomInfoViewModel.isOnDemand ? roomInfoViewModel.currentPlayURL : nil) {
-            guard showsFullUIBottomControls, roomInfoViewModel.isOnDemand, roomInfoViewModel.currentPlayURL != nil else { return }
+        .task(id: showsBottomControls && roomInfoViewModel.isOnDemand ? roomInfoViewModel.currentPlayURL : nil) {
+            guard showsBottomControls, roomInfoViewModel.isOnDemand, roomInfoViewModel.currentPlayURL != nil else { return }
             while !Task.isCancelled {
                 timeline.sample(currentTimelineLayer)
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
         }
         .onDisappear {
-            if usesFullUI {
-                relatedRoomsRequest = nil
-                timeline.reset()
-                onPanelVisibilityChange(false)
-                onBottomControlVisibilityChange(false)
-            }
+            relatedRoomsRequest = nil
+            timeline.reset()
+            onPanelVisibilityChange(false)
+            onBottomControlVisibilityChange(false)
         }
-        .tvFullUIModalPresentation(fullUI: usesFullUI, isPresented: $showSubtitleLanguages, onDismiss: {
-            if usesFullUI { languageSheetDismissal += 1 }
+        .tvModalPresentation(isPresented: $showSubtitleLanguages, onDismiss: {
+            languageSheetDismissal += 1
         }) {
             LiveSubtitleLanguageSelectionSheet(
                 playback: roomInfoViewModel.subtitlePlayback,
                 activationID: subtitleActivationID
             )
-            .environment(\.tvFullUISubtitlePresentation, usesFullUI)
         }
         .onChange(of: roomInfoViewModel.subtitlePlayback.activationID) { _, _ in
             showSubtitleLanguages = false
         }
         .onChange(of: showSubtitleLanguages) { _, isPresented in
-            subtitleFocusGeneration = UUID()
             if isPresented {
-                roomInfoViewModel.contolTimer?.invalidate()
-                pendingVisibleFocusAfterReveal = nil
                 state = nil
-            } else if !usesFullUI {
-                pendingVisibleFocusAfterReveal = .playPause
-                let wasVisible = roomInfoViewModel.showControl
-                roomInfoViewModel.showControl = true
-                if wasVisible {
-                    restoreControlFocus()
-                }
             }
         }
         .onDisappear {
-            subtitleFocusGeneration = UUID()
             volumeHUDHideTask?.cancel()
             volumeHUDHideTask = nil
         }
@@ -161,54 +132,22 @@ struct PlayerControlView: View {
                 roomInfoViewModel.disConnectSocket()
             }
         }
-        .onChange(of: roomInfoViewModel.showControl) { oldValue, isVisible in
-            guard !showSubtitleLanguages else {
-                roomInfoViewModel.contolTimer?.invalidate()
-                return
-            }
+        .onChange(of: roomInfoViewModel.showControl) { _, isVisible in
+            guard !showSubtitleLanguages else { return }
             if isVisible {
                 restoreControlFocus()
             } else {
-                pendingVisibleFocusAfterReveal = nil
                 restoreHiddenControlFocus()
             }
         }
-        .onChange(of: state, { oldValue, newValue in
+        .onChange(of: state) { oldValue, _ in
             guard !showSubtitleLanguages else { return }
-            if usesFullUI {
-                hideGeneration = UUID()
-            } else {
-                roomInfoViewModel.controlViewOptionSecond = 5
-            }
+            hideGeneration = UUID()
 
-            if oldValue != .list && oldValue != .reveal && oldValue != .progress
-                && isListContentField(oldValue) == false && oldValue != nil {
+            if let oldValue, oldValue != .reveal, oldValue != .progress {
                 roomInfoViewModel.lastOptionState = oldValue
             }
-
-            guard roomInfoViewModel.showTop == false,
-                  roomInfoViewModel.showDanmuSettingView == false,
-                  showStatisticsPanel == false,
-                  showQualityPanel == false,
-                  settingsPage == nil else {
-                return
-            }
-
-            if roomInfoViewModel.showControl == false {
-                if suppressHiddenFocusActivation {
-                    suppressHiddenFocusActivation = false
-                }
-                return
-            }
-
-            if newValue == .left {
-                state = roomInfoViewModel.supportsDanmu ? .danmu : .playQuality
-            }else if newValue == .right {
-                state = .playPause
-            }else if newValue == .list {
-                showRelatedRoomsPanel()
-            }
-        })
+        }
         .task(id: canAutoHide ? hideGeneration : nil) {
             guard canAutoHide else { return }
             do {
@@ -217,36 +156,36 @@ struct PlayerControlView: View {
                 return
             }
             guard !Task.isCancelled, canAutoHide else { return }
-            hideFullUIControls()
+            hideControls()
             if !roomInfoViewModel.onceTips { roomInfoViewModel.showTips = true }
         }
-        .modifier(TVFullUIPlayPauseModifier(enabled: usesFullUI && !accountRecoveryIsActive, action: toggleFullUIPlayback))
-        .modifier(TVPlayerBackCommand(fullUI: usesFullUI, enabled: !fullUIAccountRecoveryIsActive, action: handleBackCommand))
+        .modifier(TVPlayPauseModifier(enabled: !accountRecoveryIsActive, action: togglePlayback))
+        .tvBackCommand(enabled: !accountRecoveryIsActive, perform: handleBackCommand)
     }
 
     private var canAutoHide: Bool {
-        usesFullUI && roomInfoViewModel.showControl && state != nil && !hasOpenPanel && !voiceOverEnabled
+        roomInfoViewModel.showControl && state != nil && !hasOpenPanel && !voiceOverEnabled
             && roomInfoViewModel.isPlaying && !roomInfoViewModel.userPaused && scenePhase == .active
             && timeline.target == nil && !timeline.isCommitting
     }
 
     // MARK: - Playback controls and timeline
 
-    var showsFullUIProgress: Bool {
+    var showsProgress: Bool {
         roomInfoViewModel.isOnDemand && timeline.duration > 0
     }
 
-    var fullUIControls: some View {
+    var bottomControls: some View {
         ZStack {
             VStack(spacing: TVPlayerTimeline.buttonGap) {
                 Spacer(minLength: 0)
-                if showsFullUIProgress {
-                    fullUIProgress
+                if showsProgress {
+                    playbackProgress
                 }
-                HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
-                    TVFullUIPlayerControlGroup {
+                HStack(spacing: TVPlayerControlMetrics.spacing) {
+                    TVPlayerControlGroup {
                         liveControl(roomInfoViewModel.userPaused ? "播放" : "暂停",
-                                    focus: .playPause, action: toggleFullUIPlayback) {
+                                    focus: .playPause, action: togglePlayback) {
                             Image(systemName: roomInfoViewModel.userPaused ? "play.fill" : "pause.fill")
                         }
                         liveControl("刷新", focus: .refresh, action: {
@@ -258,12 +197,12 @@ struct PlayerControlView: View {
                         liveControl(roomInfoViewModel.currentRoomIsLiked ? "取消收藏" : "收藏",
                                     focus: .favorite, action: {
                             guard ensureControlVisible() else { return }
-                            toggleFullUIFavorite()
+                            toggleFavorite()
                         }) {
                             if roomInfoViewModel.currentRoomLikeLoading {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(state == .favorite ? TVFullUISurface.focusForeground : .white)
+                                    .tint(state == .favorite ? TVSurface.focusForeground : .white)
                             } else {
                                 Image(systemName: roomInfoViewModel.currentRoomIsLiked ? "heart.fill" : "heart")
                                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
@@ -272,34 +211,34 @@ struct PlayerControlView: View {
                         .accessibilityValue(roomInfoViewModel.currentRoomLikeLoading ? "处理中" : "")
                     }
                     Spacer(minLength: 0)
-                    TVFullUIPlayerControlGroup {
+                    TVPlayerControlGroup {
                         if roomInfoViewModel.supportsDanmu {
-                            fullUIDanmakuButton
+                            danmakuButton
                         }
                         Button(action: showQualityAction) {
-                            TVPlayerName(name: roomInfoViewModel.fullUIQualityTitle,
+                            TVPlayerName(name: roomInfoViewModel.qualityTitle,
                                          font: .systemFont(ofSize: 26, weight: .semibold), maximumWidth: 6 * 26)
                         }
-                        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: state == .playQuality,
-                                                                     shape: .capsule))
+                        .modifier(TVPlayerControlButtonModifier(isFocused: state == .playQuality,
+                                                               shape: .capsule))
                         .focused($state, equals: .playQuality)
                         .accessibilityLabel("清晰度")
-                        .accessibilityValue(roomInfoViewModel.fullUIQualityTitle)
+                        .accessibilityValue(roomInfoViewModel.qualityTitle)
                         liveControl("设置", focus: .settings, action: openSettingsPanel) {
                             Image(systemName: "gearshape")
                         }
                     }
                 }
-                .frame(height: TVFullUIPlayerControlMetrics.groupHeight)
+                .frame(height: TVPlayerControlMetrics.groupHeight)
                 .opacity(timeline.target == nil ? 1 : 0)
                 .disabled(timeline.target != nil)
                 .accessibilityHidden(timeline.target != nil)
                 .animation(visibilityAnimation, value: timeline.target == nil)
                 .focusSection()
-                .onMoveCommand(perform: handleFullUIControlMove)
+                .onMoveCommand(perform: handleControlMove)
             }
-            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+            .padding(.horizontal, TVLayout.horizontalSafeArea)
+            .padding(.bottom, TVLayout.verticalSafeArea)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let target = timeline.target {
@@ -319,13 +258,13 @@ struct PlayerControlView: View {
                 .font(.system(size: 30, weight: .semibold))
                 .frame(width: 40, height: 40)
         }
-        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: state == focus,
-                                                     shape: .circle, isPrimary: focus == .playPause))
+        .modifier(TVPlayerControlButtonModifier(isFocused: state == focus,
+                                               shape: .circle, isPrimary: focus == .playPause))
         .focused($state, equals: focus)
         .accessibilityLabel(Text(label))
     }
 
-    private var fullUIProgress: some View {
+    private var playbackProgress: some View {
         TVRoomTimelineButton(timeline: timeline, focus: $state) {
             if let target = timeline.target { timeline.seek(to: target, on: currentTimelineLayer) }
         }
@@ -368,8 +307,8 @@ struct PlayerControlView: View {
     // MARK: - Remote commands
 
     private func handleBackCommand() {
-        guard !fullUIAccountRecoveryIsActive else { return }
-        if usesFullUI, relatedRoomsRequest != nil {
+        guard !accountRecoveryIsActive else { return }
+        if relatedRoomsRequest != nil {
             relatedRoomsRequest = nil
             return
         }
@@ -379,29 +318,7 @@ struct PlayerControlView: View {
         }
         if roomInfoViewModel.showTop {
             logNavigation("closeRelatedRooms")
-            if usesFullUI {
-                closeRelatedRoomsDrawer()
-                return
-            }
-            withAnimation {
-                roomInfoViewModel.showTop = false
-            }
-            topState = nil
-            DispatchQueue.main.async {
-                if roomInfoViewModel.showControl {
-                    restoreControlFocus()
-                } else {
-                    restoreHiddenControlFocus()
-                }
-            }
-            return
-        }
-
-        if roomInfoViewModel.showDanmuSettingView {
-            roomInfoViewModel.showDanmuSettingView = false
-            showDanmuSetting = false
-            state = roomInfoViewModel.lastOptionState
-            roomInfoViewModel.showControl = true
+            closeRelatedRoomsDrawer()
             return
         }
 
@@ -420,20 +337,14 @@ struct PlayerControlView: View {
             return
         }
 
-        if usesFullUI, timeline.target != nil {
+        if timeline.target != nil {
             timeline.cancelScrubbing()
             return
         }
 
         if roomInfoViewModel.showControl {
             logNavigation("hideControls")
-            if usesFullUI {
-                hideFullUIControls()
-            } else {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    roomInfoViewModel.showControl = false
-                }
-            }
+            hideControls()
         } else {
             logNavigation("endPlayback")
             roomInfoViewModel.stopLiveStatusPolling()
@@ -441,35 +352,20 @@ struct PlayerControlView: View {
         }
     }
 
-    private func toggleFullUIPlayback() {
+    private func togglePlayback() {
         guard !hasOpenPanel, timeline.target == nil, !timeline.isCommitting else { return }
-        revealFullUIControls()
+        revealControls()
         roomInfoViewModel.togglePlayPause()
         hideGeneration = UUID()
     }
 
     func showRelatedRoomsPanel() {
-        if usesFullUI {
-            guard !hasOpenPanel, relatedRoomsRequest == nil else { return }
-            hideGeneration = UUID()
-            relatedRoomsRequest = UUID()
-            return
-        }
-        logNavigation("openRelatedRooms")
-        let initialSection = preferredTopSectionIndex()
-        changeList(initialSection)
-
-        withAnimation(.easeInOut(duration: 0.2)) {
-            roomInfoViewModel.showTop = true
-        }
-
-        DispatchQueue.main.async {
-            guard roomInfoViewModel.showTop else { return }
-            topState = .section(initialSection)
-        }
+        guard !hasOpenPanel, relatedRoomsRequest == nil else { return }
+        hideGeneration = UUID()
+        relatedRoomsRequest = UUID()
     }
 
-    private func handleFullUIControlMove(_ direction: MoveCommandDirection) {
+    private func handleControlMove(_ direction: MoveCommandDirection) {
         hideGeneration = UUID()
         switch direction {
         case .up where roomInfoViewModel.isOnDemand && timeline.canSeek && !timeline.isCommitting:
@@ -491,7 +387,7 @@ struct PlayerControlView: View {
 
     @discardableResult
     func ensureControlVisible() -> Bool {
-        if usesFullUI { hideGeneration = UUID() }
+        hideGeneration = UUID()
         if roomInfoViewModel.showControl == false {
             roomInfoViewModel.showControl = true
             return false
@@ -510,7 +406,7 @@ private struct TVRoomTimelineButton: View {
             TVPlayerTimeline(elapsed: timeline.elapsed, duration: timeline.duration, target: timeline.target,
                              isFocused: focus.wrappedValue == .progress)
         }
-        .buttonStyle(TVFullUIHiddenControlButtonStyle())
+        .buttonStyle(TVHiddenControlButtonStyle())
         .focused(focus, equals: .progress)
         .focusSection()
         .disabled(!timeline.canSeek)
@@ -519,25 +415,7 @@ private struct TVRoomTimelineButton: View {
     }
 }
 
-private struct TVPlayerBackCommand: ViewModifier {
-    let fullUI: Bool
-    let enabled: Bool
-    let action: () -> Void
-
-    func body(content: Content) -> some View {
-        if fullUI {
-            content.tvFullUIBackCommand(enabled: enabled, perform: action)
-        } else {
-            content.onExitCommand(perform: action)
-                .onKeyPress(.escape, phases: .all) { press in
-                    if press.phase == .up { action() }
-                    return .handled
-                }
-        }
-    }
-}
-
-private struct TVFullUIPlayPauseModifier: ViewModifier {
+private struct TVPlayPauseModifier: ViewModifier {
     let enabled: Bool
     let action: () -> Void
 

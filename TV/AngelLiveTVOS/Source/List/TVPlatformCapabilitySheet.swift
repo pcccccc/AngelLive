@@ -90,11 +90,11 @@ struct TVPlatformCapabilityContent: View {
                                     HStack(spacing: 12) {
                                         Text(item.feature.displayName)
                                         if let badge = item.auth.level.badgeTitle {
-                                            Text(badge).font(TVFullUIType.cardMeta)
+                                            Text(badge).font(TVTypography.cardMeta)
                                         }
                                     }
                                     if item.auth.level != .none, let reason = item.auth.reason {
-                                        Text(reason).font(TVFullUIType.cardMeta)
+                                        Text(reason).font(TVTypography.cardMeta)
                                     }
                                 }
                                 Spacer(minLength: 16)
@@ -120,7 +120,7 @@ struct TVPlatformCapabilityContent: View {
         .environment(\.colorScheme, .dark)
         .focusSection()
         .onAppear { closeFocused = true }
-        .tvFullUIBackCommand { dismiss() }
+        .tvBackCommand { dismiss() }
     }
 
     private func sectionTitle(_ title: LocalizedStringKey) -> some View {

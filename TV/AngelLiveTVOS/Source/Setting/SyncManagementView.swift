@@ -30,8 +30,8 @@ struct TVAccountSyncPanel<Content: View>: View {
                     .padding(.bottom, 16)
                 content()
             }
-            .font(TVFullUIType.body)
-            .padding(.vertical, TVFullUILayout.verticalSafeArea)
+            .font(TVTypography.body)
+            .padding(.vertical, TVLayout.verticalSafeArea)
         }
         .tvSettingsScrollFade()
     }
@@ -73,8 +73,8 @@ struct SyncManagementView: View {
                     .transition(.tvSettingsSubpage(isDetail: true, reduceMotion: reduceMotion))
             }
         }
-        .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: currentPage)
-        .tvFullUIBackCommand(enabled: currentPage == .main && !showSimpleLiveCover && onBack != nil) {
+        .animation(TVMotion.panelSubpage(reduceMotion: reduceMotion), value: currentPage)
+        .tvBackCommand(enabled: currentPage == .main && !showSimpleLiveCover && onBack != nil) {
             onBack?()
         }
         .onChange(of: supportsAccounts) { _, supported in
@@ -91,7 +91,7 @@ struct SyncManagementView: View {
             SyncView()
                 .environment(appViewModel)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { TVFullUICanvasBackground() }
+                .background { TVCanvasBackground() }
                 .interactiveDismissDisabled()
         }
     }
@@ -155,7 +155,7 @@ struct SyncManagementView: View {
 
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(TVFullUIType.badge)
+            .font(TVTypography.badge)
             .foregroundStyle(.secondary)
             .accessibilityAddTraits(.isHeader)
     }
@@ -170,7 +170,7 @@ struct SyncManagementView: View {
         } label: {
             TVAppearanceControlLabel(title, value: Text(status))
         }
-        .frame(minHeight: TVFullUILayout.defaultControlHeight)
+        .frame(minHeight: TVLayout.defaultControlHeight)
         .focused($focusedRow, equals: row)
     }
 }
@@ -204,7 +204,7 @@ struct ICloudSyncDetailView: View {
             if syncService.iCloudSyncEnabled {
                 if let lastSync = syncService.lastICloudSyncTime {
                     Text("上次同步 \(PlatformCredentialSyncService.formatSyncTime(lastSync))")
-                        .font(TVFullUIType.cardMeta.monospacedDigit())
+                        .font(TVTypography.cardMeta.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .tvReadableCopy()
                 }
@@ -226,7 +226,7 @@ struct ICloudSyncDetailView: View {
                 if let result = iCloudSyncResultMessage {
                     Label {
                         Text(result)
-                            .font(TVFullUIType.cardMeta)
+                            .font(TVTypography.cardMeta)
                             .tvReadableCopy()
                     } icon: {
                         Image(systemName: iCloudSyncResultSuccess ? "checkmark.circle.fill" : "xmark.circle.fill")
@@ -244,13 +244,13 @@ struct ICloudSyncDetailView: View {
 
                 if let result = clearResultMessage {
                     Text(result)
-                        .font(TVFullUIType.cardMeta)
+                        .font(TVTypography.cardMeta)
                         .foregroundStyle(.secondary)
                         .tvReadableCopy()
                 }
             }
         }
-        .tvFullUIBackCommand(
+        .tvBackCommand(
             enabled: !showUploadConfirm && !showDownloadConfirm && !showClearCloudConfirm,
             perform: onBack
         )
@@ -414,7 +414,7 @@ struct FavoriteSyncDetailView: View {
             if favorite.favoriteICloudSyncEnabled, let error = favorite.lastSyncError {
                 Label {
                     Text("同步失败：\(error.displayText)")
-                        .font(TVFullUIType.cardMeta)
+                        .font(TVTypography.cardMeta)
                         .tvReadableCopy()
                 } icon: {
                     Image(systemName: "icloud.slash")
@@ -422,7 +422,7 @@ struct FavoriteSyncDetailView: View {
                 .foregroundStyle(.red)
             }
         }
-        .tvFullUIBackCommand(perform: onBack)
+        .tvBackCommand(perform: onBack)
     }
 }
 

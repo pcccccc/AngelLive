@@ -93,14 +93,14 @@ struct ErrorView: View {
                     // 需要登录且已有平台登录时显示额外提示
                     if showLoginButton && onLogin == nil && isAnyPlatformLoggedIn {
                         Text("tvOS 用户如已经登录依旧报错，请等待几分钟后重试")
-                            .font(TVFullUIType.cardMeta)
+                            .font(TVTypography.cardMeta)
                             .foregroundColor(.yellow)
                             .lineSpacing(4)
                     }
 
                     if let errorCode = errorCode {
                         Text("错误代码：\(errorCode)")
-                            .font(TVFullUIType.badge)
+                            .font(TVTypography.badge)
                             .foregroundColor(.white.opacity(0.7))
                     }
 
@@ -189,13 +189,13 @@ struct ErrorView: View {
             .accessibilityHidden(showDetailView)
         }
         .fullScreenCover(isPresented: $showDetailView, onDismiss: { detailButtonFocused = true }) {
-            FullUIErrorDetailOverlay(detailMessage: detailMessage, curlCommand: curlCommand) {
+            TVErrorDetailOverlay(detailMessage: detailMessage, curlCommand: curlCommand) {
                 showDetailView = false
             }
             .presentationBackground(.clear)
             .interactiveDismissDisabled()
         }
-        .tvFullUIBackCommand(enabled: !showDetailView && !showingSupportDiagnostics, perform: onDismiss)
+        .tvBackCommand(enabled: !showDetailView && !showingSupportDiagnostics, perform: onDismiss)
         .fullScreenCover(isPresented: $showingSupportDiagnostics) {
             NavigationStack {
                 SupportDiagnosticsView()
@@ -221,7 +221,7 @@ private struct ErrorAccountState<Content: View>: View {
     var body: some View { content(syncService.loggedInByPluginId.values.contains(true)) }
 }
 
-private struct FullUIErrorDetailOverlay: View {
+private struct TVErrorDetailOverlay: View {
     let detailMessage: String?
     let curlCommand: String?
     let onClose: () -> Void
@@ -256,7 +256,7 @@ private struct FullUIErrorDetailOverlay: View {
                         VStack(spacing: 16) {
                             TVRenderedQRCode(payload: curlCommand)
                                 .accessibilityLabel("请求命令二维码")
-                            Text("扫码获取 CURL 命令").font(TVFullUIType.cardMeta)
+                            Text("扫码获取 CURL 命令").font(TVTypography.cardMeta)
                         }
                     }
                 }
@@ -269,7 +269,7 @@ private struct FullUIErrorDetailOverlay: View {
             .focusSection()
         }
         .onAppear { closeFocused = true }
-        .tvFullUIBackCommand(perform: onClose)
+        .tvBackCommand(perform: onClose)
     }
 
     // Each remote focus stop also fits unbroken diagnostic strings.

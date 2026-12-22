@@ -10,11 +10,11 @@ public class PlayerOptions: KSOptions, @unchecked Sendable {
     public var syncSystemRate: Bool = false
     public var enablesMacOSHighFrameRateClockTolerance: Bool = false
 
-    /// Set per resolved resource by the FullUI session configurator.
+    /// Set per resolved resource by the playback session configurator.
     @MainActor public internal(set) var mediaTransform: LiveMediaTransform?
 
     #if canImport(KSPlayer)
-    /// Present only for FullUI resources with a resolved separate VOD audio URL.
+    /// Present only for VOD resources with a resolved separate audio URL.
     @MainActor public internal(set) var dualStreamAudio: DualStreamAudioConfiguration?
     /// A weakly captured, per-resource rendering clock. Never installed on audio options.
     @MainActor var dualStreamClock: (@MainActor () -> TimeInterval?)?

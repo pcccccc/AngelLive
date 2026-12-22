@@ -31,9 +31,9 @@ struct TVRelatedRoomCard: View {
         let direct = DirectStreamPlatformIdentity.isDirectStream(room.liveType)
         let subtitle = direct ? DirectStreamPlatformIdentity.displayName : room.userName.orDash
         let width: CGFloat = 336
-        let size = CGSize(width: width, height: TVFullUILayout.roomCoverHeight(for: width))
+        let size = CGSize(width: width, height: TVLayout.roomCoverHeight(for: width))
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return VStack(alignment: .leading, spacing: TVFullUILayout.roomInfoSpacing) {
+        return VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
             Button { changeRoom(room) } label: {
                 KFImage.tvListThumbnail(url: URL(string: room.roomCover), size: size, displayScale: displayScale)
                     .placeholder {
@@ -66,7 +66,7 @@ struct TVRelatedRoomCard: View {
             .accessibilityLabel(Text(verbatim: "\(room.roomTitle.orDash)，\(subtitle)"))
             .accessibilityValue(checkingState ? "正在获取直播状态" : room.liveStateFormat())
 
-            VStack(alignment: .leading, spacing: TVFullUILayout.roomTitleSpacing) {
+            VStack(alignment: .leading, spacing: TVLayout.roomTitleSpacing) {
                 Group {
                     if direct {
                         Text(verbatim: room.roomTitle.orDash)
@@ -83,9 +83,9 @@ struct TVRelatedRoomCard: View {
                     .lineLimit(1)
             }
             .frame(width: width, alignment: .leading)
-            .offset(y: focused && !reduceMotion ? TVFullUILayout.roomFocusOffset : 0)
-            .padding(.bottom, TVFullUILayout.roomFocusOffset)
-            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+            .offset(y: focused && !reduceMotion ? TVLayout.roomFocusOffset : 0)
+            .padding(.bottom, TVLayout.roomFocusOffset)
+            .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: focused)
             .accessibilityHidden(true)
         }
         .frame(width: width)
@@ -152,7 +152,7 @@ struct TVRelatedRoomCard: View {
                     HStack(spacing: 6) {
                         Circle().fill(room.liveState == LiveState.live.rawValue ? Color.green : Color.gray)
                             .frame(width: 10, height: 10)
-                        Text(room.liveStateFormat()).font(TVFullUIType.badge).lineLimit(1)
+                        Text(room.liveStateFormat()).font(TVTypography.badge).lineLimit(1)
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
@@ -174,7 +174,7 @@ struct TVRelatedRoomCard: View {
         if let count = room.liveWatchedCount, !count.isEmpty {
             HStack(spacing: 6) {
                 Image(systemName: "eye.fill").font(.system(size: 16))
-                Text(count.formatWatchedCount()).font(TVFullUIType.cardMeta.monospacedDigit()).lineLimit(1)
+                Text(count.formatWatchedCount()).font(TVTypography.cardMeta.monospacedDigit()).lineLimit(1)
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 10)

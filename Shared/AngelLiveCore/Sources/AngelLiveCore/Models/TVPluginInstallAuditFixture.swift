@@ -20,7 +20,7 @@ public final class TVPluginInstallAuditFixture {
         self.suite = suite
         self.runtime = runtime
         manager = PluginSourceManager(pluginManager: runtime, defaults: defaults,
-                                      syncSourceChanges: false, isFullUIEnabled: { true })
+                                      syncSourceChanges: false, hasInstalledPlugins: { true })
         availability = PluginAvailabilityService(
             initialInstalledPluginIds: ["fixture.alpha", "fixture.beta"], pluginManager: { runtime }
         )

@@ -1,7 +1,7 @@
 #if DEBUG
 import Foundation
 
-/// Explicit launch contract for the FullUI history smoke tests. Release builds have no test route.
+/// Explicit launch contract for the history smoke tests. Release builds have no test route.
 public struct UITestLaunchConfiguration: Sendable {
     public enum ConfigurationError: Error, Equatable { case invalidArguments, missingState, unsafeDirectory }
 

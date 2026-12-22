@@ -286,7 +286,7 @@ struct SupportDiagnosticsReportPhase: View {
 #if os(tvOS)
 struct SupportDiagnosticsTVDescriptionEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
 
     let onSave: @MainActor (String) async -> String?
     @State private var draft: String
@@ -384,8 +384,8 @@ struct SupportDiagnosticsTVDescriptionEditor: View {
             }
         }
         .preferredColorScheme(.dark)
-        .interactiveDismissDisabled(usesFullUIBackNavigation)
-        .tvFullUIBackCommand(enabled: usesFullUIBackNavigation, perform: closeEditor)
+        .interactiveDismissDisabled(usesTVBackNavigation)
+        .tvBackCommand(enabled: usesTVBackNavigation, perform: closeEditor)
         .focusSection()
         .defaultFocus($focusedAction, .descriptionInput)
         .onAppear {

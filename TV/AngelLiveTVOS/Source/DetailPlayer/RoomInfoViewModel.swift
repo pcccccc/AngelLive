@@ -25,8 +25,7 @@ final class RoomInfoViewModel {
     var currentRoomPlayArgs: [LiveQualityModel]? { sourceSession.playArgs }
     var currentCdnIndex: Int { sourceSession.currentCDNIndex }
     var currentQualityIndex: Int { sourceSession.currentQualityIndex }
-    var currentPlayQualityString: String { sourceSession.currentQuality?.title ?? String(localized: "清晰度") }
-    var fullUIQualityTitle: String { sourceSession.currentPlayURLTitle }
+    var qualityTitle: String { sourceSession.currentPlayURLTitle }
     var currentPlayURL: URL? {
         #if DEBUG
         if let auditVideo { return auditVideo }
@@ -181,7 +180,6 @@ final class RoomInfoViewModel {
     var lastOptionState: PlayControlFocusableField?
     var showTop = false
     var onceTips = false
-    var showDanmuSettingView = false
     var showControl = false
     var showTips = false {
         didSet {
@@ -191,23 +189,15 @@ final class RoomInfoViewModel {
             }
         }
     }
-    var controlViewOptionSecond = 5 {
-        didSet {
-            if controlViewOptionSecond == 5 {
-                startTimer()
-            }
-        }
-    }
     var tipOptionSecond = 3
-    var contolTimer: Timer? = nil
     var tipsTimer: Timer? = nil
     private var liveFlagTimer: Timer? = nil
     private var liveStatusPollingSession: LiveStatusPollingSession?
     /// 弹幕状态气泡文案;非空即显示,几秒后自动清空
     var danmuStatusHint: String? = nil
-    private(set) var fullUIDanmakuStatus: DanmakuConnectionStatus?
-    private(set) var showsFullUIDanmakuHint = false
-    private var fullUIDanmakuHintHideTask: Task<Void, Never>?
+    private(set) var danmakuStatus: DanmakuConnectionStatus?
+    private(set) var showsDanmakuHint = false
+    private var danmakuStatusHideTask: Task<Void, Never>?
     /// 自动隐藏气泡的延迟任务
     private var danmuHintHideTask: Task<Void, Never>? = nil
     var supportsDanmu: Bool {
@@ -602,12 +592,12 @@ final class RoomInfoViewModel {
             for: room, supported: supportsDanmu, delegate: self,
             isCurrent: { [weak self] in self?.playbackDiagnosticsEnded == false && self?.currentRoom == room },
             onCancelled: { [weak self] in
-                self?.updateFullUIDanmakuStatus(nil)
+                self?.updateDanmakuStatus(nil)
             }
         ) { [weak self] _ in
-            self?.updateFullUIDanmakuStatus(.failed)
+            self?.updateDanmakuStatus(.failed)
         }
-        if case .started = result { updateFullUIDanmakuStatus(.connecting) }
+        if case .started = result { updateDanmakuStatus(.connecting) }
     }
     
     func disConnectSocket() {
@@ -621,10 +611,10 @@ final class RoomInfoViewModel {
         danmuHintHideTask?.cancel()
         danmuHintHideTask = nil
         danmuStatusHint = nil
-        fullUIDanmakuHintHideTask?.cancel()
-        fullUIDanmakuHintHideTask = nil
-        fullUIDanmakuStatus = nil
-        showsFullUIDanmakuHint = false
+        danmakuStatusHideTask?.cancel()
+        danmakuStatusHideTask = nil
+        danmakuStatus = nil
+        showsDanmakuHint = false
     }
 
     @MainActor
@@ -676,41 +666,41 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
         let alpha = settings.danmuAlpha
         let font = CGFloat(settings.danmuFontSize)
         danmuShootScheduler.enqueue { [danmuCoordinator] in
-            danmuCoordinator.shoot(message, showColorDanmu: showColorDanmu, alpha: alpha, font: font, usesFullUI: true)
+            danmuCoordinator.shoot(message, showColorDanmu: showColorDanmu, alpha: alpha, font: font)
         }
     }
     
     func webSocketDidConnect() {
-        updateFullUIDanmakuStatus(.connected)
+        updateDanmakuStatus(.connected)
     }
 
     func webSocketDidDisconnect(error: Error?) {
-        updateFullUIDanmakuStatus(.failed)
+        updateDanmakuStatus(.failed)
     }
 
     func webSocketIsReconnecting(attempt: Int, maxAttempts: Int) {
-        updateFullUIDanmakuStatus(.reconnecting)
+        updateDanmakuStatus(.reconnecting)
     }
 
     @MainActor
-    private func updateFullUIDanmakuStatus(_ status: DanmakuConnectionStatus?) {
+    private func updateDanmakuStatus(_ status: DanmakuConnectionStatus?) {
         // Repeated callbacks for a single reconnect must share its four-second display window.
-        guard status != fullUIDanmakuStatus else { return }
-        fullUIDanmakuHintHideTask?.cancel()
-        fullUIDanmakuHintHideTask = nil
-        fullUIDanmakuStatus = status
-        showsFullUIDanmakuHint = status != nil
+        guard status != danmakuStatus else { return }
+        danmakuStatusHideTask?.cancel()
+        danmakuStatusHideTask = nil
+        danmakuStatus = status
+        showsDanmakuHint = status != nil
         guard let duration = status?.visibleDuration else { return }
-        fullUIDanmakuHintHideTask = Task { @MainActor [weak self] in
+        danmakuStatusHideTask = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: duration)
             } catch {
                 return
             }
             guard !Task.isCancelled else { return }
-            self?.showsFullUIDanmakuHint = false
-            if status == .connected { self?.fullUIDanmakuStatus = nil }
-            self?.fullUIDanmakuHintHideTask = nil
+            self?.showsDanmakuHint = false
+            if status == .connected { self?.danmakuStatus = nil }
+            self?.danmakuStatusHideTask = nil
         }
     }
 
@@ -759,34 +749,11 @@ extension RoomInfoViewModel: WebSocketConnectionDelegate {
     }
 
     private func stopRoomTimers() {
-        contolTimer?.invalidate()
-        contolTimer = nil
         tipsTimer?.invalidate()
         tipsTimer = nil
         stopLiveStatusPolling()
     }
 
-    //控制层timer和顶部提示timer
-    func startTimer() {
-        guard !playbackDiagnosticsEnded else { return }
-        contolTimer?.invalidate() // 停止之前的计时器
-        contolTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            // 线程前提:scheduledTimer 挂在当前(主)RunLoop,回调必在主线程,判断错误会 trap。
-            MainActor.assumeIsolated {
-                if self.controlViewOptionSecond > 0 {
-                    self.controlViewOptionSecond -= 1
-                } else {
-                    self.showControl = false
-                    if self.onceTips == false {
-                        self.showTips = true
-                    }
-                    self.contolTimer?.invalidate() // 计时器停止
-                }
-            }
-        }
-    }
-    
     func startTipsTimer() {
         guard !playbackDiagnosticsEnded, !onceTips else { return }
         tipsTimer?.invalidate() // 停止之前的计时器

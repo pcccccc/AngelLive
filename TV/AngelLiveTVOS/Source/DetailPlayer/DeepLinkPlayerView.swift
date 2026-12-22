@@ -43,17 +43,17 @@ struct DeepLinkPlayerView: View {
                 .edgesIgnoringSafeArea(.all)
             }
         }
-        .fullUIArcLoadingStyle()
+        .arcLoadingStyle()
         .task {
             await loadRoomInfo()
         }
-        .tvFullUIBackCommand(enabled: isLoading || errorMessage != nil) { cleanupAndDismiss() }
+        .tvBackCommand(enabled: isLoading || errorMessage != nil) { cleanupAndDismiss() }
     }
 
     private var loadingView: some View {
         VStack(spacing: 16) {
             ProgressView()
-                .fullUIArcLoadingStyle(size: 64, lineWidth: 2.5)
+                .arcLoadingStyle(size: 64, lineWidth: 2.5)
                 .tint(.white)
             Text("正在获取直播信息...")
                 .font(.headline)

@@ -132,7 +132,7 @@ public extension Array where Element == LiveModel {
         }
     }
     
-    /// 按显示状态生成唯一分组，供 FullUI 显式使用。
+    /// 按显示状态生成唯一分组。
     /// 缺失状态与明确下播目前显示相同标题；未知原始值也可能映射到同一标题。
     /// 先统一分组键再创建 section，保留组内输入顺序和全部房间。
     func groupedByDisplayLiveState() -> [FavoriteLiveSectionModel] {

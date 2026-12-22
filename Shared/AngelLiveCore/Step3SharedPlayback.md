@@ -195,7 +195,6 @@ public struct DeveloperConsoleView: View {
 public struct PluginConsoleView: View {
     public init(
         service: PluginConsoleService = .shared,
-        usesFullUIEmptyState: Bool = false,
         onClose: (() -> Void)? = nil
     )
     public var body: some View { get }

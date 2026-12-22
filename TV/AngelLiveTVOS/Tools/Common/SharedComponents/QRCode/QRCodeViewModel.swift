@@ -31,8 +31,8 @@ final class QRCodeViewModel: SyncManagerDelegate {
     @ObservationIgnored private var syncManager: SyncManager?
     @ObservationIgnored private var udpManager: UDPListener?
     @ObservationIgnored private var legacyImport: (SimpleSyncType, Bool, [LiveModel])?
-    @ObservationIgnored private var pendingFullImport: FullRoomImport?
-    @ObservationIgnored private var activeFullImportID: UUID?
+    @ObservationIgnored private var pendingResolvedImport: ResolvedRoomImport?
+    @ObservationIgnored private var activeResolvedImportID: UUID?
     @ObservationIgnored private var readyMessage = ""
 
     var isConfirming = false
@@ -81,7 +81,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
         udpManager = UDPListener()
         qrcodeUrl = address
         readyMessage = "服务启动成功，请使用Simple Live手机版选中\(Common.hostName() ?? "")或扫描屏幕二维码\n或在客户端地址框内输入：\(address)"
-        if pendingFullImport == nil, legacyImport == nil { message = readyMessage }
+        if pendingResolvedImport == nil, legacyImport == nil { message = readyMessage }
     }
 
     func syncManagerDidConnectError(error: Error) {
@@ -91,7 +91,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
     }
 
     private var isBusy: Bool {
-        pendingFullImport != nil || activeFullImportID != nil || legacyImport != nil
+        pendingResolvedImport != nil || activeResolvedImportID != nil || legacyImport != nil
     }
 
     func syncManagerDidReceiveRequest(type: SimpleSyncType, needOverlay: Bool, rooms: [LiveModel]) -> SyncRoomImportResponse {
@@ -102,25 +102,25 @@ final class QRCodeViewModel: SyncManagerDelegate {
         return .accepted
     }
 
-    func syncManagerDidReceiveImport(_ request: FullRoomImport) -> SyncRoomImportResponse {
+    func syncManagerDidReceiveImport(_ request: ResolvedRoomImport) -> SyncRoomImportResponse {
         guard !isBusy else { return .busy }
         message = request.confirmationMessage
         guard request.rooms.canApply(overlay: request.needOverlay) else { return .noRecognizedRooms }
-        pendingFullImport = request
+        pendingResolvedImport = request
         isConfirming = true
         return .accepted
     }
 
     func startSyncTask(appViewModel: AppState) async {
-        guard let manager = syncManager, activeFullImportID == nil else { return }
+        guard let manager = syncManager, activeResolvedImportID == nil else { return }
         isConfirming = false
         defer {
             if manager === syncManager { resetSyncTaskState() }
         }
-        if let request = pendingFullImport {
-            pendingFullImport = nil
-            activeFullImportID = request.id
-            await applyFullImport(request, appViewModel: appViewModel)
+        if let request = pendingResolvedImport {
+            pendingResolvedImport = nil
+            activeResolvedImportID = request.id
+            await applyResolvedImport(request, appViewModel: appViewModel)
             return
         }
         guard let (syncType, needOverlay, roomList) = legacyImport else { return }
@@ -181,11 +181,11 @@ final class QRCodeViewModel: SyncManagerDelegate {
         }
     }
 
-    private func applyFullImport(_ request: FullRoomImport, appViewModel: AppState) async {
+    private func applyResolvedImport(_ request: ResolvedRoomImport, appViewModel: AppState) async {
         let availability = appViewModel.pluginAvailability
         let revision = availability.catalogRevision
-        let platforms = await FullRoomImport.availablePlatforms(installedPluginIDs: availability.installedPluginIds)
-        guard !Task.isCancelled, activeFullImportID == request.id else { return }
+        let platforms = await ResolvedRoomImport.availablePlatforms(installedPluginIDs: availability.installedPluginIds)
+        guard !Task.isCancelled, activeResolvedImportID == request.id else { return }
         guard availability.hasAvailablePlugins, availability.catalogRevision == revision,
               request.platforms == platforms else {
             showToast(false, title: "插件已变更，请重新发起同步")
@@ -211,7 +211,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
         }
     }
 
-    private func applyFavoriteImport(_ request: FullRoomImport, appViewModel: AppState) async {
+    private func applyFavoriteImport(_ request: ResolvedRoomImport, appViewModel: AppState) async {
         let favorite = appViewModel.favoriteViewModel
         let catalogRevision = appViewModel.pluginAvailability.catalogRevision
         let incoming = request.rooms.resolvedRooms
@@ -232,7 +232,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
         fullScreenLoading = true
 
         func canContinue() -> Bool {
-            !Task.isCancelled && activeFullImportID == request.id
+            !Task.isCancelled && activeResolvedImportID == request.id
                 && appViewModel.pluginAvailability.hasAvailablePlugins
                 && appViewModel.pluginAvailability.catalogRevision == catalogRevision
         }
@@ -261,7 +261,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
                 }
             } catch {
                 failed += 1
-                if activeFullImportID == request.id {
+                if activeResolvedImportID == request.id {
                     fullScreenSyncState = SyncError.from(error).displayText
                 }
             }
@@ -276,7 +276,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
             progress = 1
             await favorite.syncWithActor()
         }
-        guard activeFullImportID == request.id, !Task.isCancelled else { return }
+        guard activeResolvedImportID == request.id, !Task.isCancelled else { return }
         let result = "添加 \(added) 条，移除 \(removed) 条，失败 \(failed) 条"
         showToast(
             !stopped && failed == 0,
@@ -285,8 +285,8 @@ final class QRCodeViewModel: SyncManagerDelegate {
     }
     
     func resetSyncTaskState() {
-        pendingFullImport = nil
-        activeFullImportID = nil
+        pendingResolvedImport = nil
+        activeResolvedImportID = nil
         legacyImport = nil
         isConfirming = false
         currentTaskState = .idle
@@ -305,7 +305,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
     }
 }
 
-nonisolated struct FullRoomImport: Sendable {
+nonisolated struct ResolvedRoomImport: Sendable {
     let id = UUID()
     let type: SimpleSyncType
     let needOverlay: Bool

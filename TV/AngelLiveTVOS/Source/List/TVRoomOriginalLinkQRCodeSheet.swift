@@ -43,7 +43,7 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
                 dismiss()
             } label: {
                 Text("关闭")
-                    .font(TVFullUIType.cardTitle)
+                    .font(TVTypography.cardTitle)
                     .tvReadableCopy(maxWidth: nil, centered: true)
             }
             .focused($closeFocused)
@@ -56,7 +56,7 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
         .background(.thinMaterial)
         .defaultFocus($closeFocused, true)
         .interactiveDismissDisabled()
-        .tvFullUIBackCommand(source: backSource) { dismiss() }
+        .tvBackCommand(source: backSource) { dismiss() }
         .onAppear {
             let close = dismiss
             TVBackCommandInput.beginModal(backSource) { close() }
@@ -79,18 +79,18 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
     private var roomInfo: some View {
         VStack(spacing: 12) {
             Text(LiveParseTools.getLivePlatformName(room.liveType))
-                .font(TVFullUIType.badge)
+                .font(TVTypography.badge)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .tvReadableCopy(centered: true)
             Text(room.roomTitle.orDash)
-                .font(TVFullUIType.sectionTitle)
+                .font(TVTypography.sectionTitle)
                 .lineLimit(2)
                 .tvReadableCopy(centered: true)
                 .accessibilityAddTraits(.isHeader)
             if !DirectStreamPlatformIdentity.isDirectStream(room.liveType) {
                 Text(room.userName.orDash)
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .tvReadableCopy(centered: true)
@@ -130,14 +130,14 @@ struct TVRoomOriginalLinkQRCodeSheet: View {
                     .tvReadableCopy(centered: true)
             }
             Text(verbatim: linkText)
-                .font(TVFullUIType.cardMeta.monospaced())
+                .font(TVTypography.cardMeta.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(1, reservesSpace: true)
                 .truncationMode(.middle)
                 .tvReadableCopy(centered: true)
                 .accessibilityHidden(linkText.isEmpty)
         }
-        .font(TVFullUIType.body)
+        .font(TVTypography.body)
     }
 
     private var linkText: String {

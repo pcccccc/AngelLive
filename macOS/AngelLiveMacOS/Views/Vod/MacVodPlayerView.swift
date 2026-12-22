@@ -95,8 +95,8 @@ struct MacVodPlayerView: View {
 
     var body: some View {
         let content = viewport
-            .background(MacFullUIWindowProbe(window: $playerWindow))
-            .background(FullUIPlayerCursor(keepsVisible: holdsControls || pointerOverControls || countdownOffer != nil))
+            .background(MacWindowProbe(window: $playerWindow))
+            .background(MacPlayerCursor(keepsVisible: holdsControls || pointerOverControls || countdownOffer != nil))
             .macPlayerWindowState(playerWindow) {
                 isFullscreen = playerWindow?.styleMask.contains(.fullScreen) == true
             }
@@ -493,7 +493,7 @@ struct MacVodPlayerView: View {
     @ViewBuilder
     private var status: some View {
         if let errorMessage {
-            let failure = FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
+            let failure = AppEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
                                                title: String(localized: "播放失败"), message: errorMessage) {
                 Button("重试", action: retry).buttonStyle(.borderedProminent)
             }
@@ -507,7 +507,7 @@ struct MacVodPlayerView: View {
             .padding(.vertical, inset + controlHeight)
             .transition(.identity)
         } else if isLoading {
-            ProgressView("正在准备播放").fullUIArcLoadingStyle()
+            ProgressView("正在准备播放").arcLoadingStyle()
                 .allowsHitTesting(false)
                 .transition(reduceMotion ? .identity : .asymmetric(insertion: .identity, removal: .opacity))
         } else if !isPlaying {

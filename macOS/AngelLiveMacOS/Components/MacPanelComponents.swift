@@ -93,7 +93,7 @@ struct PanelStatusBadge: View {
     }
 }
 
-struct MacFullUIFormControls: ViewModifier {
+struct MacFormControls: ViewModifier {
     func body(content: Content) -> some View {
         content.toggleStyle(.switch)
             .tint(AppConstants.Colors.accent)
@@ -105,7 +105,7 @@ struct MacSettingsRowIcon: View {
     let palette: AngelLiveSettingIconPalette
 
     var body: some View {
-        FullUISettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
+        SettingRowKubaiIcon(icon, palette: palette, size: 22, frameWidth: 28)
     }
 }
 

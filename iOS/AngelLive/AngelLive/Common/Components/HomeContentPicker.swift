@@ -16,7 +16,7 @@ private struct HomeTabSwitchTip: Tip {
 
     @MainActor
     init() {
-        icon = FullUIKubaiLineTemplateImages.shared.uiImage(.handTap, size: 18, canvasSide: 22, strokeWidth: 2.0)
+        icon = KubaiMenuTemplateImages.shared.uiImage(.handTap, size: 18, canvasSide: 22, strokeWidth: 2.0)
     }
 
     var title: Text { Text("长按切换首页内容") }
@@ -109,7 +109,7 @@ extension HomeTabContextMenuInstaller {
     @MainActor
     final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
         private static let menuConfigurationIdentifier = NSString(string: "home-tab-menu")
-        // This installer is only mounted by the FullUI iPhone tab bar.
+        // This installer is only mounted by the iPhone tab bar.
         private static let tipsConfigured = Task { await configureTips() }
 
         @concurrent
@@ -259,7 +259,7 @@ extension HomeTabContextMenuInstaller {
             if configuration.recommendationsAvailable {
                 destinationActions.append(UIAction(
                     title: HomePagePreference.recommendations.displayName,
-                    image: FullUIKubaiLineTemplateImages.shared.uiImage(.sparkles, size: 19, strokeWidth: 2.0),
+                    image: KubaiMenuTemplateImages.shared.uiImage(.sparkles, size: 19, strokeWidth: 2.0),
                     state: configuration.selectedPreference == .recommendations
                         && configuration.selectedPluginId.isEmpty ? .on : .off
                 ) { [weak self] _ in
@@ -269,7 +269,7 @@ extension HomeTabContextMenuInstaller {
 
             destinationActions.append(UIAction(
                 title: HomePagePreference.favorites.displayName,
-                image: FullUIKubaiLineTemplateImages.shared.uiImage(.heart, size: 19, strokeWidth: 2.0, variant: .fill),
+                image: KubaiMenuTemplateImages.shared.uiImage(.heart, size: 19, strokeWidth: 2.0, variant: .fill),
                 state: configuration.selectedPreference == .favorites ? .on : .off
             ) { [weak self] _ in
                 self?.configuration?.onSelectFavorites()
@@ -283,7 +283,7 @@ extension HomeTabContextMenuInstaller {
                 let platformActions = configuration.options.map { option in
                     UIAction(
                         title: option.displayName,
-                        image: icons[option] ?? FullUIKubaiLineTemplateImages.shared.uiImage(.tv, size: 19, strokeWidth: 2.0),
+                        image: icons[option] ?? KubaiMenuTemplateImages.shared.uiImage(.tv, size: 19, strokeWidth: 2.0),
                         state: configuration.selectedPreference == .recommendations
                             && configuration.selectedPluginId == option.pluginId ? .on : .off
                     ) { [weak self] _ in

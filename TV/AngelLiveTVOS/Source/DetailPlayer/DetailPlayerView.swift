@@ -67,14 +67,13 @@ private struct TVRoomPlayer: View {
     @State private var danmakuAvoidance: DanmakuSmartAvoidanceController?
     @Environment(RoomInfoViewModel.self) var roomInfoViewModel
     @Environment(AppState.self) var appViewModel
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     let didExitView: (Bool, String) -> Void
     
     var body: some View {
         #if canImport(KSPlayer)
-        if usesFullUI, let room = routedOnDemandRoom {
+        if let room = routedOnDemandRoom {
             Group {
                 if TVVodRoute.matches(room: room, appViewModel: appViewModel) {
                     TVVodContainerView(room: room, settings: appViewModel.generalSettingsViewModel, onExit: endPlay)
@@ -91,21 +90,16 @@ private struct TVRoomPlayer: View {
         #endif
     }
 
-    @ViewBuilder
     private var livePlayer: some View {
-        if usesFullUI {
-            livePlayerContent
-                .overlay {
-                    TVLivePlayerToast(sleepTimer: sleepTimer, aspectMode: aspectMode, hasOpenPanel: hasOpenPlayerPanel)
-                }
-                .tvSleepTimer($sleepTimer, allowsReminder: !hasOpenPlayerPanel && !accountRecoveryIsActive
-                              && !roomInfoViewModel.showTop && !didCleanup, onExpire: endPlay)
-                .tvNowPlaying(publishesLivePlayback
-                              ? .live(room: roomInfoViewModel.currentRoom, isPlaying: isPlayingLiveStream)
-                              : nil)
-        } else {
-            livePlayerContent
-        }
+        livePlayerContent
+            .overlay {
+                TVLivePlayerToast(sleepTimer: sleepTimer, aspectMode: aspectMode, hasOpenPanel: hasOpenPlayerPanel)
+            }
+            .tvSleepTimer($sleepTimer, allowsReminder: !hasOpenPlayerPanel && !accountRecoveryIsActive
+                          && !roomInfoViewModel.showTop && !didCleanup, onExpire: endPlay)
+            .tvNowPlaying(publishesLivePlayback
+                          ? .live(room: roomInfoViewModel.currentRoom, isPlaying: isPlayingLiveStream)
+                          : nil)
     }
 
     private var publishesLivePlayback: Bool {
@@ -158,7 +152,7 @@ private struct TVRoomPlayer: View {
             .onChange(of: roomBannerCandidate, initial: true) { _, roomID in
                 if let roomID, roomID != lastBannerRoomID {
                     showRoomBanner(for: roomID)
-                } else if !usesFullUI || roomInfoViewModel.isOnDemand {
+                } else if roomInfoViewModel.isOnDemand {
                     cancelRoomBanner()
                 }
             }
@@ -187,7 +181,7 @@ private struct TVRoomPlayer: View {
     }
 
     private var roomBannerCandidate: String? {
-        guard usesFullUI, !roomInfoViewModel.isOnDemand,
+        guard !roomInfoViewModel.isOnDemand,
               roomInfoViewModel.hasObservedPlaybackProgress else { return nil }
         return roomInfoViewModel.currentRoom.id
     }
@@ -218,36 +212,15 @@ private struct TVRoomPlayer: View {
     private var playerContent: some View {
         if roomInfoViewModel.isLiveEnded {
             // 主播已下播页面
-            Group {
-                if usesFullUI {
-                    FullUIEmptyStateView(
-                        icon: .tvOff, tone: .neutral, surface: .darkMedia, title: "主播已下播",
-                        message: roomInfoViewModel.currentRoom.userName.orDash
-                    ) {
-                        Button("返回", action: endPlay)
-                    }
-                } else {
-                    VStack(spacing: 30) {
-                        Image(systemName: "tv.slash")
-                            .font(.system(size: 80))
-                            .foregroundColor(.gray)
-                        Text("主播已下播")
-                            .font(.title)
-                            .foregroundColor(.white)
-                        Text(roomInfoViewModel.currentRoom.userName.orDash)
-                            .font(.headline)
-                            .foregroundColor(.gray)
-                        Button("返回") {
-                            endPlay()
-                        }
-                        .padding(.top, 20)
-                    }
-                }
+            AppEmptyStateView(
+                icon: .tvOff, tone: .neutral, surface: .darkMedia, title: "主播已下播",
+                message: roomInfoViewModel.currentRoom.userName.orDash
+            ) {
+                Button("返回", action: endPlay)
             }
-            .frame(width: usesFullUI ? nil : 1920, height: usesFullUI ? nil : 1080)
-            .frame(maxWidth: usesFullUI ? .infinity : nil, maxHeight: usesFullUI ? .infinity : nil)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.black)
-            .tvFullUIBackCommand(enabled: usesFullUI) { endPlay() }
+            .tvBackCommand { endPlay() }
         } else if let error = roomInfoViewModel.currentError {
             let login = roomInfoViewModel.errorLoginRequest
             ErrorView(
@@ -267,53 +240,22 @@ private struct TVRoomPlayer: View {
                     authenticationRecovery = login
                 }
             )
-        } else if !usesFullUI, roomInfoViewModel.currentPlayURL == nil {
-            ZStack {
-                KFImage(URL(string: roomInfoViewModel.currentRoom.roomCover))
-                    .placeholder {
-                        ZStack {
-                            Color.black
-                            Image("placeholder")
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .opacity(0.5)
-                        }
-                    }
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 1920, height: 1080)
-                    .clipped()
-                    .blur(radius: 24)
-                    .overlay {
-                        Color.black.opacity(0.5)
-                    }
-
-                TVStreamLoadingOverlay(dynamicInfo: nil, stage: roomInfoViewModel.startupStage)
-            }
-            .frame(width: 1920, height: 1080)
-            .background(.black)
         } else {
             playbackSurface(url: roomInfoViewModel.currentPlayURL)
         }
     }
 
-    @ViewBuilder
     private func playbackSurface(url: URL?) -> some View {
-        if usesFullUI {
-            GeometryReader { viewport in
-                playbackLayers(url: url, size: viewport.size)
-            }
-            .ignoresSafeArea(.container)
-        } else {
-            playbackLayers(url: url, size: CGSize(width: 1920, height: 1080))
+        GeometryReader { viewport in
+            playbackLayers(url: url, size: viewport.size)
         }
+        .ignoresSafeArea(.container)
     }
 
     private func playbackLayers(url: URL?, size: CGSize) -> some View {
-        let exitWhileLoading: (() -> Void)? = url == nil ? { endPlay() } : nil
-        let showsControls = url != nil || (usesFullUILiveLoading && mountedControlsRoomID == roomInfoViewModel.currentRoom.id)
+        let showsControls = url != nil || (usesLiveLoading && mountedControlsRoomID == roomInfoViewModel.currentRoom.id)
         let settings = appViewModel.danmuSettingsViewModel
-        let mode = usesFullUI ? settings.avoidanceMode : .off
+        let mode = settings.avoidanceMode
         let usesAvoidance = mode != .off && settings.showDanmu && roomInfoViewModel.supportsDanmu
         let playerLayer = usesAvoidance ? playerCoordinator.playerLayer.flatMap { $0.url == url ? $0 : nil } : nil
         let avoidance = usesAvoidance ? url.map { avoidancePlayback(url: $0, mode: mode, layer: playerLayer, size: size) } : nil
@@ -325,7 +267,7 @@ private struct TVRoomPlayer: View {
             if showsControls {
                 playerControlLayers(avoidanceInput: avoidance?.input, size: size)
             }
-            if usesFullUILiveLoading {
+            if usesLiveLoading {
                 let showsCover = !roomInfoViewModel.hasObservedPlaybackProgress
                 ZStack {
                     if showsCover {
@@ -341,7 +283,7 @@ private struct TVRoomPlayer: View {
                 .animation(accessibilityReduceMotion || showsCover ? nil : .easeOut(duration: 0.18), value: showsCover)
                 .allowsHitTesting(false)
                 .zIndex(2.75)
-            } else if usesFullUI, url == nil {
+            } else if url == nil {
                 ZStack {
                     Color.black
                     TVPlayerLoadingScreen.backdrop(
@@ -351,57 +293,49 @@ private struct TVRoomPlayer: View {
                 }
                 .clipped()
             }
-            if url != nil, (!usesFullUILiveLoading || roomInfoViewModel.hasObservedPlaybackProgress), shouldShowStreamLoading {
+            if url != nil, (!usesLiveLoading || roomInfoViewModel.hasObservedPlaybackProgress), shouldShowStreamLoading {
                 TVStreamLoadingOverlay(
                     dynamicInfo: playerCoordinator.playerLayer?.player.dynamicInfo,
-                    stage: usesFullUILiveLoading ? .buffering : roomInfoViewModel.startupStage
+                    stage: usesLiveLoading ? .buffering : roomInfoViewModel.startupStage
                 )
                 .zIndex(4)
             }
         }
-        .background { if usesFullUILiveLoading { Color.black.ignoresSafeArea() } }
-        .onExitCommand(perform: usesFullUI ? nil : exitWhileLoading)
-        .tvFullUIBackCommand(enabled: usesFullUI && !showsControls && !accountRecoveryIsActive) { endPlay() }
+        .background { if usesLiveLoading { Color.black.ignoresSafeArea() } }
+        .tvBackCommand(enabled: !showsControls && !accountRecoveryIsActive) { endPlay() }
         .onReceive(NotificationCenter.default.publisher(for: SimpleLiveNotificationNames.playerEndPlay)) { _ in
             endPlay()
         }
         .frame(width: size.width, height: size.height)
     }
 
-    @ViewBuilder
     private func playerEngine(url: URL, avoidance: TVDanmakuAvoidancePlayback?, layer: KSPlayerLayer?, size: CGSize) -> some View {
-        let surface = KSVideoPlayer(coordinator: playerCoordinator, url: url, options: roomInfoViewModel.playerOption)
+        KSVideoPlayer(coordinator: playerCoordinator, url: url, options: roomInfoViewModel.playerOption)
             .id(ObjectIdentifier(playerCoordinator))
             .background(Color.black)
             .onAppear {
-                if usesFullUILiveLoading { mountedControlsRoomID = roomInfoViewModel.currentRoom.id }
+                if usesLiveLoading { mountedControlsRoomID = roomInfoViewModel.currentRoom.id }
                 roomInfoViewModel.mountPlayer(playerCoordinator)
             }
-        if usesFullUI {
-            surface
-                .tvPlayerFrame(in: size, pictureMode: aspectMode)
-                .frame(width: size.width, height: size.height)
-                .onChange(of: aspectMode, initial: true) { applyAspectMode() }
-                // 切换线路或内核后 KSPlayer 会将新画面重置为等比适应。
-                .onChange(of: playerCoordinator.state) { applyAspectMode() }
-                .onChange(of: avoidance, initial: true) { _, playback in
-                    guard let playback, playback.input.isActivelyLocallyVisible else {
-                        danmakuAvoidance?.stop()
-                        return
-                    }
-                    if danmakuAvoidance == nil { danmakuAvoidance = DanmakuSmartAvoidanceController() }
-                    danmakuAvoidance?.update(playback.input, playerLayer: layer)
-                }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            .tvPlayerFrame(in: size, pictureMode: aspectMode)
+            .frame(width: size.width, height: size.height)
+            .onChange(of: aspectMode, initial: true) { applyAspectMode() }
+            // 切换线路或内核后 KSPlayer 会将新画面重置为等比适应。
+            .onChange(of: playerCoordinator.state) { applyAspectMode() }
+            .onChange(of: avoidance, initial: true) { _, playback in
+                guard let playback, playback.input.isActivelyLocallyVisible else {
                     danmakuAvoidance?.stop()
+                    return
                 }
-                .onDisappear {
-                    danmakuAvoidance?.stop()
-                }
-        } else {
-            surface
-                .safeAreaPadding(.all)
-        }
+                if danmakuAvoidance == nil { danmakuAvoidance = DanmakuSmartAvoidanceController() }
+                danmakuAvoidance?.update(playback.input, playerLayer: layer)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                danmakuAvoidance?.stop()
+            }
+            .onDisappear {
+                danmakuAvoidance?.stop()
+            }
     }
 
     private func applyAspectMode() {
@@ -421,7 +355,7 @@ private struct TVRoomPlayer: View {
         }
         let isLocallyVisible = scenePhase == .active && UIApplication.shared.applicationState == .active
             && !accountRecoveryIsActive && !didCleanup
-            && (!usesFullUILiveLoading || roomInfoViewModel.hasObservedPlaybackProgress)
+            && (!usesLiveLoading || roomInfoViewModel.hasObservedPlaybackProgress)
             && player?.isPlaying == true
             && (mode == .personPriority || (player?.isExternalPlaybackActive == false && layer?.isPictureInPictureActive == false))
         let input = DanmakuAvoidanceInput(
@@ -456,31 +390,13 @@ private struct TVRoomPlayer: View {
                           aspectMode: $aspectMode,
                           onPanelVisibilityChange: { hasOpenPlayerPanel = $0 })
             .zIndex(3)
-            .frame(width: usesFullUI ? nil : 1920, height: usesFullUI ? nil : 1080)
-            .safeAreaPadding(.all, usesFullUI ? 0 : nil)
-            .ignoresSafeArea(usesFullUI ? .container : [])
+            .safeAreaPadding(.all, 0)
+            .ignoresSafeArea(.container)
             .environment(roomInfoViewModel)
             .environment(appViewModel)
-        if usesFullUI && roomInfoViewModel.supportsDanmu {
+        if roomInfoViewModel.supportsDanmu {
             danmakuOverlay(avoidanceInput: avoidanceInput, availableSize: size)
                 .zIndex(2)
-        } else if roomInfoViewModel.supportsDanmu {
-            VStack {
-                if appViewModel.danmuSettingsViewModel.danmuAreaIndex >= 3 {
-                    Spacer()
-                }
-                DanmuView(coordinator: roomInfoViewModel.danmuCoordinator,
-                          height: appViewModel.danmuSettingsViewModel.getDanmuArea().0,
-                          bottomControlBand: usesFullUI && showsBottomControls && !roomInfoViewModel.isOnDemand
-                            ? TVFullUIPlayerControlMetrics.bottomControlBand : 0)
-                    .frame(width: 1920, height: appViewModel.danmuSettingsViewModel.getDanmuArea().0)
-                    .opacity(appViewModel.danmuSettingsViewModel.showDanmu ? 1 : 0)
-                    .environment(appViewModel)
-                if appViewModel.danmuSettingsViewModel.danmuAreaIndex < 3 {
-                    Spacer()
-                }
-            }
-            .zIndex(2)
         }
 
         #if canImport(KSPlayer)
@@ -492,11 +408,11 @@ private struct TVRoomPlayer: View {
                     coordinator: playerCoordinator,
                     playback: roomInfoViewModel.subtitlePlayback,
                     playbackIdentity: url.absoluteString,
-                    bottomPadding: usesFullUI && showsBottomControls ? 196 : 64
+                    bottomPadding: showsBottomControls ? 196 : 64
                 )
-                .opacity(usesFullUI && roomInfoViewModel.showTop ? 0 : 1)
-                .animation(TVFullUIMotion.playerChrome(reduceMotion: accessibilityReduceMotion),
-                           value: usesFullUI && showsBottomControls)
+                .opacity(roomInfoViewModel.showTop ? 0 : 1)
+                .animation(TVMotion.playerChrome(reduceMotion: accessibilityReduceMotion),
+                           value: showsBottomControls)
                 .zIndex(2.5)
         }
         #endif
@@ -522,7 +438,7 @@ private struct TVRoomPlayer: View {
             coordinator: roomInfoViewModel.danmuCoordinator,
             height: height,
             bottomControlBand: showsBottomControls && !roomInfoViewModel.isOnDemand
-                ? TVFullUIPlayerControlMetrics.bottomControlBand : 0,
+                ? TVPlayerControlMetrics.bottomControlBand : 0,
             avoidance: danmakuAvoidance,
             input: avoidanceInput,
             origin: origin
@@ -530,12 +446,11 @@ private struct TVRoomPlayer: View {
         .frame(width: availableSize.width, height: height)
         .frame(width: availableSize.width, height: availableSize.height, alignment: bottomAligned ? .bottom : .top)
         .opacity(danmakuOpacity)
-        .animation(TVFullUIMotion.playerChrome(reduceMotion: accessibilityReduceMotion), value: danmakuOpacity)
+        .animation(TVMotion.playerChrome(reduceMotion: accessibilityReduceMotion), value: danmakuOpacity)
         .environment(appViewModel)
     }
 
     private func setSleepTimer(minutes: Int) {
-        guard usesFullUI else { return }
         sleepTimer = TVPlaybackSleepTimer.scheduled(minutes: minutes)
     }
 
@@ -563,7 +478,7 @@ private struct TVRoomPlayer: View {
     private func cleanupPlayer() {
         guard !didCleanup else { return }
         didCleanup = true
-        if usesFullUI { danmakuAvoidance?.stop() }
+        danmakuAvoidance?.stop()
         sleepTimer = nil
         cancelRoomBanner()
         roomInfoViewModel.subtitlePlayback.stop()
@@ -574,8 +489,8 @@ private struct TVRoomPlayer: View {
         )
     }
 
-    private var usesFullUILiveLoading: Bool {
-        usesFullUI && !roomInfoViewModel.isOnDemand
+    private var usesLiveLoading: Bool {
+        !roomInfoViewModel.isOnDemand
     }
 
     private func streamInfo(for url: URL?) -> DynamicInfo? {
@@ -587,7 +502,7 @@ private struct TVRoomPlayer: View {
         if roomInfoViewModel.hasObservedPlaybackProgress {
             guard let player = playerCoordinator.playerLayer?.player else { return false }
             return player.playbackState == .seeking
-                || (usesFullUILiveLoading && playerCoordinator.state == .buffering && player.loadState != .playable
+                || (usesLiveLoading && playerCoordinator.state == .buffering && player.loadState != .playable
                     && !roomInfoViewModel.playbackDiagnostics.isClockAdvancing)
         }
         return isInitialStreamLoading
@@ -616,7 +531,7 @@ struct TVLivePlayerToast: View {
 
     var body: some View {
         @Bindable var model = room
-        let animation = TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
+        let animation = TVMotion.playerChrome(reduceMotion: reduceMotion)
         let showsHeader = room.showControl && !room.isOnDemand && !room.showTop && !hasOpenPanel
         Color.clear
             .simpleToast(isPresented: $model.showToast, options: SimpleToastOptions(
@@ -624,16 +539,16 @@ struct TVLivePlayerToast: View {
                 dismissOnTap: false, disableDragGesture: true
             )) {
                 Text(verbatim: room.toastTitle)
-                    .font(TVFullUIType.panelSection.monospacedDigit())
+                    .font(TVTypography.panelSection.monospacedDigit())
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
                     .tvStaticPanelSurface(cornerRadius: 16)
-                    .frame(maxWidth: TVFullUILayout.maxReadableMeasure, alignment: .leading)
+                    .frame(maxWidth: TVLayout.maxReadableMeasure, alignment: .leading)
             }
-            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-            .padding(.top, showsHeader ? TVPlayerScrim.topHeight : TVFullUILayout.verticalSafeArea)
+            .padding(.horizontal, TVLayout.horizontalSafeArea)
+            .padding(.top, showsHeader ? TVPlayerScrim.topHeight : TVLayout.verticalSafeArea)
             .ignoresSafeArea()
             .allowsHitTesting(false)
             // 连续触发同一条提示也要重启倒计时，旧任务不能清掉下一条。
@@ -713,7 +628,7 @@ private struct TVPlayerLoadingScreen: View {
                 }
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white)
-                .padding(.horizontal, TVFullUIPlayerControlMetrics.screenInset)
+                .padding(.horizontal, TVPlayerControlMetrics.screenInset)
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("player.loading")
@@ -797,7 +712,6 @@ struct TVStreamLoadingOverlay: View {
 }
 
 private struct TVStreamSpeedText: View {
-    @Environment(\.usesFullUI) private var usesFullUI
     @ObservedObject var info: DynamicInfo
     var isInline = false
 
@@ -806,12 +720,11 @@ private struct TVStreamSpeedText: View {
             let (value, unit) = SpeedFormatter.split(bytesPerSecond: Int64(info.networkSpeed))
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(value)
-                    .font(.system(size: isInline ? 34 : 44,
-                                  weight: usesFullUI ? .medium : (isInline ? .light : .ultraLight), design: .rounded))
+                    .font(.system(size: isInline ? 34 : 44, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(isInline ? 0.72 : 1))
                     .monospacedDigit()
                 Text(unit)
-                    .font(.system(size: usesFullUI ? 23 : (isInline ? 19 : 18), weight: .medium))
+                    .font(.system(size: 23, weight: .medium))
                     .tracking(1)
                     .foregroundStyle(.white.opacity(isInline ? 0.72 : 0.55))
             }

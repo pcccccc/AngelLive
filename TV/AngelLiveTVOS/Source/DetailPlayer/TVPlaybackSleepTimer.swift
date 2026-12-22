@@ -49,7 +49,6 @@ private struct TVSleepTimerModifier: ViewModifier {
     let allowsReminder: Bool
     let onExpire: @MainActor () -> Void
 
-    @Environment(\.usesFullUI) private var usesFullUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reminderDeadline: ContinuousClock.Instant?
     @State private var ignoredDeadline: ContinuousClock.Instant?
@@ -61,38 +60,34 @@ private struct TVSleepTimerModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if usesFullUI {
-            content
-                .overlay {
-                    ZStack {
-                        if let reminder {
-                            TVSleepTimerReminder(timer: reminder) {
-                                guard timer == reminder else { return }
-                                timer?.extend(by: TVPlaybackSleepTimer.extensionMinutes)
-                            } cancel: {
-                                guard timer == reminder else { return }
-                                timer = nil
-                            } ignore: {
-                                ignoredDeadline = reminder.deadline
-                            }
-                            .transition(.opacity)
+        content
+            .overlay {
+                ZStack {
+                    if let reminder {
+                        TVSleepTimerReminder(timer: reminder) {
+                            guard timer == reminder else { return }
+                            timer?.extend(by: TVPlaybackSleepTimer.extensionMinutes)
+                        } cancel: {
+                            guard timer == reminder else { return }
+                            timer = nil
+                        } ignore: {
+                            ignoredDeadline = reminder.deadline
                         }
+                        .transition(.opacity)
                     }
-                    .padding(.top, TVFullUILayout.verticalSafeArea)
-                    .padding(.trailing, TVFullUILayout.horizontalSafeArea)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(reminder != nil)
-                    .accessibilityHidden(reminder == nil)
-                    .animation(TVFullUIMotion.playerChrome(reduceMotion: reduceMotion), value: reminder?.deadline)
                 }
-                .task(id: timer) { [scheduled = timer] in
-                    guard let scheduled else { return }
-                    await monitor(scheduled)
-                }
-        } else {
-            content
-        }
+                .padding(.top, TVLayout.verticalSafeArea)
+                .padding(.trailing, TVLayout.horizontalSafeArea)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .ignoresSafeArea()
+                .allowsHitTesting(reminder != nil)
+                .accessibilityHidden(reminder == nil)
+                .animation(TVMotion.playerChrome(reduceMotion: reduceMotion), value: reminder?.deadline)
+            }
+            .task(id: timer) { [scheduled = timer] in
+                guard let scheduled else { return }
+                await monitor(scheduled)
+            }
     }
 
     // The monitor belongs to the player. Hiding the reminder never pauses the deadline.
@@ -121,25 +116,25 @@ private struct TVSleepTimerReminder: View {
     @FocusState private var focus: Action?
 
     var body: some View {
-        HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
+        HStack(spacing: TVPlayerControlMetrics.spacing) {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 Label("定时关闭 \(timer.remainingTime)", systemImage: "timer")
-                    .font(TVFullUIType.panelSection.monospacedDigit())
+                    .font(TVTypography.panelSection.monospacedDigit())
                     .foregroundStyle(.white)
             }
             Button("延后 \(TVPlaybackSleepTimer.extensionMinutes) 分钟", action: extend)
-                .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focus == .extend, shape: .capsule))
+                .modifier(TVPlayerControlButtonModifier(isFocused: focus == .extend, shape: .capsule))
                 .focused($focus, equals: .extend)
             Button("取消定时", action: cancel)
-                .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focus == .cancel, shape: .capsule))
+                .modifier(TVPlayerControlButtonModifier(isFocused: focus == .cancel, shape: .capsule))
                 .focused($focus, equals: .cancel)
         }
-        .font(TVFullUIType.badge)
+        .font(TVTypography.badge)
         .padding(.leading, 12)
-        .padding(TVFullUIPlayerControlMetrics.inset)
+        .padding(TVPlayerControlMetrics.inset)
         .tvStaticPanelSurface(cornerRadius: 28)
         .focusSection()
         .onAppear { focus = .extend }
-        .tvFullUIBackCommand(enabled: focus != nil, perform: ignore)
+        .tvBackCommand(enabled: focus != nil, perform: ignore)
     }
 }

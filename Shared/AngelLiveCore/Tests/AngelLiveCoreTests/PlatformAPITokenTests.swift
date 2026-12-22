@@ -257,7 +257,7 @@ struct PlatformAPITokenTests {
         #expect(try fixture.manager.resolve(pluginId: fixture.pluginId).runtime === runtime)
     }
 
-    @Test func fullUIOptInProtectsShellMode() async throws {
+    @Test func credentialsRequireExplicitOptIn() async throws {
         let fixture = try TokenFixture()
         defer { fixture.remove() }
         try await fixture.store("fixture-secret-a")
@@ -265,14 +265,14 @@ struct PlatformAPITokenTests {
         #expect(result.received == nil)
     }
 
-    @Test("first FullUI request uses persisted credentials before any view lifecycle task")
+    @Test("First request with installed plugins uses persisted credentials before any view lifecycle task")
     @MainActor
     func hostPolicyProtectsFirstRequest() async throws {
         let policy = PlatformAPICredentialHostPolicy()
         policy.initializeIfNeeded(hasInstalledPlugins: true)
         // Recreating a root view must not replace the already configured policy.
         policy.initializeIfNeeded(hasInstalledPlugins: false)
-        let fixture = try TokenFixture(hostPolicy: { policy.isFullUI })
+        let fixture = try TokenFixture(hostPolicy: { policy.allowsPluginCredentials })
         defer { fixture.remove() }
         try await fixture.store("fixture-secret-a")
 
@@ -283,21 +283,21 @@ struct PlatformAPITokenTests {
         #expect(result.received == "fixture-secret-a")
     }
 
-    @Test("ShellUI policy never reads API credentials")
+    @Test("Default host policy never reads API credentials")
     @MainActor
-    func shellHostPolicyDoesNotReadStorage() async throws {
+    func defaultHostPolicyDoesNotReadStorage() async throws {
         let policy = PlatformAPICredentialHostPolicy()
-        let fixture = try TokenFixture(tokenStorage: UnavailableTokenStorage(), hostPolicy: { policy.isFullUI })
+        let fixture = try TokenFixture(tokenStorage: UnavailableTokenStorage(), hostPolicy: { policy.allowsPluginCredentials })
         defer { fixture.remove() }
         let result: TokenProbe = try await fixture.manager.callDecodable(pluginId: fixture.pluginId, function: "getRooms")
         #expect(result.received == nil)
     }
 
-    @Test("catalog mode changes apply without mounting or removing a window")
+    @Test("Installed plugin changes apply without mounting or removing a window")
     @MainActor
-    func catalogPolicyTracksModeChanges() async throws {
+    func catalogPolicyTracksInstalledPlugins() async throws {
         let policy = PlatformAPICredentialHostPolicy()
-        let fixture = try TokenFixture(hostPolicy: { policy.isFullUI })
+        let fixture = try TokenFixture(hostPolicy: { policy.allowsPluginCredentials })
         defer { fixture.remove() }
         try await fixture.store("fixture-secret-a")
         for enabled in [false, true, false, true] {

@@ -30,7 +30,7 @@ struct AdaptivePlatformView: View {
                     platformDestination(platform)
                 case .pluginSources(let sourceURLs):
                     PluginManagementView(entry: .sources(sourceURLs))
-                        .fullUITabBarHidden()
+                        .tabBarHidden()
                 }
             }
         }
@@ -40,7 +40,7 @@ struct AdaptivePlatformView: View {
         PlatformDetailViewControllerWrapper(platform: platform)
             .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(platform.title)
-            .fullUITabBarHidden()
+            .tabBarHidden()
     }
 
     private enum AdaptivePlatformRoute: Hashable {
@@ -70,7 +70,7 @@ struct IOSPlatformPage: View {
     var body: some View {
         Group {
             if isEmpty, let addContent {
-                FullUIEmptyStateView(
+                AppEmptyStateView(
                     icon: .link, tone: .accent, surface: .page,
                     title: "还没有内容来源",
                     message: "支持直接添加 m3u8 / flv 直播流链接、M3U 播放列表或订阅源。"
@@ -79,7 +79,7 @@ struct IOSPlatformPage: View {
                         Label {
                             Text("添加来源或链接")
                         } icon: {
-                            FullUIKubaiLineTemplateImages.shared.image(
+                            KubaiMenuTemplateImages.shared.image(
                                 .plus, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: displayScale
                             )
                         }
@@ -99,7 +99,7 @@ struct IOSPlatformPage: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
-        .fullUITabBarVisibilityRoot()
+        .tabBarVisibilityRoot()
         .navigationTitle("配置")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -107,13 +107,13 @@ struct IOSPlatformPage: View {
                 Button {
                     showAppearance = true
                 } label: {
-                    FullUIKubaiLineTemplateImages.shared.image(.sliders, displayScale: displayScale)
+                    KubaiMenuTemplateImages.shared.image(.sliders, displayScale: displayScale)
                 }
                 .accessibilityLabel("配置页外观")
                 .accessibilityIdentifier("platform.appearance.open")
                 if let addContent {
                     Button(action: addContent) {
-                        FullUIKubaiLineTemplateImages.shared.image(.plus, strokeWidth: 2.2, displayScale: displayScale)
+                        KubaiMenuTemplateImages.shared.image(.plus, strokeWidth: 2.2, displayScale: displayScale)
                     }
                     .accessibilityLabel("添加来源")
                     .accessibilityIdentifier("platform.add")

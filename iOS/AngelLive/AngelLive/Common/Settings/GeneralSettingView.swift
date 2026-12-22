@@ -31,7 +31,7 @@ struct GeneralSettingView: View {
                                 .tag(preference)
                         }
                     } label: {
-                        FullUISettingRowLabel("首页内容", icon: .home, palette: .brandCoral)
+                        SettingRowLabel("首页内容", icon: .home, palette: .brandCoral)
                     }
                     .pickerStyle(.navigationLink)
                 } header: {
@@ -78,7 +78,7 @@ struct GeneralSettingView: View {
                 .disabled(!appIconSettings.allowsSelection || appIconSettings.applyingChoice != nil)
 
                 Toggle(isOn: materialBackgroundEnabled) {
-                    FullUISettingRowLabel("动态渐变背景", icon: .palette, palette: .violet)
+                    SettingRowLabel("动态渐变背景", icon: .palette, palette: .violet)
                 }
                 .tint(AppConstants.Colors.accent)
             } header: {
@@ -93,7 +93,7 @@ struct GeneralSettingView: View {
                         Text("缩放").tag(RoomEntryAnimation.zoom)
                         Text("推入").tag(RoomEntryAnimation.push)
                     } label: {
-                        FullUISettingRowLabel("进入房间动画", icon: .maximize, palette: .skyCyan)
+                        SettingRowLabel("进入房间动画", icon: .maximize, palette: .skyCyan)
                     }
                     .pickerStyle(.navigationLink)
                 }
@@ -104,22 +104,22 @@ struct GeneralSettingView: View {
                             .tag(quality)
                     }
                 } label: {
-                    FullUISettingRowLabel("默认画质", icon: .tv, palette: .systemBlue)
+                    SettingRowLabel("默认画质", icon: .tv, palette: .systemBlue)
                 }
                 .pickerStyle(.navigationLink)
 
                 Toggle(isOn: $generalSettingModel.vodAutoplayEnabled) {
-                    FullUISettingRowLabel("剧集自动连播", icon: .clapperboard, palette: .mintTeal)
+                    SettingRowLabel("剧集自动连播", icon: .clapperboard, palette: .mintTeal)
                 }
                 .tint(AppConstants.Colors.accent)
 
                 Toggle(isOn: $playerSettingModel.mixWithOtherAudio) {
-                    FullUISettingRowLabel("与其他应用同时播放", icon: .music, palette: .indigo)
+                    SettingRowLabel("与其他应用同时播放", icon: .music, palette: .indigo)
                 }
                 .tint(AppConstants.Colors.accent)
 
                 Toggle(isOn: $generalSettingModel.enablePlayerGesture) {
-                    FullUISettingRowLabel("播放层滑动手势", icon: .hand, palette: .amberOrange)
+                    SettingRowLabel("播放层滑动手势", icon: .hand, palette: .amberOrange)
                 }
                 .tint(AppConstants.Colors.accent)
             } header: {

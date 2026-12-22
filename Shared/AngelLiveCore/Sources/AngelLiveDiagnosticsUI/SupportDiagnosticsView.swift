@@ -15,7 +15,7 @@ private struct SupportDiagnosticsEnabledKey: EnvironmentKey {
 }
 
 public extension EnvironmentValues {
-    /// Hosts opt into showing support diagnostics entry points in their FullUI surface.
+    /// Hosts opt into showing support diagnostics entry points.
     var supportDiagnosticsEnabled: Bool {
         get { self[SupportDiagnosticsEnabledKey.self] }
         set { self[SupportDiagnosticsEnabledKey.self] = newValue }
@@ -91,7 +91,7 @@ public struct SupportDiagnosticsView: View {
     @State private var showDiscardConfirmation = false
 
     #if os(tvOS)
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
     @State private var isDescriptionEditorPresented = false
     @FocusState private var focusedReportAction: SupportDiagnosticsTVFocus?
     #endif
@@ -272,13 +272,13 @@ public struct SupportDiagnosticsView: View {
         #endif
         #if os(tvOS)
         .fullScreenCover(isPresented: $isPreviewPresented, onDismiss: {
-            if usesFullUIBackNavigation { focusedReportAction = .reportPreview }
+            if usesTVBackNavigation { focusedReportAction = .reportPreview }
         }) {
             NavigationStack {
                 SupportDiagnosticsReportPreviewView(service: service)
             }
             .preferredColorScheme(.dark)
-            .interactiveDismissDisabled(usesFullUIBackNavigation)
+            .interactiveDismissDisabled(usesTVBackNavigation)
         }
         #else
         .navigationDestination(isPresented: $isPreviewPresented) {
@@ -330,12 +330,12 @@ public struct SupportDiagnosticsView: View {
             if isRecording { isDescriptionEditorPresented = false }
         }
         .onChange(of: showRestartConfirmation) { _, isPresented in
-            if usesFullUIBackNavigation && !isPresented && phase == .report {
+            if usesTVBackNavigation && !isPresented && phase == .report {
                 focusedReportAction = .reportRestart
             }
         }
         .onChange(of: showDiscardConfirmation) { _, isPresented in
-            if usesFullUIBackNavigation && !isPresented && phase == .report {
+            if usesTVBackNavigation && !isPresented && phase == .report {
                 focusedReportAction = .reportClear
             }
         }

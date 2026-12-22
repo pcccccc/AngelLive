@@ -97,9 +97,9 @@ struct IOSPlaybackAudioSessionTests {
         let recorder = Recorder()
         let coordinator = recorder.coordinator()
 
-        coordinator.configureForLaunch(isFullUI: true, mixWithOthers: true)
-        coordinator.configureForLaunch(isFullUI: false, mixWithOthers: true)
-        coordinator.configureForLaunch(isFullUI: true, mixWithOthers: false)
+        coordinator.configureForLaunch(allowsMixing: true, mixWithOthers: true)
+        coordinator.configureForLaunch(allowsMixing: false, mixWithOthers: true)
+        coordinator.configureForLaunch(allowsMixing: true, mixWithOthers: false)
 
         #expect(recorder.events == [
             .category(.mixingPlayback), .category(.standardPlayback), .category(.standardPlayback)
@@ -145,19 +145,19 @@ struct IOSPlaybackAudioSessionTests {
         ])
     }
 
-    @Test func leavingFullUIRestoresExclusiveCategoryWithoutActivation() {
+    @Test func restoresExclusiveCategoryWithoutActivation() {
         let recorder = Recorder()
         let coordinator = recorder.coordinator()
 
-        coordinator.configureForLaunch(isFullUI: true, mixWithOthers: true)
-        coordinator.restoreExclusiveCategoryAfterFullUI()
+        coordinator.configureForLaunch(allowsMixing: true, mixWithOthers: true)
+        coordinator.restoreExclusiveCategory()
         #expect(recorder.events == [.category(.mixingPlayback), .category(.standardPlayback)])
         #expect(!coordinator.hasPrimedPlayerAudioSession)
 
         coordinator.applyForPlayback(mixWithOthers: true, activate: true)
         recorder.events.removeAll()
-        coordinator.restoreExclusiveCategoryAfterFullUI()
-        coordinator.restoreExclusiveCategoryAfterFullUI()
+        coordinator.restoreExclusiveCategory()
+        coordinator.restoreExclusiveCategory()
 
         #expect(recorder.events == [.category(.longFormVideo)])
     }

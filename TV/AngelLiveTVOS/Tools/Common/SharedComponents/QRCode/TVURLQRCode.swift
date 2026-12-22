@@ -28,7 +28,7 @@ struct TVRenderedQRCode: View {
                 image
             } else {
                 Text(failureMessage)
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
                     .tvReadableCopy(maxWidth: side, centered: true)
                     .accessibilityValue(Text(failureMessage))

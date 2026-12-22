@@ -248,13 +248,13 @@ private struct SupportDiagnosticsTVReportTextView: UIViewRepresentable {
 
 #if os(tvOS)
 struct SupportDiagnosticsTVBackNavigation: ViewModifier {
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
     let enabled: Bool
     let perform: () -> Void
 
     func body(content: Content) -> some View {
-        if usesFullUIBackNavigation {
-            content.tvFullUIBackCommand(enabled: enabled, perform: perform)
+        if usesTVBackNavigation {
+            content.tvBackCommand(enabled: enabled, perform: perform)
         } else {
             content.onExitCommand(perform: perform)
         }

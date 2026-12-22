@@ -7,7 +7,7 @@
 `AudioToolboxCore._ReportRPCTimeout` → `SIGABRT`，尚未打开媒体。
 同包重新打开后可播放；系统音频服务超时的根因尚未确定。
 
-iOS FullUI 的房间播放会话改用 KSPlayer 的 `AudioRendererPlayer`，避免在打开
+iOS 的房间播放会话改用 KSPlayer 的 `AudioRendererPlayer`，避免在打开
 房间时创建该 `AVAudioEngine` 输出节点。它仍通过系统音频服务播放声音，不能
 据此保证所有系统音频故障均已消除，也不能把构建或后续未复现当作根因修复证明。
 
@@ -16,8 +16,8 @@ KSPlayer 的 `KSOptions.audioOutputType` 属于单个会话，默认快照既有
 输出，不能通过修改选项在播放中切换后端。音频输出、帧容量、声道映射和 PCM
 交错格式使用相同的会话类型，音轨描述保存该类型用于格式更新和路由变化。
 
-不修改 `KSOptions.audioPlayerType` 全局默认值。iOS ShellUI、macOS 和 tvOS
-继续使用其原有默认输出；本次宿主接入仅在 iOS FullUI。
+`KSOptions.audioPlayerType` 的全局默认值保持不变。macOS 和 tvOS
+继续使用原有默认输出。会话级设置仅用于 iOS 房间播放。
 
 依赖以 KSPlayer 5.0.0 为基线，固定到包含会话接口和测试的提交
 `c166a4ec71c724c92001f43cd8f161af2a903375`；未升级其他播放器或 FFmpeg 依赖。

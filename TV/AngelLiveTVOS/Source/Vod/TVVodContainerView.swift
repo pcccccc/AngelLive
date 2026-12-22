@@ -37,7 +37,7 @@ struct TVVodContainerView: View {
                     if let launch {
                         TVVodPlayerView(room: room, model: model, episode: launch.episode, sourceID: launch.sourceID,
                                         settings: settings) {
-                            withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                            withAnimation(TVMotion.detailCrossfade(reduceMotion: reduceMotion)) {
                                 self.launch = nil
                             }
                         }
@@ -58,13 +58,13 @@ struct TVVodContainerView: View {
 
     private var detailPage: some View {
         TVVodWorkDetailView(room: room, model: model, frozenProgress: launch?.detailProgress, onExit: onExit) { episode, sourceID in
-            withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+            withAnimation(TVMotion.detailCrossfade(reduceMotion: reduceMotion)) {
                 launch = Launch(episode: episode, sourceID: sourceID, detailProgress: .init(model: model))
             }
         }
         .disabled(launch != nil)
         .allowsHitTesting(launch == nil)
         .accessibilityHidden(launch != nil)
-        .tvFullUIBackCommand(enabled: launch == nil, perform: onExit)
+        .tvBackCommand(enabled: launch == nil, perform: onExit)
     }
 }

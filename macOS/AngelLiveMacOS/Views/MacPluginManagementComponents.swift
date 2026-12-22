@@ -1103,13 +1103,13 @@ struct MacPluginEmptyState: View {
     var systemImage = "puzzlepiece.extension"
     var icon: KubaiIconName? = nil
     var tone: AngelLiveEmptyIconTone? = nil
-    var surface: FullUIEmptySurface = .overlay
+    var surface: AppEmptySurface = .overlay
     var actionTitle: LocalizedStringKey? = nil
     var action: (() -> Void)? = nil
     var actionDisabled = false
     var isFailure = false
     var body: some View {
-        FullUIEmptyStateView(icon: icon ?? AngelLiveKubaiBadgeIcon.mapSFSymbol(systemImage),
+        AppEmptyStateView(icon: icon ?? AngelLiveKubaiBadgeIcon.mapSFSymbol(systemImage),
                              tone: tone ?? (isFailure ? .warning : .neutral),
                              surface: surface, title: title, message: message) {
             if let actionTitle, let action {

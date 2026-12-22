@@ -1,6 +1,6 @@
 # AngelLive tvOS
 
-tvOS 宿主提供遥控器浏览、直播播放、弹幕、收藏、插件管理和 Top Shelf。内容能力来自用户安装的插件；没有可用插件时进入 ShellUI，保留本地工具与配置入口。
+tvOS 宿主提供遥控器浏览、直播播放、弹幕、收藏、插件管理和 Top Shelf。单流直链、M3U 播放列表和插件订阅源共用一套界面。未安装插件时仍可添加和播放直链与播放列表、管理收藏及配置来源。
 
 从仓库根目录打开 `AngelLive.xcworkspace`，选择共享 scheme `AngelLiveTVOS` 或 `AngelLiveTVOS-SimpleLive`。工程依赖本地的 `AngelLiveCore`、`AngelLiveDependencies` 和 `SharedAssets`，不要仅打开此目录中的工程来代替 workspace 验证。
 

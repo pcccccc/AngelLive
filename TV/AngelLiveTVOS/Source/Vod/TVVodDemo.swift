@@ -67,7 +67,7 @@ struct TVVodDemoRootView: View {
     }
 
     private var settings: some View {
-        GeneralSettingView().padding(.horizontal, TVFullUIPlayerControlMetrics.screenInset)
+        GeneralSettingView().padding(.horizontal, TVPlayerControlMetrics.screenInset)
     }
 }
 #endif

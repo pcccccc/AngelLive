@@ -5,25 +5,23 @@ import UIKit
 extension PlayerControlView {
     // MARK: - Visibility and room banner
 
-    private static let fullUIDanmakuHintFont = UIFont.systemFont(ofSize: 24, weight: .semibold)
-    private static let fullUIDanmakuHintHorizontalInset: CGFloat = 24
-
-    var fullUIAccountRecoveryIsActive: Bool { usesFullUI && accountRecoveryIsActive }
+    private static let danmakuHintFont = UIFont.systemFont(ofSize: 24, weight: .semibold)
+    private static let danmakuHintHorizontalInset: CGFloat = 24
 
     var hasOpenPanel: Bool {
-        roomInfoViewModel.showTop || roomInfoViewModel.showDanmuSettingView || showQualityPanel
-            || showStatisticsPanel || settingsPage != nil || showSubtitleLanguages || fullUIAccountRecoveryIsActive
+        roomInfoViewModel.showTop || showQualityPanel
+            || showStatisticsPanel || settingsPage != nil || showSubtitleLanguages || accountRecoveryIsActive
     }
 
-    var showsFullUIBottomControls: Bool {
-        usesFullUI && roomInfoViewModel.showControl && !hasOpenPanel
+    var showsBottomControls: Bool {
+        roomInfoViewModel.showControl && !hasOpenPanel
     }
 
     var visibilityAnimation: Animation? {
-        TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
+        TVMotion.playerChrome(reduceMotion: reduceMotion)
     }
 
-    var fullUIRoomBanner: some View {
+    var roomBanner: some View {
         TVLivePlayerRoomIdentity(room: roomInfoViewModel.currentRoom, translatesTitle: !roomInfoViewModel.isTVUIAuditFixture)
             .padding(.leading, 16)
             .padding(.trailing, 24)
@@ -31,8 +29,8 @@ extension PlayerControlView {
             .frame(maxWidth: 640, alignment: .leading)
             .tvPlayerGlass(in: Capsule(), interactive: false)
             .environment(\.colorScheme, .dark)
-            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-            .padding(.top, TVFullUILayout.verticalSafeArea)
+            .padding(.horizontal, TVLayout.horizontalSafeArea)
+            .padding(.top, TVLayout.verticalSafeArea)
             .allowsHitTesting(false)
             .transition(.opacity)
     }
@@ -40,43 +38,26 @@ extension PlayerControlView {
     // MARK: - Settings, statistics and quality
 
     func showStatisticsAction() {
-        if usesFullUI {
-            // 设置和统计占用同一抽屉，切换时避免两个外框同时滑动。
-            withAnimation(nil) {
-                settingsPage = nil
-                showStatisticsPanel = true
-            }
-            return
-        }
-        guard ensureControlVisible() else { return }
-        roomInfoViewModel.lastOptionState = state ?? .playPause
-        state = nil
-        withAnimation(.easeInOut(duration: 0.28)) {
+        // 设置和统计占用同一抽屉，切换时避免两个外框同时滑动。
+        withAnimation(nil) {
+            settingsPage = nil
             showStatisticsPanel = true
-            roomInfoViewModel.showControl = false
         }
     }
 
     func hideStatisticsPanel() {
-        if usesFullUI {
-            withAnimation(nil) {
-                showStatisticsPanel = false
-                settingsReturnFocus = .statistics
-                settingsPage = .menu
-            }
-            return
-        }
-        withAnimation(.easeInOut(duration: 0.28)) {
+        withAnimation(nil) {
             showStatisticsPanel = false
-            roomInfoViewModel.showControl = true
+            settingsReturnFocus = .statistics
+            settingsPage = .menu
         }
     }
 
     func showQualityAction() {
         guard ensureControlVisible() else { return }
-        roomInfoViewModel.lastOptionState = usesFullUI ? .playQuality : (state ?? .playQuality)
+        roomInfoViewModel.lastOptionState = .playQuality
         state = nil
-        withAnimation(usesFullUI ? visibilityAnimation : .easeInOut(duration: 0.28)) {
+        withAnimation(visibilityAnimation) {
             showQualityPanel = true
             roomInfoViewModel.showControl = false
         }
@@ -84,7 +65,7 @@ extension PlayerControlView {
 
     func hideQualityPanel() {
         qualityLoginReturnTarget = nil
-        withAnimation(usesFullUI ? visibilityAnimation : .easeInOut(duration: 0.28)) {
+        withAnimation(visibilityAnimation) {
             showQualityPanel = false
             roomInfoViewModel.showControl = true
         }
@@ -111,7 +92,7 @@ extension PlayerControlView {
             dismissSettingsPanel()
             return
         }
-        withAnimation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)) {
+        withAnimation(TVMotion.panelSubpage(reduceMotion: reduceMotion)) {
             settingsPage = .menu
         }
     }
@@ -121,30 +102,9 @@ extension PlayerControlView {
         restoreControlFocus()
     }
 
-    @ViewBuilder
-    func qualityLabel() -> some View {
-        if usesFullUI {
-            Text(roomInfoViewModel.currentPlayQualityString)
-                .font(.system(size: 30, weight: .bold))
-                .lineLimit(1)
-                .foregroundStyle(.white)
-        } else if #available(tvOS 26.0, *) {
-            Text(roomInfoViewModel.currentPlayQualityString)
-                .font(.system(size: 30, weight: .bold))
-                .frame(height: 50, alignment: .center)
-                .foregroundStyle(.white)
-        }else {
-            Text(roomInfoViewModel.currentPlayQualityString)
-                .font(.system(size: 30, weight: .bold))
-                .frame(height: 50, alignment: .center)
-                .padding(.top, 10)
-                .foregroundStyle(.white)
-        }
-    }
-
     // MARK: - Danmaku
 
-    var fullUIDanmakuButton: some View {
+    var danmakuButton: some View {
         let enabled = showsDanmaku
         let status = collapsedDanmakuStatus
         return Button(action: danmuAction) {
@@ -157,24 +117,24 @@ extension PlayerControlView {
                     }
                 }
         }
-        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: state == .danmu, shape: .circle))
+        .modifier(TVPlayerControlButtonModifier(isFocused: state == .danmu, shape: .circle))
         .focused($state, equals: .danmu)
         .accessibilityLabel(enabled ? "关闭弹幕" : "开启弹幕")
         .accessibilityValue(status?.title ?? "")
     }
 
     private var collapsedDanmakuStatus: DanmakuConnectionStatus? {
-        guard !roomInfoViewModel.showsFullUIDanmakuHint, let status = roomInfoViewModel.fullUIDanmakuStatus,
+        guard !roomInfoViewModel.showsDanmakuHint, let status = roomInfoViewModel.danmakuStatus,
               status == .failed || status == .reconnecting else { return nil }
         return status
     }
 
-    private var fullUIDanmakuHintTitle: String? {
+    private var danmakuHintTitle: String? {
         let status: DanmakuConnectionStatus?
         if hasOpenPanel {
             status = nil
-        } else if roomInfoViewModel.showsFullUIDanmakuHint {
-            status = roomInfoViewModel.fullUIDanmakuStatus
+        } else if roomInfoViewModel.showsDanmakuHint {
+            status = roomInfoViewModel.danmakuStatus
         } else {
             status = state == .danmu ? collapsedDanmakuStatus : nil
         }
@@ -182,19 +142,19 @@ extension PlayerControlView {
     }
 
     private var danmuHintBottomInset: CGFloat {
-        guard showsFullUIBottomControls else { return TVFullUILayout.verticalSafeArea }
-        let progressHeight = showsFullUIProgress ? TVPlayerTimeline.height + TVPlayerTimeline.buttonGap : 0
-        return TVFullUIPlayerControlMetrics.bottomControlBand + progressHeight + 8
+        guard showsBottomControls else { return TVLayout.verticalSafeArea }
+        let progressHeight = showsProgress ? TVPlayerTimeline.height + TVPlayerTimeline.buttonGap : 0
+        return TVPlayerControlMetrics.bottomControlBand + progressHeight + 8
     }
 
-    var fullUIDanmakuHint: some View {
-        let title = fullUIDanmakuHintTitle
+    var danmakuHint: some View {
+        let title = danmakuHintTitle
         return ZStack(alignment: .bottom) {
             if let title {
                 Text(title)
-                    .font(Font(Self.fullUIDanmakuHintFont))
+                    .font(Font(Self.danmakuHintFont))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, Self.fullUIDanmakuHintHorizontalInset)
+                    .padding(.horizontal, Self.danmakuHintHorizontalInset)
                     .padding(.vertical, 14)
                     .tvPlayerGlass(in: Capsule(), interactive: false)
                     .padding(.bottom, danmuHintBottomInset)
@@ -221,17 +181,6 @@ extension PlayerControlView {
         if let audit = roomInfoViewModel.tvUIAuditSettings { audit.showDanmu.toggle(); return }
         #endif
         appViewModel.danmuSettingsViewModel.showDanmu.toggle()
-    }
-
-    /// 弹幕状态气泡:黑色半透明胶囊 + 白字
-    func danmuHintBubble(text: String) -> some View {
-        Text(text)
-            .font(.system(size: 24, weight: .medium))
-            .lineLimit(1)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 14)
-            .background(.black.opacity(0.6), in: Capsule())
     }
 
     // MARK: - Volume
@@ -289,7 +238,7 @@ extension PlayerControlView {
             .frame(width: 280, height: 8)
 
             Text("\(Int((value * 100).rounded()))")
-                .font(.system(size: usesFullUI ? 23 : 20, weight: usesFullUI ? .medium : .semibold).monospacedDigit())
+                .font(.system(size: 23, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white)
                 .frame(width: 44, alignment: .trailing)
         }

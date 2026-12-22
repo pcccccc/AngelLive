@@ -154,7 +154,7 @@ public final class HistoryModel {
         replaceHistories(watchList + rooms)
     }
 
-    /// FullUI can remove its selected category without deleting a same-room-ID record from another source.
+    /// Remove the selected category while preserving records with the same room ID from other sources.
     public func removeHistories(ids: Set<String>) {
         watchList.removeAll { ids.contains($0.id) }
         saveWatchList()

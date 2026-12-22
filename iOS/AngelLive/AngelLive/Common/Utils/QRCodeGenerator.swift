@@ -10,7 +10,7 @@ import SwiftUI
 import UIKit
 
 /// Only the presenting view retains the current code and its input.
-struct FullUIQRCodeImage: View {
+struct QRCodeImage: View {
     let payload: String
     var suppliedPNG: Data?
     let side: CGFloat

@@ -1,6 +1,6 @@
 import XCTest
 
-/// Drives the real FullUI history page with Siri Remote events. Each test owns
+/// Drives the real history page with Siri Remote events. Each test owns
 /// one UUID-scoped fixture and relaunches that same scope to check persistence.
 @MainActor
 final class HistorySmokeTests: XCTestCase {

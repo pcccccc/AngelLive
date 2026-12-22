@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// A FullUI update operation. Its lifetime belongs to the source manager, so
+/// A plugin update operation. Its lifetime belongs to the source manager, so
 /// closing a management page doesn't lose progress or start a second batch.
 @MainActor
 @Observable

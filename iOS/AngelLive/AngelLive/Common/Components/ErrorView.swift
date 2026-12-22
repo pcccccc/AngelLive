@@ -82,8 +82,8 @@ struct ErrorView: View {
 
                 if case .empty(let symbolName, _) = style,
                    !hasVisibleActions, (qrCodeURL ?? "").isEmpty {
-                    FullUIEmptyStateView(
-                        sfSymbol: symbolName, tone: fullUIEmptyTone(for: symbolName), surface: .page,
+                    AppEmptyStateView(
+                        sfSymbol: symbolName, tone: emptyIconTone(for: symbolName), surface: .page,
                         title: title, message: message
                     )
                 } else if isPadLandscape {
@@ -207,7 +207,7 @@ private extension ErrorView {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
-    func fullUIEmptyTone(for symbolName: String) -> AngelLiveEmptyIconTone {
+    func emptyIconTone(for symbolName: String) -> AngelLiveEmptyIconTone {
         switch symbolName {
         case "heart", "heart.fill", "bookmark", "bookmark.circle", "bookmark.fill",
              "person.crop.circle.badge.checkmark", "magnifyingglass.circle": .accent
@@ -223,7 +223,7 @@ private extension ErrorView {
         case .error:
             AngelLiveKubaiBadgeIcon(.triangleAlert, tone: .warning, size: 56)
         case .empty(let symbolName, _):
-            AngelLiveKubaiBadgeIcon(sfSymbol: symbolName, tone: fullUIEmptyTone(for: symbolName), size: 52)
+            AngelLiveKubaiBadgeIcon(sfSymbol: symbolName, tone: emptyIconTone(for: symbolName), size: 52)
         }
     }
 
@@ -293,7 +293,7 @@ private extension ErrorView {
         Group {
             if let qrCodeURL = qrCodeURL, !qrCodeURL.isEmpty {
                 VStack(spacing: 12) {
-                    FullUIQRCodeImage(payload: qrCodeURL, side: 180)
+                    QRCodeImage(payload: qrCodeURL, side: 180)
                         .padding()
                         .background(.background)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))

@@ -8,17 +8,11 @@ enum TVPlayerPanelAppearance {
 
 extension View {
     @ViewBuilder
-    func tvPlayerPanelFrame(in size: CGSize, clampsHeight: Bool = true) -> some View {
+    func tvPlayerPanelFrame(in size: CGSize) -> some View {
         let width = min(size.width * 0.4, 640)
-        if clampsHeight {
-            frame(width: width, height: max(0, size.height - 2 * TVFullUILayout.drawerVerticalInset))
-                .padding(.vertical, TVFullUILayout.drawerVerticalInset)
-                .padding(.trailing, TVFullUILayout.drawerSideInset)
-        } else {
-            frame(width: width, height: size.height - 80)
-                .padding(.vertical, 40)
-                .padding(.trailing, 48)
-        }
+        frame(width: width, height: max(0, size.height - 2 * TVLayout.drawerVerticalInset))
+            .padding(.vertical, TVLayout.drawerVerticalInset)
+            .padding(.trailing, TVLayout.drawerSideInset)
     }
 
     @ViewBuilder
@@ -27,10 +21,10 @@ extension View {
     ) -> some View {
         if isGrouped {
             frame(height: 64)
-                .tvFullUIRowSurface(
+                .tvRowSurface(
                     isFocused: focused, isSelected: isSelected,
-                    cornerRadius: TVFullUILayout.groupedRowRadius,
-                    idleFill: idleOpacity == 0 ? .clear : TVFullUISurface.cardFill
+                    cornerRadius: TVLayout.groupedRowRadius,
+                    idleFill: idleOpacity == 0 ? .clear : TVSurface.cardFill
                 )
         } else {
             let resting = isSelected ? Color.accentColor.opacity(0.22) : .white.opacity(idleOpacity)
@@ -57,7 +51,7 @@ struct TVPlayerPanelHeader<Close: View>: View {
     var body: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                title.font(TVFullUIType.panelTitle).accessibilityAddTraits(.isHeader)
+                title.font(TVTypography.panelTitle).accessibilityAddTraits(.isHeader)
                 if let subtitle {
                     subtitle.font(.system(size: 24, weight: .medium))
                         .foregroundStyle(.white.opacity(0.6))
@@ -72,30 +66,18 @@ struct TVPlayerPanelHeader<Close: View>: View {
 }
 
 struct TVPlayerPanelCloseButton: View {
-    @Environment(\.usesFullUI) private var usesFullUI
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isFocused: Bool
     var isBack = false
     let action: () -> Void
 
     var body: some View {
-        if usesFullUI {
-            Button(action: action) {
-                Image(systemName: isBack ? "chevron.backward" : "xmark")
-                    .font(TVFullUIType.panelSection)
-                    .frame(width: TVFullUILayout.minControlSize, height: TVFullUILayout.minControlSize)
-            }
-            .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: isFocused, shape: .circle))
-            .accessibilityLabel(isBack ? "返回" : "关闭")
-        } else {
-            Button(action: action) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 22, weight: .bold))
-                    .frame(width: 50, height: 50)
-            }
-            .buttonStyle(TVPanelCloseButtonStyle(isFocused: isFocused, reduceMotion: reduceMotion))
-            .accessibilityLabel("关闭")
+        Button(action: action) {
+            Image(systemName: isBack ? "chevron.backward" : "xmark")
+                .font(TVTypography.panelSection)
+                .frame(width: TVLayout.minControlSize, height: TVLayout.minControlSize)
         }
+        .modifier(TVPlayerControlButtonModifier(isFocused: isFocused, shape: .circle))
+        .accessibilityLabel(isBack ? "返回" : "关闭")
     }
 }
 
@@ -104,7 +86,7 @@ struct TVPlayerLockBadge: View {
 
     var body: some View {
         Text(title)
-            .font(TVFullUIType.badge)
+            .font(TVTypography.badge)
             .foregroundStyle(.black)
             .padding(.horizontal, 12)
             .padding(.vertical, 4)

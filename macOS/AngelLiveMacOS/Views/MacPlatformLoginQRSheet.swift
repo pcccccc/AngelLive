@@ -113,7 +113,7 @@ private struct MacPlatformLoginQRSheet: View {
         case .succeeded(let success):
             successContent(success)
         case .failed(let failure):
-            FullUIEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .overlay,
+            AppEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .overlay,
                                  title: String(localized: "扫码登录失败"), message: failure.message) {
                 if failure.canRetry {
                     Button("重试") { service.retry() }.buttonStyle(.borderedProminent)

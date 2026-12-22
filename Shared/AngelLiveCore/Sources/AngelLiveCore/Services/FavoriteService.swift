@@ -281,8 +281,8 @@ public struct LANRoomImport: Sendable {
     }
 
     @MainActor
-    public static var isFullUIAvailable: Bool {
-        PlatformAPICredentialHostPolicy.shared.isFullUI
+    public static var hasAvailableSources: Bool {
+        PlatformAPICredentialHostPolicy.shared.allowsPluginCredentials
             || !PlaylistInstanceStore.shared.all().isEmpty
             || !StreamBookmarkService.shared.currentBookmarksSnapshot().isEmpty
     }

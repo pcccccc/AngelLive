@@ -41,7 +41,7 @@ public struct DeveloperConsoleView: View {
 
             switch page {
             case .plugin:
-                PluginConsoleView(usesFullUIEmptyState: true)
+                PluginConsoleView()
             case .playback:
                 PlaybackTimelineView()
             }

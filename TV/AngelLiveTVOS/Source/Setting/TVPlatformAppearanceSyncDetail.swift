@@ -26,13 +26,13 @@ struct TVPlatformAppearanceSyncDetail: View {
                     PlatformAppearanceSyncStateLabel(enabled: enabled, masterEnabled: master.iCloudSyncEnabled),
                     hasChevron: false)
             }
-            .frame(minHeight: TVFullUILayout.defaultControlHeight)
+            .frame(minHeight: TVLayout.defaultControlHeight)
             .disabled(!master.iCloudSyncEnabled || !enabled || status.isSyncing)
             .accessibilityIdentifier("platform.appearance.sync.now")
 
             Button("返回", systemImage: "chevron.left", action: onBack)
-                .frame(minHeight: TVFullUILayout.defaultControlHeight)
+                .frame(minHeight: TVLayout.defaultControlHeight)
         }
-        .tvFullUIBackCommand(perform: onBack)
+        .tvBackCommand(perform: onBack)
     }
 }

@@ -437,7 +437,7 @@ struct ContentView: View {
             }
         }
         .animation(.spring(response: 0.5, dampingFraction: 0.7), value: toastManager.currentToast)
-        .fullUIArcLoadingStyle()
+        .arcLoadingStyle()
     }
 
     private func refreshCatalog() async {

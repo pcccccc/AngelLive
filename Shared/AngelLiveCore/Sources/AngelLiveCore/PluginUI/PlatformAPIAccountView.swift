@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// FullUI account management for credentials already stored by the host.
+/// Account management for plugin credentials already stored by the host.
 public struct PlatformAPIAccountView: View {
     public let entry: LoginPlatformEntry
     public let onChangeLogin: () -> Void
-    @Environment(\.usesFullUIPlayerSheets) private var usesPlayerSheets
+    @Environment(\.usesPlayerSheets) private var usesPlayerSheets
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usesMacSettingsPresentation) private var usesSettingsPresentation
     #if os(tvOS)
-    @Environment(\.tvFullUIBackNavigation) private var tvFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var tvBackNavigation
     private var onTVDismiss: (() -> Void)?
     #endif
     @State private var service = PlatformAPITokenService.shared
@@ -89,7 +89,7 @@ public struct PlatformAPIAccountView: View {
             .playerSheetNavigationWhenPresented(Text("\(entry.displayName) 账号"), closeDisabled: working)
             .task { await service.load(pluginId: entry.pluginId) }
             #if os(tvOS)
-            .tvFullUIBackCommand(enabled: tvFullUIBackNavigation && !working && !showLogout) {
+            .tvBackCommand(enabled: tvBackNavigation && !working && !showLogout) {
                 guard !working, !showLogout else { return }
                 close()
             }
@@ -113,7 +113,7 @@ public struct PlatformAPIAccountView: View {
             }
         }
         #if os(tvOS)
-        .interactiveDismissDisabled(working || tvFullUIBackNavigation)
+        .interactiveDismissDisabled(working || tvBackNavigation)
         #else
         .interactiveDismissDisabled(working)
         #endif
@@ -121,7 +121,7 @@ public struct PlatformAPIAccountView: View {
 
     private func close() {
         #if os(tvOS)
-        if tvFullUIBackNavigation, let onTVDismiss {
+        if tvBackNavigation, let onTVDismiss {
             onTVDismiss()
             return
         }

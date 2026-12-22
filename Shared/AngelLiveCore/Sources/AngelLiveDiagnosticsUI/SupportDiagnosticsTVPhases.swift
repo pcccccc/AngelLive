@@ -183,7 +183,7 @@ private struct SupportDiagnosticsTVGuidanceView: View {
 }
 
 struct SupportDiagnosticsTVReportPhase: View {
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
     let startedAt: Date
     let endedAt: Date
     let sessionID: UUID
@@ -283,12 +283,12 @@ struct SupportDiagnosticsTVReportPhase: View {
             focusedAction.wrappedValue = .reportPreview
         }
         .onChange(of: isDescriptionEditorPresented) { _, isPresented in
-            if !usesFullUIBackNavigation && !isPresented {
+            if !usesTVBackNavigation && !isPresented {
                 focusedAction.wrappedValue = .reportDescription
             }
         }
         .fullScreenCover(isPresented: $isDescriptionEditorPresented, onDismiss: {
-            if usesFullUIBackNavigation { focusedAction.wrappedValue = .reportDescription }
+            if usesTVBackNavigation { focusedAction.wrappedValue = .reportDescription }
         }) {
             SupportDiagnosticsTVDescriptionEditor(
                 initialText: description,

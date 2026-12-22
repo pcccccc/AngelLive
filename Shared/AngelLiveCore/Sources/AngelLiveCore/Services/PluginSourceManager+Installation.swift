@@ -5,7 +5,7 @@ extension PluginSourceManager {
         installationProgressStore.values[pluginId]
     }
 
-    /// The number of queued and active FullUI installs or updates.
+    /// The number of queued and active plugin installs or updates.
     @MainActor public var activeInstallationCount: Int {
         installBatch.remainingCount + updateBatch.remainingCount
     }
@@ -80,7 +80,7 @@ extension PluginSourceManager {
         updateBatch.cancel(pluginId)
     }
 
-    /// Legacy ShellUI automatic installation count. FullUI uses activeInstallationCount.
+    /// Number of completed installs in the current install-all batch.
     @MainActor public var installCompletedCount: Int {
         installTotalCount > 0 ? installBatch.outcomes.count : 0
     }
@@ -279,14 +279,14 @@ extension PluginSourceManager {
         await installAll(consentRequester: consentRequester, consentDenialPolicy: .skipLoginPlugins, streamsInstalls: false)
     }
 
-    /// Shared automatic installs use the host mode in effect when the batch starts.
+    /// Choose the consent and download policies from the installed catalog at batch start.
     @MainActor
     public func installAll(consentRequester: (any PluginInstallConsentRequesting)?) async -> Int {
-        let fullUI = isFullUIEnabled()
+        let pluginsInstalled = hasInstalledPlugins()
         return await installAll(
             consentRequester: consentRequester ?? self.consentRequester,
-            consentDenialPolicy: fullUI ? .cancelBatch : .skipLoginPlugins,
-            streamsInstalls: fullUI
+            consentDenialPolicy: pluginsInstalled ? .cancelBatch : .skipLoginPlugins,
+            streamsInstalls: pluginsInstalled
         )
     }
 

@@ -28,7 +28,7 @@ struct OpenSourceListView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMsg = errorMessage {
-                FullUIEmptyStateView(
+                AppEmptyStateView(
                     icon: .triangleAlert, tone: .warning, surface: .page,
                     title: String(localized: "无法加载开源许可"), message: errorMsg
                 )

@@ -4,7 +4,7 @@ import Observation
 import AngelLiveCore
 import AngelLiveDependencies
 
-/// FullUI opts in only when the selected installed plugin declares both fields.
+/// Enable this route only when the selected installed plugin declares both fields.
 @MainActor
 enum TVShortDramaRoute {
     static func matches(room: LiveModel, appViewModel: AppState) -> Bool {
@@ -80,7 +80,7 @@ struct TVShortDramaPlayerView: View {
         playbackContent
             .onChange(of: scenePhase) { _, phase in updateScenePhase(phase) }
             .modifier(TVPlaybackMetadata(timeline: timeline, item: nowPlaying))
-            .tvFullUIBackCommand(perform: handleBackCommand)
+            .tvBackCommand(perform: handleBackCommand)
             .onPlayPauseCommand {
                 guard panel == nil, !didCleanup else { return }
                 togglePlayback()
@@ -120,7 +120,7 @@ struct TVShortDramaPlayerView: View {
                 if !didLoadInitialCatalog || model.isLoading || (model.playback != nil && isPreparing) {
                     VStack(spacing: 22) {
                         ProgressView()
-                            .fullUIArcLoadingStyle(size: 64, lineWidth: 2.5)
+                            .arcLoadingStyle(size: 64, lineWidth: 2.5)
                             .tint(.white)
                         Text(model.selectedEpisode?.title ?? "正在获取剧集")
                             .font(.title3).foregroundStyle(.white)
@@ -142,7 +142,7 @@ struct TVShortDramaPlayerView: View {
                             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(TVFullUIHiddenControlButtonStyle())
+                        .buttonStyle(TVHiddenControlButtonStyle())
                         .focused($focusedControl, equals: .reveal)
                         .accessibilityLabel("显示播放控制")
                         .onMoveCommand { _ in revealControls() }
@@ -266,7 +266,7 @@ struct TVShortDramaPlayerView: View {
 
     private var controls: some View {
         GeometryReader { geometry in
-            let inset = TVFullUILayout.horizontalSafeArea
+            let inset = TVLayout.horizontalSafeArea
             let titleWidth = (geometry.size.width - 2 * inset) * 0.46
             ZStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -284,7 +284,7 @@ struct TVShortDramaPlayerView: View {
                     Spacer(minLength: 0)
                     bottomControls
                 }
-                .padding(.vertical, TVFullUILayout.verticalSafeArea)
+                .padding(.vertical, TVLayout.verticalSafeArea)
                 .opacity(timeline.scrub.isScrubbing ? 0 : 1)
                 .disabled(timeline.scrub.isScrubbing)
                 .accessibilityHidden(timeline.scrub.isScrubbing)
@@ -303,8 +303,8 @@ struct TVShortDramaPlayerView: View {
     }
 
     private var bottomControls: some View {
-        HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
-            TVFullUIPlayerControlGroup {
+        HStack(spacing: TVPlayerControlMetrics.spacing) {
+            TVPlayerControlGroup {
                 controlButton("上一集", symbol: "backward.end.fill", control: .previous) { moveEpisode(-1) }
                     .disabled(adjacentEpisode(-1) == nil)
                 controlButton("后退15秒", symbol: "gobackward.15", control: .backward) { seek(-15) }
@@ -319,30 +319,30 @@ struct TVShortDramaPlayerView: View {
                     .disabled(adjacentEpisode(1) == nil)
             }
             Spacer(minLength: 0)
-            TVFullUIPlayerControlGroup {
+            TVPlayerControlGroup {
                 Button { presentPanel(.episodes, from: .episodes) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "list.bullet").font(.system(size: 30, weight: .bold))
                         Text("选集").font(.system(size: 26, weight: .semibold))
                     }
                 }
-                .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focusedControl == .episodes, shape: .capsule))
+                .modifier(TVPlayerControlButtonModifier(isFocused: focusedControl == .episodes, shape: .capsule))
                 .focused($focusedControl, equals: .episodes)
                 .disabled(model.episodes.isEmpty)
             }
-            TVFullUIPlayerControlGroup {
+            TVPlayerControlGroup {
                 Button { presentPanel(.rate, from: .rate) } label: {
                     Text(tvPlayerRateLabel(playbackRate))
                         .font(.system(size: 26, weight: .semibold)).monospacedDigit()
                 }
-                .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focusedControl == .rate, shape: .capsule))
+                .modifier(TVPlayerControlButtonModifier(isFocused: focusedControl == .rate, shape: .capsule))
                 .focused($focusedControl, equals: .rate)
                 .accessibilityLabel("倍速")
                 .accessibilityValue(tvPlayerRateLabel(playbackRate))
                 controlButton("设置", symbol: "gearshape", control: .settings) { presentPanel(.settings, from: .settings) }
             }
         }
-        .frame(height: TVFullUIPlayerControlMetrics.groupHeight)
+        .frame(height: TVPlayerControlMetrics.groupHeight)
         .focusSection()
         .onMoveCommand { direction in
             scheduleHide()
@@ -382,8 +382,8 @@ struct TVShortDramaPlayerView: View {
             Image(systemName: symbol).font(.system(size: 30, weight: .bold))
                 .frame(width: 40, height: 40)
         }
-        .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focusedControl == control,
-                                                     shape: .circle, isPrimary: control == .playPause))
+        .modifier(TVPlayerControlButtonModifier(isFocused: focusedControl == control,
+                                                shape: .circle, isPrimary: control == .playPause))
         .focused($focusedControl, equals: control)
         .accessibilityLabel(title)
     }
@@ -402,7 +402,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private func statusView(title: String, message: String) -> some View {
-        FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: title, message: message) {
+        AppEmptyStateView(icon: .film, tone: .neutral, surface: .page, title: title, message: message) {
             HStack(spacing: 30) {
                 Button("重试", action: retryPlayback)
                     .focused($focusedControl, equals: .retry)
@@ -414,8 +414,8 @@ struct TVShortDramaPlayerView: View {
                     .focused($focusedControl, equals: .exit)
             }
         }
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-        .padding(.vertical, TVFullUILayout.verticalSafeArea)
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
+        .padding(.vertical, TVLayout.verticalSafeArea)
     }
 
     private var canSeek: Bool {
@@ -552,7 +552,7 @@ struct TVShortDramaPlayerView: View {
         panelGeneration = UUID()
         panelSourceControl = source
         focusedControl = nil
-        withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) { panel = kind }
+        withAnimation(TVMotion.drawerPresent(reduceMotion: reduceMotion)) { panel = kind }
         panelOperation = Task { @MainActor in
             guard !Task.isCancelled, !didCleanup else { return }
             // Hold autoplay at EOF without touching the current play/pause intent.
@@ -564,7 +564,7 @@ struct TVShortDramaPlayerView: View {
         guard panel != nil, !didCleanup else { return }
         panelOperation?.cancel()
         let token = panelGeneration
-        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion), completionCriteria: .removed) {
+        withAnimation(TVMotion.drawerDismiss(reduceMotion: reduceMotion), completionCriteria: .removed) {
             panel = nil
             showsControls = true
         } completion: {
@@ -600,7 +600,7 @@ struct TVShortDramaPlayerView: View {
     }
 
     private var visibilityAnimation: Animation? {
-        TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
+        TVMotion.playerChrome(reduceMotion: reduceMotion)
     }
 
     private func hideControls() {
@@ -710,7 +710,7 @@ private struct TVShortDramaSelectionPanel: View, TVEpisodePanelRows {
     @State private var requestedFocus: Item?
     private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2, 3]
 
-    @State private var episodeGroups = TVFullUIArrayProjection(ShortDramaEpisodeGroup.make)
+    @State private var episodeGroups = TVArrayProjection(ShortDramaEpisodeGroup.make)
     private var groups: [ShortDramaEpisodeGroup] { episodeGroups.values(for: model.episodes) }
     private var selectedGroup: ShortDramaEpisodeGroup? {
         groups.first { $0.id == browseGroupID }

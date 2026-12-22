@@ -130,7 +130,7 @@ struct MacRoomSwitcherPanel: View {
             message = "此分区没有可切换的直播间"
             icon = .grid
         }
-        return FullUIEmptyStateView(
+        return AppEmptyStateView(
             icon: icon, tone: .neutral, surface: .overlay,
             title: "暂无可切换直播间", message: message, triggerKey: activeSource
         )
@@ -258,7 +258,7 @@ private struct MacRoomSwitcherRow: View {
     private var cover: some View {
         let coverHeight = coverWidth * 9 / 16
         let decodeSize = CGSize(width: ceil(coverWidth * 1.25), height: ceil(coverHeight * 1.25))
-        return KFImage.fullUIDownsampled(URL(string: room.roomCover), size: decodeSize, displayScale: displayScale)
+        return KFImage.downsampled(URL(string: room.roomCover), size: decodeSize, displayScale: displayScale)
             .placeholder { Color.primary.opacity(0.05) }
             .resizable()
             .scaledToFill()

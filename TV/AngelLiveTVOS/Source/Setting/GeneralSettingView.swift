@@ -32,8 +32,8 @@ struct GeneralSettingView: View {
     
     var body: some View {
         @Bindable var appIconSettings = appIconSettings
-        fullUISettings
-            .tvFullUIBackCommand(enabled: onClose != nil && !appIconSettings.isShowingError) {
+        settingsContent
+            .tvBackCommand(enabled: onClose != nil && !appIconSettings.isShowingError) {
                 onClose?()
             }
             .alert("无法更换应用图标", isPresented: $appIconSettings.isShowingError) {
@@ -43,7 +43,7 @@ struct GeneralSettingView: View {
             }
     }
 
-    private var fullUISettings: some View {
+    private var settingsContent: some View {
         @Bindable var player = appViewModel.playerSettingsViewModel
         @Bindable var general = appViewModel.generalSettingsViewModel
 
@@ -98,12 +98,12 @@ struct GeneralSettingView: View {
                 Button(tab.displayTitle) { appViewModel.generalSettingsViewModel.tvStartupTab = tab }
             }
         } label: {
-            TVSettingValueRow("启动默认打开", value: Text(appViewModel.fullUIStartupTab.displayTitle))
+            TVSettingValueRow("启动默认打开", value: Text(appViewModel.startupTab.displayTitle))
         }
         .tvSettingMenuStyle()
         .focused($startupFocused)
         .accessibilityLabel("启动默认打开")
-        .accessibilityValue(appViewModel.fullUIStartupTab.displayTitle)
+        .accessibilityValue(appViewModel.startupTab.displayTitle)
         .accessibilityIdentifier("tv.settings.general.startup")
     }
 

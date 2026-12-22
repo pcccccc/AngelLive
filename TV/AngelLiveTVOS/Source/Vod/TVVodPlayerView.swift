@@ -116,7 +116,7 @@ struct TVVodPlayerView: View {
             && focus != nil && !voiceOverEnabled
     }
     private var visibilityAnimation: Animation? {
-        TVFullUIMotion.playerChrome(reduceMotion: reduceMotion)
+        TVMotion.playerChrome(reduceMotion: reduceMotion)
     }
     private func nowPlaying(duration: Double, elapsed: Double) -> TVNowPlayingManager.Item? {
         guard !didExit, let playback = model.playback, let detail = model.detail,
@@ -132,7 +132,7 @@ struct TVVodPlayerView: View {
     var body: some View {
         playerLifecycle
             .modifier(TVPlaybackMetadata(timeline: timeline, item: nowPlaying))
-            .tvFullUIBackCommand(enabled: !didExit, perform: handleBack)
+            .tvBackCommand(enabled: !didExit, perform: handleBack)
             .onPlayPauseCommand {
                 if panel == nil, !didExit { togglePlayback() }
             }
@@ -244,7 +244,7 @@ struct TVVodPlayerView: View {
                     TVEpisodeSeekReadout(scrub: timeline.scrub, preview: preview)
                     if showsIntro {
                         introButton
-                            .padding(.leading, TVFullUILayout.horizontalSafeArea)
+                            .padding(.leading, TVLayout.horizontalSafeArea)
                             .padding(.bottom, promptBottomInset)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                             .transition(.opacity)
@@ -256,7 +256,7 @@ struct TVVodPlayerView: View {
                 ZStack {
                     if isPreparing, !didExit {
                         ProgressView()
-                            .fullUIArcLoadingStyle(size: 64, lineWidth: 2.5)
+                            .arcLoadingStyle(size: 64, lineWidth: 2.5)
                             .tint(.white)
                             .accessibilityLabel("正在准备播放")
                             .allowsHitTesting(false)
@@ -271,7 +271,7 @@ struct TVVodPlayerView: View {
                         .padding(.vertical, 12)
                         .tvStaticPanelSurface(cornerRadius: 28)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, TVFullUILayout.verticalSafeArea)
+                        .padding(.top, TVLayout.verticalSafeArea)
                         .allowsHitTesting(false)
                 }
                 if let panel { panelLayout(panel, size: geometry.size) }
@@ -286,14 +286,14 @@ struct TVVodPlayerView: View {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(TVFullUIHiddenControlButtonStyle())
+        .buttonStyle(TVHiddenControlButtonStyle())
         .focused($focus, equals: .reveal)
         .accessibilityLabel("显示播放控制")
         .onMoveCommand { _ in showControls(focusing: .playPause) }
     }
 
     private func controls(width: CGFloat) -> some View {
-        let inset = TVFullUILayout.horizontalSafeArea
+        let inset = TVLayout.horizontalSafeArea
         let titleWidth = max(0, width - 2 * inset) * 0.46
         return ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
@@ -301,7 +301,7 @@ struct TVVodPlayerView: View {
                 Spacer(minLength: 0)
                 transport
             }
-            .padding(.vertical, TVFullUILayout.verticalSafeArea)
+            .padding(.vertical, TVLayout.verticalSafeArea)
             .opacity(timeline.scrub.isScrubbing ? 0 : 1)
             .disabled(timeline.scrub.isScrubbing)
             .accessibilityHidden(timeline.scrub.isScrubbing)
@@ -332,8 +332,8 @@ struct TVVodPlayerView: View {
     }
 
     private var transport: some View {
-        HStack(spacing: TVFullUIPlayerControlMetrics.spacing) {
-            TVFullUIPlayerControlGroup {
+        HStack(spacing: TVPlayerControlMetrics.spacing) {
+            TVPlayerControlGroup {
                 if isSeries {
                     iconButton("上一集", symbol: "backward.end.fill", control: .previous) { moveEpisode(-1) }
                         .disabled(adjacentEpisode(-1) == nil || seek != nil)
@@ -352,7 +352,7 @@ struct TVVodPlayerView: View {
             }
             Spacer(minLength: 0)
             if isSeries {
-                TVFullUIPlayerControlGroup {
+                TVPlayerControlGroup {
                     controlButton("选集", control: .episodes, shape: .capsule) {
                         openPanel(.episodes, from: .episodes)
                     } label: {
@@ -360,7 +360,7 @@ struct TVVodPlayerView: View {
                     }
                 }
             }
-            TVFullUIPlayerControlGroup {
+            TVPlayerControlGroup {
                 iconButton("字幕与音轨", symbol: "captions.bubble", control: .tracks) { openPanel(.tracks, from: .tracks) }
                 controlButton("倍速 \(tvPlayerRateLabel(rate))", control: .rate, shape: .capsule) {
                     openPanel(.rate, from: .rate)
@@ -389,7 +389,7 @@ struct TVVodPlayerView: View {
 
     private var promptBottomInset: CGFloat {
         showsControls ? TVPlayerTimeline.bottomInset + TVPlayerTimeline.height + TVPlayerTimeline.buttonGap
-                      : TVFullUILayout.verticalSafeArea
+                      : TVLayout.verticalSafeArea
     }
 
     private var timelineControl: some View {
@@ -434,7 +434,7 @@ struct TVVodPlayerView: View {
     }
 
     private var introButton: some View {
-        TVFullUIPlayerControlGroup {
+        TVPlayerControlGroup {
             controlButton("跳过片头", control: .intro, shape: .capsule) {
                 guard canSeek, let id = model.playback?.id, let target = model.skipIntro(playbackID: id) else { return }
                 pendingFocus = showsControls ? .timeline : .reveal
@@ -464,7 +464,7 @@ struct TVVodPlayerView: View {
             .focusEffectDisabled()
             .focused($focus, equals: .dismissNext)
         }
-        .font(TVFullUIType.badge)
+        .font(TVTypography.badge)
         .tvStaticPanelSurface(cornerRadius: 28)
         .frame(maxWidth: 720, alignment: .trailing)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { creditsHeight = $0 }
@@ -472,7 +472,7 @@ struct TVVodPlayerView: View {
         .onMoveCommand { direction in
             if direction == .down { showControls(focusing: canSeek ? .timeline : .playPause) }
         }
-        .padding(.trailing, TVFullUILayout.horizontalSafeArea)
+        .padding(.trailing, TVLayout.horizontalSafeArea)
         .padding(.bottom, promptBottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
@@ -488,8 +488,8 @@ struct TVVodPlayerView: View {
     private func controlButton<Label: View>(_ title: String, control: Control, shape: TVPlayerControlShape,
                                             action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
         Button(action: action, label: label)
-            .modifier(TVFullUIPlayerControlButtonModifier(enabled: true, isFocused: focus == control,
-                                                         shape: shape, isPrimary: control == .playPause))
+            .modifier(TVPlayerControlButtonModifier(isFocused: focus == control,
+                                                    shape: shape, isPrimary: control == .playPause))
             .focused($focus, equals: control)
             .accessibilityLabel(title)
     }
@@ -506,8 +506,8 @@ struct TVVodPlayerView: View {
             .buttonStyle(TVVodPillStyle())
         }
         .defaultFocus($focus, .retry)
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-        .padding(.vertical, TVFullUILayout.verticalSafeArea)
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
+        .padding(.vertical, TVLayout.verticalSafeArea)
     }
 
     private func panelLayout(_ kind: TVVodSelectionPanel.Kind, size: CGSize) -> some View {
@@ -530,13 +530,13 @@ struct TVVodPlayerView: View {
         panelSourceControl = source
         panelPage = .main
         pendingFocus = nil
-        withAnimation(TVFullUIMotion.drawerPresent(reduceMotion: reduceMotion)) { panel = kind }
+        withAnimation(TVMotion.drawerPresent(reduceMotion: reduceMotion)) { panel = kind }
         focus = nil
     }
 
     private func closePanel() {
         guard panel != nil else { return }
-        withAnimation(TVFullUIMotion.drawerDismiss(reduceMotion: reduceMotion)) { panel = nil }
+        withAnimation(TVMotion.drawerDismiss(reduceMotion: reduceMotion)) { panel = nil }
         showControls(focusing: panelSourceControl)
     }
 

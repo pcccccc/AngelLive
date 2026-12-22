@@ -62,7 +62,7 @@ private enum TVHistoryRecord {
     }
 }
 
-struct TVFullUIHistoryListView: View {
+struct TVHistoryListView: View {
     let appViewModel: AppState
     let onClose: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -162,7 +162,7 @@ struct TVFullUIHistoryListView: View {
             }
             .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
             .task(id: TVHistoryRefreshIdentity(kind: selectedKind, roomIDs: liveRooms.map(\.id))) {
-                await liveViewModel.refreshFullUIHistoryRooms(selectedKind == .live ? streamTitles.applying(to: liveRooms) : [])
+                await liveViewModel.refreshHistoryRooms(selectedKind == .live ? streamTitles.applying(to: liveRooms) : [])
             }
             .onChange(of: streamTitles) { _, titles in
                 guard selectedKind == .live else { return }
@@ -182,7 +182,7 @@ struct TVFullUIHistoryListView: View {
             }
             .onDisappear(perform: leaveHistory)
             .interactiveDismissDisabled(onClose != nil)
-            .tvFullUIBackCommand(enabled: onClose != nil && acceptsHistoryActions) {
+            .tvBackCommand(enabled: onClose != nil && acceptsHistoryActions) {
                 leaveHistory()
                 onClose?()
             }
@@ -217,17 +217,17 @@ struct TVFullUIHistoryListView: View {
 
     private var historyPage: some View {
         GeometryReader { geometry in
-            let available = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
-            let cardWidth = TVFullUILayout.roomCardWidth(in: available)
-            let count = CGFloat(TVFullUILayout.gridColumns)
-            let gridWidth = cardWidth * count + TVFullUILayout.gridCardSpacing * (count - 1)
+            let available = geometry.size.width - 2 * TVLayout.horizontalSafeArea
+            let cardWidth = TVLayout.roomCardWidth(in: available)
+            let count = CGFloat(TVLayout.gridColumns)
+            let gridWidth = cardWidth * count + TVLayout.gridCardSpacing * (count - 1)
             VStack(alignment: .leading, spacing: 0) {
                 header
                 typeSwitcher.padding(.top, 28)
                 Group {
                     if recordCount == 0 {
                         emptyState
-                            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                            .padding(.bottom, TVLayout.verticalSafeArea)
                     } else {
                         historyGrid(cardWidth: cardWidth)
                     }
@@ -236,7 +236,7 @@ struct TVFullUIHistoryListView: View {
                 .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
             }
             .frame(width: gridWidth)
-            .padding(.top, TVFullUILayout.verticalSafeArea)
+            .padding(.top, TVLayout.verticalSafeArea)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .ignoresSafeArea(.container)
@@ -245,23 +245,23 @@ struct TVFullUIHistoryListView: View {
     private var header: some View {
         HStack {
             Text("历史记录")
-                .font(TVFullUIType.pageTitle)
+                .font(TVTypography.pageTitle)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if selectedKind == .vod, vodProgressStore.historyWarning != nil, recordCount > 0 {
                 Button("部分记录无法读取，重试", action: retryVodHistory)
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
             }
             if recordCount > 0 {
                 Button { showClearAlert = true } label: {
                     Label("清空\(selectedKind.rawValue)", systemImage: "trash")
-                        .font(TVFullUIType.cardTitle)
+                        .font(TVTypography.cardTitle)
                 }
                 .focused($focus, equals: .historyClear)
                 .accessibilityIdentifier("history.clear")
             }
         }
-        .frame(minHeight: TVFullUILayout.defaultControlHeight)
+        .frame(minHeight: TVLayout.defaultControlHeight)
         .focusSection()
     }
 
@@ -272,7 +272,7 @@ struct TVFullUIHistoryListView: View {
                     pendingHistoryRemoval = nil
                     vodLoadTask?.cancel()
                     if kind == .vod { loadVodHistory() }
-                    withAnimation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                    withAnimation(TVMotion.detailCrossfade(reduceMotion: reduceMotion)) {
                         selectedKind = kind
                     }
                     liveViewModel.currentRoom = nil
@@ -285,7 +285,7 @@ struct TVFullUIHistoryListView: View {
                         Text(kind.rawValue)
                             .fontWeight(selectedKind == kind ? .semibold : .regular)
                     }
-                    .font(TVFullUIType.cardTitle)
+                    .font(TVTypography.cardTitle)
                 }
                 .focused($focus, equals: .historyKind(kind))
                 .accessibilityIdentifier("history.kind.\(kind.identifier)")
@@ -304,13 +304,13 @@ struct TVFullUIHistoryListView: View {
     @ViewBuilder
     private var emptyState: some View {
         if selectedKind == .vod, let warning = vodProgressStore.historyWarning {
-            FullUIEmptyStateView(icon: .triangleAlert, tone: .neutral, surface: .page,
+            AppEmptyStateView(icon: .triangleAlert, tone: .neutral, surface: .page,
                                  title: "点播记录读取失败", message: warning) {
                 Button("重新读取", action: retryVodHistory)
             }
             .accessibilityIdentifier("history.error.vod")
         } else {
-            FullUIEmptyStateView(
+            AppEmptyStateView(
                 icon: .clock, tone: .neutral, surface: .page, title: "暂无\(selectedKind.rawValue)观看记录",
                 message: selectedKind == .vod ? "播放电影或剧集后，可在这里继续观看。" : "开始观看后，最近打开的内容会保留在这里",
                 triggerKey: selectedKind
@@ -320,8 +320,8 @@ struct TVFullUIHistoryListView: View {
     }
 
     private func historyGrid(cardWidth: CGFloat) -> some View {
-        let spacing = TVFullUILayout.gridCardSpacing
-        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVFullUILayout.gridColumns)
+        let spacing = TVLayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
                 switch selectedKind {
@@ -349,7 +349,7 @@ struct TVFullUIHistoryListView: View {
                     }
                 }
             }
-            .padding(.vertical, TVFullUILayout.verticalSafeArea)
+            .padding(.vertical, TVLayout.verticalSafeArea)
             .focusSection()
         }
         .tvSettingsScrollFade()
@@ -366,7 +366,7 @@ struct TVFullUIHistoryListView: View {
             currentLiveModel: room,
             contentRevision: titleRevision,
             cardWidth: width,
-            coverHeight: TVFullUILayout.roomCoverHeight(for: width),
+            coverHeight: TVLayout.roomCoverHeight(for: width),
             onCoverPresentationChange: { isPresentingCardCover = $0 },
             historySelection: onSelect,
             historyDeletion: { requestHistoryRemoval(record) },
@@ -458,7 +458,7 @@ struct TVFullUIHistoryListView: View {
 
     private func moveFromCard(_ direction: MoveCommandDirection, id: String) {
         guard let index = historyFocusIDs.firstIndex(of: id) else { return }
-        if direction == .up, index < TVFullUILayout.gridColumns { focusSelectedKind() }
+        if direction == .up, index < TVLayout.gridColumns { focusSelectedKind() }
     }
 
     private func focusSelectedKind() {

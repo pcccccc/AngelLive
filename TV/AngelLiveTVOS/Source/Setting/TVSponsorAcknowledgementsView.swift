@@ -10,10 +10,10 @@ struct TVSponsorAcknowledgementsView: View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 Text("赞助商")
-                    .font(TVFullUIType.pageTitle)
+                    .font(TVTypography.pageTitle)
                     .accessibilityAddTraits(.isHeader)
                 Text(SponsorAcknowledgements.introduction)
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
             }
             .multilineTextAlignment(.center)
@@ -26,8 +26,8 @@ struct TVSponsorAcknowledgementsView: View {
                 .padding(.top, 16)
         }
         .frame(maxWidth: 1500, maxHeight: .infinity)
-        .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-        .padding(.vertical, TVFullUILayout.verticalSafeArea)
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
+        .padding(.vertical, TVLayout.verticalSafeArea)
         .ignoresSafeArea(.container)
         .defaultFocus($backButtonFocused, true)
     }
@@ -71,9 +71,9 @@ private struct TVPackyCodeSponsorContent: View {
                 .accessibilityLabel("PackyCode")
                 .accessibilityAddTraits(.isHeader)
             Text(SponsorAcknowledgements.packyCodeThanks)
-                .font(TVFullUIType.panelSection)
+                .font(TVTypography.panelSection)
             Text(SponsorAcknowledgements.packyCodeDescription)
-                .font(TVFullUIType.body)
+                .font(TVTypography.body)
                 .foregroundStyle(.secondary)
                 .tvReadableCopy(maxWidth: nil)
         }
@@ -89,9 +89,9 @@ private struct TVKSPlayerSponsorContent: View {
                 .font(.system(size: 48, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
             Text(SponsorAcknowledgements.ksPlayerAcknowledgement)
-                .font(TVFullUIType.panelSection)
+                .font(TVTypography.panelSection)
             Text(SponsorAcknowledgements.ksPlayerThanks)
-                .font(TVFullUIType.body)
+                .font(TVTypography.body)
                 .foregroundStyle(.secondary)
                 .tvReadableCopy(maxWidth: nil)
         }
@@ -110,12 +110,12 @@ private struct TVSponsorQRCodeCard: View {
                 VStack(spacing: 8) {
                     image.accessibilityLabel("二维码")
                     Text(caption)
-                        .font(TVFullUIType.badge)
+                        .font(TVTypography.badge)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Text("暂时无法生成二维码")
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
                     .frame(width: 320, height: 320)
             }

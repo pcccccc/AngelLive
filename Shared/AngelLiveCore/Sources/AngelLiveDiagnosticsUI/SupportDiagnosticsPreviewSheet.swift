@@ -22,7 +22,7 @@ struct SupportDiagnosticsReportPreviewView: View {
     @State private var isPreparing = false
     @State private var notice: SupportDiagnosticsNotice?
     #if os(tvOS)
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
     @State private var reportSharingService = SupportReportSharingService()
     @State private var showLANShare = false
     @State private var previewSessionID: UUID?
@@ -285,7 +285,7 @@ struct SupportDiagnosticsReportPreviewView: View {
     private func closeLANShare() {
         showLANShare = false
         reportSharingService.stop()
-        if usesFullUIBackNavigation { focusedAction = .previewDownload }
+        if usesTVBackNavigation { focusedAction = .previewDownload }
     }
     #endif
 }
@@ -445,15 +445,15 @@ private struct SupportDiagnosticsTVPreviewActionPanel: View {
 
 private struct SupportDiagnosticsTVLANShareDetail: View {
     let reportSharingService: SupportReportSharingService
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
 
     var body: some View {
         Group {
             if let downloadURL = reportSharingService.downloadURL {
                 if let image = qrImage(for: downloadURL) {
                     Group {
-                        if usesFullUIBackNavigation {
-                            Image(uiImage: image).tvFullUIQRCode()
+                        if usesTVBackNavigation {
+                            Image(uiImage: image).tvQRCode()
                         } else {
                             Image(uiImage: image)
                                 .interpolation(.none)

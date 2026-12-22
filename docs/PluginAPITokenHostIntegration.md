@@ -4,9 +4,9 @@
 
 ## 设备码授权
 
-manifest 的 `auth.credentialKinds` 显式包含 `oauth_device_code` 时，三端 FullUI 把“登录（插件显示名）”列为首个登录方式；多方式插件保留选择入口及原有高级凭据方式。设备码无需声明 `loginFlow` 或 `loginChallenge`，不新增 HTTP `authMode`，也不复用 Cookie 二维码的 `login_transaction` / `confirmed` 提升逻辑。宿主不配置具体平台的应用 ID、域名或接口。
+manifest 的 `auth.credentialKinds` 显式包含 `oauth_device_code` 时，三端将“登录（插件显示名）”列为首个登录方式；多方式插件保留选择入口及原有高级凭据方式。设备码无需声明 `loginFlow` 或 `loginChallenge`，不新增 HTTP `authMode`，也不复用 Cookie 二维码的 `login_transaction` / `confirmed` 提升逻辑。宿主不配置具体平台的应用 ID、域名或接口。
 
-账号入口先判断已有凭据：iOS/macOS 存在 API 安全记录时打开账号管理页（包括过期或失效记录），提供状态、重新校验、更换登录方式和退出操作；Cookie 已登录时进入原有账号验证页。没有已有账号时才直接选择登录方式。tvOS 保留平台详情入口，并提供 API 账号信息与凭证验证。重新打开账号页不会发起新的设备授权；主动更换登录方式后取消也不会删除已有凭据。上述入口仅用于 FullUI。
+账号入口先判断已有凭据：iOS/macOS 存在 API 安全记录时打开账号管理页（包括过期或失效记录），提供状态、重新校验、更换登录方式和退出操作；Cookie 已登录时进入原有账号验证页。没有已有账号时才直接选择登录方式。tvOS 保留平台详情入口，并提供 API 账号信息与凭证验证。重新打开账号页不会发起新的设备授权；主动更换登录方式后取消也不会删除已有凭据。这些账号入口仅对已安装的 JS 插件开放。
 
 | 插件函数 | 入参 | 返回与宿主行为 |
 | --- | --- | --- |
@@ -30,13 +30,13 @@ manifest 的 `auth.credentialKinds` 显式包含 `oauth_device_code` 时，三�
 
 业务注入范围沿用下文白名单，设备模式每次注入 `credentialKind`、`clientId`、`apiToken` 与已校验 `userId`，仅刷新函数收到 Refresh Token。401 对应的标准 `AUTH_REQUIRED` 最多刷新并重试原业务一次，保留原始分页参数；明确 `oauth_reauth_required` 不循环刷新。第二次认证失败提示重新登录。相同应用与用户的 Token 轮换保留 runtime 和分页缓存，切换账号或授权方式则推进代次、淘汰 runtime、清理业务缓存。播放与弹幕不携带设备 API 凭据。API 授权成功不代表已获取网页 Cookie、订阅播放权益或播放校验结果。
 
-设备授权函数统一走 manager 的内部敏感调用路径（仍执行普通插件 JS 函数），不走 `setCredential` / `clearCredential` 拦截路径。runtime 从加载起持续隐藏入参、成功响应、HTTP 内容、控制台和原始错误；不启用手动 Token 校验的 HTTP 错误正文诊断例外。授权调用有 30 秒超时，无效 JSON 返回按失败处理。插件授权 HTTP 必须使用既有域名白名单；设备授权 runtime 由宿主强制禁止 HTTP 重定向。FullUI 生命周期关闭时不启用设备凭据注入，ShellUI 没有新入口。
+设备授权函数统一走 manager 的内部敏感调用路径（仍执行普通插件 JS 函数），不走 `setCredential` / `clearCredential` 拦截路径。runtime 从加载起持续隐藏入参、成功响应、HTTP 内容、控制台和原始错误；不启用手动 Token 校验的 HTTP 错误正文诊断例外。授权调用有 30 秒超时，无效 JSON 返回按失败处理。插件授权 HTTP 必须使用既有域名白名单；设备授权 runtime 由宿主强制禁止 HTTP 重定向。没有已安装的 JS 插件时，宿主不注入设备凭据，也不提供设备授权入口。
 
 ## 声明与登录方式
 
 下文描述既有手动 Token 与应用凭据方式；设备授权的流程、刷新与状态差异以上节为准。
 
-生效 manifest 的 `auth.credentialKinds` 包含 `token` 时，FullUI 提供手动 Access Token 配置；包含 `client_credentials` 时，iOS FullUI 另外提供“Client ID 与 Client Secret”。两种方式均不要求声明 `loginFlow`，不新增虚构的 `loginFlow.kind` 或 HTTP `authMode`。应用凭据入口本轮仅在 iOS 开放，其他宿主不展示该方式。
+生效 manifest 的 `auth.credentialKinds` 包含 `token` 时，宿主提供手动 Access Token 配置；包含 `client_credentials` 时，iOS 另外提供“Client ID 与 Client Secret”。两种方式均不要求声明 `loginFlow`，不新增虚构的 `loginFlow.kind` 或 HTTP `authMode`。应用凭据入口本轮仅在 iOS 开放，其他宿主不展示该方式。
 
 `LoginPlatformEntry.methods(for:)` 统一生成三端入口：API 凭据、受当前宿主支持的扫码挑战，以及 iOS/macOS 网页登录或 tvOS 手动 Cookie。iOS/macOS 在账号列表点击平台后，两种及以上方式先选择，单一方式直接进入。iOS 使用紧凑的原生 sheet 选择面板，按方式数量与动态字体调整高度，提供带图标的整行选项与独立取消按钮；macOS 保持系统选择菜单。选定后先完成选择界面的关闭，再创建对应登录页面，不自动启动默认方式，也不在登录页内切换方式；取消选择不会启动登录流程。tvOS 保持先展示独立方式按钮的入口。未知登录方式不展示。
 
@@ -50,7 +50,7 @@ API 凭据输入在 iOS 使用普通文本框；应用凭据分别填写 Client 
 
 每次业务调用读取 Keychain 并登记当前凭据代次。替换/清除在同一 actor 操作中写入存储、推进代次并驱逐缓存 runtime；随后取消旧 runtime 的 Promise 和 HTTP 工作，禁止迟到的脚本再发起 HTTP。返回值交付前再次核对代次，旧结果不能通过。候选提交也核对代次，避免清除后被迟到校验覆盖。
 
-API 凭据功能由三端 FullUI 生命周期启用。ShellUI 不安装该生命周期，也没有 API 输入入口。
+三端根 `PluginAvailabilityService` 根据本地已安装的 JS 插件设置 `PlatformAPICredentialHostPolicy.allowsPluginCredentials`。直链和 M3U 播放列表不会开启插件凭据。`platformAPICredentialLifecycle(enabled:)` 只在允许插件凭据且应用处于活跃状态时维护校验状态。
 
 ## 调用与状态
 
@@ -64,7 +64,7 @@ API 凭据功能由三端 FullUI 生命周期启用。ShellUI 不安装该生命
 
 `CredentialStatus` 可解码 `clientId`、`credentialKind`、`authorizationType`、`tokenType`。`expireAt` 使用 Unix 秒，0 表示未知。页面显示“API 已连接 / 未配置 / 已失效 / 已过期”，失败单独提示“校验失败”，保留已有凭据与状态。API 身份不展示个人账号昵称。
 
-FullUI 启动、回到前台及活跃期间每小时检查已配置插件。校验状态写回 Keychain；无效/过期状态触发内容失效，但不自动删除 Token。普通业务调用中的标准 `AUTH_REQUIRED` 错误只在明确的 API 凭据失效原因下更新 API 状态；`UPSTREAM` 等错误保留错误类别，不解释为 Token 过期。
+允许插件凭据时，宿主在启动和回到前台时检查已配置的插件，活跃期间每小时复查。校验状态写回 Keychain；无效/过期状态触发内容失效，但不自动删除 Token。普通业务调用中的标准 `AUTH_REQUIRED` 错误只在明确的 API 凭据失效原因下更新 API 状态；`UPSTREAM` 等错误保留错误类别，不解释为 Token 过期。
 
 手动 Token 不自动刷新，用户通过“校验并替换”提交新值。应用凭据方式由插件负责授权交换、令牌缓存、到期更新和失效重试；宿主只保存应用凭据和状态元数据，不保存插件换取的 Access Token。切换方式须重新校验，成功后替换当前配置。
 
@@ -72,11 +72,11 @@ FullUI 启动、回到前台及活跃期间每小时检查已配置插件。校�
 
 API runtime 从加载起持续隐藏插件控制台与任意响应文本，错误只保留标准错误类别和允许的协议原因；输入值不能进入诊断输出。即使插件在异步回调中输出 Token，也仍处于静默 runtime。
 
-手动 API 凭据校验的一次性 runtime 允许例外诊断：HTTP 4xx/5xx 响应中的通用 `status`、`code`、`error`、`message`、`reason` 等错误字段，在候选 Token、Client Secret 和实际 Authorization 头凭据脱敏后写入 `[JSRuntime][HTTP][LOGIN]` 日志和开发者控制台的 HTTP 响应体。实际请求头也参与脱敏，以覆盖插件刚换取、宿主未持久化的令牌。未知字段、成功响应、请求头及请求体仍隐藏；非 JSON 或过大的响应只记录省略原因。该例外不应用于后台状态检查、普通内容调用或 ShellUI。
+手动 API 凭据校验的一次性 runtime 允许例外诊断：HTTP 4xx/5xx 响应中的通用 `status`、`code`、`error`、`message`、`reason` 等错误字段，在候选 Token、Client Secret 和实际 Authorization 头凭据脱敏后写入 `[JSRuntime][HTTP][LOGIN]` 日志和开发者控制台的 HTTP 响应体。实际请求头也参与脱敏，以覆盖插件刚换取、宿主未持久化的令牌。未知字段、成功响应、请求头及请求体仍隐藏；非 JSON 或过大的响应只记录省略原因。该例外不应用于后台状态检查、普通内容调用或未安装插件的场景。
 
 API runtime 的 HTTP 请求关闭系统 Cookie 处理、URLCache 和请求合并/响应缓存，并传递 `followRedirects`；`false` 在首个 3xx 停止。宿主不添加 Token header，具体 Authorization 请求头由插件构造。现有跨源凭据头移除规则继续生效。
 
-API 凭据插件的分类数据绕过宿主磁盘缓存，交由插件在校验授权后使用自己的缓存。凭据变更清除该插件首页快照，并重建 FullUI 的首页、分类、房间列表和搜索状态，重新从第一页加载。
+API 凭据插件的分类数据绕过宿主磁盘缓存，交由插件在校验授权后使用自己的缓存。凭据变更清除该插件首页快照，并重建首页、分类、房间列表和搜索状态，重新从第一页加载。
 
 ## 验证边界
 

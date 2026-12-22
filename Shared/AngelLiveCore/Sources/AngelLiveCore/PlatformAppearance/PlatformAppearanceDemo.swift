@@ -186,7 +186,7 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
                 .environment(session.availability)
                 .defaultAppStorage(session.defaults)
         case .failure:
-            FullUIEmptyStateView(icon: .triangleAlert, tone: .neutral, title: "无法准备外观演示")
+            AppEmptyStateView(icon: .triangleAlert, tone: .neutral, title: "无法准备外观演示")
         }
     }
 
@@ -210,7 +210,7 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
 
     #if os(iOS)
     private var searchEmptyState: some View {
-        FullUIEmptyStateView(icon: .search, tone: .neutral, title: "没有搜索结果")
+        AppEmptyStateView(icon: .search, tone: .neutral, title: "没有搜索结果")
     }
 
     @available(iOS 26, *)
@@ -238,7 +238,7 @@ public struct PlatformAppearanceDemoRoot<Content: View>: View {
         let tabs = TabView(selection: $selection) {
             #if os(iOS)
             Tab("收藏", systemImage: "bookmark.fill", value: TabID.favorites) {
-                FullUIEmptyStateView(icon: .bookmark, title: "暂无收藏")
+                AppEmptyStateView(icon: .bookmark, title: "暂无收藏")
             }
             #endif
 

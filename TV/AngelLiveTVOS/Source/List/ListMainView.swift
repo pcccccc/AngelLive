@@ -23,8 +23,8 @@ enum FocusableField: Hashable {
 }
 
 private struct PlatformRoomLayout {
-    static let columnCount = TVFullUILayout.gridColumns
-    static let spacing = TVFullUILayout.gridCardSpacing
+    static let columnCount = TVLayout.gridColumns
+    static let spacing = TVLayout.gridCardSpacing
     let cardWidth: CGFloat
 
     var gridWidth: CGFloat {
@@ -162,7 +162,7 @@ struct ListMainView: View {
             HStack(spacing: headerActionSpacing) {
                 HStack(alignment: .firstTextBaseline, spacing: 20) {
                     Text(liveViewModel.livePlatformName.isEmpty ? platform.title : liveViewModel.livePlatformName)
-                        .font(TVFullUIType.pageTitle)
+                        .font(TVTypography.pageTitle)
                         .accessibilityAddTraits(.isHeader)
                     if let parent = liveViewModel.selectedMainListCategory, let child = liveViewModel.selectedCategory {
                         HStack(spacing: 10) {
@@ -170,7 +170,7 @@ struct ListMainView: View {
                             Text("/")
                             Text(child.title)
                         }
-                        .font(TVFullUIType.cardMeta)
+                        .font(TVTypography.cardMeta)
                         .foregroundStyle(.secondary)
                         .accessibilityElement(children: .combine)
                     }
@@ -189,7 +189,7 @@ struct ListMainView: View {
                             .transition(.opacity)
                         }
                     }
-                    .animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion), value: showsSidebarTip)
+                    .animation(TVMotion.focusCrossfade(reduceMotion: reduceMotion), value: showsSidebarTip)
                 refreshIndicator
                     .opacity(hidesRefreshControl ? 0 : 1)
                 platformHeaderActions
@@ -242,8 +242,8 @@ struct ListMainView: View {
 
     private func headerIcon(_ symbol: String) -> some View {
         Image(systemName: symbol)
-            .font(TVFullUIType.panelSection)
-            .frame(width: TVFullUILayout.minControlSize, height: TVFullUILayout.minControlSize)
+            .font(TVTypography.panelSection)
+            .frame(width: TVLayout.minControlSize, height: TVLayout.minControlSize)
             .contentShape(Circle())
     }
 
@@ -267,9 +267,9 @@ struct ListMainView: View {
             refreshRooms()
         } label: {
             Label("刷新", systemImage: "playpause")
-                .font(TVFullUIType.cardMeta)
+                .font(TVTypography.cardMeta)
                 .padding(.horizontal, 20)
-                .frame(height: TVFullUILayout.minControlSize)
+                .frame(height: TVLayout.minControlSize)
         }
         .modifier(PlatformHeaderButtonModifier(isFocused: focusState == .platformRefresh))
         .focused($focusState, equals: .platformRefresh)
@@ -460,7 +460,7 @@ struct ListMainView: View {
 
     private var emptyStateView: some View {
         let direct = DirectStreamPlatformIdentity.isDirectStream(liveType)
-        return FullUIEmptyStateView(
+        return AppEmptyStateView(
             icon: .videoOff, tone: .neutral, surface: .page, title: direct ? "暂无直链" : "暂无直播",
             message: direct ? "请前往「来源」添加直链，或稍后重试。" : "当前分类暂时没有正在开播的房间"
         ) {
@@ -487,8 +487,8 @@ struct ListMainView: View {
 
     private var roomListView: some View {
         GeometryReader { geometry in
-            let available = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
-            let layout = PlatformRoomLayout(cardWidth: TVFullUILayout.roomCardWidth(in: available))
+            let available = geometry.size.width - 2 * TVLayout.horizontalSafeArea
+            let layout = PlatformRoomLayout(cardWidth: TVLayout.roomCardWidth(in: available))
             VStack(spacing: 0) {
                 platformTitleView
                     .frame(width: layout.gridWidth)
@@ -501,14 +501,14 @@ struct ListMainView: View {
                         roomGrid(layout)
                             .frame(width: layout.gridWidth)
                             .padding(.top, headerToGridSpacing)
-                            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+                            .padding(.bottom, TVLayout.verticalSafeArea)
                     }
                     .id(liveViewModel.displayedCategoryModel.map(ObjectIdentifier.init))
                     .focusSection()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.top, max(0, TVFullUILayout.verticalSafeArea - geometry.safeAreaInsets.top))
+            .padding(.top, max(0, TVLayout.verticalSafeArea - geometry.safeAreaInsets.top))
         }
     }
 
@@ -518,8 +518,8 @@ struct ListMainView: View {
                 TVRoomSkeletonGrid(
                     columns: layout.columns, spacing: PlatformRoomLayout.spacing,
                     cardWidth: layout.cardWidth,
-                    coverHeight: TVFullUILayout.roomCoverHeight(for: layout.cardWidth),
-                    cardHeight: TVFullUILayout.roomCardHeight(for: layout.cardWidth)
+                    coverHeight: TVLayout.roomCoverHeight(for: layout.cardWidth),
+                    cardHeight: TVLayout.roomCardHeight(for: layout.cardWidth)
                 )
             } else if let category = liveViewModel.displayedCategoryModel {
                 PlatformRoomGrid(
@@ -541,7 +541,7 @@ struct ListMainView: View {
                     .accessibilityLabel("正在加载更多")
             } else if !liveViewModel.hasMoreRooms && !liveViewModel.roomList.isEmpty {
                 Text("已经到底了")
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
             }
         }
@@ -586,7 +586,7 @@ struct ListMainView: View {
                 .accessibilityHidden(liveViewModel.isSidebarExpanded && sidebarOwnsFocus)
 
             if liveViewModel.isSidebarExpanded {
-                TVFullUISurface.drawerScrim
+                TVSurface.drawerScrim
                     .ignoresSafeArea()
                     .onTapGesture {
                         logNavigation("dimmingTap")
@@ -594,7 +594,7 @@ struct ListMainView: View {
                         closeSidebar()
                     }
                     .accessibilityHidden(true)
-                    .transition(.opacity.animation(TVFullUIMotion.focusCrossfade(reduceMotion: reduceMotion)))
+                    .transition(.opacity.animation(TVMotion.focusCrossfade(reduceMotion: reduceMotion)))
             }
 
             if liveViewModel.selectedCategory != nil {
@@ -685,10 +685,10 @@ struct ListMainView: View {
             if canSearchPlatform {
                 // 搜索按钮不在 ErrorView 的返回命令子树中。
                 platformSearchButton
-                    .tvFullUIBackCommand(enabled: focusState == .platformSearch && !hasPresentedContent,
+                    .tvBackCommand(enabled: focusState == .platformSearch && !hasPresentedContent,
                                          perform: handleBackCommand)
-                    .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-                    .padding(.top, TVFullUILayout.verticalSafeArea)
+                    .padding(.horizontal, TVLayout.horizontalSafeArea)
+                    .padding(.top, TVLayout.verticalSafeArea)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .ignoresSafeArea(.container)
                     .focusSection()
@@ -717,7 +717,7 @@ struct ListMainView: View {
                 .ignoresSafeArea()
             }
         }
-        .background { TVFullUICanvasBackground() }
+        .background { TVCanvasBackground() }
         .interactiveDismissDisabled()
         .task {
             guard !hasStartedInitialLoad else { return }
@@ -725,7 +725,7 @@ struct ListMainView: View {
             liveViewModel.refreshDisplayedRooms()
         }
         .task(id: canShowSidebarTip) { await presentSidebarTipWhenReady() }
-        .tvFullUIBackCommand(enabled: blockingError == nil && !hasPresentedContent) {
+        .tvBackCommand(enabled: blockingError == nil && !hasPresentedContent) {
             logNavigation("exitCommand")
             handleBackCommand()
         }
@@ -756,9 +756,9 @@ struct ListMainView: View {
         .simpleToast(isPresented: $liveModel.showToast, options: liveModel.toastOptions) {
             VStack(alignment: .leading) {
                 Label("提示", systemImage: liveModel.toastTypeIsSuccess ? "checkmark.circle" : "xmark.circle")
-                    .font(TVFullUIType.cardTitle)
+                    .font(TVTypography.cardTitle)
                 Text(liveModel.toastTitle)
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .tvReadableCopy()
             }
             .padding()
@@ -798,8 +798,8 @@ private struct PlatformHeaderButtonModifier: ViewModifier {
         content
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .tvFullUIRowSurface(isFocused: isFocused, cornerRadius: TVFullUILayout.minControlSize / 2)
-            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+            .tvRowSurface(isFocused: isFocused, cornerRadius: TVLayout.minControlSize / 2)
+            .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
     }
 }
 
@@ -883,10 +883,10 @@ private struct PlatformRoomCard: View, Equatable {
             parentHandlesRoomFocus: true,
             contentRevision: contentRevision,
             cardWidth: cardWidth,
-            coverHeight: TVFullUILayout.roomCoverHeight(for: cardWidth),
+            coverHeight: TVLayout.roomCoverHeight(for: cardWidth),
             onCoverPresentationChange: onCoverPresentationChange
         )
         .frame(width: cardWidth)
-        .frame(minHeight: TVFullUILayout.roomCardHeight(for: cardWidth), alignment: .top)
+        .frame(minHeight: TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
     }
 }

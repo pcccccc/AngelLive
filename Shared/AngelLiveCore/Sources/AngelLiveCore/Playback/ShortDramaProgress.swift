@@ -246,7 +246,7 @@ public final class ShortDramaProgressStore {
         classify(rooms)
     }
 
-    /// FullUI classification includes hidden records, so removing a drama cannot move it into live history.
+    /// Classification includes hidden records, so removing a drama cannot move it into live history.
     public func isShortDramaHistory(_ room: LiveModel) -> Bool {
         isShortDramaHistory(room, classification: historyClassification(for: [room]))
     }

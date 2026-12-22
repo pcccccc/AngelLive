@@ -8,7 +8,7 @@ public struct ShortDramaPlayback: Identifiable, Sendable {
     public let resumePosition: Double?
 }
 
-/// FullUI hosts share playback policy and local progress; engines and presentation stay in the host.
+/// Hosts share playback policy and local progress. Each host manages its engine and presentation.
 @MainActor
 @Observable
 public final class ShortDramaPlaybackModel {

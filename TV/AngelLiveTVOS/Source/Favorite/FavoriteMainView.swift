@@ -92,8 +92,8 @@ struct FavoriteMainView: View {
     var body: some View {
         let sections = favoriteSections
         GeometryReader { geometry in
-            let available = geometry.size.width - 2 * TVFullUILayout.horizontalSafeArea
-            let width = TVFullUILayout.roomCardWidth(in: available)
+            let available = geometry.size.width - 2 * TVLayout.horizontalSafeArea
+            let width = TVLayout.roomCardWidth(in: available)
             VStack(alignment: .leading, spacing: 0) {
                 if sections.isEmpty {
                     emptyFavorites
@@ -108,11 +108,11 @@ struct FavoriteMainView: View {
                     refreshCycle: refreshCycle
                 )
             }
-            .padding(.horizontal, TVFullUILayout.horizontalSafeArea)
-            .padding(.top, max(0, TVFullUILayout.rootContentTopInset - geometry.safeAreaInsets.top))
+            .padding(.horizontal, TVLayout.horizontalSafeArea)
+            .padding(.top, max(0, TVLayout.rootContentTopInset - geometry.safeAreaInsets.top))
         }
         .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
-        .background { TVFullUICanvasBackground() }
+        .background { TVCanvasBackground() }
         .tvRoomCardFeedback(liveViewModel)
         .onChange(of: favorites.listVersion) { _, _ in
             // 慢请求在前台预算结束后仍会回写，播放列表也要跟随这些增量结果。
@@ -152,8 +152,8 @@ struct FavoriteMainView: View {
     }
 
     private func favoriteList(_ sections: [FavoriteSection], width: CGFloat) -> some View {
-        let spacing = TVFullUILayout.gridCardSpacing
-        let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: TVFullUILayout.gridColumns)
+        let spacing = TVLayout.gridCardSpacing
+        let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: TVLayout.gridColumns)
         return ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
                 if !favorites.roomList.isEmpty {
@@ -184,13 +184,13 @@ struct FavoriteMainView: View {
                     }
                 }
             }
-            .padding(.bottom, TVFullUILayout.verticalSafeArea)
+            .padding(.bottom, TVLayout.verticalSafeArea)
         }
         .scrollClipDisabled()
     }
 
     private func cards(in section: FavoriteSection, width: CGFloat) -> some View {
-        let coverHeight = TVFullUILayout.roomCoverHeight(for: width)
+        let coverHeight = TVLayout.roomCoverHeight(for: width)
         return ForEach(section.items) { item in
             LiveCardView(
                 index: item.index,
@@ -205,7 +205,7 @@ struct FavoriteMainView: View {
                 showsPlatformBadge: !groupsByPlatform
             )
             .frame(width: width)
-            .frame(minHeight: TVFullUILayout.roomCardHeight(for: width), alignment: .top)
+            .frame(minHeight: TVLayout.roomCardHeight(for: width), alignment: .top)
             .accessibilityElement(children: .combine)
             .accessibilityActions {
                 FavoritePinButton(favorites: favorites, room: item.room)
@@ -246,15 +246,15 @@ struct FavoriteMainView: View {
                         .accessibilityIdentifier("favorites.retry")
                     }
                 }
-                .font(TVFullUIType.cardMeta)
+                .font(TVTypography.cardMeta)
                 // 为列表中间的悬浮刷新圆环留出位置，长文案优先保留重试按钮。
-                .frame(maxWidth: cardWidth * 2, minHeight: TVFullUILayout.minControlSize, alignment: .leading)
+                .frame(maxWidth: cardWidth * 2, minHeight: TVLayout.minControlSize, alignment: .leading)
                 .focusSection()
                 .padding(.bottom, 24)
                 .transition(.opacity)
             }
         }
-        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: message)
+        .animation(TVMotion.detailCrossfade(reduceMotion: reduceMotion), value: message)
     }
 
     // 空列表加载时仍保留两个焦点目标，遥控器可随时返回侧栏。
@@ -263,7 +263,7 @@ struct FavoriteMainView: View {
         let hasSource = appViewModel.capabilities.hasAnyPlayableSource
         let guidance = hasSource ? "观看时添加收藏，就能在这里快速找到喜欢的内容。" : "前往「平台」添加直播流链接、M3U 播放列表或订阅源。"
         let message = hasError ? cloudErrorExplanation : (syncMessage ?? guidance)
-        return FullUIEmptyStateView(
+        return AppEmptyStateView(
             icon: hasError ? .cloud : .star,
             tone: hasError ? .warning : .accent,
             surface: .page,
@@ -280,7 +280,7 @@ struct FavoriteMainView: View {
                 } label: {
                     Label(hasSource ? "去观看" : "前往平台", systemImage: hasSource ? "play.fill" : "square.stack.3d.up.fill")
                 }
-                .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(hasError ? 0.08 : 0.18)))
+                .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(hasError ? 0.08 : 0.18)))
                 .focusEffectDisabled()
                 .accessibilityIdentifier("favorites.browse")
 
@@ -289,7 +289,7 @@ struct FavoriteMainView: View {
                 } label: {
                     Label(hasError ? "重试同步" : "刷新", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(TVFullUIPillButtonStyle(idleFill: .white.opacity(hasError ? 0.18 : 0.08)))
+                .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(hasError ? 0.18 : 0.08)))
                 .focusEffectDisabled()
                 .accessibilityIdentifier("favorites.refresh")
             }
@@ -389,12 +389,12 @@ private struct FavoriteSectionHeader: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(title)
-                .font(dynamicTypeSize.isAccessibilitySize ? .title2.bold() : TVFullUIType.sectionTitle)
+                .font(dynamicTypeSize.isAccessibilitySize ? .title2.bold() : TVTypography.sectionTitle)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .accessibilityAddTraits(.isHeader)
 
             Text("\(count)")
-                .font(TVFullUIType.cardMeta.monospacedDigit())
+                .font(TVTypography.cardMeta.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
@@ -405,7 +405,7 @@ private struct FavoriteSectionHeader: View {
 
             if showsRefreshHint {
                 Label("刷新", systemImage: "playpause")
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
                     .fixedSize()
                     .accessibilityLabel("按遥控器播放或暂停键刷新收藏")

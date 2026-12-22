@@ -179,7 +179,7 @@ private struct WelcomeCardRow: View {
         HStack(alignment: .center, spacing: 14) {
             #if os(iOS)
             if let icon = card.kubaiIcon {
-                FullUISettingRowKubaiIcon(icon.name, palette: icon.palette, size: 28, frameWidth: 40)
+                SettingRowKubaiIcon(icon.name, palette: icon.palette, size: 28, frameWidth: 40)
             } else {
                 systemIcon
             }

@@ -413,14 +413,14 @@ struct VodLongVideoTests {
         let longVideoOffline = LiveModel(userName: "", roomTitle: "Movie", roomCover: "", userHeadImg: "",
                                          liveType: "fixture.longvideo", liveState: "0", userId: "", roomId: "vod-1", liveWatchedCount: nil)
         let favorites = [liveOnline, liveOffline, longVideoOffline]
-        let shellFiltered = RoomSwitchCandidates.playableFavorites(favorites, includesOnDemand: false) {
+        let liveOnly = RoomSwitchCandidates.playableFavorites(favorites, includesOnDemand: false) {
             $0 == "fixture.longvideo"
         }
-        let fullUIFiltered = RoomSwitchCandidates.playableFavorites(favorites, includesOnDemand: true) {
+        let includingOnDemand = RoomSwitchCandidates.playableFavorites(favorites, includesOnDemand: true) {
             $0 == "fixture.longvideo"
         }
-        #expect(shellFiltered == [liveOnline])
-        #expect(fullUIFiltered == [liveOnline, longVideoOffline])
+        #expect(liveOnly == [liveOnline])
+        #expect(includingOnDemand == [liveOnline, longVideoOffline])
     }
 }
 

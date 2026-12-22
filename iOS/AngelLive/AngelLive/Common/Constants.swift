@@ -205,7 +205,7 @@ enum AppConstants {
     }
 }
 
-/// FullUI 房间网格和收藏横向列表共用的尺寸。传入宽度已扣除左右安全区。
+/// 房间网格和收藏横向列表共用的尺寸。传入宽度已扣除左右安全区。
 struct LiveRoomGridMetrics: Equatable {
     let columns: Int
     let horizontalPadding: CGFloat

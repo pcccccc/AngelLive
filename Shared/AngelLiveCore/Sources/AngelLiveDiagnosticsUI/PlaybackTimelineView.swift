@@ -15,7 +15,7 @@ public struct PlaybackTimelineView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(tvOS)
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
     @FocusState private var focusedControl: TimelineFocus?
     @State private var returnEntryID: UUID?
 
@@ -34,8 +34,8 @@ public struct PlaybackTimelineView: View {
 
     public var body: some View {
         #if os(tvOS)
-        if usesFullUIBackNavigation {
-            timelineContent.tvFullUIBackCommand(enabled: selectedEntry == nil && exportError == nil) {
+        if usesTVBackNavigation {
+            timelineContent.tvBackCommand(enabled: selectedEntry == nil && exportError == nil) {
                 if let onClose { onClose() }
                 else { dismiss() }
             }
@@ -138,18 +138,18 @@ public struct PlaybackTimelineView: View {
         let emptyLog = log.entries.isEmpty
         let title: LocalizedStringKey = emptyLog ? "暂无播放事件" : "此会话暂无事件"
         let message: LocalizedStringKey? = emptyLog ? "启用开发者模式后播放直播即可记录" : nil
-        let fullUI = FullUIEmptyStateView(icon: emptyLog ? .activity : .clock, tone: .neutral,
-                                          surface: .overlay, title: title, message: message,
-                                          triggerKey: selectedSessionID)
+        let appEmptyState = AppEmptyStateView(icon: emptyLog ? .activity : .clock, tone: .neutral,
+                                              surface: .overlay, title: title, message: message,
+                                              triggerKey: selectedSessionID)
         #if os(tvOS)
-        if usesFullUIBackNavigation {
-            fullUI
+        if usesTVBackNavigation {
+            appEmptyState
         } else {
             ContentUnavailableView(title, systemImage: emptyLog ? "waveform.path.ecg" : "timeline.selection",
                                    description: message.map { Text($0) })
         }
         #else
-        fullUI
+        appEmptyState
         #endif
     }
 
@@ -158,14 +158,14 @@ public struct PlaybackTimelineView: View {
     private func eventButton(_ entry: PlaybackEventEntry) -> some View {
         let button = Button {
             #if os(tvOS)
-            if usesFullUIBackNavigation { returnEntryID = entry.id }
+            if usesTVBackNavigation { returnEntryID = entry.id }
             #endif
             selectedEntry = entry
         } label: {
             PlaybackEventRow(entry: entry)
         }
         #if os(tvOS)
-        if usesFullUIBackNavigation {
+        if usesTVBackNavigation {
             button.focused($focusedControl, equals: .event(entry.id))
         } else {
             button
@@ -178,7 +178,7 @@ public struct PlaybackTimelineView: View {
 
     #if os(tvOS)
     private func restoreEntryFocus(in visibleEntries: [PlaybackEventEntry]) {
-        guard usesFullUIBackNavigation, let returnEntryID else { return }
+        guard usesTVBackNavigation, let returnEntryID else { return }
         if visibleEntries.contains(where: { $0.id == returnEntryID }) {
             focusedControl = .event(returnEntryID)
         } else {
@@ -268,7 +268,7 @@ public struct PlaybackTimelineView: View {
             Label("清空", systemImage: "trash")
         }
         #if os(tvOS)
-        if usesFullUIBackNavigation {
+        if usesTVBackNavigation {
             button.focused($focusedControl, equals: .clear)
         } else {
             button
@@ -533,18 +533,18 @@ private struct PlaybackEventDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(tvOS)
-    @Environment(\.tvFullUIBackNavigation) private var usesFullUIBackNavigation
+    @Environment(\.tvBackNavigation) private var usesTVBackNavigation
     @FocusState private var isCloseFocused: Bool
     #endif
 
     var body: some View {
         #if os(tvOS)
-        if usesFullUIBackNavigation {
+        if usesTVBackNavigation {
             navigationContent
                 .defaultFocus($isCloseFocused, true)
                 .onAppear { isCloseFocused = true }
                 .interactiveDismissDisabled()
-                .tvFullUIBackCommand { dismiss() }
+                .tvBackCommand { dismiss() }
         } else {
             navigationContent
         }
@@ -569,7 +569,7 @@ private struct PlaybackEventDetailView: View {
             .navigationTitle("播放事件")
             .toolbar { ToolbarItem(placement: .confirmationAction) { closeButton } }
             #if os(tvOS)
-            .onExitCommand(perform: usesFullUIBackNavigation ? nil : { dismiss() })
+            .onExitCommand(perform: usesTVBackNavigation ? nil : { dismiss() })
             #endif
         }
     }
@@ -578,7 +578,7 @@ private struct PlaybackEventDetailView: View {
     private var closeButton: some View {
         let button = Button("关闭") { dismiss() }
         #if os(tvOS)
-        if usesFullUIBackNavigation {
+        if usesTVBackNavigation {
             button.focused($isCloseFocused)
         } else {
             button

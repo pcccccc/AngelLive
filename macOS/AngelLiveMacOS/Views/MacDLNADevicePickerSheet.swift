@@ -48,10 +48,10 @@ struct MacDLNADevicePickerSheet: View {
                 ProgressView("正在搜索局域网设备…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if case .failed(let message) = session.state {
-                FullUIEmptyStateView(icon: .wifiOff, tone: .warning, surface: .overlay,
+                AppEmptyStateView(icon: .wifiOff, tone: .warning, surface: .overlay,
                                      title: String(localized: "未找到 DLNA 设备"), message: message)
             } else if session.state != .settingURI {
-                FullUIEmptyStateView(
+                AppEmptyStateView(
                     icon: .cast, tone: .neutral, surface: .overlay, title: "没有找到 DLNA 设备",
                     message: "请确认 Mac 和电视连在同一个局域网，并允许 AngelLive 访问本地网络。"
                 )

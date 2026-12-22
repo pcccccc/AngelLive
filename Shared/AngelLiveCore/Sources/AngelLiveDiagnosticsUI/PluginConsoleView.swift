@@ -20,7 +20,6 @@ import AppKit
 public struct PluginConsoleView: View {
     @Bindable private var service: PluginConsoleService
     private let onClose: (() -> Void)?
-    private let usesFullUIEmptyState: Bool
 
     @State private var searchText = ""
     @State private var query = ""
@@ -36,12 +35,10 @@ public struct PluginConsoleView: View {
     ///     这种情况下视图不显示关闭按钮。
     public init(
         service: PluginConsoleService = .shared,
-        usesFullUIEmptyState: Bool = false,
         onClose: (() -> Void)? = nil
     ) {
         self.service = service
         self.onClose = onClose
-        self.usesFullUIEmptyState = usesFullUIEmptyState
     }
 
     public var body: some View {
@@ -56,21 +53,13 @@ public struct PluginConsoleView: View {
                 filterChipsRow
             }
             if entries.isEmpty {
-                if usesFullUIEmptyState {
-                    FullUIEmptyStateView(icon: .fileText, tone: .neutral, surface: .overlay,
-                                         title: "暂无插件调用记录", message: "插件运行时日志将在此显示")
-                } else {
-                    emptyState
-                }
+                AppEmptyStateView(icon: .fileText, tone: .neutral, surface: .overlay,
+                                  title: "暂无插件调用记录", message: "插件运行时日志将在此显示")
             } else if filter.isActive && matches?.filter != filter {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredEntries.isEmpty {
-                if usesFullUIEmptyState {
-                    FullUIEmptyStateView(icon: .search, tone: .neutral, surface: .overlay, title: "没有匹配的记录") {
-                        clearFilterButton
-                    }
-                } else {
-                    noMatchState
+                AppEmptyStateView(icon: .search, tone: .neutral, surface: .overlay, title: "没有匹配的记录") {
+                    clearFilterButton
                 }
             } else {
                 entryList(filteredEntries)
@@ -243,38 +232,6 @@ public struct PluginConsoleView: View {
     }
 
     // MARK: - 空态 / 列表
-
-    private var emptyState: some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Image(systemName: "text.magnifyingglass")
-                .font(.system(size: 44, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("暂无插件调用记录")
-                .font(.system(.subheadline, design: .rounded))
-                .foregroundStyle(.secondary)
-            Text("插件运行时日志将在此显示")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var noMatchState: some View {
-        VStack(spacing: 14) {
-            Spacer()
-            Image(systemName: "line.3.horizontal.decrease.circle")
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("没有匹配的记录")
-                .font(.system(.subheadline, design: .rounded))
-                .foregroundStyle(.secondary)
-            clearFilterButton
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-    }
 
     private var clearFilterButton: some View {
         Button("清除筛选") {

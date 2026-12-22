@@ -1,0 +1,674 @@
+//
+//  UnifiedPlayerControlOverlay.swift
+//  AngelLive
+//
+
+import SwiftUI
+import SharedAssets
+import AngelLiveCore
+import AngelLiveDependencies
+import UIKit
+#if canImport(KSPlayer)
+import KSPlayer
+#endif
+
+struct UnifiedPlayerControlOverlay: View {
+    @Environment(RoomInfoViewModel.self) private var viewModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.isIPadFullscreen) private var isIPadFullscreen: Binding<Bool>
+    @Environment(\.appWindowContext) private var windowContext
+    @Environment(\.playerIsFullscreen) private var isFullscreen
+    @Environment(\.landscapePlayerLayout) private var landscapeLayout
+    @Environment(\.playerShowsRoomBanner) private var showsRoomBanner
+    @Environment(\.playerUsesInPlaceFullscreen) private var usesInPlaceFullscreen
+    @Environment(\.requestPlayerOrientation) private var requestOrientation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+
+    let bridge: PlayerControlBridge
+    @Binding var showVideoSetting: Bool
+    @Binding var showDanmakuSettings: Bool
+    @Binding var isPopupPresented: Bool
+    #if canImport(KSPlayer)
+    let playerLayer: () -> KSPlayerLayer?
+    @State private var timeline = KSRoomSeekTimeline()
+    #endif
+
+    @State private var autoHideTask: Task<Void, Never>?
+    @State private var isSettingsPopupOpen = false
+    @State private var videoScaleMode: VideoScaleMode = PlayerSettingModel().videoScaleMode
+    @State private var showQualityPanel = false
+    @State private var showDanmakuIssue = false
+    @State private var playbackTimer = TimerManager()
+    @State private var fullscreenMenu = PlaybackMenuState()
+    @State private var refreshTrigger = 0
+
+    // 将 bridge.isMaskShow 的值提取到本地 @State 以便 SwiftUI 能可靠追踪变化
+    @State private var isMaskVisible: Bool = true
+    // Chrome follows only the interaction boundaries. The timeline target changes on every drag frame.
+    @State private var isScrubbing = false
+
+    // MARK: - Computed Properties
+
+    private var controlInset: CGFloat {
+        isFullscreen ? PlayerChrome.inset : PlayerDetailChrome.inset
+    }
+
+    /// 是否有弹窗/菜单展开
+    private var isPopupOpen: Bool {
+        showDanmakuSettings || showVideoSetting || isSettingsPopupOpen || fullscreenMenu.isPresented
+            || showQualityPanel || showDanmakuIssue
+    }
+
+    private var isCommittingSeek: Bool {
+        #if canImport(KSPlayer)
+        timeline.isCommitting
+        #else
+        false
+        #endif
+    }
+
+    var body: some View {
+        #if canImport(KSPlayer)
+        overlayContent
+            .task(id: isFullscreen && landscapeLayout != nil && viewModel.isOnDemand && isMaskVisible
+                  ? viewModel.currentPlayURL : nil) {
+                guard landscapeLayout != nil, viewModel.isOnDemand, isMaskVisible,
+                      viewModel.currentPlayURL != nil else { return }
+                while !Task.isCancelled {
+                    timeline.sample(currentTimelineLayer)
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                }
+            }
+            .onChange(of: viewModel.currentPlayURL) { resetTimeline() }
+            .onChange(of: viewModel.currentRoom.id) { resetTimeline() }
+            .onChange(of: landscapeLayout != nil) {
+                timeline.cancelScrubbing()
+                isScrubbing = false
+            }
+            .onDisappear { resetTimeline() }
+        #else
+        overlayContent
+        #endif
+    }
+
+    private var overlayContent: some View {
+        ZStack {
+            Group {
+                if let layout = landscapeLayout {
+                    landscapeControls(layout)
+                        .ignoresSafeArea(.container)
+                } else {
+                    Group {
+                        if isFullscreen { fullscreenControls }
+                        else { detailControls }
+                    }
+                    .modifier(ChromeVisibility(visible: isMaskVisible, reduceMotion: reduceMotion))
+                }
+            }
+            .accessibilityHidden(fullscreenMenu.isPresented)
+            // 触摸控制层时重置自动隐藏
+            .simultaneousGesture(
+                TapGesture()
+                    .onEnded { _ in
+                        if isMaskVisible && !isPopupOpen {
+                            startAutoHideTimer()
+                        }
+                    }
+            )
+            if isFullscreen, !bridge.isLocked.wrappedValue, viewModel.supportsDanmu {
+                PlayerDanmakuStatus(
+                    status: viewModel.danmakuConnectionStatus,
+                    controlsVisible: isMaskVisible,
+                    controlBottomInset: landscapeLayout.map { $0.insets.bottom - $0.safeAreaBottom } ?? controlInset
+                )
+            }
+
+            if fullscreenMenu.isPresented {
+                if let layout = landscapeLayout {
+                    playbackSettingsMenu(insets: layout.insets, showsRoomIdentity: !viewModel.isOnDemand)
+                        .ignoresSafeArea(.container)
+                } else {
+                    playbackSettingsMenu(insets: EdgeInsets(top: controlInset, leading: controlInset,
+                                                            bottom: 0, trailing: controlInset))
+                }
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .alert("弹幕连接", isPresented: $showDanmakuIssue) {
+            Button(viewModel.danmuSettings.showDanmu ? "关闭弹幕" : "开启弹幕") {
+                viewModel.danmuSettings.showDanmu.toggle()
+            }
+            Button("关闭", role: .cancel) {}
+        } message: {
+            Text(viewModel.danmakuConnectionIssue ?? "弹幕连接状态已更新")
+        }
+        .modifier(QualitySelectionPresentation(isShowing: $showQualityPanel))
+        // 双向同步 bridge.isMaskShow ↔ isMaskVisible
+        .onChange(of: bridge.isMaskShow.wrappedValue) { _, newValue in
+            if isMaskVisible != newValue {
+                isMaskVisible = newValue
+            }
+        }
+        .onChange(of: isMaskVisible) { _, newValue in
+            if bridge.isMaskShow.wrappedValue != newValue {
+                bridge.isMaskShow.wrappedValue = newValue
+            }
+            // 自动隐藏计时器管理
+            if newValue && !isPopupOpen {
+                startAutoHideTimer()
+            } else if !newValue {
+                cancelAutoHideTimer()
+            }
+        }
+        .onChange(of: isFullscreen) { _, _ in
+            isSettingsPopupOpen = false
+            fullscreenMenu.isPresented = false
+            if !isFullscreen {
+                bridge.isLocked.wrappedValue = false
+            }
+        }
+        .onChange(of: isPopupOpen) { _, isOpen in
+            isPopupPresented = isOpen
+            if isOpen {
+                cancelAutoHideTimer()
+            } else if isMaskVisible {
+                startAutoHideTimer()
+            }
+        }
+        .onChange(of: isScrubbing) { _, scrubbing in
+            if scrubbing { cancelAutoHideTimer() }
+            else if isMaskVisible { startAutoHideTimer() }
+        }
+        .onChange(of: bridge.isPlaying) { _, _ in
+            if isMaskVisible { startAutoHideTimer() }
+        }
+        .onAppear {
+            isMaskVisible = bridge.isMaskShow.wrappedValue
+            isPopupPresented = isPopupOpen
+            if isMaskVisible && !isPopupOpen {
+                startAutoHideTimer()
+            }
+        }
+        .onDisappear {
+            cancelAutoHideTimer()
+            isPopupPresented = false
+        }
+    }
+
+    private func playbackSettingsMenu(insets: EdgeInsets, showsRoomIdentity: Bool = false) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.opacity(0.001)
+                .ignoresSafeArea()
+                .onTapGesture { fullscreenMenu.isPresented = false }
+                .accessibilityHidden(true)
+
+            PlaybackMenu(state: fullscreenMenu, timer: playbackTimer, showsRoomIdentity: showsRoomIdentity)
+                .padding(.trailing, insets.trailing)
+                .padding(.top, insets.top + PlayerChrome.controlSize + 6)
+                .padding(.bottom, max(8, insets.bottom))
+                .ignoresSafeArea(.container, edges: .bottom)
+        }
+    }
+
+    private func landscapeControls(_ layout: LandscapePlayerLayout) -> some View {
+        let locked = bridge.isLocked.wrappedValue
+        let showsControls = isMaskVisible && !isScrubbing
+        let topSpacing: CGFloat = 12
+
+        return GeometryReader { geometry in
+            if !locked {
+                VStack(spacing: 0) {
+                    HStack(spacing: topSpacing) {
+                        PlayerBackButton(centersSymbol: true, action: handleBackButton)
+                            .modifier(ChromeVisibility(visible: showsControls || showsRoomBanner, reduceMotion: reduceMotion))
+
+                        if showsRoomBanner {
+                            roomBanner(
+                                maximumWidth: roomBannerWidth(in: geometry.size.width, layout: layout,
+                                                              reservedWidth: PlayerChrome.controlSize + topSpacing)
+                            )
+                            .transition(.opacity)
+                        }
+                        Spacer(minLength: 0)
+                        fullscreenTopActions
+                            .modifier(ChromeVisibility(visible: showsControls, reduceMotion: reduceMotion))
+                    }
+                    .frame(height: PlayerChrome.controlSize)
+                    Spacer(minLength: 0)
+                    VStack(spacing: LandscapePlayerLayout.progressGap) {
+                        #if canImport(KSPlayer)
+                        if viewModel.isOnDemand {
+                            RoomPlaybackProgressRow(
+                                timeline: timeline, isScrubbing: $isScrubbing, onScrub: updateScrub,
+                                onCommit: { timeline.seek(to: $0, on: currentTimelineLayer) }
+                            )
+                            .modifier(ChromeVisibility(visible: isMaskVisible, reduceMotion: reduceMotion))
+                        }
+                        #endif
+                        playbackBottomBar
+                            .modifier(ChromeVisibility(visible: showsControls, reduceMotion: reduceMotion))
+                    }
+                }
+                .padding(layout.insets)
+
+                if showsCentralPlay && !isScrubbing {
+                    centralPlayButton
+                        .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                        .modifier(ChromeVisibility(visible: showsControls, reduceMotion: reduceMotion))
+                }
+                #if canImport(KSPlayer)
+                if isScrubbing {
+                    RoomPlaybackSeekReadout(timeline: timeline, layer: { currentTimelineLayer })
+                        .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                }
+                #endif
+            }
+
+            if locked || showsControls {
+                LandscapePlayerLock(isLocked: locked) {
+                    bridge.isLocked.wrappedValue.toggle()
+                    isMaskVisible = true
+                    startAutoHideTimer()
+                }
+                .position(x: layout.lockInset + PlayerChrome.controlSize / 2, y: geometry.size.height / 2)
+            }
+        }
+        .overlay(alignment: .top) {
+            LandscapePlayerStatus(isVisible: showsControls && !locked)
+        }
+    }
+
+    private func roomBannerWidth(
+        in viewportWidth: CGFloat, layout: LandscapePlayerLayout, reservedWidth: CGFloat
+    ) -> CGFloat {
+        let preferredWidth = max(0, min(320, viewportWidth * 0.52) - reservedWidth)
+        // Keep the existing concentric inset on displays with shallow corners.
+        guard layout.insets.top < LandscapePlayerStatus.bottomEdge else { return preferredWidth }
+        let widthBeforeStatus = viewportWidth / 2 - LandscapePlayerStatus.halfWidthWithClearance
+            - layout.insets.leading - reservedWidth
+        return min(preferredWidth, max(0, widthBeforeStatus))
+    }
+
+    private func roomBanner(maximumWidth: CGFloat) -> some View {
+        PlayerRoomIdentity(room: viewModel.currentRoom)
+            .padding(.leading, 8)
+            .padding(.trailing, 12)
+            .frame(height: PlayerChrome.controlSize)
+            .frame(maxWidth: maximumWidth, alignment: .leading)
+            .playerGlass(in: Capsule(), interactive: false)
+    }
+
+    #if canImport(KSPlayer)
+    private var currentTimelineLayer: KSPlayerLayer? {
+        guard let layer = playerLayer(), layer.url == viewModel.currentPlayURL else { return nil }
+        return layer
+    }
+
+    private func resetTimeline() {
+        timeline.reset()
+        isScrubbing = false
+    }
+
+    private func updateScrub(_ value: Double) {
+        let selection = RoomPlaybackResolver.selection(in: viewModel.currentRoomPlayArgs,
+                                                       cdnIndex: viewModel.currentCdnIndex,
+                                                       qualityIndex: viewModel.currentQualityIndex)
+        timeline.updateScrub(to: value, url: viewModel.currentPlayURL, quality: selection?.quality)
+    }
+    #endif
+
+    private var showsCentralPlay: Bool {
+        !bridge.isPlaying && !bridge.isBuffering && !bridge.isInitialLoading
+    }
+
+    private var detailControls: some View {
+        ZStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    PlayerBackButton(action: handleBackButton)
+                    Spacer(minLength: 0)
+                    PlayerGlassGroup {
+                        if bridge.supportsPictureInPicture {
+                            pictureInPictureButton
+                        }
+                        settingsButton
+                    }
+                }
+                Spacer(minLength: 0)
+                playbackBottomBar
+            }
+
+            if showsCentralPlay {
+                centralPlayButton
+            }
+        }
+        .padding(controlInset)
+    }
+
+    private var fullscreenControls: some View {
+        let locked = bridge.isLocked.wrappedValue
+        let safeArea = windowContext?.window?.safeAreaInsets ?? .zero
+        let videoCenterOffset = (safeArea.bottom - safeArea.top) / 2
+
+        return ZStack(alignment: .leading) {
+            LandscapePlayerLock(isLocked: locked) {
+                bridge.isLocked.wrappedValue.toggle()
+            }
+            .offset(y: videoCenterOffset)
+
+            if !locked {
+                VStack(spacing: 0) {
+                    fullscreenTopBar
+                    Spacer(minLength: 0)
+                    playbackBottomBar
+                }
+
+                if showsCentralPlay {
+                    centralPlayButton
+                        .frame(maxWidth: .infinity)
+                        .offset(y: videoCenterOffset)
+                }
+            }
+        }
+        .padding(controlInset)
+    }
+
+    private var centralPlayButton: some View {
+        Button(action: bridge.togglePlayPause) {
+            KubaiLineIcon(.play, progress: 0, size: 24, strokeWidth: 2.2, variant: .fill, color: .white)
+                .accessibilityHidden(true)
+                .offset(x: 1)
+                .frame(width: 56, height: 56)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .playerGlass(in: Circle())
+        .accessibilityLabel("播放")
+    }
+
+    private var fullscreenTopBar: some View {
+        HStack(spacing: 12) {
+            PlayerBackButton(action: handleBackButton)
+
+            PlayerName(
+                viewModel.currentRoom.userName.isEmpty ? viewModel.currentRoom.roomTitle : viewModel.currentRoom.userName,
+                font: .systemFont(ofSize: 13, weight: .semibold)
+            )
+            .foregroundStyle(.white)
+            .playerMediaText()
+            Spacer(minLength: 0)
+
+            fullscreenTopActions
+        }
+    }
+
+    private var fullscreenTopActions: some View {
+        PlayerGlassGroup {
+            if bridge.supportsPictureInPicture {
+                pictureInPictureButton
+            }
+            scaleModeMenu
+            settingsButton
+        }
+    }
+
+    private var pictureInPictureButton: some View {
+        chromeButton(
+            KubaiLineIcon(.pictureInPicture, progress: 0, size: 21, strokeWidth: 2.1, color: .white),
+            label: "画中画", action: bridge.togglePictureInPicture
+        )
+    }
+
+    private var refreshIcon: KubaiLineIcon {
+        if viewModel.isLoading {
+            KubaiLineIcon(.rotateCcw, isActive: !reduceMotion, size: 21, strokeWidth: 2.2, color: .white)
+        } else {
+            KubaiLineIcon(.rotateCcw, trigger: refreshTrigger, size: 21, strokeWidth: 2.2, color: .white)
+        }
+    }
+
+    private var playbackBottomBar: some View {
+        HStack {
+            PlayerGlassGroup {
+                chromeButton(
+                    KubaiLineIcon(bridge.isPlaying ? .pause : .play, trigger: bridge.isPlaying,
+                                  size: 21, strokeWidth: 2.2, variant: .fill, color: .white),
+                    label: bridge.isPlaying ? "暂停" : "播放", action: bridge.togglePlayPause
+                )
+                .disabled(isCommittingSeek)
+                Button {
+                    refreshTrigger += 1
+                    bridge.refreshPlayback()
+                } label: {
+                    chromeSymbol(refreshIcon)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("刷新")
+                .disabled(viewModel.isLoading)
+            }
+
+            Spacer(minLength: 12)
+
+            PlayerGlassGroup {
+                if viewModel.supportsDanmu { danmakuButton }
+                if viewModel.showsQualitySelection { qualityMenu }
+                chromeButton(
+                    KubaiLineIcon(isFullscreen ? .minimize : .maximize, trigger: isFullscreen,
+                                  size: 21, strokeWidth: 2.2, color: .white),
+                    label: isFullscreen ? "退出全屏" : "全屏", action: toggleOrientationOrFullscreen
+                )
+            }
+        }
+    }
+
+    private var danmakuButton: some View {
+        Button {
+            if viewModel.danmakuConnectionIssue != nil {
+                showDanmakuIssue = true
+            } else {
+                viewModel.danmuSettings.showDanmu.toggle()
+            }
+        } label: {
+            let showsDanmaku = viewModel.danmuSettings.showDanmu
+            chromeSymbol(KubaiLineIcon(showsDanmaku ? .messageSquareText : .messageSquareOff, trigger: showsDanmaku,
+                                      size: 21, strokeWidth: 2.2, variant: showsDanmaku ? .fill : .outline, color: .white))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("弹幕开关")
+        .accessibilityValue(viewModel.danmakuConnectionIssue == nil ? "" : "连接异常")
+        .overlay(alignment: .topTrailing) {
+            if viewModel.danmakuConnectionIssue != nil {
+                Circle()
+                    .fill(.orange)
+                    .frame(width: 5, height: 5)
+                    .padding(8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func chromeButton(_ icon: KubaiLineIcon, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            chromeSymbol(icon)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func chromeSymbol(_ icon: KubaiLineIcon) -> some View {
+        icon
+            .accessibilityHidden(true)
+            .frame(width: PlayerChrome.controlSize, height: PlayerChrome.controlSize)
+            .contentShape(Rectangle())
+    }
+
+    private var settingsButton: some View {
+        SettingsButton(
+            showVideoSetting: $showVideoSetting,
+            showDanmakuSettings: $showDanmakuSettings,
+            onDismiss: { dismiss() },
+            onPopupStateChanged: { isSettingsPopupOpen = $0 },
+            fullscreenMenu: fullscreenMenu,
+            playbackTimer: playbackTimer
+        )
+    }
+
+    // MARK: - Quality Menu
+
+    private var qualityMenu: some View {
+        Button {
+            showQualityPanel = true
+        } label: {
+            let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+            let width = ("清晰度清晰度" as NSString).size(withAttributes: [.font: font]).width
+            PlayerName(viewModel.currentPlayQualityString, font: font, maximumWidth: width)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, isFullscreen ? 12 : 10)
+                .frame(minWidth: PlayerChrome.controlSize, minHeight: PlayerChrome.controlSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("线路与清晰度")
+        .accessibilityValue(viewModel.currentPlayQualityString)
+    }
+
+    // MARK: - Scale Mode Menu
+
+    private var scaleModeMenu: some View {
+        Menu {
+            ForEach(VideoScaleMode.allCases, id: \.rawValue) { mode in
+                Button {
+                    videoScaleMode = mode
+                    PlayerSettingModel().videoScaleMode = mode
+                    bridge.applyScaleMode?(mode)
+                } label: {
+                    Label {
+                        Text(mode.title)
+                    } icon: {
+                        Image(systemName: videoScaleMode == mode ? "checkmark" : mode.iconName)
+                    }
+                }
+            }
+        } label: {
+            chromeSymbol(KubaiLineIcon(.ratio, progress: 0, size: 21, strokeWidth: 2.1, color: .white))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("画面比例")
+        .tint(.primary)
+    }
+
+    // MARK: - Helpers
+
+    /// 处理返回按钮点击
+    /// - 显式全屏或紧凑高度时：先退出全屏；需要旋转时请求竖屏
+    /// - 其他情况：dismiss 返回上一页
+    private func handleBackButton() {
+        if isFullscreen {
+            isIPadFullscreen.wrappedValue = false
+            if !usesInPlaceFullscreen { requestOrientation?(.portrait) }
+        } else {
+            dismiss()
+        }
+    }
+
+    private func toggleOrientationOrFullscreen() {
+        let entersFullscreen = !isFullscreen
+        isIPadFullscreen.wrappedValue = entersFullscreen
+        if !usesInPlaceFullscreen { requestOrientation?(entersFullscreen ? .landscapeRight : .portrait) }
+    }
+
+    // MARK: - Auto Hide Timer
+
+    private func startAutoHideTimer() {
+        autoHideTask?.cancel()
+        guard !isScrubbing else { return }
+        if isFullscreen && (!bridge.isPlaying || voiceOverEnabled || bridge.isLocked.wrappedValue) { return }
+        autoHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if !Task.isCancelled && !isPopupOpen && !isScrubbing
+                && (!isFullscreen || (bridge.isPlaying && !voiceOverEnabled && !bridge.isLocked.wrappedValue)) {
+                isMaskVisible = false
+            }
+        }
+    }
+
+    private func cancelAutoHideTimer() {
+        autoHideTask?.cancel()
+        autoHideTask = nil
+    }
+}
+
+#if canImport(KSPlayer)
+private struct RoomPlaybackSeekReadout: View {
+    let timeline: KSRoomSeekTimeline
+    let layer: () -> KSPlayerLayer?
+
+    var body: some View {
+        if let target = timeline.target {
+            let size = layer()?.player.naturalSize ?? .zero
+            PlayerSeekReadout(time: target, duration: timeline.duration, preview: timeline.preview.state,
+                                    isHorizontalVideo: size.width >= size.height)
+        }
+    }
+}
+
+private struct RoomPlaybackProgressRow: View {
+    let timeline: KSRoomSeekTimeline
+    @Binding var isScrubbing: Bool
+    let onScrub: @MainActor (Double) -> Void
+    let onCommit: (Double) -> Void
+
+    var body: some View {
+        if timeline.duration > 0 { progressBar }
+    }
+
+    private var progressBar: some View {
+        HStack(spacing: 8) {
+            PlayerTimeLabel(time: timeline.elapsed)
+                .opacity(isScrubbing ? 0 : 1)
+                .accessibilityHidden(true)
+            ShortDramaProgressSlider(
+                value: Binding(get: { timeline.target ?? timeline.elapsed }, set: onScrub),
+                range: 0...timeline.duration,
+                isEnabled: timeline.canSeek && !timeline.isCommitting,
+                accessibilityLabel: "播放进度",
+                accessibilityValue: "\(playerTime(timeline.target ?? timeline.elapsed)) / \(playerTime(timeline.duration))",
+                onEditingChanged: { editing in
+                    guard editing else { return }
+                    timeline.beginScrubbing()
+                    isScrubbing = timeline.target != nil
+                },
+                onCommit: { value in
+                    onCommit(value)
+                    isScrubbing = false
+                },
+                showsCompactTrack: false,
+                onCancel: {
+                    timeline.cancelScrubbing()
+                    isScrubbing = false
+                }
+            )
+            PlayerTimeLabel(time: timeline.duration)
+                .opacity(isScrubbing ? 0 : 1)
+                .accessibilityHidden(true)
+        }
+        .frame(height: ShortDramaProgressSlider.hitHeight)
+    }
+}
+#endif
+
+private struct ChromeVisibility: ViewModifier {
+    let visible: Bool
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .animation(PlayerChrome.visibilityAnimation(visible, reduceMotion: reduceMotion), value: visible)
+    }
+}

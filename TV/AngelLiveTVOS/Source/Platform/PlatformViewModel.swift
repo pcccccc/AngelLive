@@ -84,7 +84,7 @@ enum TVPlatformIconProvider {
 
     private static let installedTabIconPrefix = "assets/live_card_"
 
-    // FullUI requests share the same in-flight scan and cache missing artwork until a catalog refresh.
+    // Requests share the same in-flight scan and cache missing artwork until a catalog refresh.
     private final class CachedIcon {
         let image: UIImage?
         init(_ image: UIImage?) { self.image = image }

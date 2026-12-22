@@ -18,12 +18,6 @@ func print(_ items: Any..., separator: String = " ", terminator: String = "\n") 
 #endif
 }
 
-
-extension EnvironmentValues {
-    /// Existing player and shared view modifiers inherit the unified tvOS presentation.
-    @Entry var usesFullUI = true
-}
-
 private nonisolated enum TVImageCacheSerializer: CacheSerializer {
     case original
     case thumbnail
@@ -158,7 +152,7 @@ struct SimpleLiveTVOSApp: App {
         Task { await PlaylistSyncService.shared.start() }
         Task {
             await PlatformAppearanceSyncService.shared.start()
-            await PlatformAppearanceSyncService.shared.setFullUIAvailable(true)
+            await PlatformAppearanceSyncService.shared.setSyncAvailable(true)
         }
         let bookmarks = appViewModel.bookmarkService
         Task { await bookmarks.syncFromCloud() }
@@ -202,12 +196,10 @@ struct SimpleLiveTVOSApp: App {
 #if DEBUG
         if let vodDemoSandbox {
             TVVodDemoRootView(appViewModel: appViewModel, sandbox: vodDemoSandbox)
-                .environment(\.usesFullUI, true)
-                .environment(\.tvFullUIBackNavigation, true)
+                .environment(\.tvBackNavigation, true)
         } else if let historyTestContext {
-            TVFullUIHistoryListView(appViewModel: appViewModel, progressStore: historyTestContext.progress)
-                .environment(\.usesFullUI, true)
-                .environment(\.tvFullUIBackNavigation, true)
+            TVHistoryListView(appViewModel: appViewModel, progressStore: historyTestContext.progress)
+                .environment(\.tvBackNavigation, true)
         } else {
             productionRoot
         }
@@ -239,8 +231,7 @@ struct SimpleLiveTVOSApp: App {
                 DeepLinkPlayerView(appViewModel: appViewModel)
                     .preferredColorScheme(.dark)
             }
-            .environment(\.usesFullUI, true)
-            .environment(\.tvFullUIBackNavigation, true)
+            .environment(\.tvBackNavigation, true)
             .preferredColorScheme(.dark)
     }
 }
@@ -274,7 +265,7 @@ private struct TVAppearanceDemoPage: View {
                 .tabItem { Label("收藏", systemImage: "star.fill") }
                 .tag(1)
 
-            TVFullPlatformGrid(
+            TVPlatformGrid(
                 platforms: platforms,
                 catalogRevision: 0,
                 open: { _ in }

@@ -108,7 +108,7 @@ struct TVPlaybackTimelineButton<Control: Hashable>: View {
             TVPlayerTimeline(elapsed: scrub.clock.elapsed, duration: scrub.clock.duration, target: scrub.previewTime,
                              isFocused: focus.wrappedValue == item, timeline: timeline, cues: cues)
         }
-        .buttonStyle(TVFullUIHiddenControlButtonStyle())
+        .buttonStyle(TVHiddenControlButtonStyle())
         .focused(focus, equals: item)
         .focusSection()
         .disabled(disabled)
@@ -118,9 +118,9 @@ struct TVPlaybackTimelineButton<Control: Hashable>: View {
 }
 
 struct TVPlayerTimeline: View {
-    static let height = TVFullUILayout.minControlSize
+    static let height = TVLayout.minControlSize
     static let buttonGap: CGFloat = 13
-    static let bottomInset = TVFullUIPlayerControlMetrics.bottomControlBand
+    static let bottomInset = TVPlayerControlMetrics.bottomControlBand
 
     static func trackHeight(isScrubbing: Bool) -> CGFloat { isScrubbing ? 6 : 4 }
 
@@ -172,7 +172,7 @@ struct TVPlayerTimeline: View {
 
     private func time(_ value: Double) -> some View {
         Text(tvPlayerTimeLabel(value))
-            .font(TVFullUIType.badge.monospacedDigit())
+            .font(TVTypography.badge.monospacedDigit())
             .foregroundStyle(.white)
             .lineLimit(1)
             .fixedSize()

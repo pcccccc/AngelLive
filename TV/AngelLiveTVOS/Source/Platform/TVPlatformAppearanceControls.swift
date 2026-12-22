@@ -41,7 +41,7 @@ struct TVPlatformAppearanceControls: View {
         .onChange(of: focus) { _, focus in
             if focus != nil { onInitialFocus() }
         }
-        .tvFullUIBackCommand(enabled: !confirmsReset) {
+        .tvBackCommand(enabled: !confirmsReset) {
             if selectedPlatform != nil {
                 showGlobalControls()
             } else {
@@ -83,7 +83,7 @@ struct TVPlatformAppearanceControls: View {
                         TVSettingActionRow("返回", symbol: "chevron.backward", action: onClose)
                             .focused($focus, equals: .close)
                     }
-                    .padding(.vertical, TVFullUILayout.verticalSafeArea)
+                    .padding(.vertical, TVLayout.verticalSafeArea)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
                     loadingStatus
@@ -103,7 +103,7 @@ struct TVPlatformAppearanceControls: View {
     private var loadingStatus: some View {
         if store.persistenceFailed {
             Text("无法读取外观设置")
-                .font(TVFullUIType.cardMeta)
+                .font(TVTypography.cardMeta)
                 .foregroundStyle(.secondary)
         } else {
             ProgressView().accessibilityLabel("正在读取外观设置")
@@ -133,7 +133,6 @@ struct TVPlatformAppearanceControls: View {
                     .accessibilityIdentifier("platform.appearance.close")
             }
             .fixedSize()
-            .environment(\.usesFullUI, true)
         }
         .lineLimit(nil)
         .multilineTextAlignment(.leading)
@@ -165,8 +164,8 @@ struct TVPlatformAppearanceControls: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, isSettingsPage ? 0 : rowFocusInset)
-            .padding(.top, isSettingsPage ? TVFullUILayout.verticalSafeArea : 8)
-            .padding(.bottom, isSettingsPage ? TVFullUILayout.verticalSafeArea : 24)
+            .padding(.top, isSettingsPage ? TVLayout.verticalSafeArea : 8)
+            .padding(.bottom, isSettingsPage ? TVLayout.verticalSafeArea : 24)
         }
         .focusSection()
         if isSettingsPage {
@@ -177,7 +176,7 @@ struct TVPlatformAppearanceControls: View {
     }
 
     private func showGlobalControls() {
-        withAnimation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)) {
+        withAnimation(TVMotion.panelSubpage(reduceMotion: reduceMotion)) {
             selectedPlatformID = nil
             showsGlobalControls = true
         }
@@ -269,7 +268,7 @@ struct TVPlatformAppearanceControls: View {
         Menu {
             ForEach(platforms.orderedPlatforms(in: store)) { platform in
                 Button(platform.title) {
-                    withAnimation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion)) {
+                    withAnimation(TVMotion.panelSubpage(reduceMotion: reduceMotion)) {
                         selectedPlatformID = platform.pluginId
                         showsGlobalControls = false
                     }
@@ -412,8 +411,8 @@ struct TVPlatformAppearanceControls: View {
     private func controlGroup<Rows: View>(_ title: Text, @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             title
-                .font(TVFullUIType.groupHeader)
-                .foregroundStyle(TVFullUISurface.groupHeader)
+                .font(TVTypography.groupHeader)
+                .foregroundStyle(TVSurface.groupHeader)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
@@ -509,7 +508,6 @@ struct TVAppearanceControlLabel<Value: View>: View {
     let value: Value
     let hasChevron: Bool
     let layout: Layout
-    @Environment(\.usesFullUI) private var usesFullUI
 
     init(
         _ title: LocalizedStringKey,
@@ -528,15 +526,15 @@ struct TVAppearanceControlLabel<Value: View>: View {
             Text(title)
                 .foregroundStyle(.primary)
             Spacer()
-            if usesFullUI && layout == .settings {
+            if layout == .settings {
                 value
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .lineLimit(2)
             } else {
                 value
-                    .font(layout == .drawer ? TVFullUIType.cardMeta : .system(size: 30))
+                    .font(layout == .drawer ? TVTypography.cardMeta : .system(size: 30))
                     .foregroundStyle(.secondary)
                     .lineLimit(layout == .drawer ? 2 : 1)
             }
@@ -572,8 +570,8 @@ struct TVSettingsPlatformAppearancePreview: View {
     private let referenceWidth: CGFloat = 1920
     private let stageLimit = CGSize(width: 760, height: 460)
     private let stagePadding: CGFloat = 24
-    private let inset = TVFullUILayout.horizontalSafeArea
-    private let spacing = TVFullUILayout.gridCardSpacing
+    private let inset = TVLayout.horizontalSafeArea
+    private let spacing = TVLayout.gridCardSpacing
     private var referenceContentWidth: CGFloat { referenceWidth - 2 * inset }
 
     var body: some View {
@@ -596,7 +594,7 @@ struct TVSettingsPlatformAppearancePreview: View {
                 ProgressView().accessibilityHidden(true)
             }
         }
-        .animation(TVFullUIMotion.detailCrossfade(reduceMotion: reduceMotion), value: snapshot)
+        .animation(TVMotion.detailCrossfade(reduceMotion: reduceMotion), value: snapshot)
     }
 
     private func previewItems() -> [Platformdescription] {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    /// Opted into by the macOS FullUI sheet host, never by a shared view itself.
+    /// Opted into by the macOS settings sheet host, never by a shared view itself.
     @Entry public var usesMacSettingsPresentation = false
     #if os(macOS)
     @Entry public var showsMacSettingsHeaderDivider = true
@@ -101,7 +101,7 @@ private struct MacSettingsPageModifier<Actions: View>: ViewModifier {
 #endif
 
 public extension View {
-    /// Apply at a FullUI sheet boundary, outside its NavigationStack. Each nested
+    /// Apply at a settings sheet boundary, outside its NavigationStack. Each nested
     /// sheet establishes its own close action; pushed pages retain the root action.
     @ViewBuilder
     func macSettingsSheetPresentation(inheriting: Bool = false) -> some View {

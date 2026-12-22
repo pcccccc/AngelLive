@@ -2,7 +2,7 @@
 //  StreamBookmark.swift
 //  AngelLiveCore
 //
-//  网络视频链接收藏模型，用于壳 UI 的收藏管理。
+//  网络视频链接收藏模型。
 //  独立于现有直播间收藏（FavoriteService），使用单独的 CloudKit 表。
 //
 

@@ -3,7 +3,7 @@ import CoreImage.CIFilterBuiltins
 import os
 import UIKit
 
-/// A display-only treatment for FullUI's static hero artwork.
+/// A display-only treatment for static hero artwork.
 /// Kingfisher runs this synchronous processor on its existing background processing queue.
 nonisolated struct TVHomeArtworkProcessor: ImageProcessor, Equatable {
     let pixelSize: CGSize

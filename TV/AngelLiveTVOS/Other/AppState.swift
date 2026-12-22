@@ -19,7 +19,7 @@ enum PluginManagementAutoAction: Equatable, Sendable {
 @Observable
 class AppState {
     /// 与根 Tab 的 tag 对应。搜索和设置只参与“上次所在页”的恢复。
-    private static let fullUITabNames = [
+    private static let tabNames = [
         0: TVStartupTab.favorites.rawValue,
         1: TVStartupTab.platforms.rawValue,
         2: "search",
@@ -74,7 +74,7 @@ class AppState {
         remoteInputService.start()
         refreshCapabilities()
         if capabilities.hasAnyPlayableSource {
-            let preferred = fullUIStartupSelection()
+            let preferred = startupSelection()
             selection = preferred == 4 && !capabilities.hasInstalledPlugins ? 1 : preferred
         } else {
             selection = 1
@@ -85,7 +85,7 @@ class AppState {
     }
 
     // 旧版关闭推荐时默认打开收藏。启动、选择器和摘要都读取同一个有效值。
-    var fullUIStartupTab: TVStartupTab {
+    var startupTab: TVStartupTab {
         let preference = generalSettingsViewModel.tvStartupTab
         if UserDefaults.shared.object(forKey: GeneralSettingModel.tvStartupTabKey) == nil,
            UserDefaults.standard.object(forKey: "SimpleLive.Setting.ShowHomeRecommendation") as? Bool == false {
@@ -98,14 +98,14 @@ class AppState {
         return preference
     }
 
-    private func fullUIStartupSelection() -> Int {
-        let startup = fullUIStartupTab
+    private func startupSelection() -> Int {
+        let startup = startupTab
         let name = startup == .lastVisited ? generalSettingsViewModel.tvLastVisitedTabRawValue : startup.rawValue
-        return Self.fullUITabNames.first { $0.value == name }?.key ?? 4
+        return Self.tabNames.first { $0.value == name }?.key ?? 4
     }
 
-    func rememberFullUITab(_ selection: Int) {
-        guard let name = Self.fullUITabNames[selection],
+    func rememberTab(_ selection: Int) {
+        guard let name = Self.tabNames[selection],
               generalSettingsViewModel.tvLastVisitedTabRawValue != name else { return }
         generalSettingsViewModel.tvLastVisitedTabRawValue = name
     }

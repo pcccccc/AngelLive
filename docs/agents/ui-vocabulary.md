@@ -43,7 +43,7 @@
 | Accent（强调色） | 只用在可交互或需要强调的元素上 | 一屏内强调色少量出现；不给普通文字或装饰涂强调色 |
 | Contrast（对比度） | 前景和背景可区分 | 深色和浅色模式都要检查；图片或视频上的文字必须有 Scrim |
 | Scrim（遮罩） | 叠在图片或视频上、保证文字可读的渐变或暗层 | 项目参照：`TVHomeHeroScrim`、`PlatformAppearanceCard` 的 scrim；用 `LinearGradient`，只覆盖文字所在区域 |
-| Edge Fade（边缘渐隐） | 可滚动区域边缘的淡出，提示还有内容 | iOS 26 用 `.scrollEdgeEffectStyle`（参照 `iOS/AngelLive/AngelLive/FullUI/Components/FullUINavigationStyle.swift`）；旧系统用 `.mask(LinearGradient)`，不用硬切 |
+| Edge Fade（边缘渐隐） | 可滚动区域边缘的淡出，提示还有内容 | iOS 26 用 `.scrollEdgeEffectStyle`（参照 `iOS/AngelLive/AngelLive/Components/AppNavigationStyle.swift`）；旧系统用 `.mask(LinearGradient)`，不用硬切 |
 | Border Radius（圆角） | 容器圆角 | 用 `RoundedRectangle(cornerRadius:style: .continuous)`，同类卡片用同一个值 |
 | Concentric Radius（同心圆角） | 嵌套圆角的内角 = 外角 − 内边距 | 封面放在卡片里时按此公式计算；iOS 26 可用 `ConcentricRectangle`（需加可用性判断） |
 | Nested Cards（卡片套卡片） | 容器里再套带背景的容器 | 默认禁止；需要分组时用留白或分区标题 |

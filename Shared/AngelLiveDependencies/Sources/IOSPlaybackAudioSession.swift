@@ -55,8 +55,8 @@ public final class PlaybackAudioSessionCoordinator {
     }
     #endif
 
-    public func configureForLaunch(isFullUI: Bool, mixWithOthers: Bool) {
-        let shouldMix = isFullUI && mixWithOthers
+    public func configureForLaunch(allowsMixing: Bool, mixWithOthers: Bool) {
+        let shouldMix = allowsMixing && mixWithOthers
         if (try? backend.applyLaunchCategory(mixWithOthers: shouldMix)) != nil {
             needsExclusiveRestoration = shouldMix
         }
@@ -96,14 +96,14 @@ public final class PlaybackAudioSessionCoordinator {
         try? backend.applyPlaybackCategory(mixWithOthers: true, activate: false)
     }
 
-    /// The last plugin can be removed without relaunching the app.
-    public func restoreExclusiveCategoryAfterFullUI() {
+    /// Restore exclusive playback without activating the session or priming the player.
+    public func restoreExclusiveCategory() {
         mixingSurfaceID = nil
         guard needsExclusiveRestoration else { return }
         if hasPrimedPlayerAudioSession {
             applyForPlayback(mixWithOthers: false, activate: false)
         } else {
-            configureForLaunch(isFullUI: false, mixWithOthers: false)
+            configureForLaunch(allowsMixing: false, mixWithOthers: false)
         }
     }
 

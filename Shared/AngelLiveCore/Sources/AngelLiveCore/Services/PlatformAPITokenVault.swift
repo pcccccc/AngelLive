@@ -66,7 +66,7 @@ enum APITokenError: Error, LocalizedError {
 actor PlatformAPITokenVault {
     static let shared = PlatformAPITokenVault(
         storage: APITokenKeychain(),
-        hostPolicy: { PlatformAPICredentialHostPolicy.shared.isFullUI }
+        hostPolicy: { PlatformAPICredentialHostPolicy.shared.allowsPluginCredentials }
     )
     nonisolated let deviceAuth: PlatformDeviceAuthCoordinator
     struct Record: Codable, Sendable {
@@ -138,7 +138,7 @@ actor PlatformAPITokenVault {
     private let storage: any APITokenStorage
     private var generations: [String: UUID] = [:]
     private var runtimes: [String: [ObjectIdentifier: JSRuntime]] = [:]
-    private var fullUIConsumers: Set<UUID> = []
+    private var activeConsumers: Set<UUID> = []
     private let hostPolicy: @MainActor @Sendable () -> Bool
     // A rotated single-use refresh token must never fall back to the disk record.
     private var pendingRotations: [String: Record] = [:]
@@ -153,11 +153,11 @@ actor PlatformAPITokenVault {
         self.hostPolicy = hostPolicy
     }
 
-    func activate(_ consumer: UUID) { fullUIConsumers.insert(consumer) }
-    func deactivate(_ consumer: UUID) { fullUIConsumers.remove(consumer) }
+    func activate(_ consumer: UUID) { activeConsumers.insert(consumer) }
+    func deactivate(_ consumer: UUID) { activeConsumers.remove(consumer) }
     var isEnabled: Bool {
         get async {
-            if !fullUIConsumers.isEmpty { return true }
+            if !activeConsumers.isEmpty { return true }
             return await hostPolicy()
         }
     }
@@ -223,13 +223,13 @@ actor PlatformAPITokenVault {
     }
 }
 
-/// Host mode is known before browsing views mount. Only the three hosts' root
-/// catalog services opt in; ShellUI, extensions and standalone managers default off.
+/// The host's root catalog service sets this policy before browsing views mount.
+/// Without installed JS plugins, credential access stays disabled by default.
 /// Request tasks await this policy without delaying cached or local UI.
 @MainActor
 final class PlatformAPICredentialHostPolicy {
     static let shared = PlatformAPICredentialHostPolicy()
-    private(set) var isFullUI = false
+    private(set) var allowsPluginCredentials = false
     private var isInitialized = false
 
     func initializeIfNeeded(hasInstalledPlugins: @autoclosure () -> Bool) {
@@ -238,7 +238,7 @@ final class PlatformAPICredentialHostPolicy {
     }
 
     func update(hasInstalledPlugins: Bool) {
-        isFullUI = hasInstalledPlugins
+        allowsPluginCredentials = hasInstalledPlugins
         isInitialized = true
     }
 }

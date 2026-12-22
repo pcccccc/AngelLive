@@ -4,7 +4,7 @@
 
 ## 功能特性
 
-- ✅ 跨平台支持（iOS 15+、macOS 12+、tvOS 15+）
+- ✅ 跨平台支持（iOS 17+、macOS 15+、tvOS 17+）
 - ✅ 自动适配深色模式
 - ✅ 类型安全的资源访问
 - ✅ SwiftUI 和 UIKit/AppKit 双支持
@@ -103,7 +103,8 @@ SharedAssets/
 └── Sources/
     └── SharedAssets/
         ├── SharedAssets.swift          # 资源访问器
-        ├── ArcSpinner.swift           # FullUI 加载样式
+        ├── AppEmptyStateView.swift    # 空状态、背景类型和设置行图标
+        ├── ArcSpinner.swift           # 共享加载样式
         ├── ArcRefreshControlDecoration.swift # iOS 原生刷新装饰
         └── Resources/
             └── Assets.xcassets/         # 资源文件
@@ -117,21 +118,23 @@ SharedAssets/
 - 使用 `.module` bundle 来访问 package 中的资源
 - 颜色和图片支持自动适配深色模式
 
-## FullUI loading
+## 空状态和设置行图标
+
+`AppEmptyStateView` 在三端共用。通过 `AppEmptySurface` 选择页面、浮层、卡片、紧凑卡片或深色媒体背景。设置行使用 `SettingRowKubaiIcon`。
+
+## Shared loading style
 
 `ArcSpinner(size:lineWidth:)` is the existing player arc: `Circle.trim(0...0.22)`,
 round stroke caps, 0.95 seconds per revolution. It inherits `.tint` at 90% opacity.
 Player callers preserve their existing dimensions: iOS 42/1.8, macOS 34/1.5,
 tvOS 64/2.5, with `.tint(.white)`. Reduce Motion presents a static arc.
 
-Install `.fullUIArcLoadingStyle(isEnabled: isFullUI)` outside the scene's
-presentation modifiers. Keep the modifier present when the mode changes: the
-style invokes the native default renderer when disabled, without replacing the
-host content. Ordinary indeterminate `ProgressView` uses the environment's
-control size; explicit `size` / `lineWidth` parameters are available for player
-and other established layouts. Labels and current-value labels are retained.
-Determinate progress is rendered by `LinearProgressViewStyle`, not by an arc.
-Independent UIKit hosting roots require their own opt-in installation.
+Install `.arcLoadingStyle()` outside the scene's presentation modifiers and
+on any independent UIKit hosting roots that use this style. To switch styles
+without replacing the host content, pass `isEnabled: false` for the native
+default renderer. Indeterminate `ProgressView` uses the environment's control
+size unless you supply `size` and `lineWidth`. Labels and current-value labels
+are retained. Determinate progress uses `LinearProgressViewStyle`.
 
 Visual acceptance must use new builds for each affected host:
 
@@ -142,9 +145,8 @@ Visual acceptance must use new builds for each affected host:
 - Check inherited tint in light/dark appearance, labelled and unlabelled loading,
   VoiceOver labels and current values, and stationary arcs with Reduce Motion.
 - Verify determinate bars, numeric progress and labels remain native.
-- Toggle the FullUI gate without losing navigation/selection state; disabled
-  mode must render the native style. Explicit descendant styles override the
-  environment and must be audited at their call sites.
+- Toggle `isEnabled` and check that navigation and selection survive the
+  change. Verify that explicit descendant styles still take precedence.
 
 A `ProgressViewStyle` does not restyle `UIRefreshControl`, SwiftUI's platform
 refresh indicator, `UIActivityIndicatorView`, or indicators owned by third-party
@@ -160,26 +162,20 @@ pull reveals a stationary arc and refreshing rotates it, respecting Reduce
 Motion. The decoration retains/restores the original tint and leaves actions,
 refresh state, insets and accessibility to the native control.
 
-The iOS FullUI `FullUIArcRefreshIndicator` probe is placed inside the three
-actual ScrollView/List content trees. It uses only the nearest ancestor
-UIScrollView and its public `refreshControl`, rechecks during view updates,
-layout and content-offset changes, and makes one deferred attachment attempt.
-It never scans a window, uses private class names, replaces native targets, or
-polls indefinitely. Disabling the mode gate or unloading the probe detaches the
-decoration and restores tint. Existing refresh closures and the home release
-gate remain in charge of refresh timing.
+On iOS, the home and category scroll views embed `ArcRefreshIndicator`.
+The probe attaches to the nearest ancestor `UIScrollView` using its public
+`refreshControl`. It checks again during view updates, layout and content-offset
+changes and makes one deferred attachment attempt. Detaching the probe restores
+the original tint. The refresh closures and home release gate own refresh timing.
 
-UIKit room lists attach the same decoration. Favorites already suppress the
-native spinner and present their own synchronization progress; no second
-indicator is added there. The plugin-management list's probe uses the dynamic
-FullUI gate because that page is also reachable from ShellUI.
+Plugin management uses SwiftUI `.refreshable`. Refreshable UIKit room lists use
+the native `UIRefreshControl`. Favorites hide its spinner and display their own
+sync progress.
 
-Required native-refresh verification: first pull and repeated pulls on home,
-category, plugin management, and UIKit room lists; cancelled pull before the
-threshold; async completion/error; leaving/reentering while refreshing; light
-and dark tint; Reduce Motion; dynamic FullUI-to-ShellUI gate with tint restoration;
-and no duplicate indicator or lost refresh action. These are runtime checks,
-not established by source inspection.
+Verify first and repeated pulls, cancellation before the threshold, successful
+and failed refreshes, and leaving and returning during a refresh. Check light and
+dark tint, Reduce Motion, tint restoration on detach and a single refresh action
+per pull on a new build.
 
 macOS PlatformDetailView also uses SwiftUI `.refreshable`. Its host-generated
 indicator is not an explicit ProgressView call site, and the public

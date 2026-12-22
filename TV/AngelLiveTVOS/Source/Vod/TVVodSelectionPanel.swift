@@ -57,7 +57,7 @@ extension TVEpisodePanelRows {
             ))
             Spacer(minLength: 0)
         }
-        .animation(TVFullUIMotion.panelSubpage(reduceMotion: reduceMotion), value: page)
+        .animation(TVMotion.panelSubpage(reduceMotion: reduceMotion), value: page)
         .tvPlayerPanelSurface()
     }
 
@@ -93,10 +93,10 @@ extension TVEpisodePanelRows {
                     Spacer(minLength: 8)
                     if let timer = sleepTimer.wrappedValue {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            Text(timer.remainingTime).font(TVFullUIType.cardMeta).monospacedDigit()
+                            Text(timer.remainingTime).font(TVTypography.cardMeta).monospacedDigit()
                         }
                     }
-                    Image(systemName: "chevron.forward").font(TVFullUIType.badge).accessibilityHidden(true)
+                    Image(systemName: "chevron.forward").font(TVTypography.badge).accessibilityHidden(true)
                 }
             }
             TVPlayerAudioRouteRow()
@@ -110,7 +110,7 @@ extension TVEpisodePanelRows {
     }
 
     func heading(_ title: String) -> some View {
-        Text(title).font(TVFullUIType.badge)
+        Text(title).font(TVTypography.badge)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 20).padding(.top, 16)
             .accessibilityAddTraits(.isHeader)
@@ -124,7 +124,7 @@ extension TVEpisodePanelRows {
                 Spacer(minLength: 0)
                 if let lockTitle { TVPlayerLockBadge(title: lockTitle) }
                 if opensPage {
-                    Image(systemName: "chevron.forward").font(TVFullUIType.badge).accessibilityHidden(true)
+                    Image(systemName: "chevron.forward").font(TVTypography.badge).accessibilityHidden(true)
                 }
             }
         }
@@ -137,7 +137,7 @@ extension TVEpisodePanelRows {
                 label()
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(TVFullUIType.badge)
+                        .font(TVTypography.badge)
                         .foregroundStyle(Color.accentColor)
                         .accessibilityHidden(true)
                 }
@@ -162,12 +162,12 @@ private struct TVEpisodeRowStyle: ButtonStyle {
             .font(.system(size: 28, weight: focused || selected ? .semibold : .regular))
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
-            .frame(maxWidth: .infinity, minHeight: TVFullUILayout.defaultControlHeight, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: TVLayout.defaultControlHeight, alignment: .leading)
             .contentShape(Rectangle())
             .tvPanelRowHighlight(focused, isSelected: selected)
             .scaleEffect(!reduceMotion && focused ? 1.02 : 1)
             .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.35)
-            .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+            .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: focused)
     }
 }
 
@@ -180,7 +180,7 @@ private struct TVEpisodeAutoplayStyle: ToggleStyle, TVEpisodePanelRows {
             HStack {
                 configuration.label
                 Spacer(minLength: 8)
-                Text(configuration.isOn ? "已开启" : "已关闭").font(TVFullUIType.cardMeta)
+                Text(configuration.isOn ? "已开启" : "已关闭").font(TVTypography.cardMeta)
             }
         }
         .accessibilityAddTraits(.isToggle)
@@ -323,7 +323,7 @@ struct TVVodSelectionPanel: View, TVEpisodePanelRows {
                     }
                 }
             } else {
-                FullUIEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无可播放剧集")
+                AppEmptyStateView(icon: .film, tone: .neutral, surface: .overlay, title: "暂无可播放剧集")
             }
         }
     }
@@ -338,7 +338,7 @@ struct TVVodSelectionPanel: View, TVEpisodePanelRows {
             subtitleGroup("外挂字幕", tracks: controller.subtitleTracks.filter(\.isExternal))
             if controller.subtitleTracks.contains(where: { $0.format == .ass }) {
                 Text("ASS 字幕的部分定位和样式可能因播放内核而异。")
-                    .font(TVFullUIType.cardMeta).foregroundStyle(.secondary)
+                    .font(TVTypography.cardMeta).foregroundStyle(.secondary)
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
             if !controller.subtitleTracks.isEmpty {

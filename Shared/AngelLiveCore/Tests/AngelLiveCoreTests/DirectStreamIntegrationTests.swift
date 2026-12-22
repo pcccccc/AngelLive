@@ -93,11 +93,11 @@ struct DirectStreamIntegrationTests {
             initializeHostPolicy: { policy.initializeIfNeeded(hasInstalledPlugins: $0) },
             updateHostPolicy: { policy.update(hasInstalledPlugins: $0) }
         )
-        #expect(!policy.isFullUI)
+        #expect(!policy.allowsPluginCredentials)
         await availability.checkAvailability()
         #expect(availability.installedPluginIds.isEmpty)
         #expect(!availability.hasAvailablePlugins)
-        #expect(!policy.isFullUI)
+        #expect(!policy.allowsPluginCredentials)
     }
 
     @Test("Native cards use fallback artwork and stay out of theme archives")

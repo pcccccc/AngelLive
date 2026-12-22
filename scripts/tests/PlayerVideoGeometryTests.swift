@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-// Compile alongside the real FullUI geometry source without player dependencies.
+// Compile alongside the iOS player's geometry source without player dependencies.
 @main
 enum PlayerVideoGeometryTests {
     static func main() {

@@ -27,12 +27,12 @@ struct LiveCardView: View {
     // LiveModel 的相等判断只比较房间身份。收藏数据版本作为独立输入，
     // 让同一房间的新封面、标题等内容触发视图更新，不重建卡片或焦点状态。
     var contentRevision: Int = 0
-    var cardWidth: CGFloat = TVFullUILayout.gridCardWidth
-    var coverHeight: CGFloat = TVFullUILayout.roomCoverHeight(for: TVFullUILayout.gridCardWidth)
+    var cardWidth: CGFloat = TVLayout.gridCardWidth
+    var coverHeight: CGFloat = TVLayout.roomCoverHeight(for: TVLayout.gridCardWidth)
     var showsPinAction = false
     var homeSelection: (@MainActor () -> Void)? = nil
     var onCoverPresentationChange: (@MainActor (Bool) -> Void)? = nil
-    /// FullUI history owns selection and deletion by stable record identity.
+    /// History owns selection and deletion by stable record identity.
     var historySelection: (() -> Void)? = nil
     var historyDeletion: (() -> Void)? = nil
     var historyFocusID: String? = nil
@@ -77,12 +77,12 @@ struct LiveCardView: View {
 
     var body: some View {
         if let room = displayedRoom {
-            VStack(alignment: .leading, spacing: TVFullUILayout.roomInfoSpacing) {
+            VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
                 coverSection(currentLiveModel: room)
                 streamerInfoSection(currentLiveModel: room)
             }
             .frame(width: cardWidth)
-            .frame(minHeight: coverHeight + TVFullUILayout.roomInfoHeight, alignment: .top)
+            .frame(minHeight: coverHeight + TVLayout.roomInfoHeight, alignment: .top)
             .onChange(of: room) { cancelPlaybackCheck() }
             .onChange(of: room.userId) { cancelPlaybackCheck() }
             .onChange(of: scenePhase) { _, phase in
@@ -131,7 +131,7 @@ struct LiveCardView: View {
     // MARK: - 封面区域
     @ViewBuilder
     private func coverSection(currentLiveModel: LiveModel) -> some View {
-        let shape = RoundedRectangle(cornerRadius: TVFullUILayout.roomCoverRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: TVLayout.roomCoverRadius, style: .continuous)
         Button {
             enterDetailRoom(currentLiveModel)
         } label: {
@@ -251,15 +251,15 @@ struct LiveCardView: View {
     private func streamerInfoSection(currentLiveModel: LiveModel) -> some View {
         let isDirect = DirectStreamPlatformIdentity.isDirectStream(currentLiveModel.liveType)
         let isPlaylist = PlaylistPlatformIdentity.isPlaylist(currentLiveModel.liveType)
-        let avatarSize = TVFullUILayout.roomAvatarSize
-        HStack(spacing: TVFullUILayout.roomAvatarSpacing) {
+        let avatarSize = TVLayout.roomAvatarSize
+        HStack(spacing: TVLayout.roomAvatarSpacing) {
             // 主播头像
             Group {
                 if isDirect {
                     Circle().fill(.quaternary)
                         .overlay {
                             Image(systemName: TVPlatformIconProvider.directStreamSymbol)
-                                .font(TVFullUIType.cardMeta)
+                                .font(TVTypography.cardMeta)
                                 .accessibilityHidden(true)
                         }
                 } else if isPlaylist {
@@ -291,9 +291,9 @@ struct LiveCardView: View {
                 Circle().strokeBorder(.white.opacity(isFocused ? 0.8 : 0), lineWidth: 1 / max(1, displayScale))
             }
 
-            VStack(alignment: .leading, spacing: TVFullUILayout.roomTitleSpacing) {
+            VStack(alignment: .leading, spacing: TVLayout.roomTitleSpacing) {
                 Text(verbatim: isPlaylist || isDirect ? currentLiveModel.roomTitle.orDash : currentLiveModel.userName.orDash)
-                    .font(TVFullUIType.cardTitle)
+                    .font(TVTypography.cardTitle)
                     .opacity(isFocused ? 1 : 0.88)
                     .lineLimit(1)
                 Group {
@@ -307,15 +307,15 @@ struct LiveCardView: View {
                         Text(currentLiveModel.roomTitle.orDash)
                     }
                 }
-                .font(historySelection != nil ? TVFullUIType.cardMeta.monospacedDigit() : TVFullUIType.cardMeta)
+                .font(historySelection != nil ? TVTypography.cardMeta.monospacedDigit() : TVTypography.cardMeta)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
-        .offset(y: isFocused && !reduceMotion ? TVFullUILayout.roomFocusOffset : 0)
-        .padding(.bottom, TVFullUILayout.roomFocusOffset)
-        .animation(TVFullUIMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+        .offset(y: isFocused && !reduceMotion ? TVLayout.roomFocusOffset : 0)
+        .padding(.bottom, TVLayout.roomFocusOffset)
+        .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
     }
 
     // MARK: - 播放列表台标
@@ -381,14 +381,14 @@ struct LiveCardView: View {
         HStack(alignment: .top, spacing: 8) {
             if showsPinAction, room.pinnedAt != nil {
                 Image(systemName: "pin.fill")
-                    .font(TVFullUIType.badge)
+                    .font(TVTypography.badge)
                     .frame(width: 40, height: 40)
                     .background(.black.opacity(0.58), in: Circle())
                     .accessibilityLabel("已置顶")
             }
             if showsPlatformBadge, isMixedPlatformList, room.liveType != .placeholder {
                 Text(LiveParseTools.getLivePlatformName(room.liveType))
-                    .font(TVFullUIType.cardMeta)
+                    .font(TVTypography.cardMeta)
                     .lineLimit(1)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
@@ -406,7 +406,7 @@ struct LiveCardView: View {
             Image(systemName: "eye.fill")
                 .font(.system(size: 16))
             Text(count.formatWatchedCount())
-                .font(TVFullUIType.cardMeta.monospacedDigit())
+                .font(TVTypography.cardMeta.monospacedDigit())
                 .lineLimit(1)
         }
         .foregroundStyle(.white)

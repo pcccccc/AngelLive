@@ -115,7 +115,7 @@ struct FavoriteSyncRaceTests {
         let coordinator = fixture.coordinator(executor: executor)
         coordinator.startFavoriteSyncIfNeeded()
         await coordinator.resumePendingOperations()
-        #expect(!coordinator.isFullUIEnabled)
+        #expect(!coordinator.isPluginSyncEnabled)
         try coordinator.enqueuePluginSources(revision: 1, digest: "fixture")
         #expect(throws: SyncError.self) {
             try coordinator.enqueueCredentialUpload(
@@ -143,7 +143,7 @@ struct FavoriteSyncRaceTests {
         #expect(model.isFavorited(room: room))
         try await model.removeFavoriteRoom(room: room)
         #expect(!model.isFavorited(room: room))
-        #expect(!coordinator.isFullUIEnabled)
+        #expect(!coordinator.isPluginSyncEnabled)
         try await coordinator.flush()
     }
 
@@ -167,7 +167,7 @@ struct FavoriteSyncRaceTests {
         let offline = FavoriteRetryProbe()
         offline.offline = true
         let first = fixture.coordinator(executor: offline)
-        first.setFullUIEnabled(true)
+        first.setPluginSyncEnabled(true)
         await first.resumePendingOperations()
         let recorded = try await first.recordFavoriteRemoval(Self.room("offline"))
         let revision = try #require(recorded)
@@ -178,12 +178,12 @@ struct FavoriteSyncRaceTests {
         #expect(pending.attempt == 1)
         let intents = first.favoriteRemovalsForTesting()
         fixture.model(coordinator: first).favoriteICloudSyncEnabled = false
-        first.setFullUIEnabled(false)
+        first.setPluginSyncEnabled(false)
 
         let online = FavoriteRetryProbe()
         let restored = fixture.coordinator(executor: online, now: pending.notBefore)
-        defer { restored.setFullUIEnabled(false) }
-        restored.setFullUIEnabled(true)
+        defer { restored.setPluginSyncEnabled(false) }
+        restored.setPluginSyncEnabled(true)
         await restored.resumePendingOperations()
         try restored.enqueuePluginSources(revision: 1, digest: "fixture-digest")
         let other = try #require(restored.pendingMetadataForTesting().first { $0.domain == .pluginSources })
@@ -211,9 +211,9 @@ struct FavoriteSyncRaceTests {
         defer { fixture.cleanUp() }
         let executor = FavoriteRetryProbe()
         let coordinator = fixture.coordinator(executor: executor)
-        defer { coordinator.setFullUIEnabled(false) }
+        defer { coordinator.setPluginSyncEnabled(false) }
         let model = fixture.model(coordinator: coordinator)
-        coordinator.setFullUIEnabled(true)
+        coordinator.setPluginSyncEnabled(true)
         await coordinator.resumePendingOperations()
         let recorded = try await coordinator.recordFavoriteRemoval(Self.room("pending"))
         let revision = try #require(recorded)
@@ -340,8 +340,8 @@ struct FavoriteSyncRaceTests {
         let fixture = try FavoriteRetryFixture()
         defer { fixture.cleanUp() }
         let coordinator = fixture.coordinator(executor: FavoriteRetryProbe())
-        coordinator.setFullUIEnabled(true)
-        defer { coordinator.setFullUIEnabled(false) }
+        coordinator.setPluginSyncEnabled(true)
+        defer { coordinator.setPluginSyncEnabled(false) }
         await coordinator.resumePendingOperations()
         let store = FavoriteLocalStore(directory: fixture.directory)
         let model = AppFavoriteModel(defaults: fixture.defaults, localStore: store, retryCoordinator: coordinator)

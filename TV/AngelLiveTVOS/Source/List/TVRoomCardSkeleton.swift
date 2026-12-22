@@ -2,37 +2,32 @@ import SwiftUI
 import AngelLiveDependencies
 
 struct TVRoomCardSkeleton: View {
-    @Environment(\.usesFullUI) private var usesFullUI
     var fill: Color = Color.gray.opacity(0.3)
-    var cardWidth: CGFloat = TVFullUILayout.gridCardWidth
+    var cardWidth: CGFloat = TVLayout.gridCardWidth
     var coverHeight: CGFloat?
     var cardHeight: CGFloat?
 
     var body: some View {
-        if usesFullUI {
-            let height = coverHeight ?? TVFullUILayout.roomCoverHeight(for: cardWidth)
-            VStack(alignment: .leading, spacing: TVFullUILayout.roomInfoSpacing) {
-                RoundedRectangle(cornerRadius: TVFullUILayout.roomCoverRadius, style: .continuous)
-                    .fill(fill)
-                    .frame(width: cardWidth, height: height)
+        let height = coverHeight ?? TVLayout.roomCoverHeight(for: cardWidth)
+        VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
+            RoundedRectangle(cornerRadius: TVLayout.roomCoverRadius, style: .continuous)
+                .fill(fill)
+                .frame(width: cardWidth, height: height)
 
-                HStack(spacing: TVFullUILayout.roomAvatarSpacing) {
-                    Circle()
-                        .fill(fill)
-                        .frame(width: TVFullUILayout.roomAvatarSize, height: TVFullUILayout.roomAvatarSize)
-                    VStack(alignment: .leading, spacing: TVFullUILayout.roomTitleSpacing) {
-                        textLine(font: TVFullUIType.cardTitle, width: 160, height: 20)
-                        textLine(font: TVFullUIType.cardMeta, width: 220, height: 15)
-                    }
+            HStack(spacing: TVLayout.roomAvatarSpacing) {
+                Circle()
+                    .fill(fill)
+                    .frame(width: TVLayout.roomAvatarSize, height: TVLayout.roomAvatarSize)
+                VStack(alignment: .leading, spacing: TVLayout.roomTitleSpacing) {
+                    textLine(font: TVTypography.cardTitle, width: 160, height: 20)
+                    textLine(font: TVTypography.cardMeta, width: 220, height: 15)
                 }
-                .padding(.bottom, TVFullUILayout.roomFocusOffset)
             }
-            .frame(width: cardWidth, alignment: .leading)
-            .frame(minHeight: cardHeight ?? (height + TVFullUILayout.roomInfoHeight), alignment: .top)
-            .accessibilityHidden(true)
-        } else {
-            legacyCard
+            .padding(.bottom, TVLayout.roomFocusOffset)
         }
+        .frame(width: cardWidth, alignment: .leading)
+        .frame(minHeight: cardHeight ?? (height + TVLayout.roomInfoHeight), alignment: .top)
+        .accessibilityHidden(true)
     }
 
     /// 占位条居于真实文字的行框内，头像也按两行文字的总高度居中。
@@ -48,41 +43,15 @@ struct TVRoomCardSkeleton: View {
                     .frame(height: height)
             }
     }
-
-    private var legacyCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(fill)
-                .frame(width: 370, height: 210)
-
-            HStack(spacing: 12) {
-                Circle()
-                    .fill(fill)
-                    .frame(width: 44, height: 44)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(fill)
-                        .frame(width: 160, height: 20)
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(fill)
-                        .frame(width: 220, height: 15)
-                }
-            }
-        }
-        .padding(.top, 8)
-        .frame(width: 370, height: 280, alignment: .top)
-        .accessibilityHidden(true)
-    }
 }
 
 struct TVRoomSkeletonGrid: View {
     var columns = Array(
-        repeating: GridItem(.fixed(TVFullUILayout.gridCardWidth), spacing: TVFullUILayout.gridCardSpacing),
-        count: TVFullUILayout.gridColumns
+        repeating: GridItem(.fixed(TVLayout.gridCardWidth), spacing: TVLayout.gridCardSpacing),
+        count: TVLayout.gridColumns
     )
-    var spacing: CGFloat = TVFullUILayout.gridCardSpacing
-    var cardWidth: CGFloat = TVFullUILayout.gridCardWidth
+    var spacing: CGFloat = TVLayout.gridCardSpacing
+    var cardWidth: CGFloat = TVLayout.gridCardWidth
     var coverHeight: CGFloat?
     var cardHeight: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

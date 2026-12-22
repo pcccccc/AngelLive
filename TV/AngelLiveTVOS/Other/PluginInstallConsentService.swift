@@ -22,36 +22,36 @@ final class PluginInstallConsentService: PluginInstallConsentRequesting {
     private var continuation: CheckedContinuation<Bool, Never>?
 
     // Batch child tasks inherit the presentation that started the download.
-    @TaskLocal private static var fullUIPresenter: PluginInstallConsentService?
-    @ObservationIgnored private var fullUIPresentationEnded = false
-    @ObservationIgnored private var fullUIOperations: [UUID: Task<Void, Never>] = [:]
+    @TaskLocal private static var consentPresenter: PluginInstallConsentService?
+    @ObservationIgnored private var presentationEnded = false
+    @ObservationIgnored private var operations: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var pendingRequestID: UUID?
 
     nonisolated init() {}
 
-    func startFullUIOperation(_ operation: @escaping @MainActor () async -> Void) {
-        guard !fullUIPresentationEnded else { return }
+    func startOperation(_ operation: @escaping @MainActor () async -> Void) {
+        guard !presentationEnded else { return }
         let id = UUID()
-        fullUIOperations[id] = Task {
-            defer { fullUIOperations[id] = nil }
+        operations[id] = Task {
+            defer { operations[id] = nil }
             guard !Task.isCancelled else { return }
-            await Self.$fullUIPresenter.withValue(self) { await operation() }
+            await Self.$consentPresenter.withValue(self) { await operation() }
         }
     }
 
-    func endFullUIPresentation() {
-        guard !fullUIPresentationEnded else { return }
-        fullUIPresentationEnded = true
-        cancelFullUIOperations()
+    func endPresentation() {
+        guard !presentationEnded else { return }
+        presentationEnded = true
+        cancelOperations()
     }
 
-    func cancelFullUIOperations() {
-        for operation in fullUIOperations.values { operation.cancel() }
+    func cancelOperations() {
+        for operation in operations.values { operation.cancel() }
         if continuation != nil { resolve(false) }
     }
 
     func requestConsent(reason: PluginInstallConsentReason) async -> Bool {
-        guard let presenter = Self.fullUIPresenter else {
+        guard let presenter = Self.consentPresenter else {
             return await present(reason: reason)
         }
         let id = UUID()
@@ -67,7 +67,7 @@ final class PluginInstallConsentService: PluginInstallConsentRequesting {
 
     private func present(reason: PluginInstallConsentReason, id: UUID? = nil) async -> Bool {
         await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            if id != nil && (fullUIPresentationEnded || Task.isCancelled) {
+            if id != nil && (presentationEnded || Task.isCancelled) {
                 cont.resume(returning: false)
                 return
             }

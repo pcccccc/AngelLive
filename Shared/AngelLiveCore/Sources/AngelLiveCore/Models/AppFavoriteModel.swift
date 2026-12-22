@@ -257,7 +257,7 @@ public final class AppFavoriteModel {
     @MainActor
     private var prioritizesPinnedLive: Bool {
         #if os(tvOS)
-        favoriteRetryCoordinator?.isFullUIEnabled == true || roomList.contains {
+        favoriteRetryCoordinator?.isPluginSyncEnabled == true || roomList.contains {
             DirectStreamPlatformIdentity.isDirectStream($0.liveType) || PlaylistPlatformIdentity.isPlaylist($0.liveType)
         }
         #else

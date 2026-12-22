@@ -202,7 +202,7 @@ struct PlatformDeviceAuthTests {
         #expect(try await fixture.vault.record(pluginId: fixture.id)?.deviceCredential?.accessToken == "previous-access")
     }
 
-    @Test func deviceRecordsDoNotEnableShellAuthentication() async throws {
+    @Test func deviceRecordsDoNotEnableAuthenticationWithoutOptIn() async throws {
         let fixture = try DeviceAuthFixture()
         defer { fixture.remove() }
         try await fixture.store(expiry: 2010)
