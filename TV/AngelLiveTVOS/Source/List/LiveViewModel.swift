@@ -190,7 +190,7 @@ class LiveViewModel {
     func refreshDisplayedRooms() {
         guard roomListType == .live, !isLoading else { return }
         if let key = displayedCategoryKey {
-            startCategoryLoad(key: key, refresh: true)
+            startCategoryLoad(key: key, refresh: true, force: true)
             return
         }
 
@@ -240,7 +240,14 @@ class LiveViewModel {
         }
         ensureCategoryModel(key: key, parent: parent, subIndex: subIndex)
         displayedCategoryKey = key
-        startCategoryLoad(key: key, refresh: true)
+        if let cached = categoryModels[key], cached.isCacheFresh {
+            roomList = cached.rooms
+            hasError = false
+            currentError = nil
+            isLoading = false
+            return true
+        }
+        startCategoryLoad(key: key, refresh: true, force: false)
         return true
     }
 
@@ -426,8 +433,12 @@ class LiveViewModel {
         }
     }
 
-    private func startCategoryLoad(key: String, refresh: Bool) {
+    private func startCategoryLoad(key: String, refresh: Bool, force: Bool = true) {
         guard let model = categoryModels[key] else { return }
+        if refresh && !force && model.isCacheFresh {
+            roomList = model.rooms
+            return
+        }
         let previous = categoryTasks[key]
         previous?.cancel()
         let generation = catalogRequestGeneration
@@ -446,7 +457,7 @@ class LiveViewModel {
                   self?.categoryTaskTokens[key] == token,
                   self?.displayedCategoryModel === model else { return }
             let previousRooms = model.rooms
-            await model.load(refresh: refresh)
+            await model.load(refresh: refresh, force: force)
             guard let self, !Task.isCancelled, catalogRequestGeneration == generation,
                   categoryTaskTokens[key] == token, displayedCategoryModel === model else { return }
             if !previousRooms.isTriviallyIdentical(to: model.rooms) {

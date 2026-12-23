@@ -48,6 +48,7 @@ struct FavoriteMainView: View {
     @State private var isVisible = false
     @State private var isManualRefreshRunning = false
     @State private var refreshCycle = 0
+    @State private var clockTick = Date()
     // 卡片是全屏页的呈现者，播放中取消收藏或刷新分组时保留原卡片，关闭后再展示最新列表。
     @State private var coveredRooms: [LiveModel]?
 
@@ -129,9 +130,12 @@ struct FavoriteMainView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                clockTick = Date()
                 defer { inactiveSince = nil }
                 if let inactiveSince, inactiveSince.duration(to: .now) > .seconds(300), canRefresh {
-                    getViewStateAndFavoriteList()
+                    if favorites.shouldSync(reason: .foregroundReturn) {
+                        getViewStateAndFavoriteList(reason: .foregroundReturn)
+                    }
                 }
             } else if inactiveSince == nil, isVisible, coveredRooms == nil {
                 inactiveSince = .now
@@ -139,10 +143,23 @@ struct FavoriteMainView: View {
         }
         .onAppear {
             isVisible = true
+            clockTick = Date()
             liveViewModel.roomList = displayedRooms
             if firstLoad {
-                getViewStateAndFavoriteList()
                 firstLoad = false
+                if favorites.shouldSync(reason: .coldStart) {
+                    getViewStateAndFavoriteList(reason: .coldStart)
+                }
+            } else if favorites.shouldSync(reason: .pageAppear) {
+                getViewStateAndFavoriteList(reason: .pageAppear)
+            }
+        }
+        .task(id: isVisible) {
+            guard isVisible else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                clockTick = Date()
             }
         }
         .onDisappear {
@@ -161,11 +178,31 @@ struct FavoriteMainView: View {
                 }
                 LazyVStack(alignment: .leading, spacing: spacing) {
                     ForEach(sections) { section in
+                        let platformPluginId: String? = {
+                            if case .platform(let liveType) = section.id {
+                                return SandboxPluginCatalog.platform(for: liveType)?.pluginId ?? liveType.rawValue
+                            }
+                            return nil
+                        }()
                         VStack(alignment: .leading, spacing: 24) {
                             FavoriteSectionHeader(
                                 title: section.title,
                                 count: section.items.count,
-                                showsRefreshHint: section.id == sections.first?.id
+                                showsRefreshHint: section.id == sections.first?.id,
+                                relativeRefreshText: favorites.relativeLastRefreshText(at: clockTick),
+                                isStale: favorites.shouldShowStaleRefreshIndicator(at: clockTick)
+                                    || favorites.isFavoriteDataStale(at: clockTick),
+                                isRefreshingAll: isManualRefreshRunning || favorites.isFavoriteStatusRefreshing,
+                                platformPluginId: platformPluginId,
+                                isRefreshingPlatform: platformPluginId.map { favorites.refreshingPluginIds.contains($0) } ?? false,
+                                onRefreshAll: {
+                                    getViewStateAndFavoriteList(manual: true)
+                                },
+                                onRefreshPlatform: { pluginId in
+                                    Task { @MainActor in
+                                        await favorites.refreshPlugin(pluginId)
+                                    }
+                                }
                             )
                             if section.usesGrid {
                                 LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
@@ -306,7 +343,10 @@ struct FavoriteMainView: View {
         )
     }
 
-    private func getViewStateAndFavoriteList(manual: Bool = false) {
+    private func getViewStateAndFavoriteList(
+        manual: Bool = false,
+        reason: FavoriteAutoRefreshReason = .pageAppear
+    ) {
         if manual {
             // 仅合并连续手动按键；自动刷新不能拦截用户发起的新一轮刷新。
             guard !isManualRefreshRunning else { return }
@@ -317,8 +357,10 @@ struct FavoriteMainView: View {
             if manual {
                 await favorites.pullToRefresh()
                 isManualRefreshRunning = false
+                clockTick = Date()
             } else {
-                await favorites.syncWithActor()
+                await favorites.syncWithActor(reason: reason)
+                clockTick = Date()
             }
         }
     }
@@ -385,6 +427,22 @@ private struct FavoriteSectionHeader: View {
     let title: String
     let count: Int
     let showsRefreshHint: Bool
+    let relativeRefreshText: String?
+    let isStale: Bool
+    let isRefreshingAll: Bool
+    let platformPluginId: String?
+    let isRefreshingPlatform: Bool
+    let onRefreshAll: () -> Void
+    let onRefreshPlatform: (String) -> Void
+
+    private var refreshHintLabel: String {
+        if let relativeRefreshText {
+            return isStale
+                ? "\(relativeRefreshText) · 按 ⏯ 刷新"
+                : "\(relativeRefreshText) · ⏯ 刷新"
+        }
+        return "⏯ 刷新"
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -403,12 +461,48 @@ private struct FavoriteSectionHeader: View {
 
             Spacer(minLength: 0)
 
-            if showsRefreshHint {
-                Label("刷新", systemImage: "playpause")
+            if let platformPluginId {
+                Button {
+                    onRefreshPlatform(platformPluginId)
+                } label: {
+                    HStack(spacing: 8) {
+                        if isRefreshingPlatform {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text("刷新本平台")
+                    }
                     .font(TVTypography.cardMeta)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                    .accessibilityLabel("按遥控器播放或暂停键刷新收藏")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .disabled(isRefreshingPlatform)
+                .accessibilityLabel("刷新\(title)")
+            }
+
+            if showsRefreshHint {
+                Button(action: onRefreshAll) {
+                    HStack(spacing: 8) {
+                        if isStale && !isRefreshingAll {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
+                        }
+                        Text(refreshHintLabel)
+                            .font(TVTypography.cardMeta)
+                            .foregroundStyle(isStale ? Color.accentColor : .secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .disabled(isRefreshingAll)
+                .fixedSize()
+                .accessibilityLabel("刷新收藏，或按遥控器播放暂停键刷新")
             }
         }
     }

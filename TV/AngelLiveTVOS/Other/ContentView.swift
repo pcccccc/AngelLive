@@ -198,8 +198,9 @@ struct ContentView: View {
         if platforms.platformInfo != catalog.platforms {
             platforms.platformInfo = catalog.platforms
         }
-        if appViewModel.favoriteViewModel.updateFavoriteRefreshCatalog(catalog.installedPlugins) {
-            await appViewModel.favoriteViewModel.syncWithActor()
+        if appViewModel.favoriteViewModel.updateFavoriteRefreshCatalog(catalog.installedPlugins),
+           appViewModel.favoriteViewModel.shouldSync(reason: .catalogChanged) {
+            await appViewModel.favoriteViewModel.syncWithActor(reason: .catalogChanged)
         }
     }
 
@@ -282,8 +283,9 @@ struct ContentView: View {
         let cooldownElapsed = lastTopShelfSyncAt.map {
             Date().timeIntervalSince($0) >= Self.topShelfSyncCooldown
         } ?? true
-        if cooldownElapsed, favorites.shouldSync() {
-            await favorites.syncWithActor()
+        let syncReason: FavoriteAutoRefreshReason = hasLoadedTopShelfFavorites ? .foregroundReturn : .coldStart
+        if cooldownElapsed, favorites.shouldSync(reason: syncReason) {
+            await favorites.syncWithActor(reason: syncReason)
             guard !Task.isCancelled, scenePhase == .active else { return }
             lastTopShelfSyncAt = Date()
         }

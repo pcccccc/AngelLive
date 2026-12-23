@@ -51,6 +51,17 @@ struct GeneralSettingView: View {
             TVSettingsPanelHeader(title: "通用设置", subtitle: "设置启动页面、播放偏好和应用外观。")
             TVSettingsGroup(title: "启动与播放") {
                 startupPicker
+                TVSegmentedCardRow(title: "刷新策略") {
+                    ForEach(RefreshStrategy.allCases) { strategy in
+                        TVSettingOptionButton(
+                            title: strategy.displayTitle,
+                            isSelected: general.refreshStrategy == strategy
+                        ) {
+                            general.refreshStrategy = strategy
+                        }
+                        .accessibilityHint(strategy.descriptionText)
+                    }
+                }
                 TVSettingToggleRow(
                     "直播结束后自动退出直播间",
                     subtitle: Text("部分平台短暂断流可能触发误退出，建议保持关闭。"),
