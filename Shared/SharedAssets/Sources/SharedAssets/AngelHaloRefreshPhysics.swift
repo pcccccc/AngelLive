@@ -146,9 +146,9 @@ public struct AngelHaloPalette: Equatable, Sendable {
             }
         }
 
-        let glowOpacity: Double = isDarkMode ? 0.68 : 0.30
-        let baseShadow: Double = isDarkMode ? 0.24 : 0.44
-        let contrastShadowOpacity = overBrightContent ? max(baseShadow, 0.54) : baseShadow
+        let glowOpacity: Double = isDarkMode ? 0.88 : 0.50
+        let baseShadow: Double = isDarkMode ? 0.32 : 0.48
+        let contrastShadowOpacity = overBrightContent ? max(baseShadow, 0.62) : baseShadow
 
         let sparklePrimary = isDarkMode ? sacredWarmWhite.blending(with: mid, amount: 0.35) : mid
         let sparkleSecondary: AngelHaloColorRGBA
@@ -185,8 +185,8 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
     public static let hoverBobAmplitude: Double = 2.0
     public static let gyroActivationDelaySeconds: Double = 1.5
     public static let maxGyroTiltDegrees: Double = 4.0
-    public static let shockwaveDurationSeconds: Double = 0.42
-    public static let completionDurationSeconds: Double = 0.48
+    public static let shockwaveDurationSeconds: Double = 0.52
+    public static let completionDurationSeconds: Double = 0.44
 
     public private(set) var phase: AngelHaloPhase = .idle
     public private(set) var pullDistance: Double = 0
@@ -404,7 +404,11 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
                 gyroTiltDegrees = 0
                 hasNewlyLiveRooms = false
             }
-        case .idle, .gathering, .tilting, .armed:
+        case .armed:
+            if !reduceMotion {
+                orbitPhase = (orbitPhase + dt / (Self.orbitPeriodSeconds * 1.45)).truncatingRemainder(dividingBy: 1.0)
+            }
+        case .idle, .gathering, .tilting:
             break
         }
     }
@@ -547,12 +551,88 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
     /// 是否需要持续以 120Hz 驱动显示链。
     public var needsActiveDisplayLink: Bool {
         switch phase {
-        case .refreshing, .completing:
+        case .refreshing, .completing, .armed:
             return true
-        case .armed:
-            return shockwaveProgress > 0 || ignitionRecoil > 0
         case .idle, .gathering, .tilting:
             return false
         }
+    }
+}
+
+/// 全局下拉手势活跃状态协调器：
+/// - 在慢拉场景下，系统原生 `UIRefreshControl` 可能在手指仍按在屏幕时就提前触发 `.valueChanged`；
+/// - 协调器记录当前是否仍在拖拽以及手指抬起瞬间，使 `AngelHaloRefreshPacing` 在手指抬起后再计算最小悬停展示时长，
+///   确保用户松手后 100% 能清晰看到光环悬停流光、星尘上升与完整横闪飞升，绝不“松手瞬间直接弹回”。
+@MainActor
+public final class AngelHaloDragCoordinator {
+    public static let shared = AngelHaloDragCoordinator()
+
+    private var activeDragCount = 0
+    public private(set) var lastDragEndedAt: ContinuousClock.Instant?
+
+    public var isDragging: Bool { activeDragCount > 0 }
+
+    private init() {}
+
+    public func beginDrag() {
+        activeDragCount += 1
+    }
+
+    public func endDrag() {
+        guard activeDragCount > 0 else { return }
+        activeDragCount -= 1
+        if activeDragCount == 0 {
+            lastDragEndedAt = ContinuousClock.now
+        }
+    }
+
+    public func waitUntilReleased(timeout: Duration = .seconds(4)) async {
+        guard isDragging else { return }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while isDragging && clock.now < deadline && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+}
+
+/// 统一刷新悬停与完成飞升节奏控制器：
+/// - 若刷新在手指尚未松开时提前完成，先等待手指抬起，再从松手时刻起保证至少 `minimumHoverDuration`（默认 0.90s）悬停展示；
+/// - 在真正收起 `UIRefreshControl` 前预留 `completionFlightDuration`（默认 0.40s）完整播放横闪飞升收尾动效。
+public enum AngelHaloRefreshPacing {
+    public static let defaultMinimumHoverDuration: Duration = .milliseconds(900)
+    public static let defaultCompletionFlightDuration: Duration = .milliseconds(400)
+
+    @MainActor
+    public static func run(
+        minimumHoverDuration: Duration = defaultMinimumHoverDuration,
+        completionFlightDuration: Duration = defaultCompletionFlightDuration,
+        onWillComplete: (@MainActor () -> Void)? = nil,
+        operation: @escaping @MainActor () async -> Void
+    ) async {
+        // SwiftUI `.refreshable` 在视图状态变更（如 isRefreshing 切换或滚动偏移更新）时可能误取消外层 Task，
+        // 导致请求被瞬间打断且 UIRefreshControl 立即弹回。用独立非取消 Task 承接单次刷新节奏并通过
+        // `await task.value` 挂起外层 `.refreshable`，确保悬停流光与完成飞升完整播放后再收起槽位。
+        let work = Task { @MainActor in
+            let clock = ContinuousClock()
+            let start = clock.now
+            await operation()
+            await AngelHaloDragCoordinator.shared.waitUntilReleased()
+            let hoverStart: ContinuousClock.Instant
+            if let releasedAt = AngelHaloDragCoordinator.shared.lastDragEndedAt, releasedAt > start {
+                hoverStart = releasedAt
+            } else {
+                hoverStart = start
+            }
+            let elapsed = hoverStart.duration(to: clock.now)
+            if elapsed < minimumHoverDuration {
+                try? await Task.sleep(for: minimumHoverDuration - elapsed)
+            }
+            onWillComplete?()
+            if completionFlightDuration > .zero {
+                try? await Task.sleep(for: completionFlightDuration)
+            }
+        }
+        await work.value
     }
 }

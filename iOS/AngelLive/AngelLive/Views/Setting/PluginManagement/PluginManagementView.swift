@@ -39,6 +39,7 @@ struct PluginManagementView: View {
     @State private var lastChecked: Date?
     @State private var refreshTask: Task<Void, Never>?
     @State private var isPullRefreshing = false
+    @State private var isPullCompleting = false
     @State private var playlistCount = PlaylistInstanceStore.shared.all().count
     @ScaledMetric(relativeTo: .subheadline) private var undoTextLineHeight: CGFloat = 20
 
@@ -117,8 +118,11 @@ struct PluginManagementView: View {
             Section {
                 statusCard
                     .background {
-                        AngelHaloRefreshIndicator(isRefreshing: isPullRefreshing)
-                            .frame(width: 0, height: 0)
+                        AngelHaloRefreshIndicator(
+                            isRefreshing: isPullRefreshing,
+                            isCompleting: isPullCompleting
+                        )
+                        .frame(width: 0, height: 0)
                     }
             }.listRowInsets(PluginManagementLayout.zeroInsets)
             if let urls = context.sourceURLs {
@@ -280,8 +284,19 @@ struct PluginManagementView: View {
         }
         .refreshable {
             isPullRefreshing = true
-            defer { isPullRefreshing = false }
-            await refresh(force: true)
+            isPullCompleting = false
+            defer {
+                isPullCompleting = false
+                isPullRefreshing = false
+            }
+            await AngelHaloRefreshPacing.run(
+                onWillComplete: {
+                    isPullCompleting = true
+                },
+                operation: {
+                    await refresh(force: true)
+                }
+            )
         }
         .sourceAddSheet(isPresented: $showAddSource, onPlayDirectStream: play) { urls in
             manager.installBatch.clearResult()

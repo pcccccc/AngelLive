@@ -24,7 +24,9 @@ enum AngelHaloThemeAccent {
 /// - 100% 保留系统 `.refreshable`、`.large` 大标题折叠与 `.searchable` 行为，不重写页面结构。
 struct AngelHaloRefreshIndicator: UIViewRepresentable {
     let isRefreshing: Bool
+    var isCompleting: Bool = false
     var overBrightContent: Bool = false
+    var verticalOffset: CGFloat = 0
     var hasNewlyLiveProvider: (() -> Bool)? = nil
 
     func makeUIView(context: Context) -> AngelHaloRefreshProbeView {
@@ -33,7 +35,9 @@ struct AngelHaloRefreshIndicator: UIViewRepresentable {
 
     func updateUIView(_ view: AngelHaloRefreshProbeView, context: Context) {
         view.isRefreshing = isRefreshing
+        view.isCompleting = isCompleting
         view.overBrightContent = overBrightContent
+        view.verticalOffset = verticalOffset
         view.hasNewlyLiveProvider = hasNewlyLiveProvider
         view.reconcile()
     }
@@ -46,14 +50,19 @@ struct AngelHaloRefreshIndicator: UIViewRepresentable {
 @MainActor
 final class AngelHaloRefreshProbeView: UIView {
     var isRefreshing: Bool?
+    var isCompleting: Bool = false
     var overBrightContent: Bool = false {
         didSet { decoration.overBrightContent = overBrightContent }
+    }
+    var verticalOffset: CGFloat = 0 {
+        didSet { decoration.verticalOffset = verticalOffset }
     }
     var hasNewlyLiveProvider: (() -> Bool)? {
         didSet { decoration.hasNewlyLiveProvider = hasNewlyLiveProvider }
     }
 
     private let decoration = AngelHaloRefreshControlDecoration()
+    private var lastCompleting = false
     private weak var observedScrollView: UIScrollView?
     private var refreshControlObservation: NSKeyValueObservation?
     private var attachmentTask: Task<Void, Never>?
@@ -126,10 +135,17 @@ final class AngelHaloRefreshProbeView: UIView {
             }
         }
         decoration.overBrightContent = overBrightContent
+        decoration.verticalOffset = verticalOffset
         decoration.hasNewlyLiveProvider = hasNewlyLiveProvider
         if let control = scrollView.refreshControl {
-            decoration.attach(to: control, in: scrollView, isRefreshing: isRefreshing)
+            decoration.attach(to: control, in: scrollView, isRefreshing: isRefreshing && !isCompleting)
+            if isCompleting && !lastCompleting {
+                let newlyLive = hasNewlyLiveProvider?() ?? false
+                decoration.notifyRefreshFinished(hasNewlyLiveRooms: newlyLive)
+            }
+            lastCompleting = isCompleting
         } else {
+            lastCompleting = false
             decoration.detach()
         }
     }

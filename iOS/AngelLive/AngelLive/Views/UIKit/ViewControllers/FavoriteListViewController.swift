@@ -471,13 +471,23 @@ class FavoriteListViewController: UIViewController {
                 refreshTask = nil
                 refreshVisibleSectionHeaders()
             }
-            await viewModel.pullToRefresh()
-            guard !Task.isCancelled else {
+            await AngelHaloRefreshPacing.run(
+                onWillComplete: { [weak self] in
+                    guard let self else { return }
+                    self.haloDecoration.notifyRefreshFinished(
+                        hasNewlyLiveRooms: self.viewModel.hasNewlyLiveRoomsFromLastRefresh
+                    )
+                },
+                operation: { [weak self] in
+                    guard let self else { return }
+                    await self.viewModel.pullToRefresh()
+                    guard !Task.isCancelled else { return }
+                    self.updateFilteredSections()
+                }
+            )
+            if Task.isCancelled {
                 haloDecoration.update(isRefreshing: false, hasNewlyLiveRooms: false)
-                return
             }
-            haloDecoration.notifyRefreshFinished(hasNewlyLiveRooms: viewModel.hasNewlyLiveRoomsFromLastRefresh)
-            updateFilteredSections()
         }
     }
 

@@ -18,7 +18,7 @@ enum HomeNavigationMetrics {
 /// exact and stays correct when the refresh control changes the inset mid
 /// gesture.
 struct HomeScrollOffsetProbe: UIViewRepresentable {
-    let onChange: (CGFloat) -> Void
+    let onChange: (CGFloat, CGFloat) -> Void
 
     func makeUIView(context: Context) -> HomeScrollOffsetProbeView {
         HomeScrollOffsetProbeView(onChange: onChange)
@@ -30,13 +30,13 @@ struct HomeScrollOffsetProbe: UIViewRepresentable {
 }
 
 final class HomeScrollOffsetProbeView: UIView {
-    var onChange: (CGFloat) -> Void
+    var onChange: (CGFloat, CGFloat) -> Void
 
     private weak var observedScrollView: UIScrollView?
     private var offsetObservation: NSKeyValueObservation?
     private var insetObservation: NSKeyValueObservation?
 
-    init(onChange: @escaping (CGFloat) -> Void) {
+    init(onChange: @escaping (CGFloat, CGFloat) -> Void) {
         self.onChange = onChange
         super.init(frame: .zero)
         isUserInteractionEnabled = false
@@ -91,7 +91,11 @@ final class HomeScrollOffsetProbeView: UIView {
     }
 
     private func report(for scrollView: UIScrollView) {
-        onChange(scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
+        let scrollOffset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        // safeAreaInsets.top 始终为导航栏/安全区高度且不含 UIRefreshControl 的 60pt 悬停 inset，
+        // 使 Hero 在下拉、悬停刷新、平滑回弹全程始终无缝贴顶，绝不暴露纯白/纯黑断层。
+        let pullDistance = max(0, -scrollView.contentOffset.y - scrollView.safeAreaInsets.top)
+        onChange(scrollOffset, pullDistance)
     }
 
     private func enclosingScrollView() -> UIScrollView? {
@@ -110,13 +114,20 @@ final class HomeScrollOffsetProbeView: UIView {
 @Observable
 final class HomeNavigationModel {
     var isRefreshing = false
+    var isCompletingRefresh = false
     private(set) var showsNavigationTitle = false
+    /// 首页顶部下拉及悬停刷新的无缝弹性拉距（pt），用于 Hero 视觉贴顶延伸，绝不改 cardHeight 避免回弹抖动。
+    private(set) var overscrollPull: CGFloat = 0
 
-    func updateScrollOffset(_ offset: CGFloat) {
+    func updateScrollMetrics(scrollOffset offset: CGFloat, pullDistance: CGFloat) {
         if showsNavigationTitle && offset < 0.5 {
             showsNavigationTitle = false
         } else if !showsNavigationTitle && offset > 2 {
             showsNavigationTitle = true
+        }
+        let clampedPull = min(max(0, pullDistance), 260)
+        if abs(overscrollPull - clampedPull) > 0.25 {
+            overscrollPull = clampedPull
         }
     }
 }
@@ -169,6 +180,7 @@ struct HomeCategoryView: View {
     @State private var navigationState = LiveRoomNavigationState()
     @State private var model: PluginHomeCategoryModel
     @State private var isPullRefreshing = false
+    @State private var isPullCompleting = false
 
     init(
         route: HomeCategoryRoute,
@@ -243,7 +255,10 @@ struct HomeCategoryView: View {
             }
             .padding(AppConstants.Spacing.xl)
             .background {
-                AngelHaloRefreshIndicator(isRefreshing: isPullRefreshing)
+                AngelHaloRefreshIndicator(
+                    isRefreshing: isPullRefreshing,
+                    isCompleting: isPullCompleting
+                )
                     .frame(width: 0, height: 0)
             }
 
@@ -260,9 +275,21 @@ struct HomeCategoryView: View {
             }
         }
         .refreshable {
+            isPullCompleting = false
             isPullRefreshing = true
-            defer { isPullRefreshing = false }
-            await model.load(refresh: true)
+            defer {
+                isPullRefreshing = false
+                isPullCompleting = false
+            }
+            await AngelHaloRefreshPacing.run(
+                onWillComplete: {
+                    isPullCompleting = true
+                    isPullRefreshing = false
+                },
+                operation: {
+                    await model.load(refresh: true)
+                }
+            )
         }
     }
 

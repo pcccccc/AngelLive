@@ -7,18 +7,22 @@ import UIKit
 /// - 通过 KVO 同步监听 `UIScrollView.contentOffset`、`adjustedContentInset` 与 `panGestureRecognizer.state`，
 ///   关闭隐式动画，实现 120Hz 1:1 跟手、零 `Task.yield()` 跨帧延迟。
 @MainActor
-public final class AngelHaloRefreshControlDecoration {
+public final class AngelHaloRefreshControlDecoration: NSObject {
     private weak var refreshControl: UIRefreshControl?
     private weak var scrollView: UIScrollView?
     private var originalTint: UIColor?
     private var originalZPosition: CGFloat?
     private var offsetObservation: NSKeyValueObservation?
     private var insetObservation: NSKeyValueObservation?
-    private var panStateObservation: NSKeyValueObservation?
     private var subviewsObservation: NSKeyValueObservation?
     private var constraints: [NSLayoutConstraint] = []
+    private var centerYConstraint: NSLayoutConstraint?
     private var lastReportedRefreshing = false
     private var isExternalRefreshing = false
+    private var wasDragging = false
+    private var registeredActiveDrag = false
+    private var didProgrammaticallyTrigger = false
+    private var isPendingProgrammaticTrigger = false
 
     public let haloView = AngelHaloRefreshView()
 
@@ -30,9 +34,20 @@ public final class AngelHaloRefreshControlDecoration {
         didSet { haloView.overBrightContent = overBrightContent }
     }
 
+    /// 垂直偏移量（pt）：默认 0 居中于原生 `UIRefreshControl` 槽位；
+    /// 首页全屏透明导航栏场景可传入负偏移（如 `-50`）使光环精准悬浮在灵动岛正下方安全区中央，不落入 Hero 主视觉内部。
+    public var verticalOffset: CGFloat = 0 {
+        didSet {
+            guard oldValue != verticalOffset else { return }
+            centerYConstraint?.constant = verticalOffset
+        }
+    }
+
     public var hasNewlyLiveProvider: (() -> Bool)?
 
-    public init() {}
+    public override init() {
+        super.init()
+    }
 
     isolated deinit {
         detach()
@@ -55,15 +70,20 @@ public final class AngelHaloRefreshControlDecoration {
             originalZPosition = control.layer.zPosition
             control.tintColor = .clear
             control.clipsToBounds = false
+            control.layer.masksToBounds = false
             control.layer.zPosition = 1000
 
             haloView.translatesAutoresizingMaskIntoConstraints = false
+            haloView.clipsToBounds = false
+            haloView.layer.masksToBounds = false
             haloView.themeAccentProvider = themeAccentProvider
             haloView.overBrightContent = overBrightContent
             control.addSubview(haloView)
+            let centerY = haloView.centerYAnchor.constraint(equalTo: control.centerYAnchor, constant: verticalOffset)
+            centerYConstraint = centerY
             constraints = [
                 haloView.centerXAnchor.constraint(equalTo: control.centerXAnchor),
-                haloView.centerYAnchor.constraint(equalTo: control.centerYAnchor),
+                centerY,
                 haloView.widthAnchor.constraint(equalToConstant: AngelHaloRefreshView.canvasSize.width),
                 haloView.heightAnchor.constraint(equalToConstant: AngelHaloRefreshView.canvasSize.height)
             ]
@@ -80,12 +100,7 @@ public final class AngelHaloRefreshControlDecoration {
                     self?.syncPullMetrics(from: sv)
                 }
             }
-            panStateObservation = scrollView.panGestureRecognizer.observe(\.state, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated {
-                    guard let self, let sv = self.scrollView else { return }
-                    self.syncPullMetrics(from: sv)
-                }
-            }
+            scrollView.panGestureRecognizer.addTarget(self, action: #selector(handlePanGesture(_:)))
             subviewsObservation = control.observe(\.bounds, options: [.new]) { [weak self] ctrl, _ in
                 MainActor.assumeIsolated {
                     self?.hideSystemSpinnerSubviews(in: ctrl)
@@ -99,7 +114,7 @@ public final class AngelHaloRefreshControlDecoration {
     /// 同步外部刷新态（如 `.refreshable` 或 `UIRefreshControl` 开始/结束刷新）。
     public func update(isRefreshing: Bool, hasNewlyLiveRooms: Bool? = nil) {
         isExternalRefreshing = isRefreshing
-        let effectiveRefreshing = isRefreshing || (refreshControl?.isRefreshing == true)
+        let effectiveRefreshing = isRefreshing || isPendingProgrammaticTrigger || (refreshControl?.isRefreshing == true)
         if effectiveRefreshing && !lastReportedRefreshing {
             lastReportedRefreshing = true
             CATransaction.begin()
@@ -131,8 +146,11 @@ public final class AngelHaloRefreshControlDecoration {
     public func detach() {
         offsetObservation = nil
         insetObservation = nil
-        panStateObservation = nil
         subviewsObservation = nil
+        if let scrollView {
+            scrollView.panGestureRecognizer.removeTarget(self, action: #selector(handlePanGesture(_:)))
+        }
+        setRegisteredActiveDrag(false)
         if let control = refreshControl {
             control.tintColor = originalTint
             if let originalZPosition {
@@ -142,6 +160,7 @@ public final class AngelHaloRefreshControlDecoration {
         }
         NSLayoutConstraint.deactivate(constraints)
         constraints.removeAll()
+        centerYConstraint = nil
         haloView.removeFromSuperview()
         haloView.reset()
         refreshControl = nil
@@ -150,30 +169,117 @@ public final class AngelHaloRefreshControlDecoration {
         originalZPosition = nil
         lastReportedRefreshing = false
         isExternalRefreshing = false
+        wasDragging = false
+        didProgrammaticallyTrigger = false
+        isPendingProgrammaticTrigger = false
     }
 
     // MARK: - Private 120Hz Sync
 
-    private func syncPullMetrics(from scrollView: UIScrollView) {
+    private func setRegisteredActiveDrag(_ active: Bool) {
+        guard registeredActiveDrag != active else { return }
+        registeredActiveDrag = active
+        if active {
+            AngelHaloDragCoordinator.shared.beginDrag()
+        } else {
+            AngelHaloDragCoordinator.shared.endDrag()
+        }
+    }
+
+    @objc private func handlePanGesture(_ gesture: UIPanGestureRecognizer) {
+        guard let scrollView else { return }
+        switch gesture.state {
+        case .began, .changed:
+            setRegisteredActiveDrag(true)
+        case .ended, .cancelled, .failed:
+            setRegisteredActiveDrag(false)
+        default:
+            break
+        }
+        syncPullMetrics(from: scrollView, explicitPanState: gesture.state)
+    }
+
+    private func syncPullMetrics(
+        from scrollView: UIScrollView,
+        explicitPanState: UIGestureRecognizer.State? = nil
+    ) {
         guard let control = refreshControl else { return }
         if control.layer.zPosition < 1000 {
             control.layer.zPosition = 1000
         }
+        if control.clipsToBounds {
+            control.clipsToBounds = false
+            control.layer.masksToBounds = false
+        }
         hideSystemSpinnerSubviews(in: control)
 
+        let panState = explicitPanState ?? scrollView.panGestureRecognizer.state
+        let isPanEnded = panState == .ended || panState == .cancelled || panState == .failed
+        let isDragging = !isPanEnded && (scrollView.isDragging || panState == .began || panState == .changed)
+        setRegisteredActiveDrag(isDragging)
+
         let controlIsRefreshing = control.isRefreshing
-        let effectiveRefreshing = isExternalRefreshing || controlIsRefreshing
+        let effectiveRefreshing = isExternalRefreshing || isPendingProgrammaticTrigger || controlIsRefreshing
         if effectiveRefreshing != lastReportedRefreshing {
-            update(isRefreshing: effectiveRefreshing)
-            if effectiveRefreshing { return }
+            // 完成飞升阶段（haloView.physics.phase == .completing）期间不因 UIRefreshControl 尚在收起而重入 refreshing。
+            if !(effectiveRefreshing && haloView.physics.phase == .completing) {
+                update(isRefreshing: effectiveRefreshing)
+            }
+            if effectiveRefreshing {
+                wasDragging = isDragging
+                return
+            }
         }
-        guard !lastReportedRefreshing else { return }
+        guard !lastReportedRefreshing else {
+            wasDragging = isDragging
+            return
+        }
 
         // 仅去除系统安全区/导航栏调整，保留 UIRefreshControl 自身拉距。
         let systemTopAdjustment = scrollView.adjustedContentInset.top - scrollView.contentInset.top
         let pullDistance = max(0, -scrollView.contentOffset.y - systemTopAdjustment)
-        let panState = scrollView.panGestureRecognizer.state
-        let isDragging = scrollView.isDragging || panState == .began || panState == .changed
+
+        if pullDistance <= 4.0 && !isDragging {
+            didProgrammaticallyTrigger = false
+        }
+
+        // 关键同步：若光环已跨过 72pt 触发阈值处于 armed 态，用户松手瞬间若原生 UIRefreshControl
+        // 因系统阈值更高（约 115–130pt）尚未自动触发，则主动同步调用 beginRefreshing() + .valueChanged，
+        // 并在下一帧确保 ScrollView 保持在悬停槽位，确保“光环点亮并松手 = 100% 必定触发真实刷新与悬停”。
+        if wasDragging && !isDragging && haloView.physics.phase == .armed && !control.isRefreshing && !didProgrammaticallyTrigger {
+            didProgrammaticallyTrigger = true
+            isPendingProgrammaticTrigger = true
+            wasDragging = false
+            // 在 beginRefreshing() 之前记录当前静息顶部 inset（完整包含 .large 大标题与 .searchable 抽屉高度），
+            // 避免大标题/搜索框页面因错用 safeAreaInsets.top 而将列表向上滚回隐藏光环。
+            let restingTopInset = scrollView.adjustedContentInset.top
+            let targetOffsetY = -(restingTopInset + max(control.bounds.height, 60))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            update(isRefreshing: true)
+            CATransaction.commit()
+            DispatchQueue.main.async { [weak self, weak scrollView, weak control] in
+                guard let self else { return }
+                self.isPendingProgrammaticTrigger = false
+                guard let scrollView, let control, !scrollView.isDragging else {
+                    self.update(isRefreshing: false)
+                    return
+                }
+                if !control.isRefreshing {
+                    control.beginRefreshing()
+                    control.sendActions(for: .valueChanged)
+                }
+                if control.isRefreshing {
+                    if scrollView.contentOffset.y > targetOffsetY + 2 {
+                        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetOffsetY), animated: true)
+                    }
+                } else {
+                    self.update(isRefreshing: false)
+                }
+            }
+            return
+        }
+        wasDragging = isDragging
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)

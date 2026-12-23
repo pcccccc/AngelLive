@@ -8,9 +8,9 @@ import CoreMotion
 /// 零文字、零白底圆盘、零毛玻璃底托；有效光环占位约 42 × 24pt。
 @MainActor
 public final class AngelHaloRefreshView: UIView {
-    /// 光环本体有效尺寸（42 × 24pt），整体画布适当外扩以容纳垂直星尘与 -7° 冲击波而不裁切。
-    public static let haloSize = CGSize(width: 42, height: 24)
-    public static let canvasSize = CGSize(width: 120, height: 68)
+    /// 光环本体有效尺寸（48 × 26pt），整体画布大幅外扩至 164 × 120pt 以完整容纳垂直上升星尘、双层光晕与 -7° 冲击波而不裁切。
+    public static let haloSize = CGSize(width: 48, height: 26)
+    public static let canvasSize = CGSize(width: 164, height: 120)
 
     public var themeAccentProvider: (() -> AngelHaloColorRGBA?)?
     public var overBrightContent: Bool = false {
@@ -52,6 +52,7 @@ public final class AngelHaloRefreshView: UIView {
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false
+        layer.masksToBounds = false
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
         contentMode = .redraw
@@ -121,7 +122,7 @@ public final class AngelHaloRefreshView: UIView {
         }
         fire(haptics)
         if haptics.contains(.igniteThreshold) && !reduceMotion {
-            spawnIgnitionBurst(count: 9, emeraldCount: 0)
+            spawnIgnitionBurst(count: 10, emeraldCount: 0)
         }
         reconcileDisplayLink()
         setNeedsDisplay()
@@ -131,7 +132,7 @@ public final class AngelHaloRefreshView: UIView {
         let wasArmed = physics.phase == .armed
         physics.beginRefreshing(reduceMotion: reduceMotion)
         if !wasArmed && !reduceMotion {
-            spawnIgnitionBurst(count: 8, emeraldCount: 0)
+            spawnIgnitionBurst(count: 10, emeraldCount: 0)
         }
         reconcileDisplayLink()
         setNeedsDisplay()
@@ -289,17 +290,17 @@ public final class AngelHaloRefreshView: UIView {
     }
 
     private func spawnIgnitionBurst(count: Int, emeraldCount: Int) {
-        let halfW = Self.haloSize.width * 0.48
+        let halfW = Self.haloSize.width * 0.52
         for i in 0..<count {
             let spread = (Double(i) / Double(max(1, count - 1))) * 2.0 - 1.0
-            let jitter = (nextUnitRandom() - 0.5) * 0.28
+            let jitter = (nextUnitRandom() - 0.5) * 0.24
             let x = CGFloat((spread + jitter) * Double(halfW))
-            let y = CGFloat((nextUnitRandom() - 0.5) * 4.5)
+            let y = CGFloat((nextUnitRandom() - 0.5) * 5.0)
             // 笔直向上迸发（仅极小水平扰动，呈现垂直重力 vs -7° 光环斜角的立体反差）
-            let vx = CGFloat((nextUnitRandom() - 0.5) * 4.0)
-            let vy = CGFloat(-(26.0 + nextUnitRandom() * 24.0))
-            let lifetime = 0.42 + nextUnitRandom() * 0.28
-            let radius = CGFloat(0.9 + nextUnitRandom() * 0.9)
+            let vx = CGFloat((nextUnitRandom() - 0.5) * 3.5)
+            let vy = CGFloat(-(34.0 + nextUnitRandom() * 28.0))
+            let lifetime = 0.55 + nextUnitRandom() * 0.34
+            let radius = CGFloat(1.4 + nextUnitRandom() * 1.25)
             particles.append(StardustParticle(
                 x: x, y: y, vx: vx, vy: vy,
                 age: 0, lifetime: lifetime, radius: radius,
@@ -309,15 +310,15 @@ public final class AngelHaloRefreshView: UIView {
     }
 
     private func spawnCompletionBurst(count: Int, emeraldCount: Int) {
-        let halfW = Self.haloSize.width * 0.56
+        let halfW = Self.haloSize.width * 0.60
         for i in 0..<count {
             let spread = (Double(i) / Double(max(1, count - 1))) * 2.0 - 1.0
             let x = CGFloat(spread * Double(halfW))
-            let y = CGFloat((nextUnitRandom() - 0.5) * 5.0)
-            let vx = CGFloat((nextUnitRandom() - 0.5) * 5.0)
-            let vy = CGFloat(-(24.0 + nextUnitRandom() * 26.0))
-            let lifetime = 0.36 + nextUnitRandom() * 0.24
-            let radius = CGFloat(1.0 + nextUnitRandom() * 0.9)
+            let y = CGFloat((nextUnitRandom() - 0.5) * 6.0)
+            let vx = CGFloat((nextUnitRandom() - 0.5) * 4.5)
+            let vy = CGFloat(-(32.0 + nextUnitRandom() * 30.0))
+            let lifetime = 0.44 + nextUnitRandom() * 0.26
+            let radius = CGFloat(1.5 + nextUnitRandom() * 1.25)
             particles.append(StardustParticle(
                 x: x, y: y, vx: vx, vy: vy,
                 age: 0, lifetime: lifetime, radius: radius,
@@ -327,21 +328,22 @@ public final class AngelHaloRefreshView: UIView {
     }
 
     private func stepParticles(dt: Double) {
-        if physics.phase == .refreshing && !reduceMotion {
+        if (physics.phase == .refreshing || physics.phase == .armed) && !reduceMotion {
             stardustSpawnAccumulator += dt
-            if stardustSpawnAccumulator >= 0.14 {
+            let interval = physics.phase == .refreshing ? 0.085 : 0.14
+            if stardustSpawnAccumulator >= interval {
                 stardustSpawnAccumulator = 0
-                if particles.count < 10 {
-                    let halfW = Self.haloSize.width * 0.44
+                if particles.count < 14 {
+                    let halfW = Self.haloSize.width * 0.48
                     let x = CGFloat((nextUnitRandom() * 2.0 - 1.0) * Double(halfW))
-                    let y = CGFloat((nextUnitRandom() - 0.5) * 4.0)
+                    let y = CGFloat((nextUnitRandom() - 0.5) * 4.5)
                     particles.append(StardustParticle(
                         x: x, y: y,
-                        vx: CGFloat((nextUnitRandom() - 0.5) * 2.2),
-                        vy: CGFloat(-(16.0 + nextUnitRandom() * 14.0)),
+                        vx: CGFloat((nextUnitRandom() - 0.5) * 2.0),
+                        vy: CGFloat(-(24.0 + nextUnitRandom() * 20.0)),
                         age: 0,
-                        lifetime: 0.72 + nextUnitRandom() * 0.36,
-                        radius: CGFloat(0.8 + nextUnitRandom() * 0.75),
+                        lifetime: 0.80 + nextUnitRandom() * 0.40,
+                        radius: CGFloat(1.3 + nextUnitRandom() * 1.15),
                         isEmerald: false
                     ))
                 }
@@ -435,8 +437,8 @@ public final class AngelHaloRefreshView: UIView {
             alpha: alpha
         )
 
-        // 3c. 悬停刷新态：丝绸流光带绕环公转（1.15s/圈）+ 过前沿四角星芒
-        if physics.phase == .refreshing && !reduceMotion {
+        // 3c. 点燃/悬停刷新态：丝绸流光带绕环公转（1.15s/圈）+ 过前沿四角星芒
+        if (physics.phase == .refreshing || physics.phase == .armed) && !reduceMotion {
             drawSilkOrbitRibbon(in: ctx, rx: rx, ry: ry, palette: palette, alpha: alpha)
         }
 
@@ -486,19 +488,27 @@ public final class AngelHaloRefreshView: UIView {
         palette: AngelHaloPalette,
         progress: CGFloat
     ) {
-        let eased = 1.0 - pow(1.0 - progress, 2.6)
-        let expand: CGFloat = 1.0 + eased * 1.15
-        let waveAlpha = max(0, (1.0 - eased) * 0.85)
+        let eased = 1.0 - pow(1.0 - progress, 2.4)
+        let expand: CGFloat = 1.0 + eased * 1.45
+        let waveAlpha = max(0, (1.0 - eased) * 0.95)
         let rect = CGRect(x: -rx * expand, y: -ry * expand, width: rx * expand * 2, height: ry * expand * 2)
 
+        // 外层珊瑚金冲击光环
         ctx.saveGState()
-        ctx.setStrokeColor(uiColor(palette.core.withAlpha(Double(waveAlpha))).cgColor)
-        ctx.setLineWidth(max(0.6, 1.8 * (1.0 - eased)))
+        ctx.setStrokeColor(uiColor(palette.outer.withAlpha(Double(waveAlpha * 0.82))).cgColor)
+        ctx.setLineWidth(max(1.0, 3.2 * (1.0 - eased)))
         ctx.setShadow(
             offset: .zero,
-            blur: 4.5,
-            color: uiColor(palette.outer.withAlpha(Double(waveAlpha * 0.7))).cgColor
+            blur: 8.0,
+            color: uiColor(palette.outer.withAlpha(Double(waveAlpha * 0.85))).cgColor
         )
+        ctx.strokeEllipse(in: rect)
+        ctx.restoreGState()
+
+        // 内层白金锐利波锋
+        ctx.saveGState()
+        ctx.setStrokeColor(uiColor(palette.core.withAlpha(Double(waveAlpha))).cgColor)
+        ctx.setLineWidth(max(0.7, 1.6 * (1.0 - eased)))
         ctx.strokeEllipse(in: rect)
         ctx.restoreGState()
     }
@@ -515,64 +525,125 @@ public final class AngelHaloRefreshView: UIView {
         let ringRevealAlpha: CGFloat
         if physics.phase == .gathering && !reduceMotion {
             let local = CGFloat(min(max(physics.normalizedProgress / AngelHaloPhysicsState.flipNormalizedProgress, 0), 1))
-            ringRevealAlpha = alpha * max(0.15, pow(local, 1.5))
+            ringRevealAlpha = alpha * max(0.18, pow(local, 1.4))
         } else {
             ringRevealAlpha = alpha
         }
 
-        // 浅色/亮图上的克制高对比底影，确保光环轮廓干净通透不发虚。
+        // 0. 首页亮图上的极柔护眼羽化晕（零硬边圆盘，仅柔化底图干扰，确保圣金光环清晰浮起）
+        if overBrightContent {
+            ctx.saveGState()
+            let vignetteColors = [
+                UIColor.black.withAlphaComponent(0.28 * ringRevealAlpha).cgColor,
+                UIColor.black.withAlphaComponent(0.12 * ringRevealAlpha).cgColor,
+                UIColor.clear.cgColor
+            ] as CFArray
+            if let radial = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: vignetteColors,
+                locations: [0.0, 0.52, 1.0]
+            ) {
+                ctx.scaleBy(x: 1.45, y: 0.85)
+                ctx.drawRadialGradient(
+                    radial,
+                    startCenter: .zero,
+                    startRadius: 0,
+                    endCenter: .zero,
+                    endRadius: rx * 1.42,
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // 1. 浅色/亮图上的克制高对比底影，确保光环轮廓干净通透不发虚。
         ctx.saveGState()
-        let shadowColor = UIColor.black.withAlphaComponent(CGFloat(palette.contrastShadowOpacity) * ringRevealAlpha * (isDarkMode ? 0.35 : 0.24))
+        let shadowColor = UIColor.black.withAlphaComponent(CGFloat(palette.contrastShadowOpacity) * ringRevealAlpha * (isDarkMode ? 0.40 : 0.30))
         ctx.setStrokeColor(shadowColor.cgColor)
-        ctx.setLineWidth(isDarkMode ? 4.4 : 4.0)
-        ctx.strokeEllipse(in: ellipseRect.offsetBy(dx: 0, dy: 0.6))
+        ctx.setLineWidth(isDarkMode ? 6.0 : 5.4)
+        ctx.strokeEllipse(in: ellipseRect.offsetBy(dx: 0, dy: 0.9))
         ctx.restoreGState()
 
-        // 外晕光带（浅色模式收紧模糊半径与透明度，深色模式圣光柔和外溢）
+        // 2. 双层圣光羽化外晕（深色柔和外溢，浅色收紧但保持饱和珊瑚金光感）
         ctx.saveGState()
-        let outerWidth: CGFloat = isDarkMode ? 3.8 : 3.2
-        ctx.setStrokeColor(uiColor(palette.outer.withAlpha(palette.glowOpacity * Double(ringRevealAlpha))).cgColor)
-        ctx.setLineWidth(outerWidth)
+        ctx.setStrokeColor(uiColor(palette.outer.withAlpha(palette.glowOpacity * 0.58 * Double(ringRevealAlpha))).cgColor)
+        ctx.setLineWidth(isDarkMode ? 7.2 : 5.4)
         ctx.setShadow(
             offset: .zero,
-            blur: isDarkMode ? 7.5 : 3.2,
+            blur: isDarkMode ? 14.0 : 6.5,
             color: uiColor(palette.outer.withAlpha(palette.glowOpacity * Double(ringRevealAlpha))).cgColor
         )
         ctx.strokeEllipse(in: ellipseRect)
         ctx.restoreGState()
 
-        // 香槟金/主题金属中层环身
         ctx.saveGState()
-        ctx.setStrokeColor(uiColor(palette.mid.withAlpha(Double(ringRevealAlpha) * 0.96)).cgColor)
-        ctx.setLineWidth(isDarkMode ? 2.5 : 2.6)
+        ctx.setStrokeColor(uiColor(palette.outer.withAlpha(palette.glowOpacity * 0.92 * Double(ringRevealAlpha))).cgColor)
+        ctx.setLineWidth(isDarkMode ? 4.6 : 4.0)
+        ctx.setShadow(
+            offset: .zero,
+            blur: isDarkMode ? 6.5 : 3.2,
+            color: uiColor(palette.mid.withAlpha(palette.glowOpacity * 0.85 * Double(ringRevealAlpha))).cgColor
+        )
         ctx.strokeEllipse(in: ellipseRect)
         ctx.restoreGState()
 
-        // 暖白金发光内芯（前沿微亮模拟 3D 近大远小）
+        // 3. 分前后半环绘制：后弧微细微暖（景深退后）、前弧饱满明亮（3D 近景立体感）
+        let backArc = ellipseArcPath(rx: rx, ry: ry, startAngle: .pi, endAngle: .pi * 2)
+        let frontArc = ellipseArcPath(rx: rx, ry: ry, startAngle: 0, endAngle: .pi)
+
+        // 后弧：香槟金中层 + 柔白金芯
         ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.addPath(backArc)
+        ctx.setStrokeColor(uiColor(palette.mid.withAlpha(Double(ringRevealAlpha) * 0.82)).cgColor)
+        ctx.setLineWidth(isDarkMode ? 2.6 : 2.7)
+        ctx.strokePath()
+        ctx.addPath(backArc)
+        ctx.setStrokeColor(uiColor(palette.core.withAlpha(Double(ringRevealAlpha) * 0.72)).cgColor)
+        ctx.setLineWidth(isDarkMode ? 1.15 : 1.05)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 前弧：饱满立体香槟金 + 锐利暖白金亮核
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.addPath(frontArc)
+        ctx.setStrokeColor(uiColor(palette.mid.withAlpha(Double(ringRevealAlpha))).cgColor)
+        ctx.setLineWidth(isDarkMode ? 3.5 : 3.4)
+        ctx.setShadow(
+            offset: .zero,
+            blur: isDarkMode ? 4.5 : 2.2,
+            color: uiColor(palette.core.withAlpha(Double(ringRevealAlpha) * 0.75)).cgColor
+        )
+        ctx.strokePath()
+        ctx.addPath(frontArc)
         ctx.setStrokeColor(uiColor(palette.core.withAlpha(Double(ringRevealAlpha))).cgColor)
-        ctx.setLineWidth(isDarkMode ? 1.35 : 1.15)
-        ctx.strokeEllipse(in: ellipseRect)
+        ctx.setLineWidth(isDarkMode ? 1.85 : 1.55)
+        ctx.strokePath()
         ctx.restoreGState()
 
-        // 浅色模式金属细高光描边（前弧）
+        // 浅色模式金属细高光描边（前弧外沿增强通透金属质感）
         if !isDarkMode {
             ctx.saveGState()
-            let frontArc = CGMutablePath()
-            let steps = 24
-            for s in 0...steps {
-                let theta = CGFloat(s) / CGFloat(steps) * .pi
-                let px = cos(theta) * rx
-                let py = sin(theta) * ry
-                if s == 0 { frontArc.move(to: CGPoint(x: px, y: py)) }
-                else { frontArc.addLine(to: CGPoint(x: px, y: py)) }
-            }
             ctx.addPath(frontArc)
-            ctx.setStrokeColor(uiColor(palette.metallicRim.withAlpha(Double(ringRevealAlpha) * 0.45)).cgColor)
-            ctx.setLineWidth(0.75)
+            ctx.setStrokeColor(uiColor(palette.metallicRim.withAlpha(Double(ringRevealAlpha) * 0.55)).cgColor)
+            ctx.setLineWidth(0.85)
             ctx.strokePath()
             ctx.restoreGState()
         }
+    }
+
+    private func ellipseArcPath(rx: CGFloat, ry: CGFloat, startAngle: CGFloat, endAngle: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        let steps = 28
+        for s in 0...steps {
+            let theta = startAngle + (endAngle - startAngle) * (CGFloat(s) / CGFloat(steps))
+            let px = cos(theta) * rx
+            let py = sin(theta) * ry
+            if s == 0 { path.move(to: CGPoint(x: px, y: py)) }
+            else { path.addLine(to: CGPoint(x: px, y: py)) }
+        }
+        return path
     }
 
     private func drawSilkOrbitRibbon(
@@ -583,8 +654,8 @@ public final class AngelHaloRefreshView: UIView {
         alpha: CGFloat
     ) {
         let headAngle = CGFloat(physics.orbitPhase * 2.0 * .pi)
-        let segments = 18
-        let arcSpan: CGFloat = 1.45 // ~83° 丝绸流光拖尾
+        let segments = 22
+        let arcSpan: CGFloat = 1.95 // ~112° 丝绸高光流光彗尾
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -596,32 +667,39 @@ public final class AngelHaloRefreshView: UIView {
 
             let p0 = CGPoint(x: cos(a0) * rx, y: sin(a0) * ry)
             let p1 = CGPoint(x: cos(a1) * rx, y: sin(a1) * ry)
-            let depthFactor = 0.65 + 0.35 * max(0, sin(a1)) // 前沿更亮更实
-            let segAlpha = Double(alpha * t1 * t1 * depthFactor)
+            let depthFactor = 0.70 + 0.30 * max(0, sin(a1)) // 前沿更亮更实
+            let segAlpha = Double(alpha * pow(t1, 1.65) * depthFactor)
 
             ctx.beginPath()
             ctx.move(to: p0)
             ctx.addLine(to: p1)
             let color = palette.mid.blending(with: palette.core, amount: Double(t1)).withAlpha(segAlpha)
             ctx.setStrokeColor(uiColor(color).cgColor)
-            ctx.setLineWidth(1.0 + 1.8 * t1 * depthFactor)
+            ctx.setLineWidth(1.2 + 2.6 * t1 * depthFactor)
+            if t1 > 0.65 {
+                ctx.setShadow(
+                    offset: .zero,
+                    blur: 6.0 * t1,
+                    color: uiColor(palette.core.withAlpha(segAlpha * 0.9)).cgColor
+                )
+            } else {
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            }
             ctx.strokePath()
         }
         ctx.restoreGState()
 
-        // 丝绸流光头过前沿时绽放四角星芒（sin(headAngle) > 0 为前景弧）
+        // 丝绸流光头（全周期带高亮星核，过前沿时绽放明亮四角星芒）
         let frontStrength = max(0, sin(headAngle))
-        if frontStrength > 0.12 {
-            let headPoint = CGPoint(x: cos(headAngle) * rx, y: sin(headAngle) * ry)
-            let flareRadius = (2.6 + 3.8 * frontStrength)
-            drawFourPointStar(
-                in: ctx,
-                at: headPoint,
-                radius: flareRadius,
-                color: palette.core.withAlpha(Double(alpha * (0.45 + 0.55 * frontStrength))),
-                glowColor: palette.sparklePrimary.withAlpha(Double(alpha * frontStrength * 0.7))
-            )
-        }
+        let headPoint = CGPoint(x: cos(headAngle) * rx, y: sin(headAngle) * ry)
+        let flareRadius = 4.2 + 5.2 * frontStrength
+        drawFourPointStar(
+            in: ctx,
+            at: headPoint,
+            radius: flareRadius,
+            color: palette.core.withAlpha(Double(alpha * (0.65 + 0.35 * frontStrength))),
+            glowColor: palette.outer.withAlpha(Double(alpha * (0.45 + 0.55 * frontStrength)))
+        )
     }
 
     private func drawCompletionSweep(
@@ -631,13 +709,13 @@ public final class AngelHaloRefreshView: UIView {
         palette: AngelHaloPalette,
         progress: CGFloat
     ) {
-        // 前 55% 完成一道沿 -7° 斜面扫过的水平星芒横闪
-        let sweepPhase = min(max(progress / 0.58, 0), 1)
+        // 前 62% 完成一道沿 -7° 斜面扫过的明亮水平星芒横闪
+        let sweepPhase = min(max(progress / 0.62, 0), 1)
         let sweepAlpha = sin(sweepPhase * .pi)
         guard sweepAlpha > 0.02 else { return }
 
-        let xPos = (-rx * 1.25) + (rx * 2.5) * sweepPhase
-        let halfBeam = rx * 0.92 * (0.65 + 0.35 * sweepAlpha)
+        let xPos = (-rx * 1.35) + (rx * 2.7) * sweepPhase
+        let halfBeam = rx * 1.15 * (0.70 + 0.30 * sweepAlpha)
 
         ctx.saveGState()
         let start = CGPoint(x: xPos - halfBeam, y: 0)
@@ -648,17 +726,17 @@ public final class AngelHaloRefreshView: UIView {
             // 新开播彩蛋：暖金 + 翠绿双色微芒
             colors = [
                 uiColor(palette.sparkleSecondary.withAlpha(0)).cgColor,
-                uiColor(palette.sparkleSecondary.withAlpha(Double(sweepAlpha * 0.85))).cgColor,
+                uiColor(palette.sparkleSecondary.withAlpha(Double(sweepAlpha * 0.92))).cgColor,
                 uiColor(palette.core.withAlpha(Double(sweepAlpha))).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.85))).cgColor,
+                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.92))).cgColor,
                 uiColor(palette.sparklePrimary.withAlpha(0)).cgColor
             ]
         } else {
             colors = [
                 uiColor(palette.sparklePrimary.withAlpha(0)).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.78))).cgColor,
+                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.88))).cgColor,
                 uiColor(palette.core.withAlpha(Double(sweepAlpha))).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.78))).cgColor,
+                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.88))).cgColor,
                 uiColor(palette.sparklePrimary.withAlpha(0)).cgColor
             ]
         }
@@ -666,9 +744,9 @@ public final class AngelHaloRefreshView: UIView {
         if let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: colors as CFArray,
-            locations: [0.0, 0.30, 0.50, 0.70, 1.0]
+            locations: [0.0, 0.28, 0.50, 0.72, 1.0]
         ) {
-            ctx.addRect(CGRect(x: xPos - halfBeam, y: -1.4, width: halfBeam * 2, height: 2.8))
+            ctx.addRect(CGRect(x: xPos - halfBeam, y: -2.0, width: halfBeam * 2, height: 4.0))
             ctx.clip()
             ctx.drawLinearGradient(gradient, start: start, end: end, options: [])
         }
@@ -681,10 +759,10 @@ public final class AngelHaloRefreshView: UIView {
         drawFourPointStar(
             in: ctx,
             at: CGPoint(x: xPos, y: 0),
-            radius: 4.5 + 3.5 * sweepAlpha,
+            radius: 6.0 + 4.5 * sweepAlpha,
             color: starColor.withAlpha(Double(sweepAlpha)),
-            glowColor: (palette.usesDualToneCompletion ? palette.sparkleSecondary : palette.mid)
-                .withAlpha(Double(sweepAlpha * 0.75))
+            glowColor: (palette.usesDualToneCompletion ? palette.sparkleSecondary : palette.outer)
+                .withAlpha(Double(sweepAlpha * 0.85))
         )
     }
 
@@ -696,29 +774,40 @@ public final class AngelHaloRefreshView: UIView {
     ) {
         for particle in particles {
             let progress = particle.age / max(0.01, particle.lifetime)
-            let fadeIn = min(1.0, progress / 0.18)
-            let fadeOut = max(0.0, 1.0 - max(0, (progress - 0.35) / 0.65))
+            let fadeIn = min(1.0, progress / 0.14)
+            let fadeOut = max(0.0, 1.0 - max(0, (progress - 0.38) / 0.62))
             let pAlpha = fadeIn * fadeOut * Double(globalAlpha)
             guard pAlpha > 0.02 else { continue }
 
             let color = particle.isEmerald ? palette.sparkleSecondary : palette.sparklePrimary
             let center = CGPoint(x: origin.x + particle.x, y: origin.y + particle.y)
-            let rect = CGRect(
-                x: center.x - particle.radius,
-                y: center.y - particle.radius,
-                width: particle.radius * 2,
-                height: particle.radius * 2
-            )
 
-            ctx.saveGState()
-            ctx.setFillColor(uiColor(color.withAlpha(pAlpha)).cgColor)
-            ctx.setShadow(
-                offset: .zero,
-                blur: 2.5,
-                color: uiColor(color.withAlpha(pAlpha * 0.7)).cgColor
-            )
-            ctx.fillEllipse(in: rect)
-            ctx.restoreGState()
+            if particle.radius >= 2.0 {
+                // 较亮星尘带精致四角微芒，肉眼与录屏清晰可见
+                drawFourPointStar(
+                    in: ctx,
+                    at: center,
+                    radius: particle.radius * 1.85,
+                    color: palette.core.withAlpha(pAlpha),
+                    glowColor: color.withAlpha(pAlpha * 0.85)
+                )
+            } else {
+                let rect = CGRect(
+                    x: center.x - particle.radius,
+                    y: center.y - particle.radius,
+                    width: particle.radius * 2,
+                    height: particle.radius * 2
+                )
+                ctx.saveGState()
+                ctx.setFillColor(uiColor(palette.core.blending(with: color, amount: 0.35).withAlpha(pAlpha)).cgColor)
+                ctx.setShadow(
+                    offset: .zero,
+                    blur: 4.5,
+                    color: uiColor(color.withAlpha(pAlpha * 0.9)).cgColor
+                )
+                ctx.fillEllipse(in: rect)
+                ctx.restoreGState()
+            }
         }
     }
 

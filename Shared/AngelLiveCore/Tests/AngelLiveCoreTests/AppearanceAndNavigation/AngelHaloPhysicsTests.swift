@@ -147,4 +147,30 @@ struct AngelHaloPhysicsTests {
         #expect(newlyLiveDark.usesDualToneCompletion)
         #expect(newlyLiveDark.sparkleSecondary == AngelHaloPalette.newlyLiveEmerald)
     }
+
+    @Test("Refresh pacing enforces minimum hover duration and runs completion hook before returning")
+    @MainActor
+    func refreshPacingEnforcesMinimumHoverAndCompletionOrder() async {
+        let clock = ContinuousClock()
+        let started = clock.now
+        var events: [String] = []
+        var elapsedAtWillComplete: Duration = .zero
+
+        await AngelHaloRefreshPacing.run(
+            minimumHoverDuration: .milliseconds(120),
+            completionFlightDuration: .milliseconds(80),
+            onWillComplete: {
+                events.append("willComplete")
+                elapsedAtWillComplete = started.duration(to: clock.now)
+            },
+            operation: {
+                events.append("operation")
+            }
+        )
+
+        let totalElapsed = started.duration(to: clock.now)
+        #expect(events == ["operation", "willComplete"])
+        #expect(elapsedAtWillComplete >= .milliseconds(100))
+        #expect(totalElapsed >= .milliseconds(180))
+    }
 }

@@ -6,6 +6,7 @@ struct HomeHeroCarousel: View {
     let entries: [HomeBannerEntry]
     let containerSize: CGSize
     let safeAreaInsets: EdgeInsets
+    let navigationModel: HomeNavigationModel
     let onOpenRoom: (LiveModel, [LiveModel]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -38,9 +39,18 @@ struct HomeHeroCarousel: View {
         HomeHeroLayout.cardHeight(for: containerSize)
     }
 
+    private var overscrollPull: CGFloat {
+        reduceMotion ? 0 : navigationModel.overscrollPull
+    }
+
     private var artworkLayout: HomeHeroArtworkLayout {
-        HomeHeroArtworkLayout(viewportWidth: viewportWidth, cardHeight: cardHeight,
-                              safeAreaInsets: safeAreaInsets, isRegular: horizontalSizeClass == .regular)
+        HomeHeroArtworkLayout(
+            viewportWidth: viewportWidth,
+            cardHeight: cardHeight,
+            safeAreaInsets: safeAreaInsets,
+            isRegular: horizontalSizeClass == .regular,
+            overscrollPull: overscrollPull
+        )
     }
 
     private var presentedEntries: [HomeBannerEntry] {
@@ -104,7 +114,7 @@ struct HomeHeroCarousel: View {
             // Only drawing extends upward, using the same page reveal.
             .scrollClipDisabled()
             .frame(width: viewportWidth, height: cardHeight)
-            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top))
+            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top + overscrollPull))
             .onChange(of: viewportWidth) { normalizeSelection() }
             .onChange(of: layoutDirection) { normalizeSelection() }
 
@@ -177,7 +187,12 @@ struct HomeHeroCarousel: View {
     }
 
     private var canAutoplay: Bool {
-        entries.count > 1 && scenePhase == .active && !reduceMotion && !isScrolling
+        entries.count > 1
+            && scenePhase == .active
+            && !reduceMotion
+            && !isScrolling
+            && overscrollPull <= 1
+            && !navigationModel.isRefreshing
     }
 
     private func normalizeSelection() {
@@ -255,7 +270,7 @@ struct HomeHeroCarousel: View {
     private func heroPage(for entry: HomeBannerEntry, indicatorSpace: CGFloat) -> some View {
         heroDestination(for: entry, indicatorSpace: indicatorSpace)
             .frame(width: cardWidth, height: cardHeight)
-            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top))
+            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top + overscrollPull))
     }
 
     @ViewBuilder
