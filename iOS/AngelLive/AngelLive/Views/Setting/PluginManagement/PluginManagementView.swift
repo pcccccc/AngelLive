@@ -38,6 +38,7 @@ struct PluginManagementView: View {
     @State private var recordedInstallSuccessIDs: Set<String>?
     @State private var lastChecked: Date?
     @State private var refreshTask: Task<Void, Never>?
+    @State private var isPullRefreshing = false
     @State private var playlistCount = PlaylistInstanceStore.shared.all().count
     @ScaledMetric(relativeTo: .subheadline) private var undoTextLineHeight: CGFloat = 20
 
@@ -115,6 +116,10 @@ struct PluginManagementView: View {
         return List {
             Section {
                 statusCard
+                    .background {
+                        AngelHaloRefreshIndicator(isRefreshing: isPullRefreshing)
+                            .frame(width: 0, height: 0)
+                    }
             }.listRowInsets(PluginManagementLayout.zeroInsets)
             if let urls = context.sourceURLs {
                 PluginInstallationScopeNotice(sourceURLs: urls, showAll: showAllSources, retry: retrySource)
@@ -273,7 +278,11 @@ struct PluginManagementView: View {
                 refreshTask = Task { await prepareIfNeeded(); guard !Task.isCancelled else { return }; refreshCatalog() }
             }
         }
-        .refreshable { await refresh() }
+        .refreshable {
+            isPullRefreshing = true
+            defer { isPullRefreshing = false }
+            await refresh(force: true)
+        }
         .sourceAddSheet(isPresented: $showAddSource, onPlayDirectStream: play) { urls in
             manager.installBatch.clearResult()
             context.useSources(urls)
@@ -452,7 +461,7 @@ struct PluginManagementView: View {
     private func stop() { if consentLocked { consent.resolve(false) }; operationTask?.cancel() }
     private func check() {
         refreshTask?.cancel()
-        refreshTask = Task { await refresh() }
+        refreshTask = Task { await refresh(force: true) }
     }
     private func retryPreparation() {
         guard canOperate else { return }
@@ -475,12 +484,12 @@ struct PluginManagementView: View {
         }
     }
     private func showAllSources() { context.showAllSources(); searchText = ""; check() }
-    private func refresh() async {
+    private func refresh(force: Bool = true) async {
         guard canOperate, await commitPending(), !Task.isCancelled, canOperate else { return }
         if let urls = context.sourceURLs {
             await installation.prepare(.sources(urls), context: context, manager: manager, resetsResult: false)
         } else {
-            await manager.fetchAllSourceIndexes()
+            await manager.fetchAllSourceIndexes(force: force)
         }
         guard !Task.isCancelled else { return }
         lastChecked = Date()

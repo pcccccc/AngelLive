@@ -18,11 +18,10 @@ enum HomeNavigationMetrics {
 /// exact and stays correct when the refresh control changes the inset mid
 /// gesture.
 struct HomeScrollOffsetProbe: UIViewRepresentable {
-    let onChange: (CGFloat, CGFloat) -> Void
-    let releaseGate: PullRefreshReleaseGate
+    let onChange: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> HomeScrollOffsetProbeView {
-        HomeScrollOffsetProbeView(onChange: onChange, releaseGate: releaseGate)
+        HomeScrollOffsetProbeView(onChange: onChange)
     }
 
     func updateUIView(_ uiView: HomeScrollOffsetProbeView, context: Context) {
@@ -31,16 +30,14 @@ struct HomeScrollOffsetProbe: UIViewRepresentable {
 }
 
 final class HomeScrollOffsetProbeView: UIView {
-    var onChange: (CGFloat, CGFloat) -> Void
-    private let releaseGate: PullRefreshReleaseGate
+    var onChange: (CGFloat) -> Void
 
     private weak var observedScrollView: UIScrollView?
     private var offsetObservation: NSKeyValueObservation?
     private var insetObservation: NSKeyValueObservation?
 
-    init(onChange: @escaping (CGFloat, CGFloat) -> Void, releaseGate: PullRefreshReleaseGate) {
+    init(onChange: @escaping (CGFloat) -> Void) {
         self.onChange = onChange
-        self.releaseGate = releaseGate
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = .clear
@@ -67,7 +64,6 @@ final class HomeScrollOffsetProbeView: UIView {
 
         stopObserving()
         observedScrollView = scrollView
-        releaseGate.scrollView = scrollView
 
         offsetObservation = scrollView.observe(
             \.contentOffset,
@@ -78,9 +74,6 @@ final class HomeScrollOffsetProbeView: UIView {
             }
         }
 
-        // The refresh control installs its own top inset once a pull begins.
-        // Without this the reported travel would jump by that inset instead of
-        // staying continuous.
         insetObservation = scrollView.observe(
             \.adjustedContentInset,
             options: [.new]
@@ -92,20 +85,13 @@ final class HomeScrollOffsetProbeView: UIView {
     }
 
     private func stopObserving() {
-        releaseGate.scrollView = nil
         offsetObservation = nil
         insetObservation = nil
         observedScrollView = nil
     }
 
     private func report(for scrollView: UIScrollView) {
-        // Remove only UIKit's safe-area/bar adjustment. The refresh control's
-        // contentInset still contributes real travel while its request runs.
-        let systemTopAdjustment = scrollView.adjustedContentInset.top - scrollView.contentInset.top
-        onChange(
-            scrollView.contentOffset.y + scrollView.adjustedContentInset.top,
-            -scrollView.contentOffset.y - systemTopAdjustment
-        )
+        onChange(scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
     }
 
     private func enclosingScrollView() -> UIScrollView? {
@@ -123,17 +109,15 @@ final class HomeScrollOffsetProbeView: UIView {
 @MainActor
 @Observable
 final class HomeNavigationModel {
-    @ObservationIgnored let refreshGate = PullRefreshReleaseGate()
-    let refreshState = LiquidRefreshState()
+    var isRefreshing = false
     private(set) var showsNavigationTitle = false
 
-    func updateScrollMetrics(offset: CGFloat, contentTop: CGFloat) {
+    func updateScrollOffset(_ offset: CGFloat) {
         if showsNavigationTitle && offset < 0.5 {
             showsNavigationTitle = false
         } else if !showsNavigationTitle && offset > 2 {
             showsNavigationTitle = true
         }
-        refreshState.updatePullDistance(contentTop)
     }
 }
 
@@ -259,7 +243,7 @@ struct HomeCategoryView: View {
             }
             .padding(AppConstants.Spacing.xl)
             .background {
-                ArcRefreshIndicator(isRefreshing: isPullRefreshing)
+                AngelHaloRefreshIndicator(isRefreshing: isPullRefreshing)
                     .frame(width: 0, height: 0)
             }
 

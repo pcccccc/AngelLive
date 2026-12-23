@@ -14,6 +14,7 @@ import Combine
 /// Routes explicitly declared episodic content to its own player surface.
 struct DetailPlayerView: View {
     @Environment(\.roomPlayerPushed) private var isPushed
+    @Environment(AppFavoriteModel.self) private var favoriteModel: AppFavoriteModel?
     @State private var routedOnDemandRoom: LiveModel?
     private let zoomTarget: RoomPlayerZoomTarget?
     let opensShortDramaHistory: Bool
@@ -96,5 +97,13 @@ struct DetailPlayerView: View {
         .environment(\.colorScheme, .dark)
         .environment(\.usesPlayerSheets, true)
         .appWindowContext()
+        .onDisappear {
+            // 退出播放页（兼容 .zoom cover 与 .push）：平衡/自动档下永不全量刷，仅单房微刷刚退出房间。
+            guard let favoriteModel else { return }
+            let exitedRoom = routedOnDemandRoom ?? viewModel.currentRoom
+            Task { @MainActor in
+                await favoriteModel.refreshRoomAfterPlaybackExit(exitedRoom)
+            }
+        }
     }
 }

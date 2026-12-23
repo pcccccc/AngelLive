@@ -62,9 +62,11 @@ class RoomListViewController: UIViewController {
 
     private lazy var refreshControl: UIRefreshControl = {
         let rc = UIRefreshControl()
+        rc.tintColor = .clear
         rc.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
         return rc
     }()
+    private let haloDecoration = AngelHaloRefreshControlDecoration()
 
     private var errorHostingController: UIHostingController<AnyView>?
     private var emptyHostingController: UIHostingController<AnyView>?
@@ -182,6 +184,15 @@ class RoomListViewController: UIViewController {
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+
+        if !usesStaticRooms {
+            haloDecoration.themeAccentProvider = { AngelHaloThemeAccent.current() }
+            haloDecoration.attach(to: refreshControl, in: collectionView, isRefreshing: false)
+        }
+    }
+
+    isolated deinit {
+        haloDecoration.detach()
     }
 
     // MARK: - Data Loading
@@ -233,13 +244,16 @@ class RoomListViewController: UIViewController {
             return
         }
 
+        haloDecoration.update(isRefreshing: true)
         Task { @MainActor in
             await viewModel.loadRoomList(
                 mainCategoryIndex: mainCategoryIndex,
-                subCategoryIndex: subCategoryIndex
+                subCategoryIndex: subCategoryIndex,
+                force: true
             )
 
             updateRooms()
+            haloDecoration.notifyRefreshFinished(hasNewlyLiveRooms: false)
             refreshControl.endRefreshing()
         }
     }

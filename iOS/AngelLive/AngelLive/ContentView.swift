@@ -396,8 +396,9 @@ struct ContentView: View {
            !snapshot.options.contains(where: { $0.pluginId == selectedHomePluginId }) {
             selectedHomePluginId = ""
         }
-        if favoriteViewModel.updateFavoriteRefreshCatalog(snapshot.plugins) {
-            await favoriteViewModel.syncWithActor()
+        if favoriteViewModel.updateFavoriteRefreshCatalog(snapshot.plugins),
+           favoriteViewModel.shouldSync(reason: .catalogChanged) {
+            await favoriteViewModel.syncWithActor(reason: .catalogChanged)
         }
     }
 

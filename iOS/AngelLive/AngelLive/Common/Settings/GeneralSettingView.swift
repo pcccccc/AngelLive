@@ -88,6 +88,22 @@ struct GeneralSettingView: View {
             }
 
             Section {
+                Picker(selection: $generalSettingModel.refreshStrategy) {
+                    ForEach(RefreshStrategy.allCases) { strategy in
+                        Text(strategy.displayTitle)
+                            .tag(strategy)
+                    }
+                } label: {
+                    SettingRowLabel("刷新策略", icon: .rotateCw, palette: .skyCyan)
+                }
+                .pickerStyle(.navigationLink)
+            } header: {
+                Text("刷新")
+            } footer: {
+                Text(generalSettingModel.refreshStrategy.descriptionText)
+            }
+
+            Section {
                 if #available(iOS 18.0, *) {
                     Picker(selection: $generalSettingModel.roomEntryAnimation) {
                         Text("缩放").tag(RoomEntryAnimation.zoom)
