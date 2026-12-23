@@ -250,13 +250,24 @@ public actor PlaylistSyncService {
         let task: Task<Outcome, Never>
     }
 
+    private enum SyncTrigger {
+        case explicit
+        case localChange
+        case foreground
+    }
+
+    private static let defaultForegroundCooldown: TimeInterval = 30
+
     private let store: PlaylistInstanceStore
     private let isEnabled: @Sendable () -> Bool
     private let currentSession: @Sendable () async throws -> PlaylistCloudSession
     private let accountBinding: any PlaylistInstancePersistence
     private let observers: PlaylistSyncObservers
+    private let now: @Sendable () -> Date
+    private let foregroundCooldown: TimeInterval
     private var running: Run?
     private var pendingRerun = false
+    private var lastSuccessfulSyncAt: Date?
     private var protectUnboundSnapshot = false
 
     init(
@@ -265,14 +276,18 @@ public actor PlaylistSyncService {
         isEnabled: @escaping @Sendable () -> Bool,
         currentAccountScope: @escaping @Sendable () async throws -> String = { "fixture-account" },
         accountBinding: any PlaylistInstancePersistence = PlaylistInstanceMemoryPersistence(),
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        now: @escaping @Sendable () -> Date = Date.init,
+        foregroundCooldown: TimeInterval = 30
     ) {
         self.init(
             store: store,
             isEnabled: isEnabled,
             currentSession: { PlaylistCloudSession(scope: try await currentAccountScope(), store: cloud) },
             accountBinding: accountBinding,
-            notificationCenter: notificationCenter
+            notificationCenter: notificationCenter,
+            now: now,
+            foregroundCooldown: foregroundCooldown
         )
     }
 
@@ -281,13 +296,17 @@ public actor PlaylistSyncService {
         isEnabled: @escaping @Sendable () -> Bool,
         currentSession: @escaping @Sendable () async throws -> PlaylistCloudSession,
         accountBinding: any PlaylistInstancePersistence,
-        notificationCenter: NotificationCenter
+        notificationCenter: NotificationCenter,
+        now: @escaping @Sendable () -> Date = Date.init,
+        foregroundCooldown: TimeInterval = 30
     ) {
         self.store = store
         self.isEnabled = isEnabled
         self.currentSession = currentSession
         self.accountBinding = accountBinding
         self.observers = PlaylistSyncObservers(center: notificationCenter)
+        self.now = now
+        self.foregroundCooldown = foregroundCooldown
     }
 
     /// 宿主启动时调用：立即同步一次，并在本地增删改后自动同步。
@@ -302,7 +321,7 @@ public actor PlaylistSyncService {
             // 同步自身写入的变更不再触发同步，避免循环。
             let source = notification.userInfo?[Notification.Name.playlistChangeSourceKey] as? String
             guard source != PlaylistInstanceStore.syncChangeSource, let self else { return }
-            Task { await self.sync() }
+            Task { await self.sync(trigger: .localChange) }
         }
         // 回到前台时拉取其他设备的改动。用系统通知名字符串，Core 不依赖 UIKit/AppKit。
         for name in ["UIApplicationDidBecomeActiveNotification", "NSApplicationDidBecomeActiveNotification"] {
@@ -312,19 +331,31 @@ public actor PlaylistSyncService {
                 queue: nil
             ) { [weak self] _ in
                 guard let self else { return }
-                Task { await self.sync() }
+                Task { await self.sync(trigger: .foreground) }
             })
         }
-        Task { await self.sync() }
+        Task { await self.sync(trigger: .foreground) }
     }
 
-    /// 合并同一时间的多次触发：进行中时只追加一次重跑。
+    /// 合并同一时间的多次触发：进行中时仅本地改动/显式调用追加一次重跑，前台唤醒直接复用当前同步。
     @discardableResult
     public func sync() async -> Outcome {
+        await sync(trigger: .explicit)
+    }
+
+    @discardableResult
+    private func sync(trigger: SyncTrigger) async -> Outcome {
         observeAccountChanges()
         if let running {
-            pendingRerun = true
+            if trigger != .foreground {
+                pendingRerun = true
+            }
             return await running.task.value
+        }
+        if trigger == .foreground,
+           let lastSuccessfulSyncAt,
+           now().timeIntervalSince(lastSuccessfulSyncAt) < foregroundCooldown {
+            return .synced(changedLocally: false)
         }
         let id = UUID()
         let task = Task { await self.performSync(runID: id) }
@@ -332,9 +363,12 @@ public actor PlaylistSyncService {
         let outcome = await task.value
         guard running?.id == id else { return .skipped }
         running = nil
+        if case .synced = outcome {
+            lastSuccessfulSyncAt = now()
+        }
         if pendingRerun {
             pendingRerun = false
-            return await sync()
+            return await sync(trigger: .localChange)
         }
         return outcome
     }
@@ -350,6 +384,7 @@ public actor PlaylistSyncService {
         running?.task.cancel()
         running = nil
         pendingRerun = false
+        lastSuccessfulSyncAt = nil
         guard store.snapshot() != .empty else { return }
         // 即使钥匙串暂时不可用，本进程也不能将旧快照认领给后来出现的账号。
         protectUnboundSnapshot = true
@@ -429,7 +464,7 @@ public actor PlaylistSyncService {
                     await afterLocalChange(old: local, new: merged)
                 }
                 guard canContinue(runID) else { return .skipped }
-                if merged == remote.snapshot, remote.version != nil {
+                if merged == remote.snapshot, remote.version != nil || merged == .empty {
                     return .synced(changedLocally: changedLocally)
                 }
                 guard try await verifyAccount(session.scope, runID: runID) else { return .skipped }

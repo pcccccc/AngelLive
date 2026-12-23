@@ -296,6 +296,22 @@ class LiveViewModel {
         submitSearch(input: query.input, kind: query.kind, pluginID: query.pluginID)
     }
 
+    /// 同步更新历史列表展示数据而不逐条串行轮询所有历史房间；点击房间前由 LiveCardView 实时校验开播状态。
+    func setHistoryRooms(_ rooms: [LiveModel]) {
+        historyGeneration = UUID()
+        let previousByID = Dictionary(roomList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        roomList = rooms.map { room in
+            if let existing = previousByID[room.id], existing.liveState?.isEmpty == false {
+                var preserved = room
+                preserved.liveState = existing.liveState
+                return preserved
+            }
+            return room
+        }
+        currentRoom = nil
+        selectedRoomListIndex = -1
+    }
+
     func refreshHistoryRooms(_ rooms: [LiveModel]) async {
         let generation = UUID()
         historyGeneration = generation

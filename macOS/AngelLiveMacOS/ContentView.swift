@@ -424,7 +424,8 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
             nativeCatalogRevision &+= 1
         }
-        .onReceive(NotificationCenter.default.publisher(for: .directStreamsDidChange)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .directStreamsDidChange)) { notification in
+            guard (notification.userInfo?[Notification.Name.directStreamCatalogChangedKey] as? Bool) ?? true else { return }
             nativeCatalogRevision &+= 1
         }
         .task(id: catalogRevision) {

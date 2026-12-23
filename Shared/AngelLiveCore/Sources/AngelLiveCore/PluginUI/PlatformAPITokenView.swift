@@ -211,6 +211,37 @@ public struct PlatformAPITokenStatusLabel: View {
     }
 }
 
+/// 进程级冷却门控：防止切后台或下拉通知中心回到 `.active` 时绕过 1 小时冷却反复重验全部 API 凭据。
+@MainActor
+final class PlatformAPICredentialRefreshGate {
+    static let shared = PlatformAPICredentialRefreshGate()
+    static let defaultInterval: TimeInterval = 3_600
+
+    private let interval: TimeInterval
+    private let now: @Sendable () -> Date
+    private(set) var lastValidatedAt: Date?
+
+    init(interval: TimeInterval = PlatformAPICredentialRefreshGate.defaultInterval,
+         now: @escaping @Sendable () -> Date = Date.init) {
+        self.interval = interval
+        self.now = now
+    }
+
+    func remainingCooldown() -> TimeInterval {
+        guard let lastValidatedAt else { return 0 }
+        let elapsed = now().timeIntervalSince(lastValidatedAt)
+        return max(0, interval - elapsed)
+    }
+
+    func recordValidated() {
+        lastValidatedAt = now()
+    }
+
+    func reset() {
+        lastValidatedAt = nil
+    }
+}
+
 private struct PlatformAPICredentialLifecycle: ViewModifier {
     let enabled: Bool
     @Environment(\.scenePhase) private var scenePhase
@@ -219,17 +250,29 @@ private struct PlatformAPICredentialLifecycle: ViewModifier {
         content
             // The root catalog service owns policy activation. Keep the view
             // tree mounted while foreground credential validation runs.
+            .onChange(of: enabled) { _, isEnabled in
+                if !isEnabled {
+                    PlatformAPICredentialRefreshGate.shared.reset()
+                }
+            }
             .task(id: enabled && scenePhase == .active) {
                 guard enabled, scenePhase == .active else { return }
+                let gate = PlatformAPICredentialRefreshGate.shared
                 do {
                     while !Task.isCancelled {
+                        let remaining = gate.remainingCooldown()
+                        if remaining > 0 {
+                            try await Task.sleep(for: .seconds(remaining))
+                        }
+                        try Task.checkCancellation()
                         let entries = await PlatformLoginRegistry.shared.availablePlatforms()
                         for entry in entries where entry.supportsAPICredentials {
                             try Task.checkCancellation()
                             await PlatformAPITokenService.shared.load(pluginId: entry.pluginId)
                             await PlatformAPITokenService.shared.refresh(pluginId: entry.pluginId)
                         }
-                        try await Task.sleep(for: .seconds(3_600))
+                        gate.recordValidated()
+                        try await Task.sleep(for: .seconds(PlatformAPICredentialRefreshGate.defaultInterval))
                     }
                 } catch { }
             }

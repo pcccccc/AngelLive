@@ -63,6 +63,10 @@ public final class AppFavoriteModel {
                 cloudMembershipGeneration = nil
                 cloudMembershipTask?.cancel()
                 cloudMembershipTask = nil
+                lastCloudMembershipSyncCompletedAt = nil
+                lastCloudMembershipSyncEngineGeneration = nil
+                lastFullReconcileAt = nil
+                lastFullReconcileEngineGeneration = nil
                 cloudSyncBootstrap?.cancel()
                 cloudSyncBootstrap = nil
                 migrationTask?.cancel()
@@ -143,6 +147,12 @@ public final class AppFavoriteModel {
     @ObservationIgnored private var latestPluginRefreshPhases: [String: FavoritePluginRefreshPhase] = [:]
     @ObservationIgnored private var cloudMembershipTask: Task<Void, Never>?
     @ObservationIgnored private var cloudMembershipGeneration: UUID?
+    @ObservationIgnored private var lastCloudMembershipSyncCompletedAt: Date?
+    @ObservationIgnored private var lastCloudMembershipSyncEngineGeneration: UInt64?
+    @ObservationIgnored private var lastFullReconcileAt: Date?
+    @ObservationIgnored private var lastFullReconcileEngineGeneration: UInt64?
+    static let automaticCloudSyncCooldown: TimeInterval = 60
+    static let automaticFullReconcileInterval: TimeInterval = 1_800
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let localStore: FavoriteLocalStore
@@ -367,9 +377,33 @@ public final class AppFavoriteModel {
     }
 
     /// 成员同步只决定哪些收藏存在；已在内存中刷新的直播状态不被较旧成员快照覆盖。
+    /// 若快照内容与当前展示列表完全一致，则跳过重建分组与 listVersion 递增，避免无变更刷新风暴。
     @MainActor
-    private func applyMembershipSnapshot(_ members: [LiveModel]) {
-        applyRoomList(AppFavoriteModel.mergingMembership(members, preserving: roomList))
+    func applyMembershipSnapshot(_ members: [LiveModel]) {
+        let merged = AppFavoriteModel.mergingMembership(members, preserving: roomList)
+        let sorted = Self.sortedForDisplay(merged, prioritizePinnedLive: prioritizesPinnedLive)
+        let hasRenderedSections = !groupedRoomList.isEmpty || sorted.isEmpty
+        if hasRenderedSections && Self.roomsHaveIdenticalPresentation(sorted, displayedRooms) {
+            return
+        }
+        applyRoomList(merged)
+    }
+
+    private static func roomsHaveIdenticalPresentation(_ lhs: [LiveModel], _ rhs: [LiveModel]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { a, b in
+            a.liveType == b.liveType
+                && a.roomId == b.roomId
+                && a.userId == b.userId
+                && a.userName == b.userName
+                && a.roomTitle == b.roomTitle
+                && a.roomCover == b.roomCover
+                && a.userHeadImg == b.userHeadImg
+                && a.liveState == b.liveState
+                && a.liveWatchedCount == b.liveWatchedCount
+                && FavoriteSyncEngine.cloudDatesEqual(a.identityUpdatedAt, b.identityUpdatedAt)
+                && FavoriteSyncEngine.cloudDatesEqual(a.pinnedAt, b.pinnedAt)
+        }
     }
 
     /// 启动新代际并只等待页面前台预算；事件消费任务继续持有慢请求的增量结果。
@@ -409,8 +443,25 @@ public final class AppFavoriteModel {
         // Publish the shared task before the first suspension. MainActor alone
         // does not prevent another caller entering while plugin resolution awaits.
         let catalogRevision = favoriteCatalogRevision
+        let incrementalMembers = automaticIncrementalMembersIfApplicable(
+            members: members, trigger: trigger, catalogRevision: catalogRevision
+        )
+        if let incrementalMembers, incrementalMembers.isEmpty {
+            // 仅删减成员且剩余全部房间仍在有效期内：同步收敛 refreshedRoomKeys，不发起网络请求。
+            refreshedRoomKeys = Set(members.map { favoriteKey(for: $0) })
+            return
+        }
+        let targetMembers = incrementalMembers ?? members
+        let isIncrementalAddition = incrementalMembers != nil
+
         let starting = Task { @MainActor in
-            let handle = await startFavoriteRefresh(members: members, trigger: trigger, catalogRevision: catalogRevision)
+            let handle = await startFavoriteRefresh(
+                members: targetMembers,
+                allMembers: members,
+                trigger: trigger,
+                catalogRevision: catalogRevision,
+                incremental: isIncrementalAddition
+            )
             favoriteRefreshStartTask = nil
             return handle
         }
@@ -420,10 +471,29 @@ public final class AppFavoriteModel {
     }
 
     @MainActor
-    private func startFavoriteRefresh(
+    private func automaticIncrementalMembersIfApplicable(
         members: [LiveModel],
         trigger: FavoriteRefreshTrigger,
         catalogRevision: UInt
+    ) -> [LiveModel]? {
+        guard trigger == .automatic,
+              !members.isEmpty,
+              refreshedCatalogRevision == catalogRevision,
+              let refreshedRoomKeys,
+              let lastFavoriteRefreshTime,
+              refreshNow().timeIntervalSince(lastFavoriteRefreshTime) <= 60 else {
+            return nil
+        }
+        return members.filter { !refreshedRoomKeys.contains(favoriteKey(for: $0)) }
+    }
+
+    @MainActor
+    private func startFavoriteRefresh(
+        members: [LiveModel],
+        allMembers: [LiveModel]? = nil,
+        trigger: FavoriteRefreshTrigger,
+        catalogRevision: UInt,
+        incremental: Bool = false
     ) async -> FavoriteRefreshHandle? {
         guard !members.isEmpty else {
             refreshEventTask?.cancel()
@@ -446,7 +516,12 @@ public final class AppFavoriteModel {
         hasFlushedFirstRoomPatch = false
 
         let handle = await refreshSession.start(members: members, trigger: trigger)
-        refreshedRoomKeys = Set(handle.roomKeys)
+        if incremental, let previous = refreshedRoomKeys {
+            let currentSet = Set((allMembers ?? members).map { favoriteKey(for: $0) })
+            refreshedRoomKeys = previous.intersection(currentSet).union(handle.roomKeys)
+        } else {
+            refreshedRoomKeys = Set(handle.roomKeys)
+        }
         refreshedCatalogRevision = catalogRevision
         activeFavoriteRefreshGenerationID = handle.generationID
         activeFavoriteForegroundCompletion = handle.foregroundCompletion
@@ -454,8 +529,11 @@ public final class AppFavoriteModel {
         favoriteForegroundPhase = .refreshing(generationID: handle.generationID)
         lastFavoriteRefreshSummary = nil
         activePluginIDsByRoomKey = handle.pluginIDsByRoomKey
-        if favoriteIdentityKeysByLiveType != handle.identityKeysByLiveType {
-            favoriteIdentityKeysByLiveType = handle.identityKeysByLiveType
+        let mergedIdentityKeys = incremental
+            ? favoriteIdentityKeysByLiveType.merging(handle.identityKeysByLiveType) { _, new in new }
+            : handle.identityKeysByLiveType
+        if favoriteIdentityKeysByLiveType != mergedIdentityKeys {
+            favoriteIdentityKeysByLiveType = mergedIdentityKeys
             rebuildFavoriteKeys()
         }
 
@@ -478,7 +556,7 @@ public final class AppFavoriteModel {
         refreshEventTask = Task { @MainActor [weak self] in
             for await event in events {
                 guard let self else { return }
-                await self.consumeFavoriteRefreshEvent(event)
+                await self.consumeFavoriteRefreshEvent(event, preservesRefreshTimestamp: incremental)
             }
             guard let self,
                   self.activeFavoriteRefreshGenerationID == generationID else { return }
@@ -489,7 +567,7 @@ public final class AppFavoriteModel {
     }
 
     @MainActor
-    private func consumeFavoriteRefreshEvent(_ event: FavoriteRefreshEvent) async {
+    private func consumeFavoriteRefreshEvent(_ event: FavoriteRefreshEvent, preservesRefreshTimestamp: Bool = false) async {
         guard event.generationID == currentFavoriteGenerationID else {
             Logger.debug(
                 "[FavoriteRefresh] dropped stale generation=\(event.generationID)",
@@ -538,7 +616,9 @@ public final class AppFavoriteModel {
                 generationID: event.generationID,
                 pendingPluginIds: pendingPluginIds
             )
-            lastFavoriteRefreshTime = refreshNow()
+            if !preservesRefreshTimestamp || lastFavoriteRefreshTime == nil {
+                lastFavoriteRefreshTime = refreshNow()
+            }
 
         case .completed(_, let summary):
             patchFlushTask?.cancel()
@@ -565,7 +645,9 @@ public final class AppFavoriteModel {
                 pendingPluginIds: []
             )
             lastFavoriteRefreshSummary = summary
-            lastFavoriteRefreshTime = refreshNow()
+            if !preservesRefreshTimestamp || lastFavoriteRefreshTime == nil {
+                lastFavoriteRefreshTime = refreshNow()
+            }
         }
     }
 
@@ -728,7 +810,10 @@ public final class AppFavoriteModel {
     private func matchesRefreshedInputs(_ members: [LiveModel]) -> Bool {
         guard refreshedCatalogRevision == favoriteCatalogRevision,
               let refreshedRoomKeys else { return false }
-        return Set(members.map { favoriteKey(for: $0) }) == refreshedRoomKeys
+        let currentKeys = Set(members.map { favoriteKey(for: $0) })
+        // 清空全部收藏时仍允许收口 UI；删减部分收藏时剩余成员均已刷新，不作废其余房间冷却。
+        if currentKeys.isEmpty { return refreshedRoomKeys.isEmpty }
+        return currentKeys.isSubset(of: refreshedRoomKeys)
     }
 
     @MainActor
@@ -751,10 +836,15 @@ public final class AppFavoriteModel {
 
     @MainActor
     public func syncWithActor() async {
+        await syncWithActor(allowsFollowUp: true)
+    }
+
+    @MainActor
+    private func syncWithActor(allowsFollowUp: Bool) async {
         if let task = automaticFavoriteSyncTask {
             await task.value
-            if !matchesRefreshedInputs(roomList) {
-                await syncWithActor()
+            if allowsFollowUp, !matchesRefreshedInputs(roomList) {
+                await syncWithActor(allowsFollowUp: false)
             }
             return
         }
@@ -834,15 +924,59 @@ public final class AppFavoriteModel {
         await refreshStatesAndApply(members: members, trigger: .manual)
     }
 
+    /// 判断自动触发的云端成员同步是否可复用近期成功结果，避免启动/切页阶段反复全量对账。
+    @MainActor
+    func shouldSkipAutomaticCloudMembershipSync(now: Date? = nil) -> Bool {
+        guard cloudKitReady,
+              syncStatus == .success,
+              !cloudReturnError,
+              lastCloudMembershipSyncEngineGeneration == syncEngine.generation,
+              let lastCompleted = lastCloudMembershipSyncCompletedAt else {
+            return false
+        }
+        let current = now ?? refreshNow()
+        return current.timeIntervalSince(lastCompleted) < Self.automaticCloudSyncCooldown
+    }
+
+    @MainActor
+    func recordCloudMembershipSyncSuccess(engineGeneration: UInt64, now: Date? = nil) {
+        lastCloudMembershipSyncCompletedAt = now ?? refreshNow()
+        lastCloudMembershipSyncEngineGeneration = engineGeneration
+    }
+
+    /// 全量对账仅在冷启动首次、显式手动刷新、引擎重启或距上次全量对账达到间隔（30 分钟）时执行。
+    @MainActor
+    func shouldRunFullReconcile(force: Bool, now: Date? = nil) -> Bool {
+        if force { return true }
+        guard lastFullReconcileEngineGeneration == syncEngine.generation,
+              let lastFullReconcileAt else {
+            return true
+        }
+        let current = now ?? refreshNow()
+        return current.timeIntervalSince(lastFullReconcileAt) >= Self.automaticFullReconcileInterval
+    }
+
+    @MainActor
+    func recordFullReconcileSuccess(engineGeneration: UInt64, now: Date? = nil) {
+        lastFullReconcileAt = now ?? refreshNow()
+        lastFullReconcileEngineGeneration = engineGeneration
+    }
+
     /// CloudKit 成员同步独立运行，不占用直播状态刷新前台预算。
     @MainActor
     private func beginCloudMembershipSync(force: Bool = false) {
-        if cloudMembershipTask != nil, !force { return }
+        if !force {
+            if cloudMembershipTask != nil { return }
+            if shouldSkipAutomaticCloudMembershipSync() { return }
+        }
         cloudMembershipTask?.cancel()
 
         let generation = UUID()
         cloudMembershipGeneration = generation
-        syncStatus = .syncing
+        let shouldShowSyncingIndicator = force || !cloudKitReady || syncStatus != .success
+        if shouldShowSyncingIndicator {
+            syncStatus = .syncing
+        }
         cloudReturnError = false
         cloudMembershipTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -857,8 +991,11 @@ public final class AppFavoriteModel {
             let engineGeneration = self.syncEngine.generation
             await self.syncEngine.fetchChanges()
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
-            await self.syncEngine.fullReconcile()
-            guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
+            if self.shouldRunFullReconcile(force: force) {
+                await self.syncEngine.fullReconcile()
+                guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
+                self.recordFullReconcileSuccess(engineGeneration: engineGeneration)
+            }
 
             await self.reloadFromLocalAfterRemoteChange(expectedCloudGeneration: generation, expectedEngineGeneration: engineGeneration)
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
@@ -866,9 +1003,20 @@ public final class AppFavoriteModel {
             let finalState = await self.actor.getState()
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
             if self.syncEngine.hasConflictingAccount {
+                self.lastCloudMembershipSyncCompletedAt = nil
+                self.lastCloudMembershipSyncEngineGeneration = nil
+                self.lastFullReconcileAt = nil
+                self.lastFullReconcileEngineGeneration = nil
                 self.applyCloudState(isReady: false, message: "收藏属于其他 iCloud 账号，请切回原账号以继续同步")
             } else {
-                self.applyCloudState(isReady: finalState.0, message: finalState.1)
+                let completedAt = self.refreshNow()
+                self.applyCloudState(isReady: finalState.0, message: finalState.1, now: completedAt)
+                if finalState.0 {
+                    self.recordCloudMembershipSyncSuccess(engineGeneration: engineGeneration, now: completedAt)
+                } else {
+                    self.lastCloudMembershipSyncCompletedAt = nil
+                    self.lastCloudMembershipSyncEngineGeneration = nil
+                }
             }
             self.cloudMembershipTask = nil
         }
