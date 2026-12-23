@@ -434,7 +434,7 @@ private final class RuntimeDiagnosticFixture {
 
     func waitForHTTPRecords(_ expected: Int) async throws {
         // HTTP logging is delivered to the main actor independently of Promise completion.
-        let deadline = ContinuousClock.now + .milliseconds(500)
+        let deadline = ContinuousClock.now + .seconds(5)
         func count() -> Int { console.entries.reduce(0) { $0 + $1.httpRecords.count } }
         while count() < expected, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))

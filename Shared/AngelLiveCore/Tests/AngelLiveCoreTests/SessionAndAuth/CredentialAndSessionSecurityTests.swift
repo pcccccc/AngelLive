@@ -259,6 +259,15 @@ struct CredentialAndSessionSecurityTests {
             #expect(output == "<redacted sensitive response, bytes=\(body.count)>")
         }
         #expect(render().contains("fixture-secret"))
+
+        let largeBody = Data(repeating: 0x61, count: JSRuntime.maximumDebugHTTPResponseBodyBytes + 1_024)
+        let bounded = JSRuntime.debugHTTPResponseBody(
+            data: largeBody, parentSensitive: false, loginDiagnosticSecrets: [], authorizationSecrets: [],
+            requestHeaders: [:], responseHeaders: [:]
+        )
+        #expect(bounded.hasPrefix("body="))
+        #expect(bounded.hasSuffix("... <truncated, bytes=\(largeBody.count)>"))
+        #expect(bounded.utf8.count <= JSRuntime.maximumDebugHTTPResponseBodyBytes + 64)
     }
     #endif
 }

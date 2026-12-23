@@ -193,6 +193,54 @@ extension FavoriteRefreshSessionTests {
         }
     }
 
+    actor GatedForegroundTiming: FavoriteRefreshTiming {
+        private var elapsed: Duration = .zero
+        private var released = false
+        private var sleepWaiter: CheckedContinuation<Void, Error>?
+
+        func now() async -> Duration { elapsed }
+
+        func sleep(for duration: Duration) async throws {
+            if released {
+                elapsed += duration
+                return
+            }
+            try Task.checkCancellation()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    if released {
+                        continuation.resume()
+                    } else if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        sleepWaiter = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelSleepWaiter() }
+            }
+            elapsed += duration
+        }
+
+        func withTimeout<Value: Sendable>(
+            _ duration: Duration,
+            operation: @escaping @Sendable () async throws -> Value
+        ) async throws -> Value {
+            try await operation()
+        }
+
+        func releaseSleep() {
+            released = true
+            sleepWaiter?.resume()
+            sleepWaiter = nil
+        }
+
+        private func cancelSleepWaiter() {
+            sleepWaiter?.resume(throwing: CancellationError())
+            sleepWaiter = nil
+        }
+    }
+
     struct FixedFavoritePath: FavoriteNetworkPathObserving {
         let status: FavoriteNetworkPathStatus
         func currentStatus() async -> FavoriteNetworkPathStatus { status }
@@ -200,6 +248,7 @@ extension FavoriteRefreshSessionTests {
 
     func makeSession(
         harness: FavoriteSessionOperationHarness,
+        timing: (any FavoriteRefreshTiming)? = nil,
         foregroundBudget: Duration = .seconds(1),
         globalLimit: Int = 8,
         pluginLimit: Int = 3,
@@ -215,6 +264,7 @@ extension FavoriteRefreshSessionTests {
                     allowNotFoundRetry: allowRetry
                 )
             },
+            timing: timing,
             pathObserver: FixedFavoritePath(status: path),
             pluginResolver: resolver,
             failureCacheInvalidator: invalidator,

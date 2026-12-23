@@ -297,6 +297,7 @@ import Testing
             fixture.continuation.finish()
             return result
         }
+        defer { renewal.cancel() }
         var events = fixture.events.makeAsyncIterator()
         var validationStarted = false
         while let event = await events.next() {
