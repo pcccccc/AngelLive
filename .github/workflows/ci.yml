@@ -137,12 +137,16 @@ jobs:
 
   platform-builds:
     name: Build (${{ matrix.name }})
+    # Wait for package tests and cap concurrent xcode-27 runners to 2 so preview
+    # hosted runners do not time out waiting in the queue.
+    needs: [core-tests, dependency-tests]
     # Keep the private token away from fork pull requests targeting the maintainer repo.
     if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - name: iOS
