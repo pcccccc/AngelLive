@@ -104,8 +104,10 @@ SharedAssets/
     └── SharedAssets/
         ├── SharedAssets.swift          # 资源访问器
         ├── AppEmptyStateView.swift    # 空状态、背景类型和设置行图标
-        ├── ArcSpinner.swift           # 共享加载样式
-        ├── ArcRefreshControlDecoration.swift # iOS 原生刷新装饰
+        ├── ArcSpinner.swift                    # 共享加载样式
+        ├── AngelHaloRefreshPhysics.swift       # 3D Angel Halo v4 物理状态机与配色解析
+        ├── AngelHaloRefreshView.swift          # iOS 120Hz UIKit 光环渲染器与触感/陀螺仪
+        ├── AngelHaloRefreshControlDecoration.swift # iOS 原生 UIRefreshControl 同步 KVO 装饰器
         └── Resources/
             └── Assets.xcassets/         # 资源文件
                 ├── AppAccentColor.colorset/
@@ -155,31 +157,11 @@ alone does not claim to replace every platform-native loading indicator.
 
 ### Native iOS refresh integration
 
-`ArcRefreshControlDecoration` (iOS 16+) decorates an existing `UIRefreshControl`:
-`attach(to:isRefreshing:)`, `update(isRefreshing:)`, and `detach()`. One retained
-`UIHostingConfiguration` content view renders the same 20/1.5 `ArcSpinner`; a
-pull reveals a stationary arc and refreshing rotates it, respecting Reduce
-Motion. The decoration retains/restores the original tint and leaves actions,
-refresh state, insets and accessibility to the native control.
+`AngelHaloRefreshControlDecoration` (iOS 16+) decorates an existing native `UIRefreshControl` with `AngelHaloRefreshView`:
+- Uses synchronous KVO on `UIScrollView.contentOffset`, `adjustedContentInset`, and `panGestureRecognizer.state` plus a `CADisplayLink` 120Hz `CoreGraphics` renderer (`AngelHaloRefreshPhysics`).
+- Hides the native spinner while preserving native large-title collapse, `.searchable` pinning, insets, and accessibility.
+- Supports Appearance 2.0 theme color linkage with light-mode contrast adaptation, 3-stage debounced haptics, 1.5s hover `CoreMotion` micro-tilt, newly-live completion accent, and `UIAccessibility.isReduceMotionEnabled` fallback.
 
-On iOS, the home and category scroll views embed `ArcRefreshIndicator`.
-The probe attaches to the nearest ancestor `UIScrollView` using its public
-`refreshControl`. It checks again during view updates, layout and content-offset
-changes and makes one deferred attachment attempt. Detaching the probe restores
-the original tint. The refresh closures and home release gate own refresh timing.
+On iOS, all five refreshable pages (Favorites, Platform Detail room list, Home, Home Category, and Plugin Management) unify on `AngelHaloRefreshControlDecoration` via direct UIKit attachment or the lightweight SwiftUI `AngelHaloRefreshIndicator` probe.
 
-Plugin management uses SwiftUI `.refreshable`. Refreshable UIKit room lists use
-the native `UIRefreshControl`. Favorites hide its spinner and display their own
-sync progress.
-
-Verify first and repeated pulls, cancellation before the threshold, successful
-and failed refreshes, and leaving and returning during a refresh. Check light and
-dark tint, Reduce Motion, tint restoration on detach and a single refresh action
-per pull on a new build.
-
-macOS PlatformDetailView also uses SwiftUI `.refreshable`. Its host-generated
-indicator is not an explicit ProgressView call site, and the public
-ProgressViewStyle API does not guarantee control of that platform indicator.
-The current iOS decoration does not cover it; macOS needs separate new-build
-observation before claiming every native refresh spinner is replaced. No macOS
-refresh implementation is changed by this integration.
+macOS `PlatformDetailView` and other macOS surfaces continue using native macOS refresh controls and `⌘R` / toolbar actions.
