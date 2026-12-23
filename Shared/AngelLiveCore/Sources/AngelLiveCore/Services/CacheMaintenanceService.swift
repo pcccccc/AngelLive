@@ -271,8 +271,13 @@ public struct CacheMaintenanceService: Sendable {
         if let lastGood = state?.lastGoodVersion {
             keep.insert(lastGood)
         }
-        if let latest = pairs.max(by: { semverCompare($0.version, $1.version) < 0 }) {
+        let sortedDescending = pairs.sorted { semverCompare($0.version, $1.version) > 0 }
+        if let latest = sortedDescending.first {
             keep.insert(latest.version)
+        }
+        // 保留紧邻上一版本，确保升级后用户可一键回滚。
+        if sortedDescending.count >= 2 {
+            keep.insert(sortedDescending[1].version)
         }
         keep.formUnion(LiveParsePluginVersionLeaseRegistry.protectedVersions(pluginId: pluginId))
 

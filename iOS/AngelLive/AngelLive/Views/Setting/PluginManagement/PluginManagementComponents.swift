@@ -85,6 +85,7 @@ final class PluginManagementRowState {
         var version = "未知"
         var isInstalled = false
         var requiresLogin = false
+        var pinnedVersion: String? = nil
     }
 
     var action: Action
@@ -160,14 +161,14 @@ private struct PluginManagementMetadataUpdates: View {
         return items.map { item in
             let id = item.pluginID
             let installedVersion = manager.installedVersion(for: id)
+            let activeVersion = manager.activeVersion(for: id) ?? installedVersion
             let latest = manager.latestVersion(for: id)
-            let updateVersion = latest.flatMap { candidate in
-                installedVersion.flatMap { semverCompare(candidate, $0) > 0 ? candidate : nil }
-            }
+            let updateVersion = manager.hasUpdate(for: id) ? latest : nil
             return Update(
-                metadata: .init(version: installedVersion ?? item.remote?.item.version ?? "未知",
+                metadata: .init(version: activeVersion ?? item.remote?.item.version ?? "未知",
                                 isInstalled: installedVersion != nil,
-                                requiresLogin: availability.requiresLogin(for: id, remote: item.remote)),
+                                requiresLogin: availability.requiresLogin(for: id, remote: item.remote),
+                                pinnedVersion: manager.pinnedVersion(for: id)),
                 action: .init(state: manager.managementActionState(for: id, remote: item.remote),
                               pending: manager.isPendingInstallation(for: id),
                               waiting: manager.isWaitingForInstallation(for: id),

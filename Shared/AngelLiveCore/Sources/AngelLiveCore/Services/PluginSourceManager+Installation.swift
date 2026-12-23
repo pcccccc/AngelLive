@@ -314,7 +314,8 @@ extension PluginSourceManager {
     // MARK: - 更新检查与授权
 
     public func hasUpdate(for pluginId: String) -> Bool {
-        guard let installedVersion = installedVersion(for: pluginId),
+        guard !isPinned(for: pluginId),
+              let installedVersion = installedVersion(for: pluginId),
               let remoteVersion = latestRemoteItemsByPluginId[pluginId]?.version else {
             return false
         }
@@ -366,7 +367,8 @@ extension PluginSourceManager {
     /// through approveUpdate before activation.
     @MainActor
     public func canAttemptSilentUpdate(for pluginId: String) -> Bool {
-        guard hasUpdate(for: pluginId),
+        guard !isPinned(for: pluginId),
+              hasUpdate(for: pluginId),
               let candidate = latestCandidates[pluginId],
               let source = candidate.sourceURL, sourceURLs.contains(source),
               case .healthy = sourceHealth[source] else { return false }
@@ -421,7 +423,8 @@ extension PluginSourceManager {
     @MainActor
     @discardableResult
     public func updatePlugin(pluginId: String, allowInteractiveConsent: Bool = true) async -> Bool {
-        guard let candidate = latestCandidates[pluginId], hasUpdate(for: pluginId),
+        guard !isPinned(for: pluginId),
+              let candidate = latestCandidates[pluginId], hasUpdate(for: pluginId),
               !updatingPluginIds.contains(pluginId) else { return false }
 
         errorMessage = nil

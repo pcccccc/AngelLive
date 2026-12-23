@@ -448,9 +448,12 @@ struct MacPluginSidebarRow: View {
     private var phase: PluginManagementRowPhase {
         item.phase(in: manager, isSuccessful: isSuccessful)
     }
-    private var version: String { manager.installedVersion(for: item.id) ?? item.remote?.item.version ?? "未知" }
+    private var version: String { manager.activeVersion(for: item.id) ?? manager.installedVersion(for: item.id) ?? item.remote?.item.version ?? "未知" }
     private var metadata: String {
         var values = [manager.hasUpdate(for: item.id) ? "\(version) → \(manager.latestVersion(for: item.id) ?? version)" : version]
+        if manager.isPinned(for: item.id) {
+            values.append("已锁定")
+        }
         if availability.requiresLogin(for: item.id, remote: item.remote) {
             values.append(credentials.isLoggedIn(pluginId: item.id) ? "已登录" : "需要登录")
         }
@@ -759,14 +762,21 @@ struct MacPluginDetail: View {
     let uninstall: () -> Void
     let login: () -> Void
     @State private var features: [PlatformFeature] = []
+    @State private var isUpdatingVersion = false
+    @State private var versionErrorMessage: String?
 
-    private var version: String { manager.installedVersion(for: item.id) ?? item.remote?.item.version ?? "未知" }
+    private var versionInfo: PluginVersionManagementInfo {
+        _ = availability.catalogRevision
+        _ = manager.latestRemoteItemsByPluginId
+        return manager.versionManagementInfo(for: item.id)
+    }
+    private var version: String { versionInfo.activeVersion ?? manager.installedVersion(for: item.id) ?? item.remote?.item.version ?? "未知" }
     private var phase: PluginManagementRowPhase {
         item.phase(in: manager, isSuccessful: isSuccessful)
     }
     private var needsLogin: Bool { availability.requiresLogin(for: item.id, remote: item.remote) }
     private var verifiedCurrent: Bool {
-        guard item.installed, !manager.hasUpdate(for: item.id),
+        guard !versionInfo.isPinned, item.installed, !manager.hasUpdate(for: item.id),
               manager.latestVersion(for: item.id) != nil, let source = item.sourceURL,
               case .healthy = manager.health(for: source) else { return false }
         return true
@@ -777,6 +787,8 @@ struct MacPluginDetail: View {
             VStack(alignment: .leading, spacing: MacPluginLayout.sectionSpacing) {
                 MacPluginDetailHero(
                     item: item, phase: phase, version: version,
+                    pinnedVersion: versionInfo.pinnedVersion,
+                    remoteUpdateWhilePinned: versionInfo.availableRemoteUpdateWhilePinned,
                     verifiedCurrent: verifiedCurrent, needsLogin: needsLogin,
                     canOperate: canOperate,
                     action: action
@@ -786,6 +798,23 @@ struct MacPluginDetail: View {
                     needsLogin: needsLogin, loggedIn: credentials.isLoggedIn(pluginId: item.id),
                     installed: item.installed, canOperate: canOperate, login: login
                 )
+                if item.installed {
+                    MacPluginDetailVersionManagement(
+                        info: versionInfo,
+                        canOperate: canOperate && !isUpdatingVersion,
+                        errorMessage: versionErrorMessage,
+                        onPinCurrent: {
+                            guard let active = versionInfo.activeVersion else { return }
+                            performVersionMutation { try manager.pinPlugin(pluginId: item.id, version: active) }
+                        },
+                        onUnpin: {
+                            performVersionMutation { try manager.unpinPlugin(pluginId: item.id) }
+                        },
+                        onSwitchVersion: { target in
+                            performVersionMutation { _ = try manager.rollbackPlugin(pluginId: item.id, to: target) }
+                        }
+                    )
+                }
                 if !features.isEmpty { MacPluginDetailCapabilities(features: features) }
                 if item.installed { MacPluginDetailRemoval(canOperate: canOperate, uninstall: uninstall) }
             }
@@ -799,6 +828,21 @@ struct MacPluginDetail: View {
         }
     }
 
+    private func performVersionMutation(_ mutation: @escaping @MainActor () throws -> Void) {
+        guard canOperate, !isUpdatingVersion else { return }
+        versionErrorMessage = nil
+        isUpdatingVersion = true
+        Task {
+            defer { isUpdatingVersion = false }
+            do {
+                try mutation()
+                await availability.refresh()
+            } catch {
+                versionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
     @concurrent
     private static func declaredFeatures(for id: String) async -> [PlatformFeature] {
         PlatformCapability.declaredFeatures(forPluginId: id) ?? []
@@ -809,6 +853,8 @@ struct MacPluginDetailHero: View {
     let item: MacManagedPlugin
     let phase: PluginManagementRowPhase
     let version: String
+    let pinnedVersion: String?
+    let remoteUpdateWhilePinned: String?
     let verifiedCurrent: Bool
     let needsLogin: Bool
     let canOperate: Bool
@@ -822,7 +868,11 @@ struct MacPluginDetailHero: View {
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 10) {
                     if phase == .idle {
-                        if verifiedCurrent {
+                        if let pinnedVersion {
+                            Label("已锁定版本 \(pinnedVersion)", systemImage: "lock.fill")
+                                .foregroundStyle(.orange)
+                                .monospacedDigit()
+                        } else if verifiedCurrent {
                             Label("已是最新版本", systemImage: "checkmark.circle")
                                 .foregroundStyle(.secondary)
                         } else { Text("当前版本 \(version)").foregroundStyle(.secondary) }
@@ -837,6 +887,11 @@ struct MacPluginDetailHero: View {
                     }
                 }
                 .font(.callout).padding(.top, 9)
+                if let remoteUpdateWhilePinned {
+                    Text("远端有新版本 \(remoteUpdateWhilePinned)，解除锁定后可更新")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .padding(.top, 2)
+                }
                 if case .failed(let reason) = phase {
                     MacPluginInstallationFailure(reason: reason)
                 }
@@ -845,6 +900,121 @@ struct MacPluginDetailHero: View {
             MacPluginIcon(pluginID: item.id, displayName: item.name, remoteIcon: item.remote?.item.icon, size: MacPluginLayout.detailIcon)
         }
         .padding(.leading, MacPluginLayout.cardInset)
+    }
+}
+
+struct MacPluginDetailVersionManagement: View {
+    let info: PluginVersionManagementInfo
+    let canOperate: Bool
+    let errorMessage: String?
+    let onPinCurrent: () -> Void
+    let onUnpin: () -> Void
+    let onSwitchVersion: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            MacPluginDetailGroup(title: "版本管理") {
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 6) {
+                            Text("当前生效")
+                            if info.isPinned {
+                                Label("已锁定", systemImage: "lock.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Text(info.activeVersion ?? "未知")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if info.isPinned {
+                            Button("解除锁定", action: onUnpin)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(!canOperate)
+                        } else if info.canPinActiveVersion {
+                            Button("锁定当前版本", action: onPinCurrent)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(!canOperate)
+                        }
+                    }
+                    .padding(.horizontal, MacPluginLayout.cardInset)
+                    .frame(minHeight: 36)
+
+                    if let candidate = info.rollbackCandidateVersion {
+                        Divider().padding(.horizontal, MacPluginLayout.cardInset)
+                        HStack(spacing: 12) {
+                            Text(candidate == info.lastGoodVersion ? "上一可用版本" : "已缓存旧版本")
+                            Spacer(minLength: 8)
+                            Text(candidate)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button("回滚") { onSwitchVersion(candidate) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(!canOperate)
+                        }
+                        .padding(.horizontal, MacPluginLayout.cardInset)
+                        .frame(minHeight: 36)
+                    }
+
+                    if info.cachedVersions.count > 1 {
+                        Divider().padding(.horizontal, MacPluginLayout.cardInset)
+                        HStack(spacing: 12) {
+                            Text("已缓存版本")
+                            Spacer(minLength: 8)
+                            Menu {
+                                ForEach(info.cachedVersions, id: \.self) { candidate in
+                                    Button {
+                                        onSwitchVersion(candidate)
+                                    } label: {
+                                        let tags = versionTags(for: candidate)
+                                        let suffix = tags.isEmpty ? "" : "（\(tags.joined(separator: "、"))）"
+                                        Text("\(candidate)\(suffix)")
+                                    }
+                                    .disabled(candidate == info.activeVersion && info.pinnedVersion == candidate)
+                                }
+                            } label: {
+                                Text("切换到已缓存版本（\(info.cachedVersions.count)）")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .disabled(!canOperate)
+                        }
+                        .padding(.horizontal, MacPluginLayout.cardInset)
+                        .frame(minHeight: 36)
+                    }
+                }
+            }
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(.leading, MacPluginLayout.cardInset)
+            } else if info.isPinned {
+                Text("已锁定版本，自动更新与全部更新将跳过此插件。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, MacPluginLayout.cardInset)
+            }
+        }
+    }
+
+    private func versionTags(for candidate: String) -> [String] {
+        var tags: [String] = []
+        if candidate == info.activeVersion { tags.append("当前") }
+        if candidate == info.pinnedVersion { tags.append("已锁定") }
+        if candidate == info.lastGoodVersion { tags.append("上一可用") }
+        return tags
     }
 }
 

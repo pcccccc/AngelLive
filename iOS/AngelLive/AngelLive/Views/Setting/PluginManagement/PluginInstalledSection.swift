@@ -154,6 +154,9 @@ struct PluginManagementRowContent: View {
     private var metadata: String {
         var parts = [version]
         if let next = item.row.action.updateVersion { parts[0] += " → \(next)" }
+        if item.row.metadata.pinnedVersion != nil {
+            parts.append("已锁定")
+        }
         if item.row.metadata.requiresLogin {
             parts.append(item.row.loggedIn ? "已登录" : "需要登录")
         }

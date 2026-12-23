@@ -13,11 +13,19 @@ struct PluginManagementDetailView: View {
     let uninstall: (String) -> Void
     @State private var features: [PlatformFeature] = []
     @State private var showsLogin = false
-    private var version: String { item.row.metadata.version }
+    @State private var isUpdatingVersion = false
+    @State private var versionErrorMessage: String?
+    private var versionInfo: PluginVersionManagementInfo {
+        _ = availability.catalogRevision
+        _ = manager.latestRemoteItemsByPluginId
+        return manager.versionManagementInfo(for: item.pluginID)
+    }
+    private var version: String { versionInfo.activeVersion ?? item.row.metadata.version }
     private var installed: Bool { item.row.metadata.isInstalled }
     private var needsLogin: Bool { item.row.metadata.requiresLogin }
     private var verifiedCurrent: Bool {
-        guard let source = item.sourceURL, item.remote != nil,
+        guard !versionInfo.isPinned,
+              let source = item.sourceURL, item.remote != nil,
               manager.latestVersion(for: item.pluginID) != nil,
               item.row.action.updateVersion == nil,
               case .healthy = manager.health(for: source) else { return false }
@@ -32,6 +40,19 @@ struct PluginManagementDetailView: View {
                     PluginActionButton(item: item, canOperate: canOperate, large: true, action: action)
                     if let reason = item.row.action.failure {
                         PluginInstallationFailureReason(reason: reason)
+                    } else if let pinned = versionInfo.pinnedVersion, installed {
+                        VStack(spacing: 4) {
+                            Label {
+                                Text("已锁定版本 \(pinned)").foregroundStyle(.secondary).monospacedDigit()
+                            } icon: {
+                                Image(systemName: "lock.fill").foregroundStyle(.orange)
+                            }.font(.subheadline)
+                            if let remote = versionInfo.availableRemoteUpdateWhilePinned {
+                                Text("远端有新版本 \(remote)，解除锁定后可更新")
+                                    .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                                    .multilineTextAlignment(.center)
+                            }
+                        }
                     } else if item.row.action.state == .installed, item.namespace == .installed, !item.row.action.succeeded {
                         if verifiedCurrent {
                             Label {
@@ -45,6 +66,23 @@ struct PluginManagementDetailView: View {
                     }
                 }.padding(.horizontal, 8)
                 PluginDetailInformation(pluginName: item.name, version: version, capabilityCount: features.isEmpty ? nil : features.count, needsLogin: needsLogin, loggedIn: item.row.loggedIn, canLogin: installed) { showsLogin = true }
+                if installed {
+                    PluginDetailVersionManagement(
+                        info: versionInfo,
+                        canOperate: canOperate && !isUpdatingVersion,
+                        errorMessage: versionErrorMessage,
+                        onPinCurrent: {
+                            guard let active = versionInfo.activeVersion else { return }
+                            performVersionMutation { try manager.pinPlugin(pluginId: item.pluginID, version: active) }
+                        },
+                        onUnpin: {
+                            performVersionMutation { try manager.unpinPlugin(pluginId: item.pluginID) }
+                        },
+                        onSwitchVersion: { target in
+                            performVersionMutation { _ = try manager.rollbackPlugin(pluginId: item.pluginID, to: target) }
+                        }
+                    )
+                }
                 if !features.isEmpty { PluginDetailCapabilities(features: features) }
                 if installed {
                     if !canOperate && !item.row.action.pending {
@@ -73,6 +111,21 @@ struct PluginManagementDetailView: View {
         }
         .sheet(isPresented: $showsLogin) {
             NavigationStack { PlatformAccountLoginView(recoveryPluginIDs: [item.pluginID]) }
+        }
+    }
+
+    private func performVersionMutation(_ mutation: @escaping @MainActor () throws -> Void) {
+        guard canOperate, !isUpdatingVersion else { return }
+        versionErrorMessage = nil
+        isUpdatingVersion = true
+        Task {
+            defer { isUpdatingVersion = false }
+            do {
+                try mutation()
+                await availability.refresh()
+            } catch {
+                versionErrorMessage = error.localizedDescription
+            }
         }
     }
 }
@@ -167,6 +220,138 @@ private struct PluginDetailStat: View {
                 .fixedSize(horizontal: false, vertical: true)
         }.multilineTextAlignment(.center).padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .top)
+    }
+}
+
+private struct PluginDetailVersionManagement: View {
+    let info: PluginVersionManagementInfo
+    let canOperate: Bool
+    let errorMessage: String?
+    let onPinCurrent: () -> Void
+    let onUnpin: () -> Void
+    let onSwitchVersion: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            PluginManagementEdgeText(text: "版本管理", style: .headline)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("当前生效").font(.body).foregroundStyle(.primary)
+                            if info.isPinned {
+                                Label("已锁定", systemImage: "lock.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text(info.activeVersion ?? "未知")
+                            .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    if info.isPinned {
+                        Button("解除锁定", action: onUnpin)
+                            .font(.subheadline.weight(.medium))
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .disabled(!canOperate)
+                    } else if info.canPinActiveVersion {
+                        Button("锁定当前版本", action: onPinCurrent)
+                            .font(.subheadline.weight(.medium))
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .disabled(!canOperate)
+                    }
+                }
+                .frame(minHeight: 44)
+                .padding(.horizontal, PluginManagementLayout.contentInset)
+                .padding(.vertical, 8)
+
+                if let candidate = info.rollbackCandidateVersion {
+                    Divider().padding(.leading, PluginManagementLayout.contentInset)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(candidate == info.lastGoodVersion ? "上一可用版本" : "已缓存旧版本")
+                                .font(.body).foregroundStyle(.primary)
+                            Text(candidate)
+                                .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer(minLength: 8)
+                        Button("回滚至此版本") { onSwitchVersion(candidate) }
+                            .font(.subheadline.weight(.medium))
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .disabled(!canOperate)
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, PluginManagementLayout.contentInset)
+                    .padding(.vertical, 8)
+                }
+
+                if info.cachedVersions.count > 1 {
+                    Divider().padding(.leading, PluginManagementLayout.contentInset)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("已缓存版本").font(.body).foregroundStyle(.primary)
+                            Text("共 \(info.cachedVersions.count) 个本地版本")
+                                .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Spacer(minLength: 8)
+                        Menu {
+                            ForEach(info.cachedVersions, id: \.self) { candidate in
+                                Button {
+                                    onSwitchVersion(candidate)
+                                } label: {
+                                    let tags = versionTags(for: candidate)
+                                    let suffix = tags.isEmpty ? "" : "（\(tags.joined(separator: "、"))）"
+                                    Text("\(candidate)\(suffix)")
+                                }
+                                .disabled(candidate == info.activeVersion && info.pinnedVersion == candidate)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("切换版本")
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(!canOperate)
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, PluginManagementLayout.contentInset)
+                    .padding(.vertical, 4)
+                }
+            }
+            .background(PluginManagementLayout.cardBackground, in: RoundedRectangle(cornerRadius: PluginManagementLayout.cardRadius, style: .continuous))
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 4)
+            } else if info.isPinned {
+                Text("已锁定版本，自动更新与全部更新将跳过此插件。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+
+    private func versionTags(for candidate: String) -> [String] {
+        var tags: [String] = []
+        if candidate == info.activeVersion { tags.append("当前") }
+        if candidate == info.pinnedVersion { tags.append("已锁定") }
+        if candidate == info.lastGoodVersion { tags.append("上一可用") }
+        return tags
     }
 }
 

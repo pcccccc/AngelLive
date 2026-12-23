@@ -571,16 +571,22 @@ private struct TVPluginGridCard: View {
         if case .failed = phase { return .failed }
         if showsCompletion { return .complete }
 
-        let version = TVPluginLayout.versionText(manager.installedVersion(for: pluginID) ?? entry?.item.version ?? "")
+        let version = TVPluginLayout.versionText(
+            manager.activeVersion(for: pluginID) ?? manager.installedVersion(for: pluginID) ?? entry?.item.version ?? ""
+        )
         if phase == .update, let latest = manager.latestVersion(for: pluginID) {
             return .update("\(version) → \(TVPluginLayout.versionNumber(latest))")
         }
         let requiresLogin = availability.requiresLogin(for: pluginID, remote: entry)
         guard installed else { return .available(version, requiresLogin: requiresLogin) }
-        if requiresLogin && host?.loggedInByPluginID[pluginID] != true {
-            return .current(version.isEmpty ? "未登录" : "\(version) · 未登录")
+        var labels: [String] = version.isEmpty ? [] : [version]
+        if manager.isPinned(for: pluginID) {
+            labels.append("已锁定")
         }
-        return .current(version)
+        if requiresLogin && host?.loggedInByPluginID[pluginID] != true {
+            labels.append("未登录")
+        }
+        return .current(labels.joined(separator: " · "))
     }
 
     private func hint(for status: Status) -> String {

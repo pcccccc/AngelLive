@@ -42,7 +42,7 @@ struct TVPluginSelection: Identifiable {
 enum TVPluginFocus: Hashable {
     case summary, sources, addSource, installAll, undo
     case installed(String), available(String)
-    case detailAction, detailLogin, detailUninstall, detailInformation
+    case detailAction, detailLogin, detailPin, detailRollback, detailUninstall, detailInformation
     case source(String), playlist(UUID), playlistName, playlistIcon, playlistURL
     case directStream(String), streamTitle, streamURL, saveOnly
     case sourceAdd, sourceRefresh, sourceDelete, sourceDeleteAll, sourceBack, sourceEdit
