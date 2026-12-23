@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-public enum RoomSearchKind: Sendable, Hashable {
+public enum RoomSearchKind: String, Codable, Sendable, Hashable {
     case keyword
     case share
 

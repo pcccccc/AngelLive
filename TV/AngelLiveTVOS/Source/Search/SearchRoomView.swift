@@ -38,6 +38,8 @@ struct SearchRoomView: View {
     private enum InputFocus: Hashable {
         case mode(RoomSearchKind)
         case field, submit, scan
+        case history(String)
+        case clearHistory
     }
 
     private enum Layout {
@@ -70,6 +72,10 @@ struct SearchRoomView: View {
     }
 
     private var request: SearchRequestModel { liveViewModel.searchRequest }
+    private var historyStore: SearchHistoryStore { SearchHistoryStore.shared }
+    private var visibleHistoryEntries: [SearchHistoryEntry] {
+        historyStore.entries(matching: searchOptions)
+    }
 
     private var searchOptions: [RoomSearchKind] {
         if let platform { return RoomSearchKind.platformOptions(for: platform.liveType) }
@@ -442,46 +448,152 @@ struct SearchRoomView: View {
         let hasSearched = request.hasSearched
         let keyword = searchKind == .keyword
         let service = appViewModel.remoteInputService
+        let historyEntries = hasSearched ? [] : visibleHistoryEntries
         let guide = service.isRunning && !service.localIPAddress.isEmpty
             ? "用遥控器输入，或用同一局域网内的手机扫码，再选择「搜索」"
             : "请使用遥控器输入内容，再选择「搜索」"
-        return HStack(alignment: .center, spacing: 80) {
-            VStack(alignment: .leading, spacing: 14) {
-                AngelLiveKubaiBadgeIcon(
-                    hasSearched || keyword ? .search : .link,
-                    tone: hasSearched ? .neutral : .accent,
-                    size: 64,
-                    triggerKey: searchKind
-                )
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(hasSearched ? "暂无搜索结果" : (keyword ? "按名称或关键词搜索" : "解析分享内容"))
-                        .font(TVTypography.sectionTitle)
+        return Group {
+            if !historyEntries.isEmpty {
+                HStack(alignment: .top, spacing: 64) {
+                    searchHistorySection(entries: historyEntries)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    VStack(alignment: .center, spacing: 16) {
+                        Text("手机扫码输入")
+                            .font(TVTypography.panelSection)
+                            .foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
+                        RemoteInputCode(service: service)
+                    }
+                    .padding(28)
+                    .frame(width: 360)
+                    .tvInnerGroupSurface(cornerRadius: 28)
+                    .accessibilityElement(children: .contain)
+                }
+                .padding(.top, 36)
+                .frame(maxWidth: Layout.contentWidth, maxHeight: .infinity, alignment: .top)
+            } else {
+                HStack(alignment: .center, spacing: 80) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        AngelLiveKubaiBadgeIcon(
+                            hasSearched || keyword ? .search : .link,
+                            tone: hasSearched ? .neutral : .accent,
+                            size: 64,
+                            triggerKey: searchKind
+                        )
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(hasSearched ? "暂无搜索结果" : (keyword ? "按名称或关键词搜索" : "解析分享内容"))
+                                .font(TVTypography.sectionTitle)
+                                .foregroundStyle(.white)
+                                .accessibilityAddTraits(.isHeader)
+                            Text(hasSearched ? "请检查输入内容，或换个搜索词再试。" : guide)
+                                .font(.system(size: 25))
+                                .foregroundStyle(Color.white.opacity(0.60))
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.92)
+                        }
+                        .tvReadableCopy(maxWidth: 452)
+                    }
+                    .frame(width: 452, alignment: .leading)
+                    .accessibilityElement(children: .contain)
+
+                    VStack(alignment: .center, spacing: 16) {
+                        Text("手机扫码输入")
+                            .font(TVTypography.panelSection)
+                            .foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
+                        RemoteInputCode(service: service)
+                    }
+                    .padding(28)
+                    .frame(width: 360)
+                    .tvInnerGroupSurface(cornerRadius: 28)
+                    .accessibilityElement(children: .contain)
+                }
+                .frame(maxWidth: Layout.contentWidth, maxHeight: .infinity, alignment: .center)
+            }
+        }
+    }
+
+    private func searchHistorySection(entries: [SearchHistoryEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("最近搜索")
+                        .font(TVTypography.panelSection)
                         .foregroundStyle(.white)
                         .accessibilityAddTraits(.isHeader)
-                    Text(hasSearched ? "请检查输入内容，或换个搜索词再试。" : guide)
-                        .font(.system(size: 25))
-                        .foregroundStyle(Color.white.opacity(0.60))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.92)
+                    Text("按确认键重新搜索，长按确认键可删除单条记录")
+                        .font(TVTypography.cardMeta)
+                        .foregroundStyle(Color.white.opacity(0.55))
                 }
-                .tvReadableCopy(maxWidth: 452)
+                Spacer(minLength: 16)
+                Button("清空历史") {
+                    historyStore.clearAll()
+                    inputFocus = .field
+                }
+                .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.08)))
+                .focusEffectDisabled()
+                .focused($inputFocus, equals: .clearHistory)
+                .accessibilityLabel("清空搜索历史")
             }
-            .frame(width: 452, alignment: .leading)
-            .accessibilityElement(children: .contain)
 
-            VStack(alignment: .center, spacing: 16) {
-                Text("手机扫码输入")
-                    .font(TVTypography.panelSection)
-                    .foregroundStyle(.white)
-                    .accessibilityAddTraits(.isHeader)
-                RemoteInputCode(service: service)
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(entries) { entry in
+                        let focused = inputFocus == .history(entry.id)
+                        Button {
+                            applyHistoryEntry(entry)
+                        } label: {
+                            HStack(spacing: 16) {
+                                Image(systemName: entry.kind == .share ? "link" : "clock")
+                                    .font(TVTypography.cardTitle)
+                                    .foregroundStyle(focused ? TVSurface.focusForeground : Color.white.opacity(0.65))
+                                    .frame(width: 28)
+                                Text(entry.query)
+                                    .font(TVTypography.body)
+                                    .foregroundStyle(focused ? TVSurface.focusForeground : .white)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 16)
+                                if searchOptions.count > 1 && entry.kind == .share {
+                                    Text("链接 / 口令")
+                                        .font(TVTypography.cardMeta)
+                                        .foregroundStyle(focused ? TVSurface.focusForeground.opacity(0.75) : Color.white.opacity(0.5))
+                                }
+                            }
+                            .padding(.horizontal, 24)
+                            .frame(height: 66)
+                            .tvRowSurface(isFocused: focused, isSelected: false, cornerRadius: 18, idleFill: .white.opacity(0.07))
+                            .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: focused)
+                        }
+                        .buttonStyle(SearchButtonStyle())
+                        .focusEffectDisabled()
+                        .focused($inputFocus, equals: .history(entry.id))
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                historyStore.remove(entry)
+                            } label: {
+                                Label("删除此记录", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
             }
-            .padding(28)
-            .frame(width: 360)
-            .tvInnerGroupSurface(cornerRadius: 28)
-            .accessibilityElement(children: .contain)
+            .focusSection()
         }
-        .frame(maxWidth: Layout.contentWidth, maxHeight: .infinity, alignment: .center)
+    }
+
+    private func applyHistoryEntry(_ entry: SearchHistoryEntry) {
+        if searchOptions.contains(entry.kind), searchKind != entry.kind {
+            if platform == nil {
+                appViewModel.searchViewModel.searchTypeIndex = entry.kind == .keyword ? 1 : 0
+            } else {
+                platformSearchKind = entry.kind
+            }
+        }
+        updateSearchText(entry.query)
+        submitSearch()
     }
 
     private func resultGrid(cardWidth: CGFloat, margin: CGFloat) -> some View {
@@ -577,6 +689,7 @@ struct SearchRoomView: View {
 
     private func submitSearch() {
         guard isActiveSearch, canSubmit else { return }
+        historyStore.record(query: searchText, kind: searchKind)
         liveViewModel.submitSearch(input: searchText, kind: searchKind, pluginID: platform?.pluginId)
     }
 
