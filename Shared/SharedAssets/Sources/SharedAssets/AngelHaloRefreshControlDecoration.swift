@@ -11,6 +11,7 @@ public final class AngelHaloRefreshControlDecoration {
     private weak var refreshControl: UIRefreshControl?
     private weak var scrollView: UIScrollView?
     private var originalTint: UIColor?
+    private var originalZPosition: CGFloat?
     private var offsetObservation: NSKeyValueObservation?
     private var insetObservation: NSKeyValueObservation?
     private var panStateObservation: NSKeyValueObservation?
@@ -51,8 +52,10 @@ public final class AngelHaloRefreshControlDecoration {
             refreshControl = control
             self.scrollView = scrollView
             originalTint = control.tintColor
+            originalZPosition = control.layer.zPosition
             control.tintColor = .clear
             control.clipsToBounds = false
+            control.layer.zPosition = 1000
 
             haloView.translatesAutoresizingMaskIntoConstraints = false
             haloView.themeAccentProvider = themeAccentProvider
@@ -132,6 +135,9 @@ public final class AngelHaloRefreshControlDecoration {
         subviewsObservation = nil
         if let control = refreshControl {
             control.tintColor = originalTint
+            if let originalZPosition {
+                control.layer.zPosition = originalZPosition
+            }
             restoreSystemSpinnerSubviews(in: control)
         }
         NSLayoutConstraint.deactivate(constraints)
@@ -141,6 +147,7 @@ public final class AngelHaloRefreshControlDecoration {
         refreshControl = nil
         scrollView = nil
         originalTint = nil
+        originalZPosition = nil
         lastReportedRefreshing = false
         isExternalRefreshing = false
     }
@@ -149,6 +156,9 @@ public final class AngelHaloRefreshControlDecoration {
 
     private func syncPullMetrics(from scrollView: UIScrollView) {
         guard let control = refreshControl else { return }
+        if control.layer.zPosition < 1000 {
+            control.layer.zPosition = 1000
+        }
         hideSystemSpinnerSubviews(in: control)
 
         let controlIsRefreshing = control.isRefreshing

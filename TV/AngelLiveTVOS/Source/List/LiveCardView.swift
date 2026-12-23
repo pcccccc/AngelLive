@@ -427,7 +427,7 @@ struct LiveCardView: View {
         if historySelection != nil {
             originalLinkQRCodeButton(for: historyOriginalRoom ?? room)
         } else {
-            if room.liveType != .placeholder {
+            if liveViewModel.roomListType != .history && room.liveType != .placeholder {
                 Button {
                     Task { @MainActor in
                         let result = await appViewModel.favoriteViewModel.refreshRoom(room)
