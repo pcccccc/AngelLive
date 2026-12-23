@@ -32,6 +32,9 @@ jobs:
         if: github.repository == 'pcccccc/AngelLive'
         run: python3 scripts/prepare_fork_package_locks.py --check-maintainer
 
+      - name: Test player package lock script
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
       # This cache is intentionally limited to the public Core dependency graph.
       # Never cache a checkout or repository cache containing private FFmpegKit sources.
       - name: Cache public Swift package repositories
