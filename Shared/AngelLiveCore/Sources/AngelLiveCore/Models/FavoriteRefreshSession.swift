@@ -177,6 +177,15 @@ public actor FavoriteRefreshSession {
         let oldKey: String
         let pluginId: String
         let preserveFavoriteRoomInfoOnRefresh: Bool
+        let priorityTier: Int
+        let originalIndex: Int
+
+        static func priorityTier(for room: LiveModel, originalIndex: Int) -> Int {
+            if room.pinnedAt != nil { return 0 }
+            if room.liveState == LiveState.live.rawValue { return 1 }
+            if originalIndex < 10 { return 2 }
+            return 3
+        }
     }
 
     private enum CircuitState: Sendable {
@@ -257,8 +266,9 @@ public actor FavoriteRefreshSession {
         cancelActiveGeneration()
 
         let resolutions = await pluginResolver.resolve(members)
-        let workItems = zip(members, resolutions).map { room, resolution in
-            WorkItem(
+        let workItems = zip(members.enumerated(), resolutions).map { pair, resolution in
+            let (index, room) = pair
+            return WorkItem(
                 room: room,
                 oldKey: AppFavoriteModel.favoriteUniqueKey(
                     for: room,
@@ -266,7 +276,9 @@ public actor FavoriteRefreshSession {
                 ),
                 pluginId: resolution.pluginId,
                 preserveFavoriteRoomInfoOnRefresh:
-                    resolution.preserveFavoriteRoomInfoOnRefresh
+                    resolution.preserveFavoriteRoomInfoOnRefresh,
+                priorityTier: WorkItem.priorityTier(for: room, originalIndex: index),
+                originalIndex: index
             )
         }
 
@@ -334,12 +346,13 @@ public actor FavoriteRefreshSession {
 
         let runTask = Task { [weak self] in
             guard let self else { return }
-            await self.run(generationID: generationID, workItems: workItems)
+            await self.run(generationID: generationID, workItems: workItems, trigger: trigger)
         }
         active?.runTask = runTask
 
+        let limits = policy.concurrencyLimits(for: trigger)
         Logger.debug(
-            "[FavoriteRefresh] generation=\(generationID) rooms=\(members.count) plugins=\(progress.count) trigger=\(trigger) globalLimit=\(policy.maximumConcurrentRequests) perPluginLimit=\(policy.maximumConcurrentRequestsPerPlugin)",
+            "[FavoriteRefresh] generation=\(generationID) rooms=\(members.count) plugins=\(progress.count) trigger=\(trigger) globalLimit=\(limits.global) perPluginLimit=\(limits.perPlugin)",
             category: .favorite
         )
 
@@ -359,7 +372,151 @@ public actor FavoriteRefreshSession {
         cancelActiveGeneration()
     }
 
-    private func run(generationID: UUID, workItems: [WorkItem]) async {
+    /// 轻量单房刷新：不中断已有全量会话，复用相同插件解析与请求执行边界。
+    func fetchSingleRoom(
+        _ room: LiveModel
+    ) async -> (oldKey: String, pluginId: String, identityKey: FavoriteIdentityKey, result: Result<LiveModel, FavoriteRefreshFailure>) {
+        let resolution = await pluginResolver.resolve([room]).first
+            ?? FavoriteResolvedPlugin(pluginId: "unknown:\(room.liveType.rawValue)")
+        let oldKey = AppFavoriteModel.favoriteUniqueKey(for: room, identityKey: resolution.identityKey)
+        if await pathObserver.currentStatus() == .unsatisfied {
+            let failure = FavoriteRefreshFailure(
+                kind: .deviceOffline,
+                underlyingError: nil,
+                standardCode: nil,
+                receivedHTTPResponse: false,
+                attempts: 0,
+                elapsed: .zero,
+                pluginId: resolution.pluginId
+            )
+            return (oldKey, resolution.pluginId, resolution.identityKey, .failure(failure))
+        }
+        do {
+            let fetched = try await operation(
+                room: room,
+                pluginId: resolution.pluginId,
+                allowNotFoundRetry: true
+            )
+            let merged: LiveModel
+            if resolution.preserveFavoriteRoomInfoOnRefresh {
+                var copy = room
+                copy.liveState = fetched.liveState
+                merged = copy
+            } else {
+                merged = fetched
+            }
+            return (oldKey, resolution.pluginId, resolution.identityKey, .success(merged))
+        } catch is CancellationError {
+            let failure = FavoriteRefreshFailure(
+                kind: .cancelled,
+                underlyingError: nil,
+                standardCode: nil,
+                receivedHTTPResponse: false,
+                attempts: 0,
+                elapsed: .zero,
+                pluginId: resolution.pluginId
+            )
+            return (oldKey, resolution.pluginId, resolution.identityKey, .failure(failure))
+        } catch {
+            let failure = favoriteRefreshFailure(from: error, pluginId: resolution.pluginId)
+            return (oldKey, resolution.pluginId, resolution.identityKey, .failure(failure))
+        }
+    }
+
+    /// 按平台分组的局部刷新：不取消全量会话，按手动单插件并发上限批量刷新该插件房间。
+    func fetchRoomsForPlugin(
+        members: [LiveModel],
+        targetPluginId: String
+    ) async -> [(oldKey: String, pluginId: String, identityKey: FavoriteIdentityKey, result: Result<LiveModel, FavoriteRefreshFailure>)] {
+        guard !members.isEmpty else { return [] }
+        let resolutions = await pluginResolver.resolve(members)
+        let matched: [(room: LiveModel, resolution: FavoriteResolvedPlugin, priorityTier: Int, originalIndex: Int)] =
+            zip(members.enumerated(), resolutions).compactMap { pair, resolution in
+                let (index, room) = pair
+                guard resolution.pluginId == targetPluginId || room.liveType.rawValue == targetPluginId else {
+                    return nil
+                }
+                return (room, resolution, WorkItem.priorityTier(for: room, originalIndex: index), index)
+            }.sorted {
+                ($0.priorityTier, $0.originalIndex) < ($1.priorityTier, $1.originalIndex)
+            }
+        guard !matched.isEmpty else { return [] }
+
+        if await pathObserver.currentStatus() == .unsatisfied {
+            return matched.map { entry in
+                let oldKey = AppFavoriteModel.favoriteUniqueKey(for: entry.room, identityKey: entry.resolution.identityKey)
+                let failure = FavoriteRefreshFailure(
+                    kind: .deviceOffline,
+                    underlyingError: nil,
+                    standardCode: nil,
+                    receivedHTTPResponse: false,
+                    attempts: 0,
+                    elapsed: .zero,
+                    pluginId: entry.resolution.pluginId
+                )
+                return (oldKey, entry.resolution.pluginId, entry.resolution.identityKey, .failure(failure))
+            }
+        }
+
+        await failureCacheInvalidator.invalidate()
+        let perPluginLimit = policy.concurrencyLimits(for: .manual).perPlugin
+        let operation = self.operation
+        var iterator = matched.makeIterator()
+        var outcomes: [(oldKey: String, pluginId: String, identityKey: FavoriteIdentityKey, result: Result<LiveModel, FavoriteRefreshFailure>)] = []
+        outcomes.reserveCapacity(matched.count)
+
+        await withTaskGroup(
+            of: (oldKey: String, pluginId: String, identityKey: FavoriteIdentityKey, result: Result<LiveModel, FavoriteRefreshFailure>).self
+        ) { group in
+            func enqueueNext() {
+                guard let entry = iterator.next() else { return }
+                let oldKey = AppFavoriteModel.favoriteUniqueKey(for: entry.room, identityKey: entry.resolution.identityKey)
+                group.addTask {
+                    do {
+                        let fetched = try await operation(
+                            room: entry.room,
+                            pluginId: entry.resolution.pluginId,
+                            allowNotFoundRetry: true
+                        )
+                        let merged: LiveModel
+                        if entry.resolution.preserveFavoriteRoomInfoOnRefresh {
+                            var copy = entry.room
+                            copy.liveState = fetched.liveState
+                            merged = copy
+                        } else {
+                            merged = fetched
+                        }
+                        return (oldKey, entry.resolution.pluginId, entry.resolution.identityKey, .success(merged))
+                    } catch is CancellationError {
+                        let failure = FavoriteRefreshFailure(
+                            kind: .cancelled,
+                            underlyingError: nil,
+                            standardCode: nil,
+                            receivedHTTPResponse: false,
+                            attempts: 0,
+                            elapsed: .zero,
+                            pluginId: entry.resolution.pluginId
+                        )
+                        return (oldKey, entry.resolution.pluginId, entry.resolution.identityKey, .failure(failure))
+                    } catch {
+                        let failure = favoriteRefreshFailure(from: error, pluginId: entry.resolution.pluginId)
+                        return (oldKey, entry.resolution.pluginId, entry.resolution.identityKey, .failure(failure))
+                    }
+                }
+            }
+
+            for _ in 0..<min(perPluginLimit, matched.count) {
+                enqueueNext()
+            }
+            while let item = await group.next() {
+                outcomes.append(item)
+                enqueueNext()
+            }
+        }
+        return outcomes
+    }
+
+    private func run(generationID: UUID, workItems: [WorkItem], trigger: FavoriteRefreshTrigger) async {
         guard isCurrent(generationID) else { return }
         let pathStatus = await pathObserver.currentStatus()
         guard isCurrent(generationID) else { return }
@@ -369,6 +526,7 @@ public actor FavoriteRefreshSession {
             return
         }
 
+        let limits = policy.concurrencyLimits(for: trigger)
         var states = makePluginStates(workItems: workItems)
         var activeRequestCount = 0
         var nextPluginOffset = 0
@@ -377,8 +535,12 @@ public actor FavoriteRefreshSession {
 
         await withTaskGroup(of: AttemptOutcome.self) { group in
             while isCurrent(generationID), !Task.isCancelled {
-                while activeRequestCount < policy.maximumConcurrentRequests,
-                      let candidate = nextWorkItem(states: &states, offset: &nextPluginOffset) {
+                while activeRequestCount < limits.global,
+                      let candidate = nextWorkItem(
+                          states: &states,
+                          offset: &nextPluginOffset,
+                          perPluginLimit: limits.perPlugin
+                      ) {
                     guard var state = states[candidate.pluginId] else { continue }
                     state.inFlight += 1
                     let allowNotFoundRetry = state.success == 0
@@ -554,28 +716,48 @@ public actor FavoriteRefreshSession {
 
     private func makePluginStates(workItems: [WorkItem]) -> [String: PluginState] {
         Dictionary(grouping: workItems, by: \.pluginId).mapValues { pluginItems in
-            PluginState(
+            let prioritized = pluginItems.sorted {
+                ($0.priorityTier, $0.originalIndex) < ($1.priorityTier, $1.originalIndex)
+            }
+            return PluginState(
                 pluginId: pluginItems[0].pluginId,
                 total: pluginItems.count,
-                queue: pluginItems
+                queue: prioritized
             )
         }
     }
 
     private func nextWorkItem(
         states: inout [String: PluginState],
-        offset: inout Int
+        offset: inout Int,
+        perPluginLimit: Int
     ) -> WorkItem? {
         let pluginIds = states.keys.sorted()
         guard !pluginIds.isEmpty else { return nil }
+
+        // 两阶段优先级调度：置顶(0) > 上次在播(1) > 首页前 10(2) > 其他未播(3)。
+        // 先找当前可调度插件中的最高优先级 tier，再在该 tier 内按插件轮询，避免单插件垄断或空转。
+        var targetTier: Int?
+        for pluginId in pluginIds {
+            guard let state = states[pluginId],
+                  state.circuit != .open,
+                  state.inFlight < perPluginLimit,
+                  let nextTier = state.queue.first?.priorityTier else { continue }
+            if let existing = targetTier {
+                if nextTier < existing { targetTier = nextTier }
+            } else {
+                targetTier = nextTier
+            }
+        }
+        guard let targetTier else { return nil }
 
         for step in 0..<pluginIds.count {
             let index = (offset + step) % pluginIds.count
             let pluginId = pluginIds[index]
             guard var state = states[pluginId],
                   state.circuit != .open,
-                  state.inFlight < policy.maximumConcurrentRequestsPerPlugin,
-                  !state.queue.isEmpty else { continue }
+                  state.inFlight < perPluginLimit,
+                  state.queue.first?.priorityTier == targetTier else { continue }
             let item = state.queue.removeFirst()
             states[pluginId] = state
             offset = (index + 1) % pluginIds.count

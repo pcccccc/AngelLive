@@ -12,6 +12,8 @@ import os
 @Observable
 public final class PluginSourceManager: @unchecked Sendable {
 
+    public static let indexCacheTTL: TimeInterval = 900
+
     /// 用户保存的插件源 URL 列表
     public private(set) var sourceURLs: [String] = []
 
@@ -93,6 +95,8 @@ public final class PluginSourceManager: @unchecked Sendable {
     @ObservationIgnored var sourceRefreshURLs: Set<String> = []
     @ObservationIgnored var refreshDisplaysAllSources = false
     @ObservationIgnored var sourceRefreshTokens: [String: UUID] = [:]
+    @ObservationIgnored var sourceIndexFetchedAt: [String: Date] = [:]
+    @ObservationIgnored let now: @MainActor () -> Date
 
     private struct LocalSnapshot: Sendable {
         var revision: UInt64 = 0
@@ -133,12 +137,14 @@ public final class PluginSourceManager: @unchecked Sendable {
     init(
         pluginManager: LiveParsePluginManager, defaults: UserDefaults, syncSourceChanges: Bool = true,
         indexFetchTimeout: Duration = .seconds(30),
+        now: @escaping @MainActor () -> Date = Date.init,
         hasInstalledPlugins: @escaping @MainActor () -> Bool = { PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled }
     ) {
         self.pluginManager = pluginManager
         self.defaults = defaults
         self.syncSourceChanges = syncSourceChanges
         self.indexFetchTimeout = indexFetchTimeout
+        self.now = now
         self.hasInstalledPlugins = hasInstalledPlugins
         updater = LiveParsePluginUpdater(storage: pluginManager.storage, session: pluginManager.session)
         loadSourceURLs()
@@ -228,6 +234,7 @@ public final class PluginSourceManager: @unchecked Sendable {
         sourceRemotePlugins.removeValue(forKey: trimmed)
         sourceHealth.removeValue(forKey: trimmed)
         sourceRefreshTokens.removeValue(forKey: trimmed)
+        sourceIndexFetchedAt.removeValue(forKey: trimmed)
         sourceRefreshURLs.remove(trimmed)
         displayedSources.removeAll { $0 == trimmed }
         saveSourceURLs()

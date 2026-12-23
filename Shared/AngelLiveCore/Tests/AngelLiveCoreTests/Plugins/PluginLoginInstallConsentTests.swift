@@ -523,7 +523,7 @@ struct PluginLoginInstallConsentTests {
         #expect(fixture.manager.catalogPlugins(forSourceURLs: [fixture.otherSource.absoluteString]).first?.requiresLogin == true)
 
         try fixture.publish([initial], to: fixture.otherSource)
-        await fixture.manager.refreshAvailableUpdates()
+        await fixture.manager.refreshAvailableUpdates(force: true)
         #expect(fixture.manager.remotePlugins.first === first)
         #expect(fixture.manager.catalogPlugins(forSourceURLs: [fixture.otherSource.absoluteString]).first?.requiresLogin == false)
 
@@ -534,7 +534,7 @@ struct PluginLoginInstallConsentTests {
         #expect(refreshed.requiresLogin)
         #expect(fixture.manager.latestRemoteItemsByPluginId[first.id]?.requiresLogin == true)
         try fixture.publish([initial])
-        await fixture.manager.refreshAvailableUpdates()
+        await fixture.manager.refreshAvailableUpdates(force: true)
         #expect(fixture.manager.remotePlugins.first?.requiresLogin == false)
         #expect(fixture.manager.latestRemoteItemsByPluginId[first.id]?.requiresLogin == false)
     }

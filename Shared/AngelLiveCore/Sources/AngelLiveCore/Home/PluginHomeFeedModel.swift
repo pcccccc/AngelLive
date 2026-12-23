@@ -112,10 +112,14 @@ public final class PluginHomeFeedModel {
     public private(set) var hasLoaded = false
     public private(set) var hasRestoredCache = false
 
+    public static let failureBackoffInterval: TimeInterval = 180
+
     @ObservationIgnored private let service: PluginHomeFeedService
     @ObservationIgnored private let cacheStore: PluginHomeFeedCacheStore
     @ObservationIgnored private var feedsByPluginId: [String: PluginHomeFeed] = [:]
     @ObservationIgnored private var fetchedAtByPluginId: [String: Date] = [:]
+    @ObservationIgnored private var lastFailedAtByPluginId: [String: Date] = [:]
+    @ObservationIgnored private var failedRevisionByPluginId: [String: String] = [:]
     @ObservationIgnored private var cachedRevisionByPluginId: [String: String] = [:]
     @ObservationIgnored private var platformOrder: [String] = []
     @ObservationIgnored private var hasConfirmedPlatformCatalog = false
@@ -162,11 +166,16 @@ public final class PluginHomeFeedModel {
         self.contentKindProvider = contentKindProvider
     }
 
+    public func lastFailedAt(for pluginId: String) -> Date? {
+        lastFailedAtByPluginId[pluginId]
+    }
+
     public func refresh(
         installedPluginIds: [String],
         availabilityConfirmed: Bool = true,
         context: PluginHomeFeedRefreshContext = .init(),
-        force: Bool = false
+        force: Bool = false,
+        scopedToSelectedPlugin: Bool = false
     ) async {
         refreshIntent &+= 1
         let intent = refreshIntent
@@ -190,11 +199,21 @@ public final class PluginHomeFeedModel {
             return
         }
 
+        let targetPluginId = scopedToSelectedPlugin ? selectedPluginId : nil
+        let candidatePlatforms: [LiveParseJSPlatform]
+        if let targetPluginId,
+           let matched = platforms.first(where: { $0.pluginId == targetPluginId }) {
+            candidatePlatforms = [matched]
+        } else {
+            candidatePlatforms = platforms
+        }
+
         let identity = RefreshIdentity(
-            pluginIds: platforms.map(\.pluginId).sorted(),
-            revisions: platforms.map {
+            pluginIds: candidatePlatforms.map(\.pluginId).sorted(),
+            revisions: candidatePlatforms.map {
                 ($0.pluginId, context.pluginRevisions[$0.pluginId] ?? "legacy")
-            }.sorted { $0.0 < $1.0 }
+            }.sorted { $0.0 < $1.0 },
+            force: force
         )
         if let activeRefresh, activeRefresh.identity == identity {
             await activeRefresh.task.value
@@ -208,10 +227,13 @@ public final class PluginHomeFeedModel {
         refreshGeneration &+= 1
         let generation = refreshGeneration
         let fetchedAt = now()
-        let platformsToFetch = platforms.filter { platform in
+        let platformsToFetch = candidatePlatforms.filter { platform in
             let id = platform.pluginId
             let revision = context.pluginRevisions[id] ?? "legacy"
             let valid = isCacheValid(pluginId: id, revision: revision, at: fetchedAt)
+            if !force, isInFailureBackoff(pluginId: id, revision: revision, at: fetchedAt) {
+                return false
+            }
             if force || !valid {
                 pluginStates[id] = feedsByPluginId[id] == nil ? .loading : (valid ? .refreshing : .stale)
                 return true
@@ -266,6 +288,8 @@ private extension PluginHomeFeedModel {
         platformOrder = stableOrder(previous: platformOrder, current: platforms.map(\.pluginId))
         feedsByPluginId = feedsByPluginId.filter { activePluginIds.contains($0.key) }
         fetchedAtByPluginId = fetchedAtByPluginId.filter { activePluginIds.contains($0.key) }
+        lastFailedAtByPluginId = lastFailedAtByPluginId.filter { activePluginIds.contains($0.key) }
+        failedRevisionByPluginId = failedRevisionByPluginId.filter { activePluginIds.contains($0.key) }
         cachedRevisionByPluginId = cachedRevisionByPluginId.filter { activePluginIds.contains($0.key) }
         pluginStates = pluginStates.filter { activePluginIds.contains($0.key) }
         rebuildFailedPluginNames()
@@ -340,9 +364,13 @@ private extension PluginHomeFeedModel {
         case .success(let feed):
             feedsByPluginId[feed.pluginId] = feed
             fetchedAtByPluginId[feed.pluginId] = now()
+            lastFailedAtByPluginId.removeValue(forKey: feed.pluginId)
+            failedRevisionByPluginId.removeValue(forKey: feed.pluginId)
             cachedRevisionByPluginId[feed.pluginId] = revisions[feed.pluginId] ?? "legacy"
             pluginStates[feed.pluginId] = .cached
         case .failure(let pluginId, _, let message):
+            lastFailedAtByPluginId[pluginId] = now()
+            failedRevisionByPluginId[pluginId] = revisions[pluginId] ?? "legacy"
             pluginStates[pluginId] = .failed(message: message)
             Logger.warning(
                 "首页内容加载失败: pluginId=\(pluginId), error=\(message)",
@@ -360,6 +388,12 @@ private extension PluginHomeFeedModel {
               cachedRevisionByPluginId[pluginId] == revision,
               let fetchedAt = fetchedAtByPluginId[pluginId] else { return false }
         return date.timeIntervalSince(fetchedAt) < TimeInterval(feed.ttlSeconds)
+    }
+
+    func isInFailureBackoff(pluginId: String, revision: String, at date: Date) -> Bool {
+        guard let failedAt = lastFailedAtByPluginId[pluginId],
+              failedRevisionByPluginId[pluginId] == revision else { return false }
+        return date.timeIntervalSince(failedAt) < Self.failureBackoffInterval
     }
 
     func cancelActiveRefresh() {
@@ -525,9 +559,11 @@ private enum HomeFeedFetchResult: Sendable {
 private struct RefreshIdentity: Equatable, Sendable {
     let pluginIds: [String]
     let revisions: [(String, String)]
+    let force: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pluginIds == rhs.pluginIds
+            && lhs.force == rhs.force
             && lhs.revisions.elementsEqual(rhs.revisions, by: ==)
     }
 }

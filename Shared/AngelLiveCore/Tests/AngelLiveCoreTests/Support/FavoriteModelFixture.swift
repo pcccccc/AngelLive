@@ -32,10 +32,15 @@ struct FavoriteModelFixture {
 
     func makeModel(
         refreshSession: FavoriteRefreshSession = FavoriteRefreshSession(),
-        refreshNow: @escaping @MainActor () -> Date = { Date() }
+        refreshNow: @escaping @MainActor () -> Date = { Date() },
+        refreshStrategyProvider: @escaping @MainActor () -> RefreshStrategy = { .balanced }
     ) -> AppFavoriteModel {
         let model = AppFavoriteModel(
-            refreshSession: refreshSession, refreshNow: refreshNow, defaults: defaults, localStore: store
+            refreshSession: refreshSession,
+            refreshNow: refreshNow,
+            defaults: defaults,
+            localStore: store,
+            refreshStrategyProvider: refreshStrategyProvider
         )
         model.favoriteICloudSyncEnabled = false
         return model

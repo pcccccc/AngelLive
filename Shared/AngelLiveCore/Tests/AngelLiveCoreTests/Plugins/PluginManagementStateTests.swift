@@ -403,7 +403,7 @@ struct PluginManagementPresentationStateTests {
 
         // If one source fails, verification for all sources is no longer current, while healthy scoped source still is.
         try FileManager.default.removeItem(at: sourceB)
-        await manager.fetchAllSourceIndexes()
+        await manager.fetchAllSourceIndexes(force: true)
         #expect(!manager.isVerifiedCurrent(installedPluginIds: installed))
         #expect(manager.isVerifiedCurrent(installedPluginIds: installed, scopeSourceURLs: [sourceA.absoluteString]))
     }

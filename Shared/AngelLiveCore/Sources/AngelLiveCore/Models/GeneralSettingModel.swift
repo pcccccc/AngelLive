@@ -48,6 +48,65 @@ public enum TVStartupTab: String, CaseIterable, Sendable {
     }
 }
 
+public enum RefreshStrategy: String, CaseIterable, Identifiable, Sendable {
+    case balanced
+    case automatic
+    case manualOnly
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .balanced: "平衡"
+        case .automatic: "自动"
+        case .manualOnly: "仅手动（省流）"
+        }
+    }
+
+    public var descriptionText: String {
+        switch self {
+        case .balanced:
+            "冷启动按优先级刷新，5 分钟内返回不重复请求，超时后轻提示按需刷新"
+        case .automatic:
+            "冷启动及离开超过 5 分钟返回时自动静默刷新过期房间"
+        case .manualOnly:
+            "除本地缓存为空外不自动刷新，退出播放页也不自动刷新"
+        }
+    }
+
+    /// 是否允许冷启动首次自动刷新
+    public var allowsColdStartAutoRefresh: Bool {
+        switch self {
+        case .balanced, .automatic: true
+        case .manualOnly: false
+        }
+    }
+
+    /// 超过 5 分钟返回收藏页或回前台时是否自动发起过期刷新
+    public var allowsAutomaticReentryRefresh: Bool {
+        switch self {
+        case .automatic: true
+        case .balanced, .manualOnly: false
+        }
+    }
+
+    /// 退出播放页时是否自动发起单房轻量刷新
+    public var allowsPlaybackExitRoomRefresh: Bool {
+        switch self {
+        case .balanced, .automatic: true
+        case .manualOnly: false
+        }
+    }
+
+    /// 陈旧态（≥ 5 分钟）是否点亮原生微点提示
+    public var showsStaleRefreshCue: Bool {
+        switch self {
+        case .balanced: true
+        case .automatic, .manualOnly: false
+        }
+    }
+}
+
 @Observable
 public final class GeneralSettingModel {
 
@@ -59,6 +118,7 @@ public final class GeneralSettingModel {
     public static let globalVodAutoplay = "SimpleLive.Setting.vodAutoplay"
     public static let tvStartupTabKey = "SimpleLive.Setting.tvStartupTab"
     public static let tvLastVisitedTabKey = "SimpleLive.Setting.tvLastVisitedTab"
+    public static let refreshStrategyKey = "SimpleLive.Setting.refreshStrategy"
 
     private static let sharedChanges = ObservationRegistrar()
     private let changes: ObservationRegistrar
@@ -177,6 +237,20 @@ public final class GeneralSettingModel {
         set {
             changes.withMutation(of: self, keyPath: \.developerModeEnabled) {
                 defaults.set(newValue, forKey: Self.globalDeveloperMode)
+            }
+        }
+    }
+
+    @ObservationIgnored
+    public var refreshStrategy: RefreshStrategy {
+        get {
+            changes.access(self, keyPath: \.refreshStrategy)
+            let value = defaults.string(forKey: Self.refreshStrategyKey)
+            return value.flatMap(RefreshStrategy.init(rawValue:)) ?? .balanced
+        }
+        set {
+            changes.withMutation(of: self, keyPath: \.refreshStrategy) {
+                defaults.set(newValue.rawValue, forKey: Self.refreshStrategyKey)
             }
         }
     }

@@ -51,9 +51,11 @@ struct PluginSilentStartupUpdaterTests {
     @Test(arguments: [true, false])
     func aHostCallbackCanCancelOrStartManagementBeforeInstallation(cancel: Bool) async {
         let fixture = Fixture()
+        defer { fixture.cleanUp() }
         let task = Task {
             await PluginSilentStartupUpdater.run(
                 availability: fixture, manager: fixture, waitForStartup: {},
+                defaults: fixture.defaults,
                 onStart: { _ in
                     if cancel {
                         withUnsafeCurrentTask { $0?.cancel() }
@@ -92,8 +94,30 @@ struct PluginSilentStartupUpdaterTests {
         #expect(fixture.updateBatch.failedPluginIds == ["source-a", "source-b"])
     }
 
+    @Test
+    func persistent24HourCooldownSkipsRepeatStartupCheckUntilElapsed() async {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+        var currentDate = Date(timeIntervalSince1970: 1_800_000_000)
+
+        await fixture.run(now: { currentDate })
+        #expect(fixture.checks == 1)
+
+        // Within 24 hours: skip completely across launches sharing the same defaults.
+        currentDate.addTimeInterval(86_399)
+        await fixture.run(now: { currentDate })
+        #expect(fixture.checks == 1)
+
+        // At 24 hours: runs again.
+        currentDate.addTimeInterval(1)
+        await fixture.run(now: { currentDate })
+        #expect(fixture.checks == 2)
+    }
+
     @MainActor
     private final class Fixture: StartupPluginAvailability, StartupPluginManager {
+        let suiteName = "PluginSilentStartupUpdaterTests.\(UUID().uuidString)"
+        let defaults: UserDefaults
         var hasCheckedAvailability = true
         var hasAvailablePlugins = true
         var installedPluginIds = ["source-a", "fixture.plugin", "source-b"]
@@ -111,7 +135,19 @@ struct PluginSilentStartupUpdaterTests {
         var events: [String] = []
         let updateBatch = PluginUpdateBatch()
 
-        func refreshAvailableUpdates() async {
+        init() {
+            self.defaults = UserDefaults(suiteName: suiteName)!
+        }
+
+        deinit {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        }
+
+        func cleanUp() {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        func refreshAvailableUpdates(force: Bool) async {
             checks += 1
             isManagementBusy = busyAfterRefresh
             if cancelDuringRefresh { withUnsafeCurrentTask { $0?.cancel() } }
@@ -133,9 +169,13 @@ struct PluginSilentStartupUpdaterTests {
             refreshed.append(updatedPluginIds)
         }
 
-        func run(wait: @MainActor () async throws -> Void = {}) async {
+        func run(
+            wait: @MainActor () async throws -> Void = {},
+            now: @escaping @MainActor () -> Date = Date.init
+        ) async {
             await PluginSilentStartupUpdater.run(
                 availability: self, manager: self, waitForStartup: wait,
+                defaults: defaults, now: now,
                 onStart: { self.events.append("start-\($0)") },
                 onRefresh: { self.events.append("refresh") },
                 onSuccess: { self.events.append("success-\($0)") },

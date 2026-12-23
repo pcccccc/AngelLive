@@ -22,7 +22,7 @@ extension PluginUpdateSecurityTests {
         let other = try await f.archive(version: "3.0.0", domains: ["login.example.invalid"])
         try f.publish([own], at: f.source)
         try f.publish([other], at: f.otherSource)
-        await f.manager.fetchAllSourceIndexes()
+        await f.manager.fetchAllSourceIndexes(force: true)
         #expect(f.manager.latestRemoteItemsByPluginId["fixture.plugin"]?.version == "2.0.0")
         recorder.allow = false
         #expect(await f.manager.updatePlugin(pluginId: "fixture.plugin", allowInteractiveConsent: false))
@@ -222,7 +222,7 @@ extension PluginUpdateSecurityTests {
         // If the temporary test feed later expires (404) and official advances to 2.0.8, official seamlessly upgrades it.
         PublisherChannelURLProtocol.setResponse(url: testURL, statusCode: 404, data: Data())
         PublisherChannelURLProtocol.setResponse(url: officialURL, statusCode: 200, data: try indexData([release208.item]))
-        await manager.fetchAllSourceIndexes()
+        await manager.fetchAllSourceIndexes(force: true)
         #expect(manager.hasUpdate(for: "fixture.plugin"))
         #expect(manager.latestVersion(for: "fixture.plugin") == "2.0.8")
         #expect(await manager.updatePlugin(pluginId: "fixture.plugin", allowInteractiveConsent: false))
