@@ -12,8 +12,193 @@ public enum AngelHaloPhase: Equatable, Sendable {
     case armed
     /// 失重悬浮刷新态：-7° 悬浮、丝绸流光公转、星尘笔直上升、悬停 1.5s 后启用陀螺仪微倾。
     case refreshing
-    /// 完成态横闪飞升：沿 -7° 斜面水平星芒横闪后 3D 压平上升消散。
+    /// 完成态「丝带旋星」：原光环柔缩抬圆 → 丝带旋入圆心 → 温润柔珠星轻呼吸与 5 颗上升星尘彻底消散。
     case completing
+}
+
+/// 精修版 1A「丝带旋星」（温润柔珠星 + 优雅 0.70s + 纯净无涟漪）单时间轴采样结果。
+public struct AngelHaloCompletionSnapshot: Equatable, Sendable {
+    /// 标准化时间进度 p ∈ [0, 1]
+    public let progress: Double
+    /// 悬停上下微浮平滑归零偏移（pt）
+    public let bobY: Double
+    /// 悬停环境星尘淡出透明度（p = 0.00..0.30）
+    public let ambientParticleAlpha: Double
+    /// ① 原光环缩比例（先 +7% 轻吸气，再柔缩至 45%）
+    public let ringScale: Double
+    /// ① 原光环透视纵横比 ry/rx（0.354 抬圆至 ~0.59）
+    public let ringAspect: Double
+    /// ① 原光环倾角（度，-7° 柔顺归正至 0°）
+    public let ringTiltDegrees: Double
+    /// ① 原光环本体透明度（p = 0.14..0.42 交棒淡出）
+    public let ringAlpha: Double
+    /// ① 原悬停流光彗星移交透明度（p = 0.06..0.16）
+    public let hoverCometAlpha: Double
+    /// ② 内旋流光丝带头部进度 u ∈ [0, 1]（p = 0.06..0.52）
+    public let ribbonHeadU: Double
+    /// ② 内旋流光丝带可见度（p = 0.06..0.58）
+    public let ribbonAlpha: Double
+    /// ② 丝带头部光珠融合透明度（p = 0.46..0.54 融进主星核）
+    public let ribbonHeadBeadAlpha: Double
+    /// ③ 落心“叮”闪强度（p = 0.44..0.62）
+    public let dingFlash: Double
+    /// ③ 温润柔珠星峰值星芒长度（pt，峰值 12.2pt，带轻呼吸，0.76..1.00 消散）
+    public let starRayLength: Double
+    /// ③ 温润柔珠星透明度（p = 0.43..1.00，终点严格归零）
+    public let starAlpha: Double
+    /// ③ 温润柔珠星画布内轻微上浮位移（pt，0 → -9pt）
+    public let starFloatY: Double
+    /// ③ 温润柔珠星外层柔晕半径（pt）
+    public let starAuraRadius: Double
+    /// ③ 温润柔珠星中心柔珠核半径（pt）
+    public let starCoreRadius: Double
+    /// ③ 温润柔珠星凹弧内收半径 pinch（pt）
+    public let starPinch: Double
+    /// ④ 纯净无涟漪模式：始终为 0（不绘制外扩椭圆涟漪）
+    public let rippleAlpha: Double
+
+    public static let restingAspect: Double = 0.354
+    public static let liftedRingAspect: Double = 0.59
+    public static let spiralStartRadiusX: Double = 26.8
+    public static let spiralEndAspect: Double = 0.874
+    public static let spiralTotalTurnRadians: Double = 2.35 * .pi
+    public static let pearlPeakRay: Double = 12.2
+    public static let pearlWidthRatio: Double = 0.94
+
+    @inline(__always)
+    public static func clamp01(_ x: Double) -> Double {
+        min(max(x, 0), 1)
+    }
+
+    @inline(__always)
+    public static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        guard edge1 > edge0 else { return x >= edge1 ? 1 : 0 }
+        let t = clamp01((x - edge0) / (edge1 - edge0))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    @inline(__always)
+    public static func smootherstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        guard edge1 > edge0 else { return x >= edge1 ? 1 : 0 }
+        let t = clamp01((x - edge0) / (edge1 - edge0))
+        return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    }
+
+    @inline(__always)
+    public static func easeInOutSine(_ t: Double) -> Double {
+        -(cos(.pi * clamp01(t)) - 1.0) * 0.5
+    }
+
+    @inline(__always)
+    public static func easeOutQuart(_ t: Double) -> Double {
+        1.0 - pow(1.0 - clamp01(t), 4.0)
+    }
+
+    /// 给定螺旋参数 s ∈ [0, 1] 与起始公转角，返回丝带在局部平面上的坐标与半径。
+    public static func spiralPoint(
+        s rawS: Double,
+        startOrbitRadians: Double,
+        startTiltDegrees: Double
+    ) -> (x: Double, y: Double, rx: Double, ry: Double) {
+        let s = clamp01(rawS)
+        let radialEase = smootherstep(0.0, 1.0, s)
+        let theta = startOrbitRadians + easeInOutSine(s) * spiralTotalTurnRadians
+        let rx = spiralStartRadiusX * (1.0 - radialEase)
+        let aspect = restingAspect + (spiralEndAspect - restingAspect) * radialEase
+        let ry = rx * aspect
+        let localX = cos(theta) * rx
+        let localY = sin(theta) * ry
+        let tiltRad = (startTiltDegrees * (1.0 - radialEase)) * .pi / 180.0
+        let rotX = localX * cos(tiltRad) - localY * sin(tiltRad)
+        let rotY = localX * sin(tiltRad) + localY * cos(tiltRad)
+        return (rotX, rotY, rx, ry)
+    }
+
+    public static func evaluate(
+        progress rawP: Double,
+        startBobY: Double,
+        startTiltDegrees: Double,
+        reduceMotion: Bool
+    ) -> AngelHaloCompletionSnapshot {
+        let p = clamp01(rawP)
+        if reduceMotion {
+            let fade = 1.0 - smoothstep(0.0, 1.0, p)
+            return AngelHaloCompletionSnapshot(
+                progress: p,
+                bobY: 0,
+                ambientParticleAlpha: 0,
+                ringScale: 1.0 - 0.06 * p,
+                ringAspect: restingAspect,
+                ringTiltDegrees: startTiltDegrees,
+                ringAlpha: fade,
+                hoverCometAlpha: 0,
+                ribbonHeadU: 0,
+                ribbonAlpha: 0,
+                ribbonHeadBeadAlpha: 0,
+                dingFlash: 0,
+                starRayLength: 0,
+                starAlpha: 0,
+                starFloatY: 0,
+                starAuraRadius: 0,
+                starCoreRadius: 0,
+                starPinch: 0,
+                rippleAlpha: 0
+            )
+        }
+
+        let bobY = startBobY * (1.0 - smoothstep(0.0, 0.22, p))
+        let ambientParticleAlpha = 1.0 - smoothstep(0.0, 0.30, p)
+
+        // ① 原光环柔缩抬圆交棒（p = 0.00..0.44）
+        let inhale = sin(smoothstep(0.0, 0.26, p) * .pi) * 0.07
+        let peelShrink = smootherstep(0.08, 0.44, p)
+        let ringScale = (1.0 + inhale) * (1.0 - 0.55 * peelShrink)
+        let ringAspect = restingAspect + (liftedRingAspect - restingAspect) * peelShrink
+        let ringTiltDegrees = startTiltDegrees * (1.0 - peelShrink)
+        let ringAlpha = 1.0 - smoothstep(0.14, 0.42, p)
+        let hoverCometAlpha = 1.0 - smoothstep(0.06, 0.16, p)
+
+        // ② 真正的内旋流光丝带（p = 0.06..0.58）
+        let u = smoothstep(0.06, 0.52, p)
+        let ribbonEnter = smoothstep(0.06, 0.16, p)
+        let tailFade = 1.0 - smoothstep(0.40, 0.58, p)
+        let ribbonAlpha = ribbonEnter * tailFade
+        let ribbonHeadBeadAlpha = ribbonEnter * (1.0 - smoothstep(0.46, 0.54, p))
+
+        // ③ 落心“叮”闪 + 温润柔珠星（pearl，p = 0.43..1.00，零晃动保持竖直端正）
+        let dingFlash = sin(smoothstep(0.44, 0.62, p) * .pi)
+        let starIn = easeOutQuart(smoothstep(0.44, 0.62, p))
+        let starOut = smoothstep(0.76, 1.00, p)
+        let starBreathe = 1.0 + 0.06 * sin(smoothstep(0.54, 0.82, p) * .pi)
+        let rayLen = pearlPeakRay * starIn * starBreathe * (1.0 - 0.35 * starOut)
+        let starAlpha = smoothstep(0.43, 0.50, p) * (1.0 - starOut)
+        let starFloatY = -9.0 * smootherstep(0.76, 1.00, p)
+        let starAuraRadius = rayLen > 0.01 ? (rayLen * 2.15 + 6.0 + dingFlash * 8.0) : 0
+        let starCoreRadius = rayLen > 0.01 ? (3.2 * (0.7 + 0.3 * min(1.0, rayLen / 10.0)) + dingFlash * 2.6) : 0
+        let starPinch = rayLen > 0.01 ? max(1.4, rayLen * 0.17) : 0
+
+        return AngelHaloCompletionSnapshot(
+            progress: p,
+            bobY: bobY,
+            ambientParticleAlpha: ambientParticleAlpha,
+            ringScale: ringScale,
+            ringAspect: ringAspect,
+            ringTiltDegrees: ringTiltDegrees,
+            ringAlpha: ringAlpha,
+            hoverCometAlpha: hoverCometAlpha,
+            ribbonHeadU: u,
+            ribbonAlpha: ribbonAlpha,
+            ribbonHeadBeadAlpha: ribbonHeadBeadAlpha,
+            dingFlash: dingFlash,
+            starRayLength: rayLen,
+            starAlpha: starAlpha,
+            starFloatY: starFloatY,
+            starAuraRadius: starAuraRadius,
+            starCoreRadius: starCoreRadius,
+            starPinch: starPinch,
+            rippleAlpha: 0
+        )
+    }
 }
 
 /// 三段微触感事件（带防抖，同一拉动周期不重复触发）。
@@ -186,7 +371,10 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
     public static let gyroActivationDelaySeconds: Double = 1.5
     public static let maxGyroTiltDegrees: Double = 4.0
     public static let shockwaveDurationSeconds: Double = 0.52
-    public static let completionDurationSeconds: Double = 0.44
+    /// 精修版 1A「丝带旋星」优雅完成动效时长（0.70s）。
+    public static let completionDurationSeconds: Double = 0.70
+    /// 播放完 0.70s 动效后额外预留 0.04s 零透明度尾帧缓冲（合计 0.74s），再收起 UIRefreshControl。
+    public static let completionTailBufferSeconds: Double = 0.04
 
     public private(set) var phase: AngelHaloPhase = .idle
     public private(set) var pullDistance: Double = 0
@@ -202,16 +390,22 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
     public private(set) var shockwaveProgress: Double = 0
     /// 点燃瞬间的弹簧回弹脉冲 [0, 1] -> 衰减至 0。
     public private(set) var ignitionRecoil: Double = 0
-    /// 完成态横闪飞升进度 [0, 1]。
+    /// 完成态「丝带旋星」进度 [0, 1]。
     public private(set) var completionProgress: Double = 0
+    /// 进入完成态瞬间捕获的公转角（弧度），保留原角动量无缝交棒内旋丝带。
+    public private(set) var completionStartOrbitRadians: Double = 0
+    /// 进入完成态瞬间捕获的悬停浮沉偏移（pt），前 22% 平滑归零。
+    public private(set) var completionStartBobY: Double = 0
+    /// 进入完成态瞬间捕获的倾斜角（度），随光环柔缩归正。
+    public private(set) var completionStartTiltDegrees: Double = -7.0
     /// 减少动态效果时的柔和呼吸相位（弧度）。
     public private(set) var breathingPhase: Double = 0
     /// 陀螺仪微倾角（度），范围 [-4°, +4°]。
     public private(set) var gyroTiltDegrees: Double = 0
     /// 本次刷新完成后是否有原本未播的主播变为正在直播。
     public private(set) var hasNewlyLiveRooms: Bool = false
-    /// 是否正处于完成飞升前的收尾态（避免收尾中再次被残余回弹距离拉回 gathering）。
-    private var suppressPullUntilSettled: Bool = false
+    /// 完成态已进入/刚播完且等待列表完全收起归零（防止 0.04s 尾帧与回弹期间闪现光环残影）。
+    public private(set) var suppressPullUntilSettled: Bool = false
 
     public init() {}
 
@@ -327,7 +521,7 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         }
     }
 
-    /// 结束刷新并播放完成态横闪飞升。
+    /// 结束刷新并播放精修版 1A「丝带旋星」完成动效（温润柔珠星 + 0.70s + 纯净无涟漪）。
     @discardableResult
     public mutating func endRefreshing(
         hasNewlyLiveRooms: Bool = false,
@@ -337,6 +531,9 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
             resetToIdle()
             return []
         }
+        completionStartOrbitRadians = orbitPhase * 2.0 * .pi
+        completionStartBobY = hoverOffsetY(reduceMotion: reduceMotion)
+        completionStartTiltDegrees = tiltDegrees(reduceMotion: reduceMotion)
         self.hasNewlyLiveRooms = hasNewlyLiveRooms
         gyroTiltDegrees = 0
         completionProgress = 0.001
@@ -357,6 +554,9 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         shockwaveProgress = 0
         ignitionRecoil = 0
         completionProgress = 0
+        completionStartOrbitRadians = 0
+        completionStartBobY = 0
+        completionStartTiltDegrees = Self.restingTiltDegrees
         gyroTiltDegrees = 0
         hasNewlyLiveRooms = false
         suppressPullUntilSettled = false
@@ -389,7 +589,7 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
                 orbitPhase = (orbitPhase + dt / Self.orbitPeriodSeconds).truncatingRemainder(dividingBy: 1.0)
             }
         case .completing:
-            let duration = reduceMotion ? 0.24 : Self.completionDurationSeconds
+            let duration = reduceMotion ? 0.32 : Self.completionDurationSeconds
             completionProgress += dt / duration
             if !reduceMotion {
                 orbitPhase = (orbitPhase + dt / Self.orbitPeriodSeconds).truncatingRemainder(dividingBy: 1.0)
@@ -403,6 +603,8 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
                 refreshElapsed = 0
                 gyroTiltDegrees = 0
                 hasNewlyLiveRooms = false
+                // 保持 suppressPullUntilSettled = true，确保在 0.04s 尾帧缓冲及列表回弹期间绝不闪回光环残影。
+                suppressPullUntilSettled = true
             }
         case .armed:
             if !reduceMotion {
@@ -473,7 +675,17 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         }
     }
 
-    /// 垂直浮沉偏移（pt）：悬停刷新时 ±2pt 失重微浮；完成态轻盈上浮 14pt 消散。
+    /// 当前完成态「丝带旋星」连续曲线快照。
+    public func completionSnapshot(reduceMotion: Bool) -> AngelHaloCompletionSnapshot {
+        AngelHaloCompletionSnapshot.evaluate(
+            progress: completionProgress,
+            startBobY: completionStartBobY,
+            startTiltDegrees: completionStartTiltDegrees,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    /// 垂直浮沉偏移（pt）：悬停刷新时 ±2pt 失重微浮；完成态前 22% 平滑归零交由柔珠星自身上浮。
     public func hoverOffsetY(reduceMotion: Bool) -> Double {
         if reduceMotion {
             return 0
@@ -482,8 +694,7 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         case .refreshing:
             return sin(refreshElapsed * 2.75) * Self.hoverBobAmplitude
         case .completing:
-            let ascent = pow(completionProgress, 1.45)
-            return -14.0 * ascent
+            return completionSnapshot(reduceMotion: false).bobY
         case .armed:
             // 点燃瞬间极轻上弹反馈
             return -sin(ignitionRecoil * .pi) * 2.4
@@ -535,17 +746,17 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
             }
             return 1.0
         case .completing:
-            if completionProgress < 0.35 {
-                return 1.0
+            if reduceMotion {
+                return max(0, 1.0 - completionProgress)
             }
-            let fade = (completionProgress - 0.35) / 0.65
-            return max(0, 1.0 - fade * fade)
+            let snap = completionSnapshot(reduceMotion: false)
+            return max(snap.ringAlpha, max(snap.ribbonAlpha, snap.starAlpha))
         }
     }
 
-    /// 完成态星尘颗数（常规 8 颗，有新开播主播时 +2 颗 = 10 颗）。
+    /// 完成态轻盈上升星尘颗数（常规 5 颗纯净星尘；新开播彩蛋可附带翡翠绿金光彩）。
     public var completionStardustCount: Int {
-        hasNewlyLiveRooms ? 10 : 8
+        5
     }
 
     /// 是否需要持续以 120Hz 驱动显示链。
@@ -596,12 +807,13 @@ public final class AngelHaloDragCoordinator {
     }
 }
 
-/// 统一刷新悬停与完成飞升节奏控制器：
+/// 统一刷新悬停与「播放完了再收起」节奏控制器：
 /// - 若刷新在手指尚未松开时提前完成，先等待手指抬起，再从松手时刻起保证至少 `minimumHoverDuration`（默认 0.90s）悬停展示；
-/// - 在真正收起 `UIRefreshControl` 前预留 `completionFlightDuration`（默认 0.40s）完整播放横闪飞升收尾动效。
+/// - 触发 `onWillComplete` 进入「丝带旋星」完成态期间保持列表与 `UIRefreshControl` 静止悬停，完整等待 `completionFlightDuration`
+///   （默认 `0.74s` = `0.70s` 优雅完成动效 + `0.04s` 零透明度尾帧缓冲），确认彻底消散后才返回并调用 `endRefreshing()` 收起列表。
 public enum AngelHaloRefreshPacing {
     public static let defaultMinimumHoverDuration: Duration = .milliseconds(900)
-    public static let defaultCompletionFlightDuration: Duration = .milliseconds(400)
+    public static let defaultCompletionFlightDuration: Duration = .milliseconds(740)
 
     @MainActor
     public static func run(

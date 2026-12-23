@@ -145,11 +145,8 @@ public final class AngelHaloRefreshView: UIView {
             reduceMotion: reduceMotion
         )
         fire(haptics)
-        if !reduceMotion {
-            let total = physics.completionStardustCount
-            let emeraldCount = hasNewlyLiveRooms ? 4 : 0
-            spawnCompletionBurst(count: total, emeraldCount: emeraldCount)
-        }
+        // 精修版 1A「丝带旋星」的 5 颗轻盈上升星尘由完成时间轴 p ∈ [0.46, 0.98] 精确驱动，
+        // 在 p = 1.0 严格归零消散，不依赖可能跨过 0.70s 残留的独立粒子定时器。
         reconcileDisplayLink()
         setNeedsDisplay()
     }
@@ -235,7 +232,12 @@ public final class AngelHaloRefreshView: UIView {
         }
         lastDisplayTimestamp = now
 
+        let previousPhase = physics.phase
         physics.advance(dt: dt, reduceMotion: reduceMotion)
+        if previousPhase == .completing && physics.phase == .idle {
+            // 完成态在 0.70s 终点严格清空残余环境星尘，保证 0.04s 尾帧与回弹收起 0 残影。
+            particles.removeAll()
+        }
         updateGyroLifecycle()
         stepParticles(dt: dt)
 
@@ -309,24 +311,6 @@ public final class AngelHaloRefreshView: UIView {
         }
     }
 
-    private func spawnCompletionBurst(count: Int, emeraldCount: Int) {
-        let halfW = Self.haloSize.width * 0.60
-        for i in 0..<count {
-            let spread = (Double(i) / Double(max(1, count - 1))) * 2.0 - 1.0
-            let x = CGFloat(spread * Double(halfW))
-            let y = CGFloat((nextUnitRandom() - 0.5) * 6.0)
-            let vx = CGFloat((nextUnitRandom() - 0.5) * 4.5)
-            let vy = CGFloat(-(32.0 + nextUnitRandom() * 30.0))
-            let lifetime = 0.44 + nextUnitRandom() * 0.26
-            let radius = CGFloat(1.5 + nextUnitRandom() * 1.25)
-            particles.append(StardustParticle(
-                x: x, y: y, vx: vx, vy: vy,
-                age: 0, lifetime: lifetime, radius: radius,
-                isEmerald: i < emeraldCount
-            ))
-        }
-    }
-
     private func stepParticles(dt: Double) {
         if (physics.phase == .refreshing || physics.phase == .armed) && !reduceMotion {
             stardustSpawnAccumulator += dt
@@ -370,9 +354,6 @@ public final class AngelHaloRefreshView: UIView {
 
     public override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let alpha = CGFloat(physics.overallAlpha(reduceMotion: reduceMotion))
-        guard alpha > 0.005 || !particles.isEmpty else { return }
-
         let isDarkMode = traitCollection.userInterfaceStyle == .dark
         let palette = AngelHaloPalette.resolve(
             themeAccent: themeAccentProvider?(),
@@ -380,6 +361,15 @@ public final class AngelHaloRefreshView: UIView {
             overBrightContent: overBrightContent,
             hasNewlyLiveRooms: physics.hasNewlyLiveRooms
         )
+
+        // 精修版 1A「丝带旋星」（温润柔珠星 + 优雅 0.70s + 纯净无涟漪）独立渲染路径
+        if physics.phase == .completing {
+            drawRibbonSpiralStarCompletion(in: ctx, palette: palette, isDarkMode: isDarkMode)
+            return
+        }
+
+        let alpha = CGFloat(physics.overallAlpha(reduceMotion: reduceMotion))
+        guard alpha > 0.005 || !particles.isEmpty else { return }
 
         let center = CGPoint(
             x: bounds.midX,
@@ -403,7 +393,7 @@ public final class AngelHaloRefreshView: UIView {
         let tiltRad = CGFloat(physics.tiltDegrees(reduceMotion: reduceMotion) * .pi / 180.0)
         let pitchRad = CGFloat(physics.pitchDegrees(reduceMotion: reduceMotion) * .pi / 180.0)
         let radiusX = (Self.haloSize.width * 0.5) * scale
-        // 3D 透视短轴：pitch 0° 为竖立微光环（半径约 10.5pt），翻平至 73.5° 约为 6.2pt 椭圆。
+        // 3D 透视短轴：pitch 0° 为竖立微光环（半径约 10.5pt），翻平至 73.5° 约为 8.2pt 椭圆。
         let uprightRadius: CGFloat = 10.2 * scale
         let pitchCos = max(0.10, cos(pitchRad))
         let rx: CGFloat
@@ -440,11 +430,6 @@ public final class AngelHaloRefreshView: UIView {
         // 3c. 点燃/悬停刷新态：丝绸流光带绕环公转（1.15s/圈）+ 过前沿四角星芒
         if (physics.phase == .refreshing || physics.phase == .armed) && !reduceMotion {
             drawSilkOrbitRibbon(in: ctx, rx: rx, ry: ry, palette: palette, alpha: alpha)
-        }
-
-        // 3d. 完成态横闪飞升（沿 -7° 斜面水平星芒横闪；有新开播主播时呈暖金 + 翠绿双色微芒）
-        if physics.phase == .completing && !reduceMotion {
-            drawCompletionSweep(in: ctx, rx: rx, ry: ry, palette: palette, progress: CGFloat(physics.completionProgress))
         }
 
         ctx.restoreGState()
@@ -702,68 +687,437 @@ public final class AngelHaloRefreshView: UIView {
         )
     }
 
-    private func drawCompletionSweep(
+    /// 精修版 1A「丝带旋星」完成动效：温润柔珠星（pearl）+ 优雅 0.70s + 纯净无涟漪。
+    private func drawRibbonSpiralStarCompletion(
         in ctx: CGContext,
-        rx: CGFloat,
-        ry: CGFloat,
         palette: AngelHaloPalette,
-        progress: CGFloat
+        isDarkMode: Bool
     ) {
-        // 前 62% 完成一道沿 -7° 斜面扫过的明亮水平星芒横闪
-        let sweepPhase = min(max(progress / 0.62, 0), 1)
-        let sweepAlpha = sin(sweepPhase * .pi)
-        guard sweepAlpha > 0.02 else { return }
+        let snap = physics.completionSnapshot(reduceMotion: reduceMotion)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY + CGFloat(snap.bobY))
 
-        let xPos = (-rx * 1.35) + (rx * 2.7) * sweepPhase
-        let halfBeam = rx * 1.15 * (0.70 + 0.30 * sweepAlpha)
-
-        ctx.saveGState()
-        let start = CGPoint(x: xPos - halfBeam, y: 0)
-        let end = CGPoint(x: xPos + halfBeam, y: 0)
-
-        let colors: [CGColor]
-        if palette.usesDualToneCompletion {
-            // 新开播彩蛋：暖金 + 翠绿双色微芒
-            colors = [
-                uiColor(palette.sparkleSecondary.withAlpha(0)).cgColor,
-                uiColor(palette.sparkleSecondary.withAlpha(Double(sweepAlpha * 0.92))).cgColor,
-                uiColor(palette.core.withAlpha(Double(sweepAlpha))).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.92))).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(0)).cgColor
-            ]
-        } else {
-            colors = [
-                uiColor(palette.sparklePrimary.withAlpha(0)).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.88))).cgColor,
-                uiColor(palette.core.withAlpha(Double(sweepAlpha))).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(Double(sweepAlpha * 0.88))).cgColor,
-                uiColor(palette.sparklePrimary.withAlpha(0)).cgColor
-            ]
+        // 减弱动态效果：克制温和淡出原光环，不播放旋缩与星尘。
+        if reduceMotion {
+            let alpha = CGFloat(snap.ringAlpha)
+            guard alpha > 0.005 else { return }
+            let rx = (Self.haloSize.width * 0.5) * CGFloat(snap.ringScale)
+            let ry = rx * CGFloat(snap.ringAspect)
+            ctx.saveGState()
+            ctx.translateBy(x: center.x, y: center.y)
+            ctx.rotate(by: CGFloat(snap.ringTiltDegrees * .pi / 180.0))
+            drawHaloRing(in: ctx, rx: rx, ry: ry, palette: palette, isDarkMode: isDarkMode, alpha: alpha)
+            ctx.restoreGState()
+            return
         }
 
-        if let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: colors as CFArray,
-            locations: [0.0, 0.28, 0.50, 0.72, 1.0]
-        ) {
-            ctx.addRect(CGRect(x: xPos - halfBeam, y: -2.0, width: halfBeam * 2, height: 4.0))
-            ctx.clip()
-            ctx.drawLinearGradient(gradient, start: start, end: end, options: [])
+        // 新开播彩蛋色板：翡翠绿金（普通刷新维持圣金珊瑚 / 浅色高对比金属珊瑚金）
+        let finaleOuter = palette.usesDualToneCompletion ? palette.sparkleSecondary : palette.outer
+        let finaleMid = palette.usesDualToneCompletion
+            ? palette.sparkleSecondary.blending(with: palette.core, amount: isDarkMode ? 0.35 : 0.22)
+            : palette.mid
+        let finaleCore = palette.usesDualToneCompletion
+            ? palette.core.blending(with: palette.sparkleSecondary, amount: 0.16)
+            : palette.core
+
+        // 0. 悬停环境星尘在 p = 0.00..0.30 柔和淡出
+        if !particles.isEmpty && snap.ambientParticleAlpha > 0.01 {
+            drawParticles(
+                in: ctx,
+                origin: center,
+                palette: palette,
+                globalAlpha: CGFloat(snap.ambientParticleAlpha)
+            )
+        }
+
+        // ① 原光环柔缩抬圆交棒（p = 0.00..0.44）+ 原悬停彗星交棒（p = 0.06..0.16）
+        if snap.ringAlpha > 0.005 {
+            let rx = (Self.haloSize.width * 0.5) * CGFloat(snap.ringScale)
+            let ry = max(2.2, rx * CGFloat(snap.ringAspect))
+            ctx.saveGState()
+            ctx.translateBy(x: center.x, y: center.y)
+            ctx.rotate(by: CGFloat(snap.ringTiltDegrees * .pi / 180.0))
+            drawHaloRing(
+                in: ctx,
+                rx: rx,
+                ry: ry,
+                palette: palette,
+                isDarkMode: isDarkMode,
+                alpha: CGFloat(snap.ringAlpha)
+            )
+            if snap.hoverCometAlpha > 0.01 {
+                drawSilkOrbitRibbon(
+                    in: ctx,
+                    rx: rx,
+                    ry: ry,
+                    palette: palette,
+                    alpha: CGFloat(snap.hoverCometAlpha * snap.ringAlpha)
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // ② 真正的内旋流光丝带（p = 0.06..0.58，26 段渐变线宽/透明，螺旋转角 2.35π）
+        if snap.ribbonAlpha > 0.005 && snap.ribbonHeadU > 0.002 {
+            drawInwardSpiralRibbon(
+                in: ctx,
+                center: center,
+                snapshot: snap,
+                outer: finaleOuter,
+                mid: finaleMid,
+                core: finaleCore,
+                isDarkMode: isDarkMode
+            )
+        }
+
+        // ③ 落心“叮”闪 + 温润柔珠星（pearl，peakRay = 12.2pt，保持竖直端正零晃动，无 45° 斜微芒，纯净无涟漪）
+        if snap.starAlpha > 0.005 && snap.starRayLength > 0.1 {
+            let starCenter = CGPoint(x: center.x, y: center.y + CGFloat(snap.starFloatY))
+            drawWarmPearlStar(
+                in: ctx,
+                center: starCenter,
+                snapshot: snap,
+                outer: finaleOuter,
+                mid: finaleMid,
+                core: finaleCore,
+                metallicRim: palette.metallicRim,
+                isDarkMode: isDarkMode
+            )
+        }
+
+        // ④ 5 颗轻盈上升细星尘（p = 0.46..0.98 精确起止于时间轴，终点彻底归零）
+        if snap.progress >= 0.46 && snap.progress <= 0.99 {
+            drawCompletionRisingMotes(
+                in: ctx,
+                center: center,
+                progress: snap.progress,
+                outer: finaleOuter,
+                mid: finaleMid,
+                core: finaleCore,
+                isDarkMode: isDarkMode
+            )
+        }
+    }
+
+    private func drawInwardSpiralRibbon(
+        in ctx: CGContext,
+        center: CGPoint,
+        snapshot snap: AngelHaloCompletionSnapshot,
+        outer: AngelHaloColorRGBA,
+        mid: AngelHaloColorRGBA,
+        core: AngelHaloColorRGBA,
+        isDarkMode: Bool
+    ) {
+        let segments = 26
+        let headU = snap.ribbonHeadU
+        let tailCompress = AngelHaloCompletionSnapshot.smoothstep(0.36, 0.56, snap.progress)
+        let ribbonSpan = 0.46 * (1.0 - 0.34 * tailCompress)
+        let tailU = max(0.0, headU - ribbonSpan)
+        let startOrbit = physics.completionStartOrbitRadians
+        let startTilt = physics.completionStartTiltDegrees
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+
+        // 先绘外层珊瑚金/翡翠金柔光丝带，再绘核心亮白金细丝
+        for i in 0..<segments {
+            let f0 = Double(i) / Double(segments)
+            let f1 = Double(i + 1) / Double(segments)
+            let s0 = tailU + (headU - tailU) * f0
+            let s1 = tailU + (headU - tailU) * f1
+            guard s1 > s0 else { continue }
+
+            let pt0 = AngelHaloCompletionSnapshot.spiralPoint(
+                s: s0,
+                startOrbitRadians: startOrbit,
+                startTiltDegrees: startTilt
+            )
+            let pt1 = AngelHaloCompletionSnapshot.spiralPoint(
+                s: s1,
+                startOrbitRadians: startOrbit,
+                startTiltDegrees: startTilt
+            )
+            let p0 = CGPoint(x: center.x + CGFloat(pt0.x), y: center.y + CGFloat(pt0.y))
+            let p1 = CGPoint(x: center.x + CGFloat(pt1.x), y: center.y + CGFloat(pt1.y))
+
+            let taper = pow(f1, 1.45)
+            let segAlpha = snap.ribbonAlpha * taper
+
+            // 浅色底增加细腻高对比深暖金外鞘，避免白底发虚
+            if !isDarkMode {
+                ctx.beginPath()
+                ctx.move(to: p0)
+                ctx.addLine(to: p1)
+                ctx.setStrokeColor(uiColor(outer.withAlpha(segAlpha * 0.48)).cgColor)
+                ctx.setLineWidth(CGFloat(1.6 + 3.4 * taper))
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+                ctx.strokePath()
+            }
+
+            // 外层珊瑚金光晕丝带
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            let outerColor = outer.blending(with: mid, amount: f1 * 0.55).withAlpha(segAlpha * (isDarkMode ? 0.92 : 0.88))
+            ctx.setStrokeColor(uiColor(outerColor).cgColor)
+            ctx.setLineWidth(CGFloat(1.1 + 2.8 * taper))
+            if f1 > 0.55 {
+                ctx.setShadow(
+                    offset: .zero,
+                    blur: CGFloat((isDarkMode ? 7.0 : 3.5) * f1),
+                    color: uiColor(outer.withAlpha(segAlpha * (isDarkMode ? 0.85 : 0.50))).cgColor
+                )
+            } else {
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            }
+            ctx.strokePath()
+
+            // 内核亮白金细丝
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            let coreColor = mid.blending(with: core, amount: 0.45 + 0.55 * f1).withAlpha(segAlpha)
+            ctx.setStrokeColor(uiColor(coreColor).cgColor)
+            ctx.setLineWidth(CGFloat(0.6 + 1.35 * taper))
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.strokePath()
         }
         ctx.restoreGState()
 
-        // 横闪中心的锐利四角星芒
-        let starColor = palette.usesDualToneCompletion
-            ? palette.core.blending(with: palette.sparkleSecondary, amount: 0.25)
-            : palette.core
-        drawFourPointStar(
-            in: ctx,
-            at: CGPoint(x: xPos, y: 0),
-            radius: 6.0 + 4.5 * sweepAlpha,
-            color: starColor.withAlpha(Double(sweepAlpha)),
-            glowColor: (palette.usesDualToneCompletion ? palette.sparkleSecondary : palette.outer)
-                .withAlpha(Double(sweepAlpha * 0.85))
+        // 丝带头部光珠星芒（p = 0.46..0.54 无缝融进主星核）
+        if snap.ribbonHeadBeadAlpha > 0.01 {
+            let headPt = AngelHaloCompletionSnapshot.spiralPoint(
+                s: headU,
+                startOrbitRadians: startOrbit,
+                startTiltDegrees: startTilt
+            )
+            let point = CGPoint(x: center.x + CGFloat(headPt.x), y: center.y + CGFloat(headPt.y))
+            let beadAlpha = snap.ribbonHeadBeadAlpha
+            let beadR: CGFloat = 3.2 + CGFloat(headU) * 1.4
+
+            ctx.saveGState()
+            let rect = CGRect(x: point.x - beadR, y: point.y - beadR, width: beadR * 2, height: beadR * 2)
+            ctx.setFillColor(uiColor(core.withAlpha(beadAlpha)).cgColor)
+            ctx.setShadow(
+                offset: .zero,
+                blur: isDarkMode ? 7.0 : 4.0,
+                color: uiColor(outer.withAlpha(beadAlpha * (isDarkMode ? 0.9 : 0.65))).cgColor
+            )
+            ctx.fillEllipse(in: rect)
+            ctx.restoreGState()
+
+            drawFourPointStar(
+                in: ctx,
+                at: point,
+                radius: 4.8 + CGFloat(headU) * 1.8,
+                color: core.withAlpha(beadAlpha * 0.95),
+                glowColor: outer.withAlpha(beadAlpha * 0.75)
+            )
+        }
+    }
+
+    /// 温润柔珠星（pearl）：
+    /// - peakRay = 12.2pt, rx = rayLen * 0.94, ry = rayLen, pinch = max(1.4, rayLen * 0.17)
+    /// - 外层柔晕 auraR = rayLen * 2.15 + 6 + flash * 8
+    /// - 中心柔珠核 coreR = 3.2 * (0.7 + 0.3 * min(1, rayLen / 10)) + flash * 2.6
+    /// - 端正竖直零晃动，无 45° 斜微芒，纯净无涟漪
+    private func drawWarmPearlStar(
+        in ctx: CGContext,
+        center: CGPoint,
+        snapshot snap: AngelHaloCompletionSnapshot,
+        outer: AngelHaloColorRGBA,
+        mid: AngelHaloColorRGBA,
+        core: AngelHaloColorRGBA,
+        metallicRim: AngelHaloColorRGBA,
+        isDarkMode: Bool
+    ) {
+        let rayLen = CGFloat(snap.starRayLength)
+        let rx = rayLen * CGFloat(AngelHaloCompletionSnapshot.pearlWidthRatio)
+        let ry = rayLen
+        let pinch = CGFloat(snap.starPinch)
+        let auraR = CGFloat(snap.starAuraRadius)
+        let coreR = CGFloat(snap.starCoreRadius)
+        let alpha = snap.starAlpha
+        let flash = snap.dingFlash
+
+        // 0. 首页亮图上的极柔护眼羽化，让柔珠星清晰浮起而不现圆盘边界
+        if overBrightContent {
+            ctx.saveGState()
+            let vColors = [
+                UIColor.black.withAlphaComponent(CGFloat(0.24 * alpha)).cgColor,
+                UIColor.black.withAlphaComponent(CGFloat(0.08 * alpha)).cgColor,
+                UIColor.clear.cgColor
+            ] as CFArray
+            if let radial = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: vColors,
+                locations: [0.0, 0.55, 1.0]
+            ) {
+                ctx.drawRadialGradient(
+                    radial,
+                    startCenter: center,
+                    startRadius: 0,
+                    endCenter: center,
+                    endRadius: auraR * 1.15,
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // 1. 外层温润柔晕（深色饱满圣金珊瑚晕，浅色收紧泛白并凸显暖金轮廓）
+        ctx.saveGState()
+        let auraColors: [CGColor] = [
+            uiColor(core.withAlpha(alpha * (isDarkMode ? (0.48 + 0.28 * flash) : (0.34 + 0.20 * flash)))).cgColor,
+            uiColor(mid.withAlpha(alpha * (isDarkMode ? (0.36 + 0.16 * flash) : (0.28 + 0.12 * flash)))).cgColor,
+            uiColor(outer.withAlpha(alpha * (isDarkMode ? 0.18 : 0.14))).cgColor,
+            uiColor(outer.withAlpha(0)).cgColor
+        ]
+        if let auraGradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: auraColors as CFArray,
+            locations: [0.0, 0.34, 0.68, 1.0]
+        ) {
+            ctx.drawRadialGradient(
+                auraGradient,
+                startCenter: center,
+                startRadius: 0,
+                endCenter: center,
+                endRadius: auraR,
+                options: []
+            )
+        }
+        ctx.restoreGState()
+
+        // 2. 温润凹弧四芒星路径（平滑凹弧，不生硬、不加 45° 斜微芒）
+        let starPath = pearlFourPointStarPath(center: center, rx: rx, ry: ry, pinch: pinch)
+
+        // 浅色白底：高对比金属珊瑚金外鞘，避免泛白发虚
+        if !isDarkMode {
+            ctx.saveGState()
+            ctx.addPath(starPath)
+            ctx.setStrokeColor(uiColor(outer.blending(with: metallicRim, amount: 0.35).withAlpha(alpha * 0.85)).cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.setLineJoin(.round)
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 0.8),
+                blur: 3.0,
+                color: uiColor(outer.withAlpha(alpha * 0.42)).cgColor
+            )
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // 主星本体：温润珊瑚金外光 + 暖白金柔光填充
+        ctx.saveGState()
+        ctx.addPath(starPath)
+        let starFill = isDarkMode
+            ? mid.blending(with: core, amount: 0.72 + 0.24 * flash)
+            : mid.blending(with: core, amount: 0.56 + 0.22 * flash)
+        ctx.setFillColor(uiColor(starFill.withAlpha(alpha)).cgColor)
+        ctx.setShadow(
+            offset: .zero,
+            blur: CGFloat((isDarkMode ? 9.5 : 4.5) + 4.5 * flash),
+            color: uiColor(outer.withAlpha(alpha * (isDarkMode ? 0.92 : 0.58))).cgColor
         )
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // 温润内高光星芯（略小一号白金柔芒，增强玉润立体感）
+        let innerPath = pearlFourPointStarPath(center: center, rx: rx * 0.66, ry: ry * 0.66, pinch: pinch * 0.78)
+        ctx.saveGState()
+        ctx.addPath(innerPath)
+        ctx.setFillColor(uiColor(core.withAlpha(alpha * (0.88 + 0.12 * flash))).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // 3. 中心柔珠核（coreR = 3.2 * (0.7 + 0.3 * min(1, rayLen / 10)) + flash * 2.6）
+        ctx.saveGState()
+        let pearlColors: [CGColor] = [
+            uiColor(AngelHaloPalette.sacredWarmWhite.withAlpha(alpha)).cgColor,
+            uiColor(core.withAlpha(alpha * 0.92)).cgColor,
+            uiColor(mid.withAlpha(alpha * 0.40)).cgColor,
+            uiColor(mid.withAlpha(0)).cgColor
+        ]
+        if let pearlGradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: pearlColors as CFArray,
+            locations: [0.0, 0.45, 0.78, 1.0]
+        ) {
+            ctx.drawRadialGradient(
+                pearlGradient,
+                startCenter: center,
+                startRadius: 0,
+                endCenter: center,
+                endRadius: coreR * 1.45,
+                options: []
+            )
+        }
+        ctx.restoreGState()
+    }
+
+    private func pearlFourPointStarPath(center: CGPoint, rx: CGFloat, ry: CGFloat, pinch: CGFloat) -> CGPath {
+        // 温润凹弧四芒：用二次贝塞尔控制点 (pinch, pinch) 生成柔和流畅的珍珠星芒轮廓
+        let p = CGMutablePath()
+        let top = CGPoint(x: center.x, y: center.y - ry)
+        let right = CGPoint(x: center.x + rx, y: center.y)
+        let bottom = CGPoint(x: center.x, y: center.y + ry)
+        let left = CGPoint(x: center.x - rx, y: center.y)
+
+        p.move(to: top)
+        p.addQuadCurve(to: right, control: CGPoint(x: center.x + pinch, y: center.y - pinch))
+        p.addQuadCurve(to: bottom, control: CGPoint(x: center.x + pinch, y: center.y + pinch))
+        p.addQuadCurve(to: left, control: CGPoint(x: center.x - pinch, y: center.y + pinch))
+        p.addQuadCurve(to: top, control: CGPoint(x: center.x - pinch, y: center.y - pinch))
+        p.closeSubpath()
+        return p
+    }
+
+    /// 5 颗轻盈有机上升细星尘（p = 0.46..0.98 确定性轨迹，延续天使光环垂直上升星尘语言，绝不做四周烟花炸点）
+    private func drawCompletionRisingMotes(
+        in ctx: CGContext,
+        center: CGPoint,
+        progress p: Double,
+        outer: AngelHaloColorRGBA,
+        mid: AngelHaloColorRGBA,
+        core: AngelHaloColorRGBA,
+        isDarkMode: Bool
+    ) {
+        // (初始 x 偏移, 初始 y 偏移, 起始 p, 结束 p, 上升高度, 水平微飘, 半径)
+        let specs: [(Double, Double, Double, Double, Double, Double, Double)] = [
+            (-14.5,  2.0, 0.46, 0.94, 24.0, -1.6, 1.55),
+            ( -6.8, -1.5, 0.48, 0.96, 30.0,  1.1, 1.95),
+            (  1.2, -3.0, 0.47, 0.98, 34.0, -0.8, 1.70),
+            (  8.4, -0.8, 0.50, 0.97, 27.0,  1.4, 2.05),
+            ( 15.2,  2.5, 0.52, 0.95, 22.0, -1.2, 1.45)
+        ]
+
+        for spec in specs {
+            let (x0, y0, t0, t1, rise, drift, radius) = spec
+            guard p >= t0 && p <= t1 else { continue }
+            let local = (p - t0) / max(0.01, t1 - t0)
+            let easeRise = 1.0 - pow(1.0 - local, 2.2)
+            let fadeIn = AngelHaloCompletionSnapshot.smoothstep(0.0, 0.16, local)
+            let fadeOut = 1.0 - AngelHaloCompletionSnapshot.smoothstep(0.55, 1.0, local)
+            let moteAlpha = fadeIn * fadeOut
+            guard moteAlpha > 0.01 else { continue }
+
+            let x = center.x + CGFloat(x0 + drift * easeRise)
+            let y = center.y + CGFloat(y0 - rise * easeRise)
+            let r = CGFloat(radius * (1.0 - 0.25 * local))
+
+            ctx.saveGState()
+            let fillColor = isDarkMode
+                ? core.blending(with: mid, amount: 0.30).withAlpha(moteAlpha)
+                : mid.blending(with: outer, amount: 0.35).withAlpha(moteAlpha)
+            ctx.setFillColor(uiColor(fillColor).cgColor)
+            ctx.setShadow(
+                offset: .zero,
+                blur: isDarkMode ? 4.5 : 2.5,
+                color: uiColor(outer.withAlpha(moteAlpha * (isDarkMode ? 0.85 : 0.55))).cgColor
+            )
+            ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+            ctx.restoreGState()
+        }
     }
 
     private func drawParticles(

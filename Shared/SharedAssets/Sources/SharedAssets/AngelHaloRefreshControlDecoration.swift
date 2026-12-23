@@ -23,6 +23,9 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
     private var registeredActiveDrag = false
     private var didProgrammaticallyTrigger = false
     private var isPendingProgrammaticTrigger = false
+    /// 已显式触发完成收尾动效，在 `UIRefreshControl` 真正结束刷新前禁止因 `control.isRefreshing == true`
+    /// 重入 `.refreshing`，确保 0.04s 尾帧缓冲与列表回弹期间绝不闪回光环残影。
+    private var isAwaitingRefreshControlEnd = false
 
     public let haloView = AngelHaloRefreshView()
 
@@ -114,9 +117,17 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
     /// 同步外部刷新态（如 `.refreshable` 或 `UIRefreshControl` 开始/结束刷新）。
     public func update(isRefreshing: Bool, hasNewlyLiveRooms: Bool? = nil) {
         isExternalRefreshing = isRefreshing
-        let effectiveRefreshing = isRefreshing || isPendingProgrammaticTrigger || (refreshControl?.isRefreshing == true)
+        let controlRefreshing = refreshControl?.isRefreshing == true
+        if !isRefreshing && !controlRefreshing && !isPendingProgrammaticTrigger {
+            isAwaitingRefreshControlEnd = false
+        }
+        if isAwaitingRefreshControlEnd && !isRefreshing {
+            return
+        }
+        let effectiveRefreshing = isRefreshing || isPendingProgrammaticTrigger || controlRefreshing
         if effectiveRefreshing && !lastReportedRefreshing {
             lastReportedRefreshing = true
+            isAwaitingRefreshControlEnd = false
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             haloView.beginRefreshing()
@@ -131,9 +142,10 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         }
     }
 
-    /// 显式通知刷新完成并触发横闪飞升（适合在调用 `endRefreshing()` 之前传入业务信号）。
+    /// 显式通知刷新完成并触发「丝带旋星」完成收尾（在调用 `endRefreshing()` 前预留完整 0.74s 播完再收起）。
     public func notifyRefreshFinished(hasNewlyLiveRooms: Bool) {
         isExternalRefreshing = false
+        isAwaitingRefreshControlEnd = true
         if lastReportedRefreshing {
             lastReportedRefreshing = false
             CATransaction.begin()
@@ -172,6 +184,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         wasDragging = false
         didProgrammaticallyTrigger = false
         isPendingProgrammaticTrigger = false
+        isAwaitingRefreshControlEnd = false
     }
 
     // MARK: - Private 120Hz Sync
@@ -219,9 +232,16 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         setRegisteredActiveDrag(isDragging)
 
         let controlIsRefreshing = control.isRefreshing
+        if !controlIsRefreshing && !isExternalRefreshing && !isPendingProgrammaticTrigger {
+            isAwaitingRefreshControlEnd = false
+        }
+        if isAwaitingRefreshControlEnd {
+            wasDragging = isDragging
+            return
+        }
         let effectiveRefreshing = isExternalRefreshing || isPendingProgrammaticTrigger || controlIsRefreshing
         if effectiveRefreshing != lastReportedRefreshing {
-            // 完成飞升阶段（haloView.physics.phase == .completing）期间不因 UIRefreshControl 尚在收起而重入 refreshing。
+            // 完成收尾阶段期间不因 UIRefreshControl 尚在收起而重入 refreshing。
             if !(effectiveRefreshing && haloView.physics.phase == .completing) {
                 update(isRefreshing: effectiveRefreshing)
             }

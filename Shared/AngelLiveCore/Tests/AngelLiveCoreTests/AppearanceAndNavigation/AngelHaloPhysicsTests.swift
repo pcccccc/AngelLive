@@ -82,22 +82,104 @@ struct AngelHaloPhysicsTests {
         #expect(state.tiltDegrees(reduceMotion: false) > -7.0)
         #expect(state.orbitPhase > 0)
 
-        // Completion with newly live rooms: emits .complete haptic (0.40) + +2 extra stardust.
+        // Completion with newly live rooms: emits .complete haptic (0.40) and preserves start momentum.
         let completeEvents = state.endRefreshing(hasNewlyLiveRooms: true, reduceMotion: false)
         #expect(completeEvents == [.complete])
         #expect(completeEvents[0].intensity == 0.40)
         #expect(state.phase == .completing)
         #expect(state.hasNewlyLiveRooms)
-        #expect(state.completionStardustCount == 10)
+        #expect(state.completionStardustCount == 5)
         #expect(state.gyroTiltDegrees == 0)
+        #expect(state.suppressPullUntilSettled)
 
-        // Advance through completion duration -> settles cleanly to idle.
-        for _ in 0..<15 {
+        // Advance through full 0.70s completion duration -> settles cleanly to idle with zero residual flash.
+        for _ in 0..<16 {
             state.advance(dt: 0.05, reduceMotion: false)
         }
         #expect(state.phase == .idle)
         #expect(!state.hasNewlyLiveRooms)
-        #expect(state.completionStardustCount == 8)
+        #expect(state.overallAlpha(reduceMotion: false) == 0)
+        #expect(state.suppressPullUntilSettled)
+
+        // Residual pull during collapse bounce stays suppressed until settled back to <=2pt.
+        #expect(state.updatePull(distance: 45, isDragging: false, reduceMotion: false).isEmpty)
+        #expect(state.phase == .idle)
+        #expect(state.overallAlpha(reduceMotion: false) == 0)
+        #expect(state.updatePull(distance: 1.5, isDragging: false, reduceMotion: false).isEmpty)
+        #expect(!state.suppressPullUntilSettled)
+    }
+
+    @Test("Ribbon Spiral Star (1A pearl, 0.70s, no ripple) curves and 0.74s hold-then-collapse timing")
+    func ribbonSpiralStarPearlCurvesAndTimingContract() {
+        #expect(AngelHaloPhysicsState.completionDurationSeconds == 0.70)
+        #expect(AngelHaloPhysicsState.completionTailBufferSeconds == 0.04)
+        #expect(AngelHaloRefreshPacing.defaultMinimumHoverDuration == .milliseconds(900))
+        #expect(AngelHaloRefreshPacing.defaultCompletionFlightDuration == .milliseconds(740))
+
+        // Early beat (p = 0.12): ring inhales slightly (+7% peak around 0.13) and ribbon starts spiraling in.
+        let early = AngelHaloCompletionSnapshot.evaluate(
+            progress: 0.12,
+            startBobY: 1.6,
+            startTiltDegrees: -7.0,
+            reduceMotion: false
+        )
+        #expect(early.ringScale > 1.0)
+        #expect(early.ringAlpha == 1.0)
+        #expect(early.ribbonAlpha > 0)
+        #expect(early.starAlpha == 0)
+        #expect(early.rippleAlpha == 0)
+
+        // Mid-spiral (p = 0.35): ring shrinks & lifts aspect toward ~0.59 while handing off to inward ribbon.
+        let midSpiral = AngelHaloCompletionSnapshot.evaluate(
+            progress: 0.35,
+            startBobY: 1.6,
+            startTiltDegrees: -7.0,
+            reduceMotion: false
+        )
+        #expect(midSpiral.bobY == 0)
+        #expect(midSpiral.ringScale < 0.75)
+        #expect(midSpiral.ringAspect > 0.48 && midSpiral.ringAspect <= 0.59)
+        #expect(midSpiral.ringTiltDegrees > -3.5 && midSpiral.ringTiltDegrees <= 0)
+        #expect(midSpiral.ribbonAlpha > 0.8)
+        #expect(midSpiral.ambientParticleAlpha == 0)
+        #expect(midSpiral.rippleAlpha == 0)
+
+        // Center arrival & warm pearl star bloom (p = 0.62): peakRay = 12.2pt, pearl pinch >= 1.4, zero ripple.
+        let peakStar = AngelHaloCompletionSnapshot.evaluate(
+            progress: 0.62,
+            startBobY: 1.6,
+            startTiltDegrees: -7.0,
+            reduceMotion: false
+        )
+        #expect(peakStar.ringAlpha == 0)
+        #expect(peakStar.ribbonAlpha == 0)
+        #expect(peakStar.starAlpha == 1.0)
+        #expect(peakStar.starRayLength >= 12.0 && peakStar.starRayLength <= 13.1)
+        #expect(peakStar.starPinch >= 2.0)
+        #expect(peakStar.starAuraRadius > 30.0)
+        #expect(peakStar.starCoreRadius >= 3.0)
+        #expect(peakStar.rippleAlpha == 0)
+
+        // End of 0.70s timeline (p = 1.0): everything vanishes cleanly to exact 0 before 0.04s buffer + collapse.
+        let finished = AngelHaloCompletionSnapshot.evaluate(
+            progress: 1.0,
+            startBobY: 1.6,
+            startTiltDegrees: -7.0,
+            reduceMotion: false
+        )
+        #expect(finished.ringAlpha == 0)
+        #expect(finished.ribbonAlpha == 0)
+        #expect(finished.starAlpha == 0)
+        #expect(finished.starFloatY <= -8.9)
+        #expect(finished.rippleAlpha == 0)
+
+        // Spiral geometry reaches exact center (0, 0) at s = 1.
+        let endSpiralPt = AngelHaloCompletionSnapshot.spiralPoint(
+            s: 1.0,
+            startOrbitRadians: 0.5,
+            startTiltDegrees: -7.0
+        )
+        #expect(abs(endSpiralPt.x) < 0.0001 && abs(endSpiralPt.y) < 0.0001)
     }
 
     @Test("Reduce Motion disables 3D flip, shockwave, hover bob, and gyro while keeping breathing alpha")
