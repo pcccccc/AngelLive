@@ -75,6 +75,7 @@ struct SettingView: View {
             Section("通用设置") {
                 appIconRow
                     .disabled(isVodDemo)
+                refreshStrategyRow
                 if capabilities.hasHomeFeed {
                     homeRecommendationRow
                 }
@@ -235,6 +236,25 @@ struct SettingView: View {
         }
         .buttonStyle(.plain)
         .disabled(isClearingCache)
+    }
+
+    private var refreshStrategyRow: some View {
+        PanelNavigationRow(
+            title: "刷新策略",
+            subtitle: generalSettingModel.refreshStrategy.descriptionText,
+            showsChevron: false
+        ) {
+            MacSettingsRowIcon(icon: .rotateCw, palette: .skyCyan)
+        } trailing: {
+            Picker("刷新策略", selection: $generalSettingModel.refreshStrategy) {
+                ForEach(RefreshStrategy.allCases) { strategy in
+                    Text(strategy.displayTitle)
+                        .tag(strategy)
+                }
+            }
+            .labelsHidden()
+            .frame(minWidth: 160, alignment: .trailing)
+        }
     }
 
     private var appIconRow: some View {

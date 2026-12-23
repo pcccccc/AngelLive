@@ -14,7 +14,12 @@ import Kingfisher
 import Pow
 
 struct PlatformDetailView: View {
+    let isSelected: Bool
     @Environment(PlatformDetailViewModel.self) private var viewModel
+
+    init(isSelected: Bool = true) {
+        self.isSelected = isSelected
+    }
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.openWindow) private var openWindow
     @Environment(\.displayScale) private var displayScale
@@ -171,9 +176,18 @@ struct PlatformDetailView: View {
                     value: isRefreshing
                 )
                 .disabled(isRefreshing || viewModel.isLoadingRooms)
-                .accessibilityLabel("刷新")
+                .accessibilityLabel("刷新当前分类")
+                .help("刷新当前分类 (⌘R)，右键可重新加载全部分类目录")
                 .buttonStyle(.plain)
                 .frame(width: 36, height: 36)
+                .contextMenu {
+                    Button("刷新当前分类") {
+                        refreshContent()
+                    }
+                    Button("重新加载全部分类目录") {
+                        refreshCategoriesAndRooms()
+                    }
+                }
 
                 if !RoomSearchKind.platformOptions(for: viewModel.platform.liveType).isEmpty {
                     Button {
@@ -234,6 +248,14 @@ struct PlatformDetailView: View {
             .macSettingsSheetPresentation()
             .frame(minWidth: 600, minHeight: 480)
         }
+        .modifier(
+            MacPageRefreshRegistration(
+                isSelected: isSelected,
+                action: MacPageRefreshAction(id: ObjectIdentifier(viewModel)) {
+                    refreshContent()
+                }
+            )
+        )
     }
 
     // MARK: - 一级分类导航
@@ -429,6 +451,16 @@ struct PlatformDetailView: View {
 
         Task {
             isRefreshing = true
+            await viewModel.loadRoomList(refresh: true, force: true)
+            isRefreshing = false
+        }
+    }
+
+    private func refreshCategoriesAndRooms() {
+        guard !isRefreshing else { return }
+
+        Task {
+            isRefreshing = true
             await viewModel.refreshAll()
             isRefreshing = false
         }
@@ -608,6 +640,13 @@ struct LiveRoomCard: View {
         )
         .contextMenu {
             let saved = allowsFavoriteActions && isFavorited
+            if room.liveType != .placeholder {
+                Button {
+                    Task { await refreshLiveStatus() }
+                } label: {
+                    Label("刷新直播状态", kubaiMenuIcon: .rotateCw, displayScale: displayScale)
+                }
+            }
             if allowsFavoriteActions && !saved {
                 Button {
                     Task { await addFavorite() }
@@ -748,6 +787,17 @@ struct LiveRoomCard: View {
                 .opacity(0.7)
         }
         .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
+    }
+
+    @MainActor
+    private func refreshLiveStatus() async {
+        let result = await favoriteModel.refreshRoom(room)
+        if result.succeeded {
+            let statusText = result.updatedRoom.liveState == LiveState.live.rawValue ? "正在直播" : "暂未开播"
+            toastManager.show(kubaiIcon: .circleCheck, message: "状态已更新：\(statusText)", type: .success)
+        } else {
+            toastManager.show(kubaiIcon: .circleAlert, message: "刷新直播状态失败", type: .error)
+        }
     }
 
     @MainActor

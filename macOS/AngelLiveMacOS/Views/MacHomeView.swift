@@ -11,8 +11,8 @@ import Combine
 import Kingfisher
 import SwiftUI
 
-struct MacHomeRefreshAction: Equatable {
-    let id: ObjectIdentifier
+struct MacPageRefreshAction: Equatable {
+    let id: AnyHashable
     let perform: @MainActor () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
@@ -23,25 +23,25 @@ struct MacHomeRefreshAction: Equatable {
     }
 }
 
-private struct MacHomeRefreshFocusedKey: FocusedValueKey {
-    typealias Value = MacHomeRefreshAction
+private struct MacPageRefreshFocusedKey: FocusedValueKey {
+    typealias Value = MacPageRefreshAction
 }
 
 extension FocusedValues {
-    var macHomeRefreshAction: MacHomeRefreshAction? {
-        get { self[MacHomeRefreshFocusedKey.self] }
-        set { self[MacHomeRefreshFocusedKey.self] = newValue }
+    var macPageRefreshAction: MacPageRefreshAction? {
+        get { self[MacPageRefreshFocusedKey.self] }
+        set { self[MacPageRefreshFocusedKey.self] = newValue }
     }
 }
 
-private struct MacHomeRefreshRegistration: ViewModifier {
+struct MacPageRefreshRegistration: ViewModifier {
     let isSelected: Bool
-    let action: MacHomeRefreshAction
+    let action: MacPageRefreshAction
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if isSelected {
-            content.focusedSceneValue(\.macHomeRefreshAction, action)
+            content.focusedSceneValue(\.macPageRefreshAction, action)
         } else {
             content
         }
@@ -135,9 +135,9 @@ struct MacHomeView: View {
                 .apiCredentialContentIdentity(pluginId: route.pluginId)
         }
         .modifier(
-            MacHomeRefreshRegistration(
+            MacPageRefreshRegistration(
                 isSelected: isSelected,
-                action: MacHomeRefreshAction(id: ObjectIdentifier(model), perform: refreshAll)
+                action: MacPageRefreshAction(id: ObjectIdentifier(model), perform: refreshAll)
             )
         )
         .onChange(of: window, initial: true) { updateWindowActivity() }
@@ -223,8 +223,10 @@ struct MacHomeView: View {
 
     @MainActor
     private func refreshFavoritesIfNeeded() async {
-        if favoriteModel.shouldSync() {
-            await favoriteModel.syncWithActor()
+        // 首页切回不再顺带全量刷新收藏；仅在冷启动尚未完成首次收藏加载时按刷新策略触发。
+        guard favoriteModel.lastFavoriteRefreshTime == nil else { return }
+        if favoriteModel.shouldSync(reason: .coldStart) {
+            await favoriteModel.syncWithActor(reason: .coldStart)
         }
     }
 
@@ -237,7 +239,8 @@ struct MacHomeView: View {
                 installedPluginIds: installedPluginIds,
                 availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
                 context: context,
-                force: true
+                force: true,
+                scopedToSelectedPlugin: true
             )
         }
     }
@@ -251,9 +254,12 @@ struct MacHomeView: View {
                 installedPluginIds: installedPluginIds,
                 availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
                 context: context,
-                force: true
+                force: true,
+                scopedToSelectedPlugin: true
             )
-            await favoriteModel.pullToRefresh()
+            if model.selectedPluginId == nil {
+                await favoriteModel.pullToRefresh()
+            }
         }
     }
 }
@@ -1190,10 +1196,16 @@ private struct MacHomeCategoryView: View {
                     Image(systemName: "arrow.trianglehead.2.counterclockwise")
                 }
                 .accessibilityLabel("刷新")
-                .help("刷新")
+                .help("刷新 (⌘R)")
                 .disabled(model.isLoading)
             }
         }
+        .focusedSceneValue(
+            \.macPageRefreshAction,
+            MacPageRefreshAction(id: ObjectIdentifier(model)) {
+                Task { await model.load(refresh: true) }
+            }
+        )
         .task {
             if model.rooms.isEmpty {
                 await model.load(refresh: true)
