@@ -138,7 +138,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
             if needOverlay {
                 for (index, room) in appViewModel.favoriteViewModel.roomList.enumerated() {
                     do {
-                        progress = Double(index) / Double(oldFavoriteListCount)
+                        progress = oldFavoriteListCount > 0 ? Double(index) / Double(oldFavoriteListCount) : 1
                         fullScreenSyncState = "正在清除旧收藏：第 \(index + 1) 个房间"
                         try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: room)
                         fullScreenSyncState = "成功"
@@ -149,8 +149,8 @@ final class QRCodeViewModel: SyncManagerDelegate {
             }
             currentTaskState = .addICloud
             for (index, newRoom) in roomList.enumerated() {
-                progress = Double(index) / Double(roomList.count)
-                if appViewModel.favoriteViewModel.roomList.contains(where: { $0.roomId == newRoom.roomId }) {
+                progress = roomList.isEmpty ? 1 : Double(index) / Double(roomList.count)
+                if appViewModel.favoriteViewModel.roomList.contains(where: { FavoriteSyncImportChanges.matches($0, newRoom) }) {
                     fullScreenSyncState = "失败:房间已存在"
                 }else {
                     do {
@@ -169,15 +169,13 @@ final class QRCodeViewModel: SyncManagerDelegate {
             showToast(true, title: "收藏同步完成")
             TopShelfManager.notifyContentChanged()
         } else if syncType == .history {
+            let history = appViewModel.historyViewModel
             if needOverlay {
-                appViewModel.historyViewModel.watchList = roomList
-            } else {
-                for room in roomList {
-                    if appViewModel.historyViewModel.watchList.contains(where: { $0.roomId != room.roomId }) {
-                        appViewModel.historyViewModel.watchList.append(room)
-                    }
-                }
+                history.replaceHistories(roomList)
+            } else if !roomList.isEmpty {
+                history.mergeHistories(roomList)
             }
+            showToast(true, title: "历史记录同步完成")
         }
     }
 
