@@ -405,12 +405,20 @@ struct DanmakuSmartAvoidanceControllerTests {
 
     private func makeController(
         _ detector: any DanmakuPersonDetecting,
+        worker: DanmakuAvoidanceWorker = DanmakuAvoidanceWorker(),
         budget: @escaping () -> DanmakuSamplingBudget = {
             .init(thermalState: .nominal, isLowPowerModeEnabled: false)
         },
-        now: @escaping () -> ContinuousClock.Instant = { .now }
+        now: (() -> ContinuousClock.Instant)? = nil
     ) -> DanmakuSmartAvoidanceController {
-        .init(detector: detector, readBudget: budget, now: now, automaticallySamples: false)
+        let readNow: () -> ContinuousClock.Instant
+        if let now {
+            readNow = now
+        } else {
+            let clock = ManualClock()
+            readNow = { clock.now }
+        }
+        return .init(detector: detector, worker: worker, readBudget: budget, now: readNow, automaticallySamples: false)
     }
 }
 

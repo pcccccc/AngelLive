@@ -120,6 +120,7 @@ public final class PluginSourceManager: @unchecked Sendable {
     @ObservationIgnored let hasInstalledPlugins: @MainActor () -> Bool
 
     @ObservationIgnored let indexFetchTimeout: Duration
+    @ObservationIgnored let indexFetchSleep: @Sendable (Duration) async throws -> Void
 
     /// 安装确认请求器:由各端在 app 启动时注入。
     /// 权限扩大时必须有交互请求器明确批准。
@@ -133,12 +134,16 @@ public final class PluginSourceManager: @unchecked Sendable {
     init(
         pluginManager: LiveParsePluginManager, defaults: UserDefaults, syncSourceChanges: Bool = true,
         indexFetchTimeout: Duration = .seconds(30),
+        indexFetchSleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0, clock: .continuous)
+        },
         hasInstalledPlugins: @escaping @MainActor () -> Bool = { PersistentSyncRetryCoordinator.shared.isPluginSyncEnabled }
     ) {
         self.pluginManager = pluginManager
         self.defaults = defaults
         self.syncSourceChanges = syncSourceChanges
         self.indexFetchTimeout = indexFetchTimeout
+        self.indexFetchSleep = indexFetchSleep
         self.hasInstalledPlugins = hasInstalledPlugins
         updater = LiveParsePluginUpdater(storage: pluginManager.storage, session: pluginManager.session)
         loadSourceURLs()

@@ -197,6 +197,11 @@ enum SensitivePluginHTTPConsoleSummary {
 
 #if DEBUG
 extension JSRuntime {
+    /// Bound `#if DEBUG` stdout body logs so multi-megabyte responses cannot
+    /// emit single-line megabyte prints to Xcode/CI stdout pipes. Diagnostic
+    /// capture still inspects raw response data via `logHTTPRecord`.
+    static let maximumDebugHTTPResponseBodyBytes = 4_096
+
     static func debugHTTPResponseBody(
         data: Data,
         parentSensitive: Bool,
@@ -212,9 +217,22 @@ extension JSRuntime {
             return "<redacted sensitive response, bytes=\(data.count)>"
         }
         if let text = String(data: data, encoding: .utf8) {
-            return "body=\(LiveParsePluginManager.redactedMediaTransformConsoleText(text))"
+            let redacted = LiveParsePluginManager.redactedMediaTransformConsoleText(text)
+            if redacted.utf8.count > maximumDebugHTTPResponseBodyBytes {
+                let prefix = SupportDiagnosticSanitizer.characterPrefix(
+                    of: redacted,
+                    maxBytes: maximumDebugHTTPResponseBodyBytes
+                )
+                return "body=\(prefix)... <truncated, bytes=\(data.count)>"
+            }
+            return "body=\(redacted)"
         }
-        return "bodyBase64=\(data.base64EncodedString())"
+        let base64 = data.base64EncodedString()
+        if base64.utf8.count > maximumDebugHTTPResponseBodyBytes {
+            let prefix = base64.prefix(maximumDebugHTTPResponseBodyBytes)
+            return "bodyBase64=\(prefix)... <truncated, bytes=\(data.count)>"
+        }
+        return "bodyBase64=\(base64)"
     }
 }
 #endif

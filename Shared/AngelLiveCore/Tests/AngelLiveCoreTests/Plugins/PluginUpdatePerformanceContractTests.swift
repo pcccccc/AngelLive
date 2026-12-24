@@ -321,15 +321,28 @@ struct PluginUpdatePerformanceContractTests {
         let storage = try LiveParsePluginStorage(baseDirectory: root)
         let runtime = LiveParsePluginManager(storage: storage, session: session)
         let timeout: Duration = termination == .deadline ? .milliseconds(250) : .seconds(30)
+        let timeoutGate = IndexTimeoutGate()
         let manager = PluginSourceManager(
-            pluginManager: runtime, defaults: defaults, syncSourceChanges: false, indexFetchTimeout: timeout
+            pluginManager: runtime,
+            defaults: defaults,
+            syncSourceChanges: false,
+            indexFetchTimeout: timeout,
+            indexFetchSleep: { try await timeoutGate.sleep(for: $0) }
         )
         let fetch = Task { await manager.fetchIndex(from: url.absoluteString) }
         defer { fetch.cancel() }
 
         let started = try await waitForIndexRequest { StalledIndexURLProtocol.didObserve(.started, for: url) }
         try #require(started, "URLSession must start the request before either cancellation route is checked")
-        if termination == .callerCancellation { fetch.cancel() }
+        if termination == .deadline {
+            #expect(manager.isFetchingIndex)
+            #expect(!StalledIndexURLProtocol.didObserve(.stopped, for: url))
+            await timeoutGate.waitUntilScheduled()
+            #expect(await timeoutGate.durations == [timeout])
+            await timeoutGate.release()
+        } else {
+            fetch.cancel()
+        }
 
         let stopped = try await waitForIndexRequest {
             StalledIndexURLProtocol.didObserve(.stopped, for: url) && !manager.isFetchingIndex
@@ -482,6 +495,53 @@ struct PluginUpdatePerformanceContractTests {
         #expect(CountingFileCatalogURLProtocol.requestCount(for: indexURL) == requestsBeforeBatch)
     }
     #endif
+}
+
+private actor IndexTimeoutGate {
+    private var requestedDurations: [Duration] = []
+    private var scheduledWaiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private var sleepWaiter: CheckedContinuation<Void, Error>?
+
+    var durations: [Duration] { requestedDurations }
+
+    func waitUntilScheduled() async {
+        guard requestedDurations.isEmpty else { return }
+        await withCheckedContinuation { scheduledWaiters.append($0) }
+    }
+
+    func sleep(for duration: Duration) async throws {
+        requestedDurations.append(duration)
+        let pending = scheduledWaiters
+        scheduledWaiters.removeAll()
+        for waiter in pending { waiter.resume() }
+        if released { return }
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if released {
+                    continuation.resume()
+                } else if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    sleepWaiter = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelSleepWaiter() }
+        }
+    }
+
+    func release() {
+        released = true
+        sleepWaiter?.resume()
+        sleepWaiter = nil
+    }
+
+    private func cancelSleepWaiter() {
+        sleepWaiter?.resume(throwing: CancellationError())
+        sleepWaiter = nil
+    }
 }
 
 private final class StalledIndexURLProtocol: URLProtocol {
