@@ -1,4 +1,5 @@
 import Foundation
+import os.lock
 
 public enum FavoriteIdentityKey: String, Sendable {
     case roomId
@@ -161,6 +162,71 @@ public enum PlatformHostBehavior {
         let normalized = behavior(for: liveType)?.themeColor?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return normalized?.isEmpty == false ? normalized : nil
+    }
+
+    public static func imageLoadingPolicy(for liveType: LiveType) -> ResolvedPluginImageLoadingPolicy? {
+        guard let platform = SandboxPluginCatalog.platform(for: liveType), !platform.isHostProvided else {
+            return nil
+        }
+        return imageLoadingPolicy(
+            forPluginId: platform.pluginId,
+            manager: LiveParsePlugins.shared,
+            fallbackBehavior: platform.hostBehavior
+        )
+    }
+
+    public static func imageLoadingPolicy(forPluginId pluginId: String) -> ResolvedPluginImageLoadingPolicy? {
+        let trimmed = pluginId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return imageLoadingPolicy(forPluginId: trimmed, manager: LiveParsePlugins.shared, fallbackBehavior: nil)
+    }
+
+    public static func imageLoadingRule(for liveType: LiveType, url: URL) -> ResolvedPluginImageLoadingRule? {
+        imageLoadingPolicy(for: liveType)?.matchingRule(for: url)
+    }
+
+    public static func imageLoadingRule(forPluginId pluginId: String, url: URL) -> ResolvedPluginImageLoadingRule? {
+        imageLoadingPolicy(forPluginId: pluginId)?.matchingRule(for: url)
+    }
+
+    private struct ImagePolicyCacheKey: Hashable {
+        let pluginId: String
+        let manifestURL: URL?
+        let storageMutationRevision: UInt64
+        let declaration: ManifestImageLoading
+    }
+
+    private static let compiledImagePolicyCache = OSAllocatedUnfairLock(
+        initialState: [ImagePolicyCacheKey: ResolvedPluginImageLoadingPolicy?]()
+    )
+
+    static func imageLoadingPolicy(
+        forPluginId pluginId: String,
+        manager: LiveParsePluginManager,
+        fallbackBehavior: ManifestHostBehavior? = nil
+    ) -> ResolvedPluginImageLoadingPolicy? {
+        let storageRevision = LiveParsePluginStorage.currentMutationRevision
+        let resolved = try? manager.resolveManifest(pluginId: pluginId)
+        guard let declaration = resolved?.manifest.hostBehavior?.imageLoading ?? fallbackBehavior?.imageLoading else {
+            return nil
+        }
+        let cacheKey = ImagePolicyCacheKey(
+            pluginId: pluginId,
+            manifestURL: resolved?.manifestURL,
+            storageMutationRevision: storageRevision,
+            declaration: declaration
+        )
+        if let cached = compiledImagePolicyCache.withLock({ $0[cacheKey] }) {
+            return cached
+        }
+        let compiled = PluginImageDataTransformer.compile(declaration)
+        compiledImagePolicyCache.withLock { cache in
+            if cache.count >= 64 {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[cacheKey] = compiled
+        }
+        return compiled
     }
 
     private static func behavior(for liveType: LiveType) -> ManifestHostBehavior? {

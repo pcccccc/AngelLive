@@ -5,12 +5,15 @@ extension JSRuntime {
     static func configureHostBootstrap(
         in context: JSContext,
         mediaTransformVersionProvider: @escaping @Sendable () -> Int,
-        dualStreamProvider: @escaping @Sendable () -> Bool
+        dualStreamProvider: @escaping @Sendable () -> Bool,
+        imageLoadingVersionProvider: @escaping @Sendable () -> Int
     ) {
         let mediaTransformVersion: @convention(block) () -> Int = { mediaTransformVersionProvider() }
         context.setObject(mediaTransformVersion, forKeyedSubscript: "__lp_media_transform_version" as NSString)
         let dualStream: @convention(block) () -> Bool = { dualStreamProvider() }
         context.setObject(dualStream, forKeyedSubscript: "__lp_dual_stream" as NSString)
+        let imageLoadingVersion: @convention(block) () -> Int = { imageLoadingVersionProvider() }
+        context.setObject(imageLoadingVersion, forKeyedSubscript: "__lp_image_loading_version" as NSString)
         // 给插件提供一个稳定的 Host API 表层（底层由 __lp_* 提供）。
         let script = """
         (function () {
@@ -112,6 +115,13 @@ extension JSRuntime {
             enumerable: true,
             configurable: false,
             get: function () { return dualStream(); }
+          });
+          var imageLoadingVersion = globalThis.__lp_image_loading_version;
+          delete globalThis.__lp_image_loading_version;
+          Object.defineProperty(Host.capabilities, "imageLoading", {
+            enumerable: true,
+            configurable: false,
+            get: function () { return imageLoadingVersion(); }
           });
           Host.capabilities.loginTransaction = true;
           Host.capabilities.credentialRefresh = true;
