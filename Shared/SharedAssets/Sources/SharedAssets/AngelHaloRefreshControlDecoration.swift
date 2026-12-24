@@ -26,6 +26,17 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
     /// 已显式触发完成收尾动效，在 `UIRefreshControl` 真正结束刷新前禁止因 `control.isRefreshing == true`
     /// 重入 `.refreshing`，确保 0.04s 尾帧缓冲与列表回弹期间绝不闪回光环残影。
     private var isAwaitingRefreshControlEnd = false
+    /// 记录上一帧原生 `UIRefreshControl.isRefreshing` 状态，用于精准捕捉 `endRefreshing()` 瞬间。
+    private var lastControlRefreshing = false
+    /// iOS 26/27 SwiftUI `List`（`.large` 大标题 + `.searchable`）在 `UIRefreshControl.endRefreshing()` 时
+    /// 会先将 `contentOffset.y` 复位到 `-adjustedContentInset.top`，再叠加一次 `+60pt` 向上动画导致过冲折叠大标题。
+    /// 在顶部收起窗口期内钳制向上过冲并取消多余滚动动画，用户一旦开始拖拽立即放行。
+    private var retractTopAnchorY: CGFloat?
+    private var retractStartOffsetY: CGFloat?
+    private var retractStartTime: CFTimeInterval = 0
+    private var retractGuardUntil: CFTimeInterval = 0
+    private var didDriveSmoothRetract = false
+    private var isClampingRetractOvershoot = false
 
     public let haloView = AngelHaloRefreshView()
 
@@ -180,11 +191,18 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         originalTint = nil
         originalZPosition = nil
         lastReportedRefreshing = false
+        lastControlRefreshing = false
         isExternalRefreshing = false
         wasDragging = false
         didProgrammaticallyTrigger = false
         isPendingProgrammaticTrigger = false
         isAwaitingRefreshControlEnd = false
+        retractTopAnchorY = nil
+        retractStartOffsetY = nil
+        retractStartTime = 0
+        retractGuardUntil = 0
+        didDriveSmoothRetract = false
+        isClampingRetractOvershoot = false
     }
 
     // MARK: - Private 120Hz Sync
@@ -232,6 +250,69 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         setRegisteredActiveDrag(isDragging)
 
         let controlIsRefreshing = control.isRefreshing
+        let now = CACurrentMediaTime()
+        let controlJustEnded = lastControlRefreshing && !controlIsRefreshing
+        lastControlRefreshing = controlIsRefreshing
+
+        if isDragging {
+            retractTopAnchorY = nil
+            retractStartOffsetY = nil
+            retractStartTime = 0
+            retractGuardUntil = 0
+            didDriveSmoothRetract = false
+        } else if controlJustEnded {
+            let restingOffsetY = -scrollView.adjustedContentInset.top
+            if scrollView.contentOffset.y <= restingOffsetY + 2.0 {
+                retractTopAnchorY = restingOffsetY
+                retractStartOffsetY = scrollView.contentOffset.y
+                retractStartTime = now
+                retractGuardUntil = now + 0.65
+                didDriveSmoothRetract = false
+            }
+        }
+
+        if !isDragging,
+           !controlIsRefreshing,
+           !isClampingRetractOvershoot,
+           let anchorY = retractTopAnchorY,
+           now < retractGuardUntil {
+            let currentY = scrollView.contentOffset.y
+            let jumpedAbruptly: Bool = {
+                guard !didDriveSmoothRetract,
+                      let startY = retractStartOffsetY,
+                      (now - retractStartTime) < 0.08,
+                      anchorY - startY > 20.0 else { return false }
+                return currentY - startY > 25.0 && currentY >= anchorY - 4.0
+            }()
+
+            if jumpedAbruptly, let startY = retractStartOffsetY {
+                didDriveSmoothRetract = true
+                isClampingRetractOvershoot = true
+                scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: startY), animated: false)
+                isClampingRetractOvershoot = false
+                UIView.animate(
+                    withDuration: 0.34,
+                    delay: 0,
+                    usingSpringWithDamping: 1.0,
+                    initialSpringVelocity: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) { [weak scrollView] in
+                    guard let scrollView, !scrollView.isDragging else { return }
+                    scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: anchorY)
+                }
+            } else if currentY > anchorY + 0.25 {
+                isClampingRetractOvershoot = true
+                scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: anchorY), animated: false)
+                isClampingRetractOvershoot = false
+            }
+        } else if now >= retractGuardUntil {
+            retractTopAnchorY = nil
+            retractStartOffsetY = nil
+            retractStartTime = 0
+            retractGuardUntil = 0
+            didDriveSmoothRetract = false
+        }
+
         if !controlIsRefreshing && !isExternalRefreshing && !isPendingProgrammaticTrigger {
             isAwaitingRefreshControlEnd = false
         }

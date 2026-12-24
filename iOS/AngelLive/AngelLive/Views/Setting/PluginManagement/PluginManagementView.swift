@@ -38,8 +38,7 @@ struct PluginManagementView: View {
     @State private var recordedInstallSuccessIDs: Set<String>?
     @State private var lastChecked: Date?
     @State private var refreshTask: Task<Void, Never>?
-    @State private var isPullRefreshing = false
-    @State private var isPullCompleting = false
+    @State private var pullRefreshBridge = AngelHaloRefreshBridge()
     @State private var playlistCount = PlaylistInstanceStore.shared.all().count
     @ScaledMetric(relativeTo: .subheadline) private var undoTextLineHeight: CGFloat = 20
 
@@ -119,8 +118,8 @@ struct PluginManagementView: View {
                 statusCard
                     .background {
                         AngelHaloRefreshIndicator(
-                            isRefreshing: isPullRefreshing,
-                            isCompleting: isPullCompleting
+                            isRefreshing: false,
+                            bridge: pullRefreshBridge
                         )
                         .frame(width: 0, height: 0)
                     }
@@ -283,15 +282,13 @@ struct PluginManagementView: View {
             }
         }
         .refreshable {
-            isPullRefreshing = true
-            isPullCompleting = false
+            pullRefreshBridge.beginRefreshing()
             defer {
-                isPullCompleting = false
-                isPullRefreshing = false
+                pullRefreshBridge.endRefreshing()
             }
             await AngelHaloRefreshPacing.run(
                 onWillComplete: {
-                    isPullCompleting = true
+                    pullRefreshBridge.willComplete()
                 },
                 operation: {
                     await refresh(force: true)

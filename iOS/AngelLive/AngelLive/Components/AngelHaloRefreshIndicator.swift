@@ -19,12 +19,39 @@ enum AngelHaloThemeAccent {
     }
 }
 
+/// 非观察式直连桥接器：在 SwiftUI `List`（如 `.large` 大标题 + `.searchable`）中驱动 `AngelHaloRefreshControlDecoration`，
+/// 避免 `.refreshable` 结束瞬间修改 `@State` 触发整页 `List` 重建并与 `UIRefreshControl.endRefreshing()` 动画冲突。
+@MainActor
+final class AngelHaloRefreshBridge {
+    private(set) var isRefreshing: Bool = false
+    private(set) var isCompleting: Bool = false
+    fileprivate weak var probe: AngelHaloRefreshProbeView?
+
+    func beginRefreshing() {
+        isRefreshing = true
+        isCompleting = false
+        probe?.syncFromBridge(self)
+    }
+
+    func willComplete() {
+        isCompleting = true
+        probe?.syncFromBridge(self)
+    }
+
+    func endRefreshing() {
+        isCompleting = false
+        isRefreshing = false
+        probe?.syncFromBridge(self)
+    }
+}
+
 /// 放在 SwiftUI `ScrollView` / `List` 内容内部的零尺寸探针：
 /// - 将纯 UIKit 120Hz `AngelHaloRefreshControlDecoration` 挂载到系统原生 `UIRefreshControl` 槽位；
 /// - 100% 保留系统 `.refreshable`、`.large` 大标题折叠与 `.searchable` 行为，不重写页面结构。
 struct AngelHaloRefreshIndicator: UIViewRepresentable {
     let isRefreshing: Bool
     var isCompleting: Bool = false
+    var bridge: AngelHaloRefreshBridge? = nil
     var overBrightContent: Bool = false
     var verticalOffset: CGFloat = 0
     var hasNewlyLiveProvider: (() -> Bool)? = nil
@@ -34,8 +61,15 @@ struct AngelHaloRefreshIndicator: UIViewRepresentable {
     }
 
     func updateUIView(_ view: AngelHaloRefreshProbeView, context: Context) {
-        view.isRefreshing = isRefreshing
-        view.isCompleting = isCompleting
+        view.bridge = bridge
+        if let bridge {
+            bridge.probe = view
+            view.isRefreshing = bridge.isRefreshing
+            view.isCompleting = bridge.isCompleting
+        } else {
+            view.isRefreshing = isRefreshing
+            view.isCompleting = isCompleting
+        }
         view.overBrightContent = overBrightContent
         view.verticalOffset = verticalOffset
         view.hasNewlyLiveProvider = hasNewlyLiveProvider
@@ -49,8 +83,15 @@ struct AngelHaloRefreshIndicator: UIViewRepresentable {
 
 @MainActor
 final class AngelHaloRefreshProbeView: UIView {
+    weak var bridge: AngelHaloRefreshBridge?
     var isRefreshing: Bool?
     var isCompleting: Bool = false
+
+    func syncFromBridge(_ bridge: AngelHaloRefreshBridge) {
+        isRefreshing = bridge.isRefreshing
+        isCompleting = bridge.isCompleting
+        reconcile()
+    }
     var overBrightContent: Bool = false {
         didSet { decoration.overBrightContent = overBrightContent }
     }
@@ -155,6 +196,9 @@ final class AngelHaloRefreshProbeView: UIView {
         attachmentTask = nil
         refreshControlObservation = nil
         observedScrollView = nil
+        if bridge?.probe === self {
+            bridge?.probe = nil
+        }
         decoration.detach()
     }
 
