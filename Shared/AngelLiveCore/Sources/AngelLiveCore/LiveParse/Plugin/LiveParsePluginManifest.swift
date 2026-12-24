@@ -257,6 +257,27 @@ public struct ManifestLoginChallengeBootstrap: Codable, Equatable, Hashable, Sen
     }
 
     private static func isValidDomainSyntax(_ domain: String) -> Bool {
+        ManifestDomainSyntax.isValid(domain)
+    }
+}
+
+enum ManifestDomainSyntax {
+    static func normalizedHost(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !value.isEmpty, value.utf8.count <= 253, isValid(value) else { return nil }
+        return value
+    }
+
+    static func normalizedSuffix(_ raw: String) -> String? {
+        guard let value = normalizedHost(raw) else { return nil }
+        let labels = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return nil }
+        return value
+    }
+
+    static func isValid(_ domain: String) -> Bool {
         let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
         guard !labels.isEmpty else { return false }
 
@@ -454,6 +475,273 @@ public enum HostContentOrientation: String, Sendable, Equatable {
     case portrait
 }
 
+public enum ManifestImageDecryptAlgorithm: Codable, Equatable, Hashable, Sendable {
+    case aes128CBC
+    case aes256CBC
+    case xorPrefix
+    case unsupported(String)
+
+    public init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        switch rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "aes-128-cbc":
+            self = .aes128CBC
+        case "aes-256-cbc":
+            self = .aes256CBC
+        case "xor-prefix":
+            self = .xorPrefix
+        default:
+            self = .unsupported(rawValue)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .aes128CBC:
+            try container.encode("aes-128-cbc")
+        case .aes256CBC:
+            try container.encode("aes-256-cbc")
+        case .xorPrefix:
+            try container.encode("xor-prefix")
+        case .unsupported(let rawValue):
+            try container.encode(rawValue)
+        }
+    }
+}
+
+public enum ManifestImageKeyEncoding: Codable, Equatable, Hashable, Sendable {
+    case utf8
+    case hex
+    case base64
+    case unsupported(String)
+
+    public init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        switch rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "utf8":
+            self = .utf8
+        case "hex":
+            self = .hex
+        case "base64":
+            self = .base64
+        default:
+            self = .unsupported(rawValue)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .utf8:
+            try container.encode("utf8")
+        case .hex:
+            try container.encode("hex")
+        case .base64:
+            try container.encode("base64")
+        case .unsupported(let rawValue):
+            try container.encode(rawValue)
+        }
+    }
+}
+
+public enum ManifestImageCipherPadding: Codable, Equatable, Hashable, Sendable {
+    case none
+    case pkcs7
+    case unsupported(String)
+
+    public init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        switch rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "none":
+            self = .none
+        case "pkcs7":
+            self = .pkcs7
+        default:
+            self = .unsupported(rawValue)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .none:
+            try container.encode("none")
+        case .pkcs7:
+            try container.encode("pkcs7")
+        case .unsupported(let rawValue):
+            try container.encode(rawValue)
+        }
+    }
+}
+
+public struct ManifestImageDecrypt: Codable, Equatable, Hashable, Sendable {
+    public static let defaultXORPrefixLength = 100
+    public static let maximumXORPrefixLength = 65_536
+
+    public let algorithm: ManifestImageDecryptAlgorithm
+    public let keyEncoding: ManifestImageKeyEncoding
+    public let key: String
+    public let iv: String?
+    public let padding: ManifestImageCipherPadding
+    /// Omitted means `defaultXORPrefixLength` (100). Explicit values `<= 0` invalidate the rule.
+    public let prefixLength: Int?
+    public let passthroughPlainImage: Bool
+    /// Only skips a leading 16-byte OpenSSL `"Salted__"` prefix before decrypting with the static key/iv.
+    /// Does not perform EVP_BytesToKey or PBKDF2 key derivation.
+    public let stripOpenSSLSaltHeader: Bool
+
+    public init(
+        algorithm: ManifestImageDecryptAlgorithm,
+        keyEncoding: ManifestImageKeyEncoding = .utf8,
+        key: String,
+        iv: String? = nil,
+        padding: ManifestImageCipherPadding = .none,
+        prefixLength: Int? = nil,
+        passthroughPlainImage: Bool = true,
+        stripOpenSSLSaltHeader: Bool = false
+    ) {
+        self.algorithm = algorithm
+        self.keyEncoding = keyEncoding
+        self.key = key
+        self.iv = iv
+        self.padding = padding
+        self.prefixLength = prefixLength
+        self.passthroughPlainImage = passthroughPlainImage
+        self.stripOpenSSLSaltHeader = stripOpenSSLSaltHeader
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case algorithm
+        case keyEncoding
+        case key
+        case iv
+        case padding
+        case prefixLength
+        case passthroughPlainImage
+        case stripOpenSSLSaltHeader
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            algorithm: try container.decode(ManifestImageDecryptAlgorithm.self, forKey: .algorithm),
+            keyEncoding: try container.decodeIfPresent(ManifestImageKeyEncoding.self, forKey: .keyEncoding) ?? .utf8,
+            key: try container.decode(String.self, forKey: .key),
+            iv: try container.decodeIfPresent(String.self, forKey: .iv),
+            padding: try container.decodeIfPresent(ManifestImageCipherPadding.self, forKey: .padding) ?? .none,
+            prefixLength: try container.decodeIfPresent(Int.self, forKey: .prefixLength),
+            passthroughPlainImage: try container.decodeIfPresent(Bool.self, forKey: .passthroughPlainImage) ?? true,
+            stripOpenSSLSaltHeader: try container.decodeIfPresent(Bool.self, forKey: .stripOpenSSLSaltHeader) ?? false
+        )
+    }
+}
+
+public struct ManifestImageLoadingRule: Codable, Equatable, Hashable, Sendable {
+    public static let maximumHostsPerRule = 32
+    public static let maximumPathPrefixesPerRule = 32
+    public static let maximumHeadersPerRule = 16
+
+    public let hosts: [String]
+    public let hostSuffixes: [String]
+    public let pathPrefixes: [String]?
+    public let headers: [String: String]?
+    public let decrypt: ManifestImageDecrypt?
+
+    public init(
+        hosts: [String] = [],
+        hostSuffixes: [String] = [],
+        pathPrefixes: [String]? = nil,
+        headers: [String: String]? = nil,
+        decrypt: ManifestImageDecrypt? = nil
+    ) {
+        self.hosts = Self.normalizedHosts(hosts, suffixOnly: false)
+        self.hostSuffixes = Self.normalizedHosts(hostSuffixes, suffixOnly: true)
+        if let pathPrefixes {
+            var seen: Set<String> = []
+            let normalized = pathPrefixes.prefix(Self.maximumPathPrefixesPerRule).compactMap { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return nil }
+                return String(trimmed.prefix(512))
+            }
+            self.pathPrefixes = normalized.isEmpty ? nil : normalized
+        } else {
+            self.pathPrefixes = nil
+        }
+        if let headers {
+            let sanitized = PluginImageHeaderSanitizer.sanitize(headers, limit: Self.maximumHeadersPerRule)
+            self.headers = sanitized.isEmpty ? nil : sanitized
+        } else {
+            self.headers = nil
+        }
+        self.decrypt = decrypt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case hosts
+        case hostSuffixes
+        case pathPrefixes
+        case headers
+        case decrypt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            hosts: try container.decodeIfPresent([String].self, forKey: .hosts) ?? [],
+            hostSuffixes: try container.decodeIfPresent([String].self, forKey: .hostSuffixes) ?? [],
+            pathPrefixes: try container.decodeIfPresent([String].self, forKey: .pathPrefixes),
+            headers: try container.decodeIfPresent([String: String].self, forKey: .headers),
+            decrypt: try container.decodeIfPresent(ManifestImageDecrypt.self, forKey: .decrypt)
+        )
+    }
+
+    private static func normalizedHosts(_ values: [String], suffixOnly: Bool) -> [String] {
+        var seen: Set<String> = []
+        return values.prefix(Self.maximumHostsPerRule).compactMap { raw in
+            let normalized = suffixOnly
+                ? ManifestDomainSyntax.normalizedSuffix(raw)
+                : ManifestDomainSyntax.normalizedHost(raw)
+            guard let normalized, seen.insert(normalized).inserted else { return nil }
+            return normalized
+        }
+    }
+}
+
+public struct ManifestImageLoading: Codable, Equatable, Hashable, Sendable {
+    public static let supportedVersion = 1
+    public static let maximumRules = 16
+
+    public let version: Int
+    public let rules: [ManifestImageLoadingRule]
+
+    public var isSupportedByCurrentHost: Bool {
+        version == Self.supportedVersion
+    }
+
+    public init(version: Int = Self.supportedVersion, rules: [ManifestImageLoadingRule] = []) {
+        self.version = version
+        self.rules = Array(rules.prefix(Self.maximumRules))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case rules
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? Self.supportedVersion
+        // Unknown future versions are ignored gracefully without failing manifest decoding.
+        if decodedVersion > Self.supportedVersion {
+            self.init(version: decodedVersion, rules: [])
+            return
+        }
+        let decodedRules = try container.decodeIfPresent([ManifestImageLoadingRule].self, forKey: .rules) ?? []
+        self.init(version: decodedVersion, rules: decodedRules)
+    }
+}
+
 public struct ManifestHostBehavior: Codable, Equatable, Hashable, Sendable {
     /// 收藏记录的主匹配键。默认 roomId；当房间号会变动时可声明为 userId。
     public let favoriteIdentityKey: String?
@@ -475,6 +763,8 @@ public struct ManifestHostBehavior: Codable, Equatable, Hashable, Sendable {
     public let episodeSelection: String?
     public let vodSchema: Int?
     public let orientation: String?
+    /// 声明式远程图片请求头与字节解密规则（可选，v1）。
+    public let imageLoading: ManifestImageLoading?
 
     public var declaredOrientation: HostContentOrientation? {
         orientation.flatMap {
@@ -497,7 +787,8 @@ public struct ManifestHostBehavior: Codable, Equatable, Hashable, Sendable {
         contentKind: String? = nil,
         episodeSelection: String? = nil,
         vodSchema: Int? = nil,
-        orientation: String? = nil
+        orientation: String? = nil,
+        imageLoading: ManifestImageLoading? = nil
     ) {
         self.favoriteIdentityKey = favoriteIdentityKey
         self.preserveFavoriteRoomInfoOnRefresh = preserveFavoriteRoomInfoOnRefresh
@@ -510,6 +801,7 @@ public struct ManifestHostBehavior: Codable, Equatable, Hashable, Sendable {
         self.episodeSelection = episodeSelection
         self.vodSchema = vodSchema
         self.orientation = orientation
+        self.imageLoading = imageLoading
     }
 }
 

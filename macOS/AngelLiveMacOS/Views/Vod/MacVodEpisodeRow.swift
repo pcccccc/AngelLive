@@ -1,5 +1,6 @@
 #if canImport(KSPlayer)
 import AngelLiveCore
+import AngelLiveDependencies
 import AppKit
 import Kingfisher
 import SharedAssets
@@ -8,6 +9,7 @@ import SwiftUI
 struct MacVodArtwork: View {
     let path: String?
     var contentMode: SwiftUI.ContentMode = .fill
+    var pluginId: String? = nil
     @Environment(\.displayScale) private var displayScale
     @State private var failed = false
     @State private var localImage: (url: URL, bitmap: CGImage)?
@@ -59,7 +61,7 @@ struct MacVodArtwork: View {
             } else if failed {
                 placeholder
             } else {
-                KFImage(url)
+                KFImage.pluginURL(url, pluginId: pluginId)
                     .loadDiskFileSynchronously(false)
                     .backgroundDecode()
                     .cancelOnDisappear(true)
@@ -82,13 +84,14 @@ struct MacVodEpisodeRow: View {
     let episode: VodEpisode
     let progress: VodEpisodeProgress?
     let isSelected: Bool
+    var pluginId: String? = nil
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                MacVodArtwork.sized(path: episode.stillURL)
+                MacVodArtwork.sized(path: episode.stillURL, pluginId: pluginId)
                     .frame(width: 96, height: 54)
                     .overlay(alignment: .bottomLeading) {
                         if let progress, !progress.completed, progress.duration > 0, progress.position > 0 {
@@ -220,7 +223,7 @@ struct MacVodEpisodeList: View {
                                            duration: (progress?.duration ?? episode.durationHint).map(macPlayerTime),
                                            completed: progress?.completed == true, lastWatched: episode.id == selectedEpisodeID,
                                            progress: progress?.fractionWatched, compact: !wide) {
-                                MacVodArtwork.sized(path: episode.stillURL)
+                                MacVodArtwork.sized(path: episode.stillURL, pluginId: detail.pluginID)
                             }
                         }
                         .buttonStyle(.plain)
@@ -235,7 +238,8 @@ struct MacVodEpisodeList: View {
         LazyVStack(spacing: 2) {
             ForEach(pageEpisodes) { episode in
                 MacVodEpisodeRow(episode: episode, progress: snapshot?.episodes[episode.id],
-                                 isSelected: episode.id == selectedEpisodeID, action: { onSelect(episode) })
+                                 isSelected: episode.id == selectedEpisodeID, pluginId: detail.pluginID,
+                                 action: { onSelect(episode) })
                     .id(episode.id)
             }
         }

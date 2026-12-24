@@ -189,7 +189,12 @@ struct ShortDramaEpisodesPanelContent: View {
     @ViewBuilder
     private var poster: some View {
         if let url = URL(string: room.roomCover), !room.roomCover.isEmpty {
-            KFImage.downsampled(url, size: CGSize(width: 75, height: 105), displayScale: displayScale)
+            KFImage.downsampled(
+                url,
+                size: CGSize(width: 75, height: 105),
+                displayScale: displayScale,
+                liveType: room.liveType
+            )
                 .resizable()
                 .scaledToFill()
         } else {

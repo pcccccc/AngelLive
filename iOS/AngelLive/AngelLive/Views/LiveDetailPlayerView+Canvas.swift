@@ -388,7 +388,7 @@ extension LiveDetailPlayerView {
     // MARK: - Background
 
     private var backgroundView: some View {
-        BlurredBackgroundView(imageURL: viewModel.currentRoom.userHeadImg)
+        BlurredBackgroundView(imageURL: viewModel.currentRoom.userHeadImg, liveType: viewModel.currentRoom.liveType)
             .edgesIgnoringSafeArea(.all)
     }
 

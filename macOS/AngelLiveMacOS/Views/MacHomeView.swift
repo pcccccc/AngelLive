@@ -866,6 +866,7 @@ private struct MacHomeHeroCard: View {
         MacHomeHeroRemoteImage(
             url: preferredImageURL,
             fallbackURL: fallbackImageURL,
+            liveType: entry.liveType,
             targetSize: CGSize(width: mediaWidth, height: height)
         )
     }
@@ -874,7 +875,7 @@ private struct MacHomeHeroCard: View {
         VStack(alignment: .leading, spacing: 14) {
             if let room, let displayedRoomUserName {
                 HStack(alignment: .center, spacing: 10) {
-                    RemoteAvatarView(url: URL(string: room.userHeadImg), size: 42) {
+                    RemoteAvatarView(url: URL(string: room.userHeadImg), size: 42, liveType: room.liveType) {
                         Circle()
                             .fill(.quaternary)
                             .overlay {
@@ -989,6 +990,7 @@ private struct MacHomeHeroCard: View {
 private struct MacHomeHeroRemoteImage: View {
     let url: URL?
     let fallbackURL: URL?
+    let liveType: LiveType
     let targetSize: CGSize
 
     @Environment(\.displayScale) private var displayScale
@@ -1003,14 +1005,14 @@ private struct MacHomeHeroRemoteImage: View {
 
     var body: some View {
         if let url {
-            KFImage(url)
+            KFImage.pluginURL(url, liveType: liveType)
                 .loadDiskFileSynchronously(false)
                 .backgroundDecode()
                 .cancelOnDisappear(true)
                 .setProcessor(DownsamplingImageProcessor(size: downsamplingSize))
                 .scaleFactor(displayScale)
                 .cacheOriginalImage()
-                .alternativeSources(fallbackURL.map { [.network($0)] })
+                .pluginAlternativeSources(fallbackURL.map { [$0] } ?? [], liveType: liveType)
                 .placeholder { placeholder }
                 .fade(duration: 0.2)
                 .resizable()

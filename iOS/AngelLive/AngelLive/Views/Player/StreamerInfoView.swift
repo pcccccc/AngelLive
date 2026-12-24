@@ -62,7 +62,7 @@ struct StreamerInfoView: View {
                     Group {
                         if !viewModel.currentRoom.userHeadImg.isEmpty,
                            let avatarURL = URL(string: viewModel.currentRoom.userHeadImg) {
-                            KFAnimatedImage(avatarURL)
+                            KFAnimatedImage.pluginURL(avatarURL, liveType: viewModel.currentRoom.liveType)
                                 .playerAvatar(diameter: 40, displayScale: displayScale)
                                 .placeholder {
                                     avatarFallback

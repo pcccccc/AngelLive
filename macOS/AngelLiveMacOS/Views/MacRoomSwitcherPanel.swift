@@ -258,7 +258,12 @@ private struct MacRoomSwitcherRow: View {
     private var cover: some View {
         let coverHeight = coverWidth * 9 / 16
         let decodeSize = CGSize(width: ceil(coverWidth * 1.25), height: ceil(coverHeight * 1.25))
-        return KFImage.downsampled(URL(string: room.roomCover), size: decodeSize, displayScale: displayScale)
+        return KFImage.downsampled(
+            URL(string: room.roomCover),
+            size: decodeSize,
+            displayScale: displayScale,
+            liveType: room.liveType
+        )
             .placeholder { Color.primary.opacity(0.05) }
             .resizable()
             .scaledToFill()

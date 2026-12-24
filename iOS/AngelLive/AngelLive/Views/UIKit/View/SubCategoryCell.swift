@@ -18,6 +18,7 @@ class SubCategoryCell: UICollectionViewCell {
     // MARK: - UI Components
 
     private var iconURL: URL?
+    private var liveType: LiveType?
     private var loadedIconSize: CGSize = .zero
     private var loadedScale: CGFloat = 0
 
@@ -108,6 +109,7 @@ class SubCategoryCell: UICollectionViewCell {
 
     private func resetImages() {
         iconURL = nil
+        liveType = nil
         loadedIconSize = .zero
         for view in [imageView, backImageView] {
             view.kf.cancelDownloadTask()
@@ -116,9 +118,10 @@ class SubCategoryCell: UICollectionViewCell {
         }
     }
 
-    func configure(with category: LiveCategoryModel, platformIcon: String) {
+    func configure(with category: LiveCategoryModel, platformIcon: String, liveType: LiveType? = nil) {
         titleLabel.text = category.title
         if iconURL != nil { resetImages() }
+        self.liveType = liveType
         if !category.icon.isEmpty, let url = URL(string: category.icon) {
             iconURL = url
             setNeedsLayout()
@@ -140,13 +143,15 @@ class SubCategoryCell: UICollectionViewCell {
         loadedScale = scale
 
         // UIKit 的 Kingfisher 默认异步读取磁盘。以实际布局尺寸处理前景，背景只需小图。
+        let source = PluginImageLoading.source(for: iconURL, liveType: liveType)
         let options: KingfisherOptionsInfo = [.backgroundDecode, .scaleFactor(scale)]
+            + PluginImageLoading.options(for: liveType)
         imageView.kf.setImage(
-            with: iconURL,
+            with: source,
             options: options + [.processor(DownsamplingImageProcessor(size: size))]
         )
         let backdrop = DownsamplingImageProcessor(size: CGSize(width: 24, height: 24))
             |> BlurImageProcessor(blurRadius: 4)
-        backImageView.kf.setImage(with: iconURL, options: options + [.processor(backdrop)])
+        backImageView.kf.setImage(with: source, options: options + [.processor(backdrop)])
     }
 }

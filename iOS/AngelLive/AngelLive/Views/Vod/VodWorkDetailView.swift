@@ -127,7 +127,7 @@ struct VodWorkDetailView: View {
                                titleFont: wide ? .system(size: 36, weight: .bold) : .title.bold(),
                                height: heroHeight, inset: inset, topClearance: geometry.safeAreaInsets.top + 52,
                                landscape: !portrait, fitsPoster: artwork.fitsPoster) {
-                    VodPlayerArtwork(path: artwork.url, contentMode: artwork.fitsPoster ? .fit : .fill)
+                    VodPlayerArtwork(path: artwork.url, contentMode: artwork.fitsPoster ? .fit : .fill, pluginId: detail.pluginID)
                 } actions: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 12) {
@@ -222,7 +222,7 @@ struct VodWorkDetailView: View {
                                        duration: (progress?.duration ?? episode.durationHint).map(playerTime),
                                        completed: progress?.completed == true, lastWatched: current,
                                        progress: progress?.fractionWatched, compact: gridWidth == nil) {
-                            VodPlayerArtwork(path: episode.stillURL)
+                            VodPlayerArtwork(path: episode.stillURL, pluginId: detail.pluginID)
                         }
                     }
                     .buttonStyle(.plain)
@@ -266,6 +266,7 @@ struct VodPlayerArtwork: View {
     @Environment(\.displayScale) private var displayScale
     let path: String?
     var contentMode: SwiftUI.ContentMode = .fill
+    var pluginId: String? = nil
 
     var body: some View {
         if let path, let url = URL(string: path), !url.isFileURL {
@@ -274,7 +275,7 @@ struct VodPlayerArtwork: View {
                     .overlay {
                         if geometry.size.width > 0, geometry.size.height > 0 {
                             KFImage.playerThumbnail(url: url, size: geometry.size, displayScale: displayScale,
-                                                          fillsSlot: contentMode == .fill)
+                                                          fillsSlot: contentMode == .fill, pluginId: pluginId)
                                 .placeholder { MediaArtworkPlaceholder(symbol: "film") }
                                 .resizable()
                                 .aspectRatio(contentMode: contentMode)
@@ -284,7 +285,7 @@ struct VodPlayerArtwork: View {
             .clipped()
             .accessibilityHidden(true)
         } else {
-            VodArtwork(path: path, symbol: "film", contentMode: contentMode)
+            VodArtwork(path: path, symbol: "film", contentMode: contentMode, pluginId: pluginId)
         }
     }
 }

@@ -55,11 +55,19 @@ private nonisolated struct TVListDownsampler: ImageProcessor {
 
 extension KFImage {
     static func tvListThumbnail(
-        url: URL?, size: CGSize, displayScale: CGFloat, blurRadius: CGFloat? = nil
+        url: URL?,
+        size: CGSize,
+        displayScale: CGFloat,
+        blurRadius: CGFloat? = nil,
+        liveType: LiveType? = nil,
+        pluginId: String? = nil
     ) -> KFImage {
         // Kingfisher also uses the source key for cached originals. Keep first-frame
         // list requests separate from full-size and animated consumers of the same URL.
-        let image = KFImage.url(url, cacheKey: url.map { "tv.list.thumbnail." + $0.cacheKey })
+        let baseKey = url.map { "tv.list.thumbnail." + $0.cacheKey }
+        let policy = liveType.flatMap(PlatformHostBehavior.imageLoadingPolicy(for:))
+            ?? pluginId.flatMap(PlatformHostBehavior.imageLoadingPolicy(forPluginId:))
+        let image = KFImage.pluginURL(url, cacheKey: baseKey, policy: policy)
         image.options.onlyLoadFirstFrame = true
         let downsampler = TVListDownsampler(
             downsampler: DownsamplingImageProcessor(size: size),
@@ -149,6 +157,7 @@ struct SimpleLiveTVOSApp: App {
         appViewModel = AppState()
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
+        PluginImageLoadingSupport.registerHostCapability()
         Task { await PlaylistSyncService.shared.start() }
         Task {
             await PlatformAppearanceSyncService.shared.start()

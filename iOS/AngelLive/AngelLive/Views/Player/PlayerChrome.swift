@@ -271,11 +271,21 @@ private nonisolated struct PlayerThumbnailProcessor: ImageProcessor {
 }
 
 extension KFImage {
-    static func playerThumbnail(url: URL?, size: CGSize, displayScale: CGFloat, fillsSlot: Bool) -> KFImage {
+    static func playerThumbnail(
+        url: URL?,
+        size: CGSize,
+        displayScale: CGFloat,
+        fillsSlot: Bool,
+        liveType: LiveType? = nil,
+        pluginId: String? = nil
+    ) -> KFImage {
         let pixels = CGSize(width: ceil(size.width * displayScale * 1.25),
                             height: ceil(size.height * displayScale * 1.25))
         // A first-frame read of a cached original must stay separate from animated avatar consumers.
-        let image = KFImage.url(url, cacheKey: url.map { "app.player.thumbnail." + $0.cacheKey })
+        let baseKey = url.map { "app.player.thumbnail." + $0.cacheKey }
+        let policy = liveType.flatMap(PlatformHostBehavior.imageLoadingPolicy(for:))
+            ?? pluginId.flatMap(PlatformHostBehavior.imageLoadingPolicy(forPluginId:))
+        let image = KFImage.pluginURL(url, cacheKey: baseKey, policy: policy)
         image.options.onlyLoadFirstFrame = true
         return image
             .setProcessor(PlayerThumbnailProcessor(pixels: pixels, fillsSlot: fillsSlot))
@@ -309,7 +319,7 @@ struct PlayerRoomIdentity: View {
         HStack(spacing: 8) {
             let avatarURL = room.userHeadImg.isEmpty ? nil : URL(string: room.userHeadImg)
             KFImage.playerThumbnail(url: avatarURL, size: CGSize(width: 28, height: 28),
-                                          displayScale: displayScale, fillsSlot: true)
+                                          displayScale: displayScale, fillsSlot: true, liveType: room.liveType)
                 .placeholder {
                     PlayerChrome.avatarPlaceholder(for: room, size: 24, color: .white.opacity(0.7))
                 }

@@ -1,4 +1,5 @@
 import AngelLiveCore
+import AngelLiveDependencies
 import Kingfisher
 import SwiftUI
 import UIKit
@@ -35,7 +36,7 @@ struct PortraitRoomPager: ViewModifier {
     @State private var pages: AdjacentPages?
     @State private var cover: Cover?
     @State private var categoryTask: Task<Void, Never>?
-    @State private var prefetcher: ImagePrefetcher?
+    @State private var prefetchers: [ImagePrefetcher] = []
 
     func body(content: Content) -> some View {
         let pageAction: ((Direction) -> Void)? = enabled && cover == nil ? { turnPage($0) } : nil
@@ -205,15 +206,16 @@ struct PortraitRoomPager: ViewModifier {
         let previous = adjacentRoom(.previous, displayedRoom)
         let next = adjacentRoom(.next, displayedRoom)
         pages = AdjacentPages(previous: previous, next: next)
-        prefetcher?.stop()
-        let urls = [previous, next].compactMap { room -> URL? in
-            guard let cover = room?.roomCover, !cover.isEmpty else { return nil }
-            return URL(string: cover)
+        prefetchers.forEach { $0.stop() }
+        let items = [previous, next].compactMap { room -> (url: URL, liveType: LiveType?, baseCacheKey: String?)? in
+            guard let room, !room.roomCover.isEmpty, let url = URL(string: room.roomCover) else { return nil }
+            return (url: url, liveType: room.liveType, baseCacheKey: nil)
         }
-        if !urls.isEmpty {
-            let prefetcher = ImagePrefetcher(urls: urls)
-            self.prefetcher = prefetcher
+        let groups = PluginImageLoading.prefetchGroups(items)
+        prefetchers = groups.map { group in
+            let prefetcher = ImagePrefetcher(sources: group.sources, options: group.options)
             prefetcher.start()
+            return prefetcher
         }
     }
 
@@ -339,8 +341,8 @@ struct PortraitRoomPager: ViewModifier {
     private func resetPaging() {
         categoryTask?.cancel()
         categoryTask = nil
-        prefetcher?.stop()
-        prefetcher = nil
+        prefetchers.forEach { $0.stop() }
+        prefetchers = []
         motion.dragOrigin = nil
         finishPaging()
     }

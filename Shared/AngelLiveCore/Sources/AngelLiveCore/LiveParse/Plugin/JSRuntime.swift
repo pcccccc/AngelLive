@@ -221,6 +221,9 @@ public final class JSRuntime: @unchecked Sendable {
         },
         dualStreamProvider: @escaping @Sendable () -> Bool = {
             LiveParseHostPlaybackCapabilities.dualStream
+        },
+        imageLoadingVersionProvider: @escaping @Sendable () -> Int = {
+            LiveParseHostImageCapabilities.imageLoadingVersion
         }
     ) {
         self.queue = DispatchQueue(label: "liveparse.jsruntime.\(UUID().uuidString)")
@@ -251,8 +254,10 @@ public final class JSRuntime: @unchecked Sendable {
             self.configureHostPromiseCallbacks(in: context)
             Self.configureHostRuntime(in: context)
             Self.configureHostBootstrap(
-                in: context, mediaTransformVersionProvider: mediaTransformVersionProvider,
-                dualStreamProvider: dualStreamProvider
+                in: context,
+                mediaTransformVersionProvider: mediaTransformVersionProvider,
+                dualStreamProvider: dualStreamProvider,
+                imageLoadingVersionProvider: imageLoadingVersionProvider
             )
             self.configureHostNativeStream(in: context)
             self.configureHostWebSocket(in: context)

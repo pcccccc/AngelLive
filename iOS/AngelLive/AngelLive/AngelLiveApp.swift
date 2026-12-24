@@ -12,10 +12,15 @@ import AngelLiveDependencies
 import Kingfisher
 
 extension KFImage {
-    static func downsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
+    static func downsampled(
+        _ url: URL?,
+        size: CGSize,
+        displayScale: CGFloat,
+        liveType: LiveType? = nil
+    ) -> KFImage {
         // Kingfisher keys the processor by point size only. Keep thumbnail sources separate at each scale.
         let key = url.map { "app.downsampled.\(displayScale)." + $0.cacheKey }
-        return KFImage.url(url, cacheKey: key)
+        return KFImage.pluginURL(url, cacheKey: key, liveType: liveType)
             .setProcessor(DownsamplingImageProcessor(size: size))
             .scaleFactor(displayScale)
             .visibleContentLoadingPolicy()
@@ -313,6 +318,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         #endif
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
+        PluginImageLoadingSupport.registerHostCapability()
         Task { await PlaylistSyncService.shared.start() }
         Task {
             await PlatformAppearanceSyncService.shared.start()

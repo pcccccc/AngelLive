@@ -12,12 +12,13 @@ import AngelLiveDependencies
 /// 模糊背景视图（使用主播头像）
 struct BlurredBackgroundView: View {
     let imageURL: String
+    var liveType: LiveType? = nil
 
     var body: some View {
         GeometryReader { geometry in
             // 主播头像模糊背景
             let url = imageURL.isEmpty ? nil : URL(string: imageURL)
-            KFImage.downsampled(url, size: CGSize(width: 96, height: 96), displayScale: 1)
+            KFImage.downsampled(url, size: CGSize(width: 96, height: 96), displayScale: 1, liveType: liveType)
                 .appendProcessor(BlurImageProcessor(blurRadius: 18))
                 .serialize(by: FormatIndicatedCacheSerializer.png)
                 .placeholder {

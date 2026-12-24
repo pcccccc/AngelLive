@@ -864,7 +864,12 @@ private struct MacShortDramaEpisodesPanel: View {
     private var visibleEpisodes: [ShortDramaEpisode] { selectedGroup?.episodes ?? [] }
     private var poster: KFImage {
         let url = URL(string: room.roomCover)
-        return .downsampled(url, size: CGSize(width: 75, height: 105), displayScale: displayScale)
+        return .downsampled(
+            url,
+            size: CGSize(width: 75, height: 105),
+            displayScale: displayScale,
+            liveType: room.liveType
+        )
     }
 
     private var scrollEpisodeID: String? {

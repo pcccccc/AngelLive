@@ -8,12 +8,13 @@ struct VodEpisodeRow: View {
     let episode: VodEpisode
     let progress: VodEpisodeProgress?
     var isCurrent = false
+    var pluginId: String? = nil
     let onSelect: () -> Void
 
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 12) {
-                VodPlayerArtwork(path: episode.stillURL)
+                VodPlayerArtwork(path: episode.stillURL, pluginId: pluginId)
                     .frame(width: 96, height: 54)
                     .overlay(alignment: .bottomLeading) {
                         if let progress, !progress.completed, progress.position > 0, progress.duration > 0 {
@@ -70,6 +71,7 @@ struct VodArtwork: View {
     let path: String?
     let symbol: String
     var contentMode: SwiftUI.ContentMode = .fill
+    var pluginId: String? = nil
     @Environment(\.displayScale) private var displayScale
     @State private var thumbnail: (url: URL, image: CGImage)?
 
@@ -91,7 +93,7 @@ struct VodArtwork: View {
                 .overlay {
                     if let url, !url.isFileURL, size.width > 0, size.height > 0 {
                         KFImage.playerThumbnail(url: url, size: size, displayScale: displayScale,
-                                                      fillsSlot: contentMode == .fill)
+                                                      fillsSlot: contentMode == .fill, pluginId: pluginId)
                             .placeholder { placeholder }
                             .resizable()
                             .aspectRatio(contentMode: contentMode)

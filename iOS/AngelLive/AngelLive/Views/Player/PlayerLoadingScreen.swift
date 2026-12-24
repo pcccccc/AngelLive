@@ -44,7 +44,7 @@ struct PlayerLoadingScreen: View {
                 if !room.roomCover.isEmpty, let url = URL(string: room.roomCover) {
                     // A fixed thumbnail budget keeps the processed cover cached throughout the entry animation.
                     KFImage.playerThumbnail(url: url, size: CGSize(width: 256, height: 256),
-                                                  displayScale: 1, fillsSlot: false)
+                                                  displayScale: 1, fillsSlot: false, liveType: room.liveType)
                         .appendProcessor(BlurImageProcessor(blurRadius: 3))
                         .resizable()
                         .scaledToFill()
@@ -74,7 +74,12 @@ struct PlayerLoadingScreen: View {
         VStack(spacing: 8) {
             if showsAvatar {
                 if !room.userHeadImg.isEmpty, let url = URL(string: room.userHeadImg) {
-                    KFImage.downsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
+                    KFImage.downsampled(
+                        url,
+                        size: CGSize(width: 48, height: 48),
+                        displayScale: displayScale,
+                        liveType: room.liveType
+                    )
                         .placeholder { avatarPlaceholder }
                         .resizable()
                         .scaledToFill()

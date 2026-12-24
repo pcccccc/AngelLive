@@ -470,7 +470,7 @@ struct LiveRoomCard: View {
                 Rectangle()
                     .fill(AppConstants.Colors.secondaryBackground)
                 if let url = coverURL {
-                    KFImage(url)
+                    KFImage.pluginURL(url, liveType: room.liveType)
                         .visibleContentLoadingPolicy()
                         .setProcessor(DownsamplingImageProcessor(size: coverDownsampleSize(for: geometry.size)))
                         .scaleFactor(displayScale)
@@ -516,7 +516,7 @@ struct LiveRoomCard: View {
             Group {
                 if let url = coverURL {
                     // 背景模糊层：模糊在缓存时预处理，避免滚动时 GPU 实时模糊（减少 offscreen passes）
-                    KFImage(url)
+                    KFImage.pluginURL(url, liveType: room.liveType)
                         .visibleContentLoadingPolicy()
                         .setProcessor(
                             DownsamplingImageProcessor(size: CGSize(width: 80, height: 45))
@@ -530,7 +530,7 @@ struct LiveRoomCard: View {
                         .resizable()
                         .overlay(
                             // 前景层按卡片实际显示尺寸解码，保留少量余量，避免完整解码原图占用内存。
-                            KFImage(url)
+                            KFImage.pluginURL(url, liveType: room.liveType)
                                 .visibleContentLoadingPolicy()
                                 .setProcessor(DownsamplingImageProcessor(size: targetSize))
                                 .scaleFactor(displayScale)
@@ -568,7 +568,7 @@ struct LiveRoomCard: View {
                 ZStack {
                     Circle().fill(AppConstants.Colors.secondaryBackground)
                     if let url = avatarURL {
-                        KFImage(url)
+                        KFImage.pluginURL(url, liveType: room.liveType)
                             .visibleContentLoadingPolicy()
                             .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
                             .scaleFactor(displayScale)
@@ -581,7 +581,7 @@ struct LiveRoomCard: View {
                     }
                 }
             } else if let url = avatarURL {
-                KFImage(url)
+                KFImage.pluginURL(url, liveType: room.liveType)
                     .visibleContentLoadingPolicy()
                     .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
                     .scaleFactor(displayScale)

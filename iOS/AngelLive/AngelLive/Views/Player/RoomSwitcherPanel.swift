@@ -365,7 +365,12 @@ private struct RoomSwitcherRow: View {
         let coverHeight = coverWidth * 9 / 16
         let decodeSize = CGSize(width: ceil(coverWidth * 1.25), height: ceil(coverHeight * 1.25))
         let url = room.roomCover.isEmpty ? nil : URL(string: room.roomCover)
-        return KFImage.downsampled(url, size: decodeSize, displayScale: displayScale)
+        return KFImage.downsampled(
+            url,
+            size: decodeSize,
+            displayScale: displayScale,
+            liveType: room.liveType
+        )
             .placeholder {
                 if room.isDirectStreamRoom {
                     Image(systemName: PlatformIconProvider.directStreamSymbol)

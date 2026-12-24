@@ -123,7 +123,11 @@ extension CategoryGridViewController: UICollectionViewDataSource {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: SubCategoryCell.identifier, for: indexPath) as! SubCategoryCell
         let subCategories = getCurrentSubCategories()
         if indexPath.item < subCategories.count {
-            cell.configure(with: subCategories[indexPath.item], platformIcon: getPlatformIcon())
+            cell.configure(
+                with: subCategories[indexPath.item],
+                platformIcon: getPlatformIcon(),
+                liveType: viewModel?.platform.liveType
+            )
         }
         return cell
     }

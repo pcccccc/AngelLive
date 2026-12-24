@@ -319,7 +319,8 @@ struct TVVodSelectionPanel: View, TVEpisodePanelRows {
                     let selected = model.selectedEpisodeID == episode.id
                     row(.episode(episode.id), selected: selected) { onSelect(episode.id) } label: {
                         TVVodEpisodeLabel(episode: episode, progress: model.progressSnapshot?.episodes[episode.id],
-                                          marker: selected ? "正在播放" : nil, showsProgressTime: true)
+                                          marker: selected ? "正在播放" : nil, showsProgressTime: true,
+                                          pluginId: model.detail?.pluginID)
                     }
                 }
             } else {
