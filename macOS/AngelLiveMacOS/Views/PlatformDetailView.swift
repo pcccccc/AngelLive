@@ -103,7 +103,11 @@ struct PlatformDetailView: View {
                     HStack(spacing: 6) {
                         Group {
                             if let iconURL = categoryIconURL {
-                                KFImage.categoryIcon(iconURL, displayScale: displayScale)
+                                KFImage.categoryIcon(
+                                    iconURL,
+                                    displayScale: displayScale,
+                                    liveType: viewModel.platform.liveType
+                                )
                                     .placeholder {
                                         if let platformIcon {
                                             Image(nsImage: platformIcon)
@@ -558,7 +562,7 @@ struct LiveRoomCard: View {
     }
 
     private func cardImage(_ url: URL) -> KFImage {
-        KFImage(url)
+        KFImage.pluginURL(url, liveType: room.liveType)
             .loadDiskFileSynchronously(false)
             .backgroundDecode()
             .cancelOnDisappear(true)
@@ -589,7 +593,7 @@ struct LiveRoomCard: View {
                     .frame(width: 32, height: 32)
                     .clipShape(Circle())
                 } else {
-                    RemoteAvatarView(url: URL(string: room.userHeadImg), size: 32) {
+                    RemoteAvatarView(url: URL(string: room.userHeadImg), size: 32, liveType: room.liveType) {
                         Circle()
                             .fill(Color.gray.opacity(0.3))
                             .overlay(

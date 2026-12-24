@@ -287,7 +287,10 @@ private struct TVRoomPlayer: View {
                 ZStack {
                     Color.black
                     TVPlayerLoadingScreen.backdrop(
-                        url: URL(string: roomInfoViewModel.currentRoom.roomCover), size: size, showsPlaceholder: true
+                        url: URL(string: roomInfoViewModel.currentRoom.roomCover),
+                        size: size,
+                        liveType: roomInfoViewModel.currentRoom.liveType,
+                        showsPlaceholder: true
                     )
                     TVStreamLoadingOverlay(dynamicInfo: nil, stage: roomInfoViewModel.startupStage)
                 }
@@ -590,7 +593,7 @@ private struct TVPlayerLoadingScreen: View {
             ZStack {
                 Color.black
                 if !room.roomCover.isEmpty, let url = URL(string: room.roomCover) {
-                    Self.backdrop(url: url, size: geometry.size)
+                    Self.backdrop(url: url, size: geometry.size, liveType: room.liveType)
                 }
 
                 VStack(spacing: 16) {
@@ -639,8 +642,19 @@ private struct TVPlayerLoadingScreen: View {
         .environment(\.colorScheme, .dark)
     }
 
-    static func backdrop(url: URL?, size: CGSize, showsPlaceholder: Bool = false) -> some View {
-        KFImage.tvListThumbnail(url: url, size: CGSize(width: 480, height: 270), displayScale: 1, blurRadius: 4.5)
+    static func backdrop(
+        url: URL?,
+        size: CGSize,
+        liveType: LiveType? = nil,
+        showsPlaceholder: Bool = false
+    ) -> some View {
+        KFImage.tvListThumbnail(
+            url: url,
+            size: CGSize(width: 480, height: 270),
+            displayScale: 1,
+            blurRadius: 4.5,
+            liveType: liveType
+        )
             .placeholder {
                 if showsPlaceholder {
                     ZStack {
@@ -666,7 +680,12 @@ private struct TVPlayerLoadingScreen: View {
     @ViewBuilder
     private var avatar: some View {
         if !room.userHeadImg.isEmpty, let url = URL(string: room.userHeadImg) {
-            KFImage.tvListThumbnail(url: url, size: CGSize(width: 120, height: 120), displayScale: displayScale)
+            KFImage.tvListThumbnail(
+                url: url,
+                size: CGSize(width: 120, height: 120),
+                displayScale: displayScale,
+                liveType: room.liveType
+            )
                 .placeholder { avatarPlaceholder }
                 .resizable()
                 .scaledToFill()

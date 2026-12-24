@@ -184,8 +184,8 @@ struct LiveCardView: View {
         }
     }
 
-    private func cardImage(_ url: URL?, size: CGSize) -> KFImage {
-        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale)
+    private func cardImage(_ url: URL?, size: CGSize, liveType: LiveType) -> KFImage {
+        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale, liveType: liveType)
     }
 
     @ViewBuilder
@@ -208,8 +208,8 @@ struct LiveCardView: View {
         let size = coverSize
         let url = URL(string: room.roomCover)
         return ZStack(alignment: .bottom) {
-            coverBackground(url)
-            cardImage(url, size: CGSize(width: size.width * 1.25, height: size.height * 1.25))
+            coverBackground(url, liveType: room.liveType)
+            cardImage(url, size: CGSize(width: size.width * 1.25, height: size.height * 1.25), liveType: room.liveType)
                 .onFailure { _ in
                     Logger.warning("Room cover image loading failed", category: .ui)
                 }
@@ -235,8 +235,14 @@ struct LiveCardView: View {
     }
 
     @ViewBuilder
-    private func coverBackground(_ url: URL?) -> some View {
-        KFImage.tvListThumbnail(url: url, size: CGSize(width: 96, height: 54), displayScale: 1, blurRadius: 10)
+    private func coverBackground(_ url: URL?, liveType: LiveType) -> some View {
+        KFImage.tvListThumbnail(
+            url: url,
+            size: CGSize(width: 96, height: 54),
+            displayScale: 1,
+            blurRadius: 10,
+            liveType: liveType
+        )
             .placeholder { placeholderImage }
             .resizable()
             .scaledToFill()
@@ -270,7 +276,7 @@ struct LiveCardView: View {
                     ZStack {
                         Circle().fill(.quaternary)
                         if let avatarURL = URL(string: currentLiveModel.userHeadImg), !currentLiveModel.userHeadImg.isEmpty {
-                            cardImage(avatarURL, size: CGSize(width: 30, height: 30))
+                            cardImage(avatarURL, size: CGSize(width: 30, height: 30), liveType: currentLiveModel.liveType)
                                 .placeholder { playlistMonogram(currentLiveModel, size: 23) }
                                 .resizable()
                                 .scaledToFit()
@@ -281,7 +287,7 @@ struct LiveCardView: View {
                     }
                 } else if !currentLiveModel.userHeadImg.isEmpty,
                    let avatarURL = URL(string: currentLiveModel.userHeadImg) {
-                    cardImage(avatarURL, size: CGSize(width: avatarSize, height: avatarSize))
+                    cardImage(avatarURL, size: CGSize(width: avatarSize, height: avatarSize), liveType: currentLiveModel.liveType)
                         .placeholder { avatarFallback }
                         .resizable()
                         .scaledToFill()
@@ -331,7 +337,11 @@ struct LiveCardView: View {
                 .fill(.quaternary)
             if let url = URL(string: model.roomCover), !model.roomCover.isEmpty {
                 let inset = coverSize.height * 0.18
-                cardImage(url, size: CGSize(width: coverSize.width - 2 * inset, height: coverSize.height - 2 * inset))
+                cardImage(
+                    url,
+                    size: CGSize(width: coverSize.width - 2 * inset, height: coverSize.height - 2 * inset),
+                    liveType: model.liveType
+                )
                     .placeholder { playlistMonogram(model, size: coverSize.height * 0.4) }
                     .resizable()
                     .scaledToFit()

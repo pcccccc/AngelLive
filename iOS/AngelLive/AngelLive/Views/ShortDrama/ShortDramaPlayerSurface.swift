@@ -106,7 +106,12 @@ extension ShortDramaPlayerView {
                 if let url = URL(string: room.roomCover), !room.roomCover.isEmpty {
                     // The dimmed background uses one pixel budget throughout rotation and window resizing.
                     let maxEdge = 1536 / displayScale
-                    KFImage.downsampled(url, size: CGSize(width: maxEdge, height: maxEdge), displayScale: displayScale)
+                    KFImage.downsampled(
+                        url,
+                        size: CGSize(width: maxEdge, height: maxEdge),
+                        displayScale: displayScale,
+                        liveType: room.liveType
+                    )
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)

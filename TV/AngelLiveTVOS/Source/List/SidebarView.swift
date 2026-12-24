@@ -128,7 +128,13 @@ struct SidebarView: View {
         expanded: Bool? = nil, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            CategoryLabel(title: title, icon: icon, selected: selected, expanded: expanded)
+            CategoryLabel(
+                title: title,
+                icon: icon,
+                liveType: liveViewModel.liveType,
+                selected: selected,
+                expanded: expanded
+            )
         }
         .buttonStyle(TVSettingButtonStyle())
         .focusEffectDisabled()
@@ -147,6 +153,7 @@ struct SidebarView: View {
     private struct CategoryLabel: View {
         let title: String
         let icon: String
+        let liveType: LiveType
         let selected: Bool
         let expanded: Bool?
         @Environment(\.isFocused) private var focused
@@ -159,7 +166,7 @@ struct SidebarView: View {
                 if hasRemoteIcon {
                     let size: CGFloat = isParent ? 36 : 34
                     let shape = RoundedRectangle(cornerRadius: isParent ? 8 : 7, style: .continuous)
-                    SidebarRemoteIcon(icon: icon, size: size) {
+                    SidebarRemoteIcon(icon: icon, size: size, liveType: liveType) {
                         shape.fill(focused ? Color.black.opacity(0.08) : Color.white.opacity(0.10))
                             .overlay {
                                 Image(systemName: "photo")
@@ -208,12 +215,18 @@ struct SidebarView: View {
 private struct SidebarRemoteIcon<Placeholder: View>: View {
     let icon: String
     let size: CGFloat
+    let liveType: LiveType
     @ViewBuilder let placeholder: () -> Placeholder
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let url = URL(string: icon)
-        KFImage.tvListThumbnail(url: url, size: CGSize(width: size, height: size), displayScale: displayScale)
+        KFImage.tvListThumbnail(
+            url: url,
+            size: CGSize(width: size, height: size),
+            displayScale: displayScale,
+            liveType: liveType
+        )
             .placeholder { placeholder() }
             .resizable()
     }

@@ -190,7 +190,7 @@ struct TVLivePlayerRoomIdentity: View {
                     avatarPlaceholder
                 } else {
                     KFImage.tvListThumbnail(url: URL(string: room.userHeadImg), size: CGSize(width: 48, height: 48),
-                                            displayScale: displayScale)
+                                            displayScale: displayScale, liveType: room.liveType)
                         .placeholder { avatarPlaceholder }
                         .resizable()
                 }

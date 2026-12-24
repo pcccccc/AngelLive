@@ -520,7 +520,7 @@ struct MacVodPlayerView: View {
         let next = offer.nextEpisode
         let rect = videoRect(in: size)
         return MediaUpNextCard(episodeTitle: next.macVodTitle, countdown: countdown) {
-            MacVodArtwork.sized(path: next.stillURL)
+            MacVodArtwork.sized(path: next.stillURL, pluginId: model.detail?.pluginID)
         } actions: {
             Button(action: advanceFromCredits) { Label("立即播放", systemImage: "play.fill") }
                 .buttonStyle(MediaUpNextButtonStyle(primary: true))

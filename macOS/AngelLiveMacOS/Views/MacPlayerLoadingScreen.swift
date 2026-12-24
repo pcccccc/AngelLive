@@ -14,7 +14,11 @@ struct MacPlayerLoadingScreen: View {
             ZStack {
                 Color.black
                 if !room.roomCover.isEmpty, let url = URL(string: room.roomCover) {
-                    KFImage.url(url, cacheKey: "mac.player.loading." + url.cacheKey)
+                    KFImage.pluginURL(
+                        url,
+                        cacheKey: "mac.player.loading." + url.cacheKey,
+                        liveType: room.liveType
+                    )
                         .setProcessor(
                             DownsamplingImageProcessor(size: CGSize(width: 384, height: 384))
                                 |> BlurImageProcessor(blurRadius: 4)
@@ -88,7 +92,7 @@ struct MacPlayerLoadingScreen: View {
     @ViewBuilder
     private var avatar: some View {
         if !room.userHeadImg.isEmpty, let url = URL(string: room.userHeadImg) {
-            KFImage(url)
+            KFImage.pluginURL(url, liveType: room.liveType)
                 .loadDiskFileSynchronously(false)
                 .backgroundDecode()
                 .cancelOnDisappear(true)

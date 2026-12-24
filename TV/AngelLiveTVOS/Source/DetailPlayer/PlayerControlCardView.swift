@@ -35,7 +35,12 @@ struct TVRelatedRoomCard: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
             Button { changeRoom(room) } label: {
-                KFImage.tvListThumbnail(url: URL(string: room.roomCover), size: size, displayScale: displayScale)
+                KFImage.tvListThumbnail(
+                    url: URL(string: room.roomCover),
+                    size: size,
+                    displayScale: displayScale,
+                    liveType: room.liveType
+                )
                     .placeholder {
                         if direct {
                             Color.white.opacity(0.12)

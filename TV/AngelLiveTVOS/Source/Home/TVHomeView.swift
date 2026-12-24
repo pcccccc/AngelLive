@@ -33,7 +33,7 @@ struct TVHomeView: View {
     @State private var previousBanner: HomeBannerEntry?
     @State private var artworkProgress: CGFloat = 0
     @State private var artworkProgressOrigin: CGFloat = 0
-    @State private var artworkPrefetcher: ImagePrefetcher?
+    @State private var artworkPrefetchers: [ImagePrefetcher] = []
     @State private var heroHasFocus = false
     @FocusedValue(\.tvHomeRailFocused) private var railHasFocus: Bool?
     @State private var scrolledPastHeroControls = false
@@ -53,10 +53,13 @@ struct TVHomeView: View {
                     ? TVHomeArtworkProcessor(viewportSize: artworkSize, displayScale: displayScale)
                     : nil
                 let filterRequest = TVHomeArtworkFilterRequest(
-                    urls: candidateArtworkURLs, processor: viewportProcessor,
+                    candidates: candidateArtworkItems, processor: viewportProcessor,
                     isActive: isHomeActive, isRefreshing: model.isRefreshing
                 )
-                let prefetchTrigger = TVHomeArtworkPrefetchTrigger(urls: neighborArtworkURLs, processor: viewportProcessor)
+                let prefetchTrigger = TVHomeArtworkPrefetchTrigger(
+                    items: neighborArtworkItems,
+                    processor: viewportProcessor
+                )
                 ScrollViewReader { scrollProxy in
                     homeScrollView(artworkSize: artworkSize, processor: viewportProcessor)
                         .onChange(of: heroHasFocus) { _, isFocused in
@@ -128,8 +131,8 @@ struct TVHomeView: View {
             cancelManualRefresh()
             playback.cancelValidation()
             cancelPendingBannerTransition()
-            artworkPrefetcher?.stop()
-            artworkPrefetcher = nil
+            artworkPrefetchers.forEach { $0.stop() }
+            artworkPrefetchers = []
         }
         .onChange(of: navigationPath) { _, _ in
             playback.cancelValidation()
@@ -171,8 +174,8 @@ private extension TVHomeView {
         scenePhase == .active && navigationPath.isEmpty && playback.acceptsInput
     }
 
-    var candidateArtworkURLs: [URL] {
-        model.bannerEntries.compactMap(TVHomeArtworkFilter.artworkURL(for:))
+    var candidateArtworkItems: [TVHomeArtworkCandidate] {
+        model.bannerEntries.compactMap(TVHomeArtworkFilter.candidate(for:))
     }
 
     var displayedBannerEntries: [HomeBannerEntry] {
@@ -184,7 +187,7 @@ private extension TVHomeView {
     var isAssessingFirstArtwork: Bool {
         guard enhancesArtwork, !model.bannerEntries.isEmpty, displayedBannerEntries.isEmpty else { return false }
         guard let artworkProcessor else { return true }
-        return artworkFilter.hasPending(candidateArtworkURLs, processor: artworkProcessor)
+        return artworkFilter.hasPending(candidateArtworkItems, processor: artworkProcessor)
     }
 
     func homeScrollView(artworkSize: CGSize, processor: TVHomeArtworkProcessor?) -> some View {
@@ -254,18 +257,18 @@ private extension TVHomeView {
         )
     }
 
-    var neighborArtworkURLs: [URL] {
+    var neighborArtworkItems: [TVHomeArtworkCandidate] {
         guard isHomeActive else { return [] }
         let entries = displayedBannerEntries
         guard entries.count > 1 else { return [] }
         let index = entries.firstIndex(where: { $0.id == selectedBannerID }) ?? 0
-        var urls: [URL] = []
-        var seen = Set<URL>()
+        var items: [TVHomeArtworkCandidate] = []
+        var seen = Set<TVHomeArtworkCandidate>()
         for step in [-1, 1] {
             let entry = entries[(index + step + entries.count) % entries.count]
             if enhancesArtwork {
-                if let url = TVHomeArtworkFilter.artworkURL(for: entry), seen.insert(url).inserted {
-                    urls.append(url)
+                if let candidate = TVHomeArtworkFilter.candidate(for: entry), seen.insert(candidate).inserted {
+                    items.append(candidate)
                 }
                 continue
             }
@@ -274,20 +277,23 @@ private extension TVHomeView {
                let cover = URL(string: room.roomCover), !room.roomCover.isEmpty {
                 candidates.append(cover)
             }
-            for url in candidates where seen.insert(url).inserted {
-                urls.append(url)
+            for url in candidates {
+                let candidate = TVHomeArtworkCandidate(url: url, liveType: entry.liveType)
+                if seen.insert(candidate).inserted {
+                    items.append(candidate)
+                }
             }
         }
-        return urls
+        return items
     }
 
     func prefetchNeighborArtwork(_ trigger: TVHomeArtworkPrefetchTrigger) {
-        artworkPrefetcher?.stop()
-        artworkPrefetcher = nil
-        guard !trigger.urls.isEmpty else { return }
-        var options = KingfisherManager.shared.defaultOptions + [.alsoPrefetchToMemory, .downloadPriority(0.25)]
+        artworkPrefetchers.forEach { $0.stop() }
+        artworkPrefetchers = []
+        guard !trigger.items.isEmpty else { return }
+        var baseOptions = KingfisherManager.shared.defaultOptions + [.alsoPrefetchToMemory, .downloadPriority(0.25)]
         if let processor = trigger.processor {
-            options += [
+            baseOptions += [
                 .processor(processor),
                 .cacheSerializer(TVHomeArtworkCacheSerializer.shared),
                 .scaleFactor(1),
@@ -295,14 +301,19 @@ private extension TVHomeView {
                 .onlyLoadFirstFrame
             ]
         }
-        // Match the visible images' processor/cache keys, including WebP.
-        let prefetcher = ImagePrefetcher(
-            urls: trigger.urls,
-            options: options
+        // Match the visible images' processor/cache keys and plugin image loading policy, including WebP.
+        let groups = PluginImageLoading.prefetchGroups(
+            trigger.items.map { (url: $0.url, liveType: $0.liveType, baseCacheKey: nil) }
         )
-        prefetcher.maxConcurrentDownloads = 2
-        artworkPrefetcher = prefetcher
-        prefetcher.start()
+        artworkPrefetchers = groups.map { group in
+            let prefetcher = ImagePrefetcher(
+                sources: group.sources,
+                options: baseOptions + group.options
+            )
+            prefetcher.maxConcurrentDownloads = 2
+            prefetcher.start()
+            return prefetcher
+        }
     }
 
     var isAwaitingFirstContent: Bool {
@@ -630,6 +641,6 @@ private struct TVHomeAutoplayTrigger: Hashable {
 }
 
 private struct TVHomeArtworkPrefetchTrigger: Equatable {
-    let urls: [URL]
+    let items: [TVHomeArtworkCandidate]
     let processor: TVHomeArtworkProcessor?
 }

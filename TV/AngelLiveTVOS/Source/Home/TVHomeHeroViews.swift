@@ -63,20 +63,20 @@ struct TVHomeHeroArtwork: View {
 
             if let processor {
                 if let entry, let url = TVHomeArtworkFilter.artworkURL(for: entry) {
-                    artworkImage(url, processor: processor)
+                    artworkImage(url, liveType: entry.liveType, processor: processor)
                         .resizable()
                         .scaledToFill()
                         .transition(.identity)
                 }
             } else {
                 if let roomCoverURL {
-                    KFImage(roomCoverURL)
+                    KFImage.pluginURL(roomCoverURL, liveType: entry?.liveType)
                         .resizable()
                         .scaledToFill()
                         .transition(.identity)
                 }
                 if let imageURL = entry?.banner.imageURL {
-                    KFImage(imageURL)
+                    KFImage.pluginURL(imageURL, liveType: entry?.liveType)
                         .placeholder { Color.clear }
                         .resizable()
                         .scaledToFill()
@@ -88,12 +88,12 @@ struct TVHomeHeroArtwork: View {
         .accessibilityHidden(true)
     }
 
-    private func artworkImage(_ url: URL, processor: TVHomeArtworkProcessor) -> KFImage {
-        let image = KFImage(url)
+    private func artworkImage(_ url: URL, liveType: LiveType, processor: TVHomeArtworkProcessor) -> KFImage {
+        let image = KFImage.pluginURL(url, liveType: liveType)
         let fallback = roomCoverURL.flatMap { $0 == url ? nil : $0 }
         image.options.onlyLoadFirstFrame = true
         return image
-            .alternativeSources(fallback.map { [.network($0)] })
+            .pluginAlternativeSources(fallback.map { [$0] } ?? [], liveType: liveType)
             .setProcessor(processor)
             .serialize(by: TVHomeArtworkCacheSerializer.shared)
             .scaleFactor(1)

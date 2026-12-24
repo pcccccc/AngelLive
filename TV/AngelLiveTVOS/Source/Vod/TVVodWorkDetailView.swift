@@ -140,7 +140,11 @@ struct TVVodWorkDetailView: View {
                               titleFont: .system(size: 50, weight: .bold),
                               height: detail.kind == .series ? min(530, size.height * 0.49) : size.height,
                               inset: inset, topClearance: TVLayout.verticalSafeArea, landscape: true, fitsPoster: artwork.fitsPoster) {
-            TVVodArtwork(path: artwork.url, contentMode: artwork.fitsPoster ? .fit : .fill)
+            TVVodArtwork(
+                path: artwork.url,
+                contentMode: artwork.fitsPoster ? .fit : .fill,
+                pluginId: detail.pluginID
+            )
         } actions: {
             if let synopsis = detail.synopsis, !synopsis.isEmpty {
                 Text(verbatim: synopsis)
@@ -229,7 +233,8 @@ struct TVVodWorkDetailView: View {
                             let item = Item.episode(episode.id)
                             Button { open(episode, from: item) } label: {
                                 EpisodeCard(episode: episode, progress: progress?.episodes[episode.id],
-                                            lastWatched: progress?.lastEpisodeID == episode.id)
+                                            lastWatched: progress?.lastEpisodeID == episode.id,
+                                            pluginId: detail.pluginID)
                             }
                             .buttonStyle(TVEpisodeStillButtonStyle())
                             .focusEffectDisabled()
@@ -267,6 +272,7 @@ struct TVVodWorkDetailView: View {
         let episode: VodEpisode
         let progress: VodEpisodeProgress?
         let lastWatched: Bool
+        var pluginId: String? = nil
         @Environment(\.isFocused) private var focused
 
         var body: some View {
@@ -274,7 +280,7 @@ struct TVVodWorkDetailView: View {
                            duration: (progress?.duration ?? episode.durationHint).map(tvPlayerTimeLabel),
                            completed: progress?.completed == true, lastWatched: lastWatched,
                            progress: progress?.fractionWatched, focused: focused) {
-                TVVodArtwork(path: episode.stillURL)
+                TVVodArtwork(path: episode.stillURL, pluginId: pluginId)
             }
             .frame(width: 360)
         }
@@ -327,6 +333,7 @@ struct TVVodEpisodeRange {
 struct TVVodArtwork: View {
     let path: String?
     var contentMode: SwiftUI.ContentMode = .fill
+    var pluginId: String? = nil
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
@@ -340,7 +347,7 @@ struct TVVodArtwork: View {
                         let pixels = (max(size.width, size.height) * displayScale).rounded(.up)
                         LocalThumbnail(url: url, maxPixelSize: Int(exactly: pixels) ?? 0, contentMode: contentMode)
                     } else {
-                        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale)
+                        KFImage.tvListThumbnail(url: url, size: size, displayScale: displayScale, pluginId: pluginId)
                             .placeholder { placeholder }.resizable().aspectRatio(contentMode: contentMode)
                     }
                 } else {
@@ -390,6 +397,7 @@ struct TVVodEpisodeLabel: View {
     let progress: VodEpisodeProgress?
     let marker: String?
     let showsProgressTime: Bool
+    var pluginId: String? = nil
 
     private var metadata: String {
         var parts: [String] = []
@@ -404,7 +412,7 @@ struct TVVodEpisodeLabel: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            TVVodArtwork(path: episode.stillURL)
+            TVVodArtwork(path: episode.stillURL, pluginId: pluginId)
                 .frame(width: 144, height: 81)
                 .overlay(alignment: .bottomLeading) {
                     if let progress, !progress.completed, progress.duration > 0, progress.position > 0 {

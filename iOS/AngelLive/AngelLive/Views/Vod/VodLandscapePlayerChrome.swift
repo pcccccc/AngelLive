@@ -231,7 +231,7 @@ extension VodLandscapePlayerView {
     private func creditsCard(_ offer: VodCreditsOffer) -> some View {
         let next = offer.nextEpisode
         return MediaUpNextCard(episodeTitle: next.displayTitle, countdown: countdown) {
-            VodPlayerArtwork(path: next.stillURL)
+            VodPlayerArtwork(path: next.stillURL, pluginId: model.detail?.pluginID)
         } actions: {
             Button(action: advanceFromCredits) { Label("立即播放", systemImage: "play.fill") }
                 .buttonStyle(MediaUpNextButtonStyle(primary: true))

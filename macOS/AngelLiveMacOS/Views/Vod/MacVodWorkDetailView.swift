@@ -1,5 +1,6 @@
 #if canImport(KSPlayer)
 import AngelLiveCore
+import AngelLiveDependencies
 import AppKit
 import ImageIO
 import Kingfisher
@@ -104,7 +105,11 @@ struct MacVodWorkDetailView: View {
                                    titleFont: .system(size: 32, weight: .bold), height: height, inset: inset,
                                    topClearance: geometry.safeAreaInsets.top + 32 + MacPlayerChrome.inset * 2,
                                    landscape: size.width >= size.height, fitsPoster: artwork.fitsPoster) {
-                        MacVodArtwork.sized(path: artwork.url, contentMode: artwork.fitsPoster ? .fit : .fill)
+                        MacVodArtwork.sized(
+                            path: artwork.url,
+                            contentMode: artwork.fitsPoster ? .fit : .fill,
+                            pluginId: detail.pluginID
+                        )
                     } actions: {
                         HStack(spacing: 10) {
                             if let episode = model.preferredEpisode {
@@ -184,11 +189,15 @@ struct MacVodWorkDetailView: View {
 
 extension MacVodArtwork {
     @ViewBuilder
-    static func sized(path: String?, contentMode: SwiftUI.ContentMode = .fill) -> some View {
+    static func sized(
+        path: String?,
+        contentMode: SwiftUI.ContentMode = .fill,
+        pluginId: String? = nil
+    ) -> some View {
         if let path, !path.isEmpty, let url = URL(string: path), !url.isFileURL {
-            MacVodRemoteArtwork(url: url, contentMode: contentMode).id(url)
+            MacVodRemoteArtwork(url: url, contentMode: contentMode, pluginId: pluginId).id(url)
         } else {
-            MacVodArtwork(path: path, contentMode: contentMode)
+            MacVodArtwork(path: path, contentMode: contentMode, pluginId: pluginId)
         }
     }
 }
@@ -196,6 +205,7 @@ extension MacVodArtwork {
 private struct MacVodRemoteArtwork: View {
     let url: URL
     let contentMode: SwiftUI.ContentMode
+    var pluginId: String? = nil
     @Environment(\.displayScale) private var displayScale
     @State private var decodeSize: CGSize = .zero
     @State private var displayedImage: NSImage?
@@ -236,7 +246,7 @@ private struct MacVodRemoteArtwork: View {
     }
 
     private var thumbnail: KFImage {
-        let image = KFImage.url(url, cacheKey: "mac.vod.thumbnail." + url.cacheKey)
+        let image = KFImage.pluginURL(url, cacheKey: "mac.vod.thumbnail." + url.cacheKey, pluginId: pluginId)
         image.options.onlyLoadFirstFrame = true
         return image
             .setProcessor(MacVodArtworkDownsampler(pixels: decodeSize, fillsSlot: contentMode == .fill))

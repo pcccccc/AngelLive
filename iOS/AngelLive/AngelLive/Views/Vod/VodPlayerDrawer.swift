@@ -94,7 +94,8 @@ struct VodPlayerDrawer: View {
         VodEpisodePage(episodes: episodes, preferredID: model.selectedEpisodeID, selection: $episodeGroup, seasonPicker: seasonPicker) { episode in
             VodEpisodeRow(
                 episode: episode, progress: model.progressSnapshot?.episodes[episode.id],
-                isCurrent: episode.id == model.selectedEpisodeID
+                isCurrent: episode.id == model.selectedEpisodeID,
+                pluginId: model.detail?.pluginID
             ) {
                 if episode.id == model.selectedEpisodeID { onClose() } else { onEpisode(episode.id) }
             }

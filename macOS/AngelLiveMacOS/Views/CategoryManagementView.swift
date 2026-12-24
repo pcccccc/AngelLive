@@ -68,8 +68,12 @@ struct CategoryManagementView: View {
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(Array(currentSubCategories.enumerated()), id: \.offset) { index, subCategory in
                         Button { commit(subIndex: index) } label: {
-                            CategoryCard(category: subCategory, isSelected: isCommitted(subIndex: index),
-                                         platformIcon: icon)
+                            CategoryCard(
+                                category: subCategory,
+                                isSelected: isCommitted(subIndex: index),
+                                platformIcon: icon,
+                                liveType: viewModel.platform.liveType
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isCommitted(subIndex: index) ? .isSelected : [])
@@ -157,8 +161,8 @@ private struct MainCategoryRow: View {
 // MARK: - 二级分类卡片
 
 extension KFImage {
-    static func categoryIcon(_ url: URL, displayScale: CGFloat) -> KFImage {
-        .downsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale)
+    static func categoryIcon(_ url: URL, displayScale: CGFloat, liveType: LiveType? = nil) -> KFImage {
+        .downsampled(url, size: CGSize(width: 48, height: 48), displayScale: displayScale, liveType: liveType)
     }
 }
 
@@ -167,6 +171,7 @@ struct CategoryCard: View {
     let category: LiveCategoryModel
     let isSelected: Bool
     let platformIcon: NSImage?
+    var liveType: LiveType? = nil
 
     @State private var isHovering = false
 
@@ -202,7 +207,7 @@ struct CategoryCard: View {
     @ViewBuilder
     private var icon: some View {
         if let iconURL = categoryIconURL {
-            KFImage.categoryIcon(iconURL, displayScale: displayScale)
+            KFImage.categoryIcon(iconURL, displayScale: displayScale, liveType: liveType)
                 .placeholder { placeholderIcon }
                 .resizable()
                 .aspectRatio(contentMode: .fit)

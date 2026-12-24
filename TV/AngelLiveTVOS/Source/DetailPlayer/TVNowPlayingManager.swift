@@ -1,4 +1,5 @@
 import AngelLiveCore
+import AngelLiveDependencies
 import Kingfisher
 import MediaPlayer
 import SwiftUI
@@ -42,11 +43,15 @@ enum TVNowPlayingManager {
     private static var current: Item?
     private static var anchor: (time: ContinuousClock.Instant, position: TimeInterval)?
     private static var artworkTask: Task<Void, Never>?
-    private static let cache: NSCache<NSURL, MPMediaItemArtwork> = {
-        let cache = NSCache<NSURL, MPMediaItemArtwork>()
+    private static let cache: NSCache<NSString, MPMediaItemArtwork> = {
+        let cache = NSCache<NSString, MPMediaItemArtwork>()
         cache.countLimit = 20
         return cache
     }()
+
+    private static func cacheKey(for url: URL, liveType: LiveType) -> NSString {
+        PluginImageLoading.cacheKey(for: url, liveType: liveType) as NSString
+    }
 
     fileprivate static func activate(_ surfaceID: PlaybackSurfaceID, item: Item?) {
         if owner != surfaceID {
@@ -66,9 +71,9 @@ enum TVNowPlayingManager {
         if changedArtwork {
             artworkTask?.cancel()
             artworkTask = nil
-            if let url = item?.artworkURL, url.isFileURL {
+            if let item, let url = item.artworkURL, url.isFileURL {
                 // Revalidate a replaced local image through the thumbnail loader.
-                cache.removeObject(forKey: url as NSURL)
+                cache.removeObject(forKey: cacheKey(for: url, liveType: item.liveType))
             }
         }
         guard let item else {
@@ -86,7 +91,10 @@ enum TVNowPlayingManager {
             if abs(elapsed - (anchor.position + seconds * item.rate)) < 1 { return }
         }
         publish(item)
-        guard changedArtwork, let url = item.artworkURL, cache.object(forKey: url as NSURL) == nil else { return }
+        guard changedArtwork, let url = item.artworkURL else { return }
+        let artworkCacheKey = cacheKey(for: url, liveType: item.liveType)
+        guard cache.object(forKey: artworkCacheKey) == nil else { return }
+        let liveType = item.liveType
         artworkTask = Task {
             guard await canLoadArtwork(url), !Task.isCancelled else { return }
             let image: UIImage
@@ -94,15 +102,17 @@ enum TVNowPlayingManager {
                 guard let thumbnail = await LocalArtworkImageLoader.shared.thumbnail(for: url, maxPixelSize: 512) else { return }
                 image = UIImage(cgImage: thumbnail)
             } else {
+                guard let source = PluginImageLoading.source(for: url, liveType: liveType) else { return }
                 let processor = DownsamplingImageProcessor(size: CGSize(width: 512, height: 512))
-                guard let result = try? await KingfisherManager.shared.retrieveImage(with: url, options: [
+                let options: KingfisherOptionsInfo = [
                     .processor(processor), .scaleFactor(1), .onlyLoadFirstFrame, .cacheMemoryOnly
-                ]) else { return }
+                ] + PluginImageLoading.options(for: liveType)
+                guard let result = try? await KingfisherManager.shared.retrieveImage(with: source, options: options) else { return }
                 image = result.image
             }
             guard !Task.isCancelled, owner == surfaceID, let latest = current,
                   latest.source == item.source, latest.artworkURL == url else { return }
-            cache.setObject(makeArtwork(from: image), forKey: url as NSURL)
+            cache.setObject(makeArtwork(from: image), forKey: artworkCacheKey)
             publish(latest)
         }
     }
@@ -154,7 +164,7 @@ enum TVNowPlayingManager {
         info[MPMediaItemPropertyPlaybackDuration] = item.duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = item.elapsed
         if let url = item.artworkURL {
-            info[MPMediaItemPropertyArtwork] = cache.object(forKey: url as NSURL)
+            info[MPMediaItemPropertyArtwork] = cache.object(forKey: cacheKey(for: url, liveType: item.liveType))
         }
         anchor = item.elapsed.map { (.now, $0) }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

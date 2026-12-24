@@ -66,11 +66,12 @@ struct TVVodPlayerView: View {
     private struct CreditsCard<Actions: View>: View {
         let next: VodEpisode
         let countdown: CreditsCountdown
+        let pluginId: String?
         @ViewBuilder let actions: () -> Actions
 
         var body: some View {
             MediaUpNextCard(episodeTitle: next.tvVodTitle, countdown: countdown.remaining) {
-                TVVodArtwork(path: next.stillURL)
+                TVVodArtwork(path: next.stillURL, pluginId: pluginId)
             } actions: {
                 actions()
             }
@@ -451,7 +452,7 @@ struct TVVodPlayerView: View {
     }
 
     private func creditsCard(_ offer: VodCreditsOffer) -> some View {
-        CreditsCard(next: offer.nextEpisode, countdown: countdown) {
+        CreditsCard(next: offer.nextEpisode, countdown: countdown, pluginId: model.detail?.pluginID) {
             Button(action: advance) { Label("立即播放下一集", systemImage: "play.fill") }
                 .buttonStyle(TVVodPillStyle(selected: true))
                 .focusEffectDisabled()

@@ -185,7 +185,7 @@ struct VerticalLiveControllerView: View {
         Group {
             if !viewModel.currentRoom.userHeadImg.isEmpty,
                let avatarURL = URL(string: viewModel.currentRoom.userHeadImg) {
-                KFAnimatedImage(avatarURL)
+                KFAnimatedImage.pluginURL(avatarURL, liveType: viewModel.currentRoom.liveType)
                     .playerAvatar(diameter: Self.avatarSize, displayScale: displayScale)
                     .placeholder { verticalAvatarFallback }
                     .aspectRatio(contentMode: .fill)

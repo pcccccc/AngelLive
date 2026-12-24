@@ -36,7 +36,7 @@ struct StreamerInfoPopover: View {
 
     private var headerSection: some View {
         VStack(spacing: 10) {
-            RemoteAvatarView(url: URL(string: room.userHeadImg), size: 72) {
+            RemoteAvatarView(url: URL(string: room.userHeadImg), size: 72, liveType: room.liveType) {
                 Circle()
                     .fill(Color.gray.opacity(0.3))
                     .overlay(

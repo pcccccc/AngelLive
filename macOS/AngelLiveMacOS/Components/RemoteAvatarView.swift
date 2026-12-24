@@ -7,6 +7,7 @@ import AngelLiveCore
 struct RemoteAvatarView<Placeholder: View>: View {
     let url: URL?
     let size: CGFloat
+    let liveType: LiveType?
     let placeholder: Placeholder
 
     @Environment(\.displayScale) private var displayScale
@@ -15,16 +16,32 @@ struct RemoteAvatarView<Placeholder: View>: View {
     private struct Request: Equatable {
         let url: URL?
         let pixelSize: Int
+        let liveType: LiveType?
+        let ruleFingerprint: String
     }
 
-    init(url: URL?, size: CGFloat, @ViewBuilder placeholder: () -> Placeholder) {
+    init(
+        url: URL?,
+        size: CGFloat,
+        liveType: LiveType? = nil,
+        @ViewBuilder placeholder: () -> Placeholder
+    ) {
         self.url = url
         self.size = size
+        self.liveType = liveType
         self.placeholder = placeholder()
     }
 
     var body: some View {
-        let request = Request(url: url, pixelSize: max(1, Int(ceil(size * displayScale))))
+        let ruleFingerprint = url.flatMap { target in
+            liveType.flatMap { PlatformHostBehavior.imageLoadingRule(for: $0, url: target)?.cacheKeyFingerprint }
+        } ?? "plain"
+        let request = Request(
+            url: url,
+            pixelSize: max(1, Int(ceil(size * displayScale))),
+            liveType: liveType,
+            ruleFingerprint: ruleFingerprint
+        )
         Group {
             switch loadState {
             case .idle, .failed:
@@ -45,21 +62,28 @@ struct RemoteAvatarView<Placeholder: View>: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .task(id: request) {
-            await resolveAvatar(pixelSize: request.pixelSize)
+            await resolveAvatar(pixelSize: request.pixelSize, ruleFingerprint: request.ruleFingerprint)
         }
     }
 
-    private func resolveAvatar(pixelSize: Int) async {
+    private func resolveAvatar(pixelSize: Int, ruleFingerprint: String) async {
         guard let url else { loadState = .failed; return }
         loadState = .idle
         do {
-            let avatar = try await RemoteAvatarDataLoader.shared.avatar(for: url, pixelSize: pixelSize)
+            let avatar = try await RemoteAvatarDataLoader.shared.avatar(
+                for: url,
+                pixelSize: pixelSize,
+                liveType: liveType
+            )
             guard !Task.isCancelled else { return }
             switch avatar {
             case .bitmap(let image):
                 loadState = .staticImage(NSImage(cgImage: image, size: .zero))
             case .animated(let data):
-                loadState = .animated(data: data, cacheKey: url.absoluteString)
+                let cacheKey = ruleFingerprint == "plain"
+                    ? url.absoluteString
+                    : "\(ruleFingerprint).\(url.absoluteString)"
+                loadState = .animated(data: data, cacheKey: cacheKey)
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -83,6 +107,11 @@ actor RemoteAvatarDataLoader {
         case animated(Data)
     }
 
+    private struct FlightKey: Hashable {
+        let url: URL
+        let ruleFingerprint: String
+    }
+
     private lazy var thumbnails: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 256
@@ -90,19 +119,21 @@ actor RemoteAvatarDataLoader {
         return cache
     }()
 
-    private let cache: NSCache<NSURL, NSData> = {
-        let cache = NSCache<NSURL, NSData>()
+    private let cache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
         cache.countLimit = 256
         cache.totalCostLimit = 16 * 1_024 * 1_024
         return cache
     }()
-    private var inFlightTasks: [URL: Task<Data, Error>] = [:]
+    private var inFlightTasks: [FlightKey: Task<Data, Error>] = [:]
 
-    func avatar(for url: URL, pixelSize: Int) async throws -> Avatar {
+    func avatar(for url: URL, pixelSize: Int, liveType: LiveType? = nil) async throws -> Avatar {
         try Task.checkCancellation()
-        let key = "avatar:\(pixelSize):\(url.absoluteString)" as NSString
+        let policy = liveType.flatMap(PlatformHostBehavior.imageLoadingPolicy(for:))
+        let ruleFingerprint = policy?.matchingRule(for: url)?.cacheKeyFingerprint ?? "plain"
+        let key = "avatar:\(ruleFingerprint):\(pixelSize):\(url.absoluteString)" as NSString
         if let image = thumbnails.object(forKey: key) { return .bitmap(image) }
-        let data = try await data(for: url)
+        let data = try await data(for: url, policy: policy, ruleFingerprint: ruleFingerprint)
         try Task.checkCancellation()
         if data.kf.imageFormat == .GIF { return .animated(data) }
         guard let image = thumbnail(key: key, pixelSize: pixelSize, source: {
@@ -171,35 +202,34 @@ actor RemoteAvatarDataLoader {
         return image
     }
 
-    func data(for url: URL) async throws -> Data {
-        if let cachedData = cache.object(forKey: url as NSURL) {
+    func data(
+        for url: URL,
+        policy: ResolvedPluginImageLoadingPolicy? = nil,
+        ruleFingerprint: String = "plain"
+    ) async throws -> Data {
+        let cacheKey = "data:\(ruleFingerprint):\(url.absoluteString)" as NSString
+        if let cachedData = cache.object(forKey: cacheKey) {
             return cachedData as Data
         }
 
-        if let task = inFlightTasks[url] {
+        let flightKey = FlightKey(url: url, ruleFingerprint: ruleFingerprint)
+        if let task = inFlightTasks[flightKey] {
             return try await task.value
         }
 
         let task = Task<Data, Error> {
-            var request = URLRequest(url: url)
-            request.cachePolicy = .returnCacheDataElseLoad
-            request.timeoutInterval = 20
-
-            let (data, response) = try await URLSession.shared.data(for: request)
-
-            if let httpResponse = response as? HTTPURLResponse,
-               !(200..<300).contains(httpResponse.statusCode) {
-                throw URLError(.badServerResponse)
-            }
-
-            return data
+            try await PluginImageFetchClient.shared.fetchImageData(
+                from: url,
+                policy: policy,
+                timeoutInterval: 20
+            )
         }
 
-        inFlightTasks[url] = task
-        defer { inFlightTasks[url] = nil }
+        inFlightTasks[flightKey] = task
+        defer { inFlightTasks[flightKey] = nil }
 
         let data = try await task.value
-        cache.setObject(data as NSData, forKey: url as NSURL, cost: data.count)
+        cache.setObject(data as NSData, forKey: cacheKey, cost: data.count)
         return data
     }
 }

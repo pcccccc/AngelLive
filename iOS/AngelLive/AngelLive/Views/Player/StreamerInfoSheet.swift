@@ -57,7 +57,7 @@ struct StreamerInfoSheet: View {
         VStack(spacing: 12) {
             // 主播头像
             if let avatarURL = URL(string: room.userHeadImg), !room.userHeadImg.isEmpty {
-                KFAnimatedImage(avatarURL)
+                KFAnimatedImage.pluginURL(avatarURL, liveType: room.liveType)
                     .playerAvatar(diameter: 80, displayScale: displayScale)
                     .placeholder {
                         Circle()
