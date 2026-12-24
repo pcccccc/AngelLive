@@ -220,8 +220,9 @@ struct SyncLoopRegressionTests {
         model.roomList = [room1, room2]
 
         await model.refreshStatesAndApply(members: model.roomList, trigger: .automatic)
-        for _ in 0..<50 where model.lastFavoriteRefreshSummary == nil {
-            try await Task.sleep(for: .milliseconds(10))
+        let firstDeadline = ContinuousClock.now + .seconds(15)
+        while model.lastFavoriteRefreshSummary == nil, ContinuousClock.now < firstDeadline {
+            try await Task.sleep(for: .milliseconds(25))
         }
         #expect(counts.withLock { $0["r1"] } == 1)
         #expect(counts.withLock { $0["r2"] } == 1)
@@ -236,8 +237,9 @@ struct SyncLoopRegressionTests {
         model.roomList = [room1, room3]
         #expect(model.shouldSync())
         await model.refreshStatesAndApply(members: model.roomList, trigger: .automatic)
-        for _ in 0..<50 where model.lastFavoriteRefreshSummary == nil {
-            try await Task.sleep(for: .milliseconds(10))
+        let secondDeadline = ContinuousClock.now + .seconds(15)
+        while counts.withLock({ $0["r3"] }) != 1, ContinuousClock.now < secondDeadline {
+            try await Task.sleep(for: .milliseconds(25))
         }
         #expect(counts.withLock { $0["r1"] } == 1)
         #expect(counts.withLock { $0["r3"] } == 1)
@@ -302,8 +304,11 @@ struct SyncLoopRegressionTests {
 
         // After cooldown elapses, foreground activation fetches once.
         clock.advance(by: 31)
+        let secondGate = AsyncTestGate()
+        await cloud.holdNextFetch(secondGate)
         center.post(name: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil)
-        try? await Task.sleep(for: .milliseconds(60))
+        await secondGate.waitUntilEntered()
+        await secondGate.release()
         #expect(await cloud.fetches == 2)
     }
 

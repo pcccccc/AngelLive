@@ -332,7 +332,7 @@ struct PluginUpdatePerformanceContractTests {
         let fetch = Task { await manager.fetchIndex(from: url.absoluteString) }
         defer { fetch.cancel() }
 
-        let started = try await waitForIndexRequest { StalledIndexURLProtocol.didObserve(.started, for: url) }
+        let started = await StalledIndexURLProtocol.waitFor(.started, for: url)
         try #require(started, "URLSession must start the request before either cancellation route is checked")
         if termination == .deadline {
             #expect(manager.isFetchingIndex)
@@ -344,11 +344,10 @@ struct PluginUpdatePerformanceContractTests {
             fetch.cancel()
         }
 
-        let stopped = try await waitForIndexRequest {
-            StalledIndexURLProtocol.didObserve(.stopped, for: url) && !manager.isFetchingIndex
-        }
-        try #require(stopped, "The request must stop and the index fetch must settle before session teardown")
+        let stopped = await StalledIndexURLProtocol.waitFor(.stopped, for: url)
+        try #require(stopped, "The request must stop before session teardown")
         await fetch.value
+        #expect(!manager.isFetchingIndex)
         #expect(manager.remotePlugins.isEmpty)
         if termination == .deadline {
             let message = try #require(manager.errorMessage)
@@ -356,15 +355,6 @@ struct PluginUpdatePerformanceContractTests {
         } else {
             #expect(manager.errorMessage?.contains("超时") != true)
         }
-    }
-
-    @MainActor
-    private func waitForIndexRequest(_ condition: () -> Bool) async throws -> Bool {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
     }
 
     #if os(macOS)
@@ -547,19 +537,85 @@ private actor IndexTimeoutGate {
 private final class StalledIndexURLProtocol: URLProtocol {
     enum Event: Hashable, Sendable { case started, stopped }
 
-    // URLSession invokes the callbacks off the main actor. The lock owns the complete event log.
-    private static let events = OSAllocatedUnfairLock(initialState: [URL: Set<Event>]())
+    private struct WaiterKey: Hashable, Sendable {
+        let url: URL
+        let event: Event
+    }
+
+    private struct State {
+        var events: [URL: Set<Event>] = [:]
+        var waiters: [WaiterKey: [UUID: CheckedContinuation<Bool, Never>]] = [:]
+    }
+
+    // URLSession invokes the callbacks off the main actor. The lock owns both the event log
+    // and deterministic waiters so tests never busy-poll @MainActor under heavy suite concurrency.
+    private static let state = OSAllocatedUnfairLock(initialState: State())
 
     static func observe(_ url: URL) {
-        events.withLock { $0[url] = [] }
+        state.withLock { $0.events[url] = [] }
     }
 
     static func removeObservation(for url: URL) {
-        events.withLock { $0[url] = nil }
+        let pending = state.withLock { current -> [CheckedContinuation<Bool, Never>] in
+            current.events[url] = nil
+            var continuations: [CheckedContinuation<Bool, Never>] = []
+            for event in [Event.started, Event.stopped] {
+                let key = WaiterKey(url: url, event: event)
+                if let entries = current.waiters.removeValue(forKey: key) {
+                    continuations.append(contentsOf: entries.values)
+                }
+            }
+            return continuations
+        }
+        for continuation in pending {
+            continuation.resume(returning: false)
+        }
     }
 
     static func didObserve(_ event: Event, for url: URL) -> Bool {
-        events.withLock { $0[url]?.contains(event) == true }
+        state.withLock { $0.events[url]?.contains(event) == true }
+    }
+
+    static func waitFor(_ event: Event, for url: URL, timeout: Duration = .seconds(30)) async -> Bool {
+        if didObserve(event, for: url) { return true }
+        let key = WaiterKey(url: url, event: event)
+        let waiterID = UUID()
+        let timeoutTask = Task {
+            try? await Task.sleep(for: timeout, clock: .continuous)
+            let timedOut = state.withLock { current in
+                current.waiters[key]?.removeValue(forKey: waiterID)
+            }
+            timedOut?.resume(returning: false)
+        }
+        defer { timeoutTask.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                enum Registration { case alreadyObserved, cancelledBeforeRegister, registered }
+                let registration = state.withLock { current -> Registration in
+                    if current.events[url]?.contains(event) == true {
+                        return .alreadyObserved
+                    }
+                    if Task.isCancelled {
+                        return .cancelledBeforeRegister
+                    }
+                    current.waiters[key, default: [:]][waiterID] = continuation
+                    return .registered
+                }
+                switch registration {
+                case .alreadyObserved:
+                    continuation.resume(returning: true)
+                case .cancelledBeforeRegister:
+                    continuation.resume(returning: false)
+                case .registered:
+                    break
+                }
+            }
+        } onCancel: {
+            let cancelled = state.withLock { current in
+                current.waiters[key]?.removeValue(forKey: waiterID)
+            }
+            cancelled?.resume(returning: false)
+        }
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -573,7 +629,15 @@ private final class StalledIndexURLProtocol: URLProtocol {
 
     private func record(_ event: Event) {
         guard let url = request.url else { return }
-        _ = Self.events.withLock { $0[url]?.insert(event) }
+        let key = WaiterKey(url: url, event: event)
+        let waiters = Self.state.withLock { current -> [CheckedContinuation<Bool, Never>] in
+            current.events[url]?.insert(event)
+            guard let entries = current.waiters.removeValue(forKey: key) else { return [] }
+            return Array(entries.values)
+        }
+        for continuation in waiters {
+            continuation.resume(returning: true)
+        }
     }
 }
 
