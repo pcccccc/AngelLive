@@ -56,13 +56,27 @@ struct FavoriteRefreshSessionTests {
             "fast": [.success("1")],
             "slow": [.gatedSuccess("2")]
         ])
-        let session = makeSession(harness: harness, foregroundBudget: .milliseconds(30))
+        let timing = GatedForegroundTiming()
+        let session = makeSession(harness: harness, timing: timing, foregroundBudget: .milliseconds(30))
         let handle = await session.start(
             members: [sessionRoom(plugin: "a", id: "fast"), sessionRoom(plugin: "b", id: "slow")],
             trigger: .automatic
         )
-        let collector = Task { await collectEvents(handle.events) }
+        let fastUpdated = AsyncTestSignal()
+        let collector = Task {
+            var events: [FavoriteRefreshEvent] = []
+            for await event in handle.events {
+                events.append(event)
+                if case .roomUpdated(_, _, let room) = event, room.roomId == "fast" {
+                    await fastUpdated.signal()
+                }
+            }
+            return events
+        }
 
+        await harness.waitUntilStarted(2)
+        await fastUpdated.wait()
+        await timing.releaseSleep()
         await handle.foregroundCompletion.value
         #expect(await harness.wasCancelled("slow") == false)
         #expect(await harness.callCount("fast") == 1)

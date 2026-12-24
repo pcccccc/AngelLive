@@ -32,6 +32,9 @@ jobs:
         if: github.repository == 'pcccccc/AngelLive'
         run: python3 scripts/prepare_fork_package_locks.py --check-maintainer
 
+      - name: Test player package lock script
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
       # This cache is intentionally limited to the public Core dependency graph.
       # Never cache a checkout or repository cache containing private FFmpegKit sources.
       - name: Cache public Swift package repositories
@@ -61,6 +64,8 @@ jobs:
 
   dependency-tests:
     name: Package tests (AngelLiveDependencies)
+    # Run after core-tests so at most one xcode-27 preview runner is requested at a time.
+    needs: [core-tests]
     # The maintainer checkout uses a private dependency. Forks use the public pins.
     if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: xcode-27
@@ -134,12 +139,16 @@ jobs:
 
   platform-builds:
     name: Build (${{ matrix.name }})
+    # Wait for package tests and cap concurrent xcode-27 runners to 1 so preview
+    # hosted runners do not compete with each other and time out in the queue.
+    needs: [core-tests, dependency-tests]
     # Keep the private token away from fork pull requests targeting the maintainer repo.
     if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - name: iOS

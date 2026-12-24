@@ -549,14 +549,15 @@ extension PluginSourceManager {
     @concurrent
     nonisolated private func fetchIndexWithTimeout(url: URL) async throws -> LiveParseRemotePluginIndex {
         try Task.checkCancellation()
-        let deadline = ContinuousClock.now + indexFetchTimeout
+        let timeout = indexFetchTimeout
+        let sleep = indexFetchSleep
         let fetch = Task { [updater] in
             let index = try await updater.fetchIndex(url: url)
             try Task.checkCancellation()
             return index
         }
         let timer = Task {
-            try await Task.sleep(until: deadline, clock: .continuous)
+            try await sleep(timeout)
             fetch.cancel()
         }
         defer { timer.cancel() }
