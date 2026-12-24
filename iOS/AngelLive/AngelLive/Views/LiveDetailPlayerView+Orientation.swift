@@ -3,14 +3,18 @@ import AngelLiveCore
 import AngelLiveDependencies
 
 extension LiveDetailPlayerView {
-    func applyEntryOrientation() {
-        guard usesPhoneOrientationPolicy else { return }
-        orientationRequestID = nil
-        let mask: UIInterfaceOrientationMask = switch streamOrientation {
+    private var restingPhoneOrientationMask: UIInterfaceOrientationMask {
+        switch streamOrientation {
         case .landscape: .landscape
         case .portrait: .portrait
         case nil: usesVerticalMode ? .portrait : .allButUpsideDown
         }
+    }
+
+    func applyEntryOrientation() {
+        guard usesPhoneOrientationPolicy else { return }
+        orientationRequestID = nil
+        let mask = restingPhoneOrientationMask
         KSOptions.supportedInterfaceOrientations = mask
         windowContext?.hostViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         if streamOrientation != nil {
@@ -44,11 +48,11 @@ extension LiveDetailPlayerView {
             windowScene.requestGeometryUpdate(geometryPreferences) { @Sendable error in
                 Logger.warning("[PlayerFlow] 方向更新失败: \(error.localizedDescription)", category: .player)
             }
-            // 旋转完成后恢复自由旋转,允许用户后续旋转/双击切回竖屏
+            // 旋转完成后恢复该房间应有的方向策略，避免覆盖竖屏锁或已声明方向
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard orientationRequestID == requestID else { return }
                 orientationRequestID = nil
-                KSOptions.supportedInterfaceOrientations = .allButUpsideDown
+                KSOptions.supportedInterfaceOrientations = restingPhoneOrientationMask
                 if let rootVC = windowContext?.hostViewController {
                     rootVC.setNeedsUpdateOfSupportedInterfaceOrientations()
                 }

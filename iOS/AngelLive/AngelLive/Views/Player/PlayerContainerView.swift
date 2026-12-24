@@ -76,8 +76,12 @@ struct PlayerContentView: View {
     }
 
     private func usesVerticalPresentation(forPortraitVideo portrait: Bool) -> Bool {
-        if let declaredOrientation { return declaredOrientation == .portrait }
-        return portrait && !usesExpandedLayout && landscapeLayout == nil
+        PlayerChromeLayoutGeometry.usesVerticalLivePresentation(
+            declaredOrientation: declaredOrientation,
+            isPortraitVideo: portrait,
+            usesExpandedLayout: usesExpandedLayout,
+            hasLandscapeLayout: landscapeLayout != nil
+        )
     }
 
     @State private var isVideoPortrait: Bool = false
@@ -180,7 +184,7 @@ struct PlayerContentView: View {
             #if canImport(KSPlayer)
             if let url = viewModel.currentPlayURL {
                 if !detectVideoSizeIfReady(expectedURL: url, framingChanged: true),
-                   declaredOrientation == .portrait {
+                   usesVerticalPresentation {
                     applyPendingPortraitFraming()
                 }
             }
@@ -454,7 +458,7 @@ struct PlayerContentView: View {
                 detectedVideoSource = nil
                 configureModelIfNeeded(playURL: playURL)
                 bindPlayerCallbacks(playerCoordinator)
-                if declaredOrientation == .portrait { applyPendingPortraitFraming() }
+                if usesVerticalPresentation { applyPendingPortraitFraming() }
                 detectVideoSizeIfReady(expectedURL: playURL)
                 #endif
             }
@@ -464,14 +468,14 @@ struct PlayerContentView: View {
                 if !keepsPortraitLayoutWhileDetecting {
                     videoAspectRatio = 16.0 / 9.0
                     isVideoPortrait = false
-                    isVerticalLiveMode = declaredOrientation == .portrait
+                    isVerticalLiveMode = usesVerticalPresentation(forPortraitVideo: false)
                 }
                 #if canImport(KSPlayer)
                 detectedVideoSource = nil
                 #endif
                 detectedVideoSize = nil
                 if !keepsPortraitLayoutWhileDetecting {
-                    applyVideoFillMode(isVerticalLive: declaredOrientation == .portrait)
+                    applyVideoFillMode(isVerticalLive: usesVerticalPresentation(forPortraitVideo: false))
                 }
                 // 新媒体的挂载任务会自动触发重新检测。
             }
@@ -501,7 +505,7 @@ struct PlayerContentView: View {
             liftCycleBlock: { coordinator, isDisappear in
                 if !isDisappear {
                     bindPlayerCallbacks(coordinator)
-                    if declaredOrientation == .portrait, detectedVideoSize == nil { applyPendingPortraitFraming() }
+                    if usesVerticalPresentation, detectedVideoSize == nil { applyPendingPortraitFraming() }
                 }
             },
             showsControlLayer: false,
@@ -701,7 +705,7 @@ struct PlayerContentView: View {
         detectedVideoSize = nil
         videoAspectRatio = 16.0 / 9.0
         isVideoPortrait = false
-        isVerticalLiveMode = declaredOrientation == .portrait
+        isVerticalLiveMode = usesVerticalPresentation(forPortraitVideo: false)
         applyVideoFillMode(isVerticalLive: isVerticalLiveMode)
     }
 

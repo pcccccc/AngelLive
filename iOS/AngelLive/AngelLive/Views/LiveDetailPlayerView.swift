@@ -163,7 +163,12 @@ struct LiveDetailPlayerView: View {
             let orientation = PlatformHostBehavior.declaredOrientation(for: viewModel.currentRoom)
             if orientation != declaredOrientation {
                 declaredOrientation = orientation
-                isVerticalLiveMode = orientation == .portrait
+                isVerticalLiveMode = PlayerChromeLayoutGeometry.usesVerticalLivePresentation(
+                    declaredOrientation: orientation,
+                    isPortraitVideo: false,
+                    usesExpandedLayout: usesExpandedLayout,
+                    hasLandscapeLayout: isFullscreen
+                )
                 applyEntryOrientation()
             } else if orientation != nil {
                 applyEntryOrientation()
