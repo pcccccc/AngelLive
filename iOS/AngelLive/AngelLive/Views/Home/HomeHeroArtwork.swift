@@ -231,8 +231,14 @@ struct HomeHeroArtworkLayout {
     }
 
     @MainActor var gradient: some View {
-        let pullMix = min(max(overscrollPull / 72.0, 0), 1)
-        let shadeOpacity = 0.28 + 0.22 * pullMix
+        // 与 Angel Halo 方案 A 连续拉距区间 [6pt, 78pt] 真零渐显同步，顶幕暗化绝不突兀闪现。
+        let normalizedPull = min(max((Double(overscrollPull) - 6.0) / 72.0, 0), 1)
+        let alphaCurve = normalizedPull <= 0 ? 0 : {
+            let t = min(max(normalizedPull / 0.26, 0), 1)
+            return t * t * (3.0 - 2.0 * t)
+        }()
+        let pullMix = alphaCurve * (0.35 + 0.65 * normalizedPull)
+        let shadeOpacity = 0.28 + 0.24 * pullMix
         return VStack(spacing: 0) {
             Color.black.opacity(shadeOpacity).frame(height: topExtension)
             HomeHeroGradient(topShadeOpacity: shadeOpacity).frame(height: cardHeight)

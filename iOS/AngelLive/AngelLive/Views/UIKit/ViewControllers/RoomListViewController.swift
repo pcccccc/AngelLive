@@ -67,6 +67,7 @@ class RoomListViewController: UIViewController {
         return rc
     }()
     private let haloDecoration = AngelHaloRefreshControlDecoration()
+    private var refreshTask: Task<Void, Never>?
 
     private var errorHostingController: UIHostingController<AnyView>?
     private var emptyHostingController: UIHostingController<AnyView>?
@@ -151,7 +152,15 @@ class RoomListViewController: UIViewController {
         super.viewWillAppear(animated)
         view.setNeedsLayout()
         if !usesStaticRooms {
+            haloDecoration.isActiveOnScreen = true
             collectionView.preferCategoryNavigationGestures(in: navigationController)
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if !usesStaticRooms {
+            haloDecoration.isActiveOnScreen = false
         }
     }
 
@@ -243,24 +252,42 @@ class RoomListViewController: UIViewController {
             refreshControl.endRefreshing()
             return
         }
+        guard refreshTask == nil else { return }
 
         haloDecoration.update(isRefreshing: true)
-        Task { @MainActor in
+        refreshTask = Task { @MainActor in
+            defer {
+                refreshControl.endRefreshing()
+                refreshTask = nil
+            }
             await AngelHaloRefreshPacing.run(
-                onWillComplete: { [weak self] in
-                    self?.haloDecoration.notifyRefreshFinished(hasNewlyLiveRooms: false)
+                scrollViewIDProvider: { [weak self] in self?.haloDecoration.pacingScrollViewID },
+                onWillComplete: { [weak self] outcome in
+                    self?.haloDecoration.notifyRefreshFinished(outcome: outcome, hasNewlyLiveRooms: false)
                 },
                 operation: { [weak self] in
-                    guard let self else { return }
+                    guard let self else { return .failure }
                     await viewModel.loadRoomList(
                         mainCategoryIndex: self.mainCategoryIndex,
                         subCategoryIndex: self.subCategoryIndex,
                         force: true
                     )
                     self.updateRooms()
+                    let phase = viewModel.roomListPhase(
+                        mainCategoryIndex: self.mainCategoryIndex,
+                        subCategoryIndex: self.subCategoryIndex
+                    )
+                    let hasError = phase == .failure
+                        || viewModel.roomError(
+                            mainCategoryIndex: self.mainCategoryIndex,
+                            subCategoryIndex: self.subCategoryIndex
+                        ) != nil
+                    return hasError ? .failure : .success
                 }
             )
-            refreshControl.endRefreshing()
+            if Task.isCancelled {
+                haloDecoration.update(isRefreshing: false, hasNewlyLiveRooms: false)
+            }
         }
     }
 
@@ -850,10 +877,16 @@ extension RoomListViewController: JXSegmentedListContainerViewListDelegate {
     /// 导致 didSelectItemAt 永远不派发(场次少时点不动的真凶)。
     /// 在 listDidAppear / listWillAppear 用当前 bounds 重算布局并注册 visibleCells。
     func listWillAppear() {
+        if !usesStaticRooms {
+            haloDecoration.isActiveOnScreen = true
+        }
         refreshLayoutForCurrentBounds()
     }
 
     func listDidAppear() {
+        if !usesStaticRooms {
+            haloDecoration.isActiveOnScreen = true
+        }
         refreshLayoutForCurrentBounds()
         guard !usesStaticRooms, let viewModel else { return }
         Task { @MainActor in
@@ -861,6 +894,12 @@ extension RoomListViewController: JXSegmentedListContainerViewListDelegate {
                 mainCategoryIndex: mainCategoryIndex,
                 subCategoryIndex: subCategoryIndex
             )
+        }
+    }
+
+    func listDidDisappear() {
+        if !usesStaticRooms {
+            haloDecoration.isActiveOnScreen = false
         }
     }
 }

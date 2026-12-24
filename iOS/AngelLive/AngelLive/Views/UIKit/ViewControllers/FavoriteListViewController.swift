@@ -119,10 +119,12 @@ class FavoriteListViewController: UIViewController {
         }
         startHeaderClockTimer()
         refreshVisibleSectionHeaders()
+        haloDecoration.isActiveOnScreen = true
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        haloDecoration.isActiveOnScreen = false
         stopHeaderClockTimer()
         if navigationScrollOwner?.contentScrollView(for: .top) === collectionView {
             navigationScrollOwner?.setContentScrollView(nil, for: .top)
@@ -472,17 +474,20 @@ class FavoriteListViewController: UIViewController {
                 refreshVisibleSectionHeaders()
             }
             await AngelHaloRefreshPacing.run(
-                onWillComplete: { [weak self] in
+                scrollViewIDProvider: { [weak self] in self?.haloDecoration.pacingScrollViewID },
+                onWillComplete: { [weak self] outcome in
                     guard let self else { return }
                     self.haloDecoration.notifyRefreshFinished(
+                        outcome: outcome,
                         hasNewlyLiveRooms: self.viewModel.hasNewlyLiveRoomsFromLastRefresh
                     )
                 },
                 operation: { [weak self] in
-                    guard let self else { return }
+                    guard let self else { return .failure }
                     await self.viewModel.pullToRefresh()
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled else { return .failure }
                     self.updateFilteredSections()
+                    return self.viewModel.shouldShowBlockingCloudError ? .failure : .success
                 }
             )
             if Task.isCancelled {

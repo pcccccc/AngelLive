@@ -233,10 +233,8 @@ private extension HomeView {
             }
             .background {
                 AngelHaloRefreshIndicator(
-                    isRefreshing: homeNavigationModel.isRefreshing,
-                    isCompleting: homeNavigationModel.isCompletingRefresh,
+                    bridge: homeNavigationModel.pullRefreshBridge,
                     overBrightContent: !viewModel.bannerEntries.isEmpty,
-                    verticalOffset: viewModel.bannerEntries.isEmpty ? 0 : -50,
                     hasNewlyLiveProvider: {
                         viewModel.selectedPluginId == nil && favoriteModel.hasNewlyLiveRoomsFromLastRefresh
                     }
@@ -323,21 +321,21 @@ private extension HomeView {
 
     @MainActor
     func refreshAll() async {
-        guard !homeNavigationModel.isRefreshing else { return }
-        homeNavigationModel.isRefreshing = true
-        homeNavigationModel.isCompletingRefresh = false
+        let bridge = homeNavigationModel.pullRefreshBridge
+        guard !bridge.isRefreshing else { return }
+        bridge.beginRefreshing()
         defer {
-            homeNavigationModel.isCompletingRefresh = false
-            homeNavigationModel.isRefreshing = false
+            bridge.endRefreshing()
         }
         await AngelHaloRefreshPacing.run(
-            onWillComplete: {
-                homeNavigationModel.isCompletingRefresh = true
+            scrollViewIDProvider: { bridge.scrollViewID },
+            onWillComplete: { outcome in
+                bridge.willComplete(outcome: outcome)
             },
             operation: {
                 let installedPluginIds = pluginAvailability.installedPluginIds
                 let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return .failure }
                 await viewModel.refresh(
                     installedPluginIds: installedPluginIds,
                     availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
@@ -349,6 +347,11 @@ private extension HomeView {
                 if viewModel.selectedPluginId == nil {
                     await favoriteModel.pullToRefresh()
                 }
+                let failedAllSelected = viewModel.selectedPluginId != nil && !viewModel.failedPluginNames.isEmpty
+                let failedEntireFeed = !viewModel.failedPluginNames.isEmpty
+                    && viewModel.sectionEntries.isEmpty
+                    && viewModel.bannerEntries.isEmpty
+                return (failedAllSelected || failedEntireFeed) ? .failure : .success
             }
         )
     }

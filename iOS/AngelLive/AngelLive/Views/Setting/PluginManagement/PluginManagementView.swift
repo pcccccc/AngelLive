@@ -287,11 +287,15 @@ struct PluginManagementView: View {
                 pullRefreshBridge.endRefreshing()
             }
             await AngelHaloRefreshPacing.run(
-                onWillComplete: {
-                    pullRefreshBridge.willComplete()
+                scrollViewIDProvider: { pullRefreshBridge.scrollViewID },
+                onWillComplete: { outcome in
+                    pullRefreshBridge.willComplete(outcome: outcome)
                 },
                 operation: {
                     await refresh(force: true)
+                    let urls = context.sourceURLs ?? manager.sourceURLs
+                    let allSourcesFailed = !urls.isEmpty && urls.allSatisfy { manager.health(for: $0).isFailed }
+                    return (context.errorMessage != nil || allSourcesFailed) ? .failure : .success
                 }
             )
         }

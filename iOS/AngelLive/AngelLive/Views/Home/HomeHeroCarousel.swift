@@ -192,7 +192,7 @@ struct HomeHeroCarousel: View {
             && !reduceMotion
             && !isScrolling
             && overscrollPull <= 1
-            && !navigationModel.isRefreshing
+            && !navigationModel.pullRefreshBridge.isRefreshing
     }
 
     private func normalizeSelection() {
