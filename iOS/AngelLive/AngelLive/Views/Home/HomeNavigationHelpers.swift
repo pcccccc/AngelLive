@@ -91,9 +91,10 @@ final class HomeScrollOffsetProbeView: UIView {
     }
 
     private func report(for scrollView: UIScrollView) {
-        let scrollOffset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-        // safeAreaInsets.top 始终为导航栏/安全区高度且不含 UIRefreshControl 的 60pt 悬停 inset，
-        // 使 Hero 在下拉、悬停刷新、平滑回弹全程始终无缝贴顶，绝不暴露纯白/纯黑断层。
+        // safeAreaInsets.top 始终为导航栏/安全区高度且不含 UIRefreshControl 的 60pt 悬停 inset：
+        // - scrollOffset 相对基准 inset 计算，避免 loading 中微上滑就提前触发 `"首页"` inline 标题与光环叠字；
+        // - pullDistance 使 Hero 在下拉、悬停刷新、平滑回弹全程始终无缝贴顶，绝不暴露纯白/纯黑断层。
+        let scrollOffset = scrollView.contentOffset.y + scrollView.safeAreaInsets.top
         let pullDistance = max(0, -scrollView.contentOffset.y - scrollView.safeAreaInsets.top)
         onChange(scrollOffset, pullDistance)
     }
@@ -113,8 +114,8 @@ final class HomeScrollOffsetProbeView: UIView {
 @MainActor
 @Observable
 final class HomeNavigationModel {
-    var isRefreshing = false
-    var isCompletingRefresh = false
+    /// 非观察式下拉刷新桥接器：消除刷新开始/结束瞬间触发首页 SwiftUI 整树重算。
+    @ObservationIgnored let pullRefreshBridge = AngelHaloRefreshBridge()
     private(set) var showsNavigationTitle = false
     /// 首页顶部下拉及悬停刷新的无缝弹性拉距（pt），用于 Hero 视觉贴顶延伸，绝不改 cardHeight 避免回弹抖动。
     private(set) var overscrollPull: CGFloat = 0
@@ -179,8 +180,7 @@ struct HomeCategoryView: View {
     let namespace: Namespace.ID
     @State private var navigationState = LiveRoomNavigationState()
     @State private var model: PluginHomeCategoryModel
-    @State private var isPullRefreshing = false
-    @State private var isPullCompleting = false
+    @State private var pullRefreshBridge = AngelHaloRefreshBridge()
 
     init(
         route: HomeCategoryRoute,
@@ -255,10 +255,7 @@ struct HomeCategoryView: View {
             }
             .padding(AppConstants.Spacing.xl)
             .background {
-                AngelHaloRefreshIndicator(
-                    isRefreshing: isPullRefreshing,
-                    isCompleting: isPullCompleting
-                )
+                AngelHaloRefreshIndicator(bridge: pullRefreshBridge)
                     .frame(width: 0, height: 0)
             }
 
@@ -275,19 +272,18 @@ struct HomeCategoryView: View {
             }
         }
         .refreshable {
-            isPullCompleting = false
-            isPullRefreshing = true
+            pullRefreshBridge.beginRefreshing()
             defer {
-                isPullRefreshing = false
-                isPullCompleting = false
+                pullRefreshBridge.endRefreshing()
             }
             await AngelHaloRefreshPacing.run(
-                onWillComplete: {
-                    isPullCompleting = true
-                    isPullRefreshing = false
+                scrollViewIDProvider: { pullRefreshBridge.scrollViewID },
+                onWillComplete: { outcome in
+                    pullRefreshBridge.willComplete(outcome: outcome)
                 },
                 operation: {
                     await model.load(refresh: true)
+                    return model.errorMessage == nil ? .success : .failure
                 }
             )
         }

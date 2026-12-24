@@ -19,21 +19,29 @@ enum AngelHaloThemeAccent {
     }
 }
 
-/// 非观察式直连桥接器：在 SwiftUI `List`（如 `.large` 大标题 + `.searchable`）中驱动 `AngelHaloRefreshControlDecoration`，
-/// 避免 `.refreshable` 结束瞬间修改 `@State` 触发整页 `List` 重建并与 `UIRefreshControl.endRefreshing()` 动画冲突。
+/// 非观察式直连桥接器：在 SwiftUI `ScrollView` / `List` 中直连驱动 `AngelHaloRefreshControlDecoration`，
+/// 避免 `.refreshable` 结束瞬间修改 `@State` / `@Observable` 触发整树重建并与 `UIRefreshControl.endRefreshing()` 冲突。
 @MainActor
 final class AngelHaloRefreshBridge {
     private(set) var isRefreshing: Bool = false
     private(set) var isCompleting: Bool = false
+    private(set) var completionOutcome: AngelHaloRefreshOutcome = .success
     fileprivate weak var probe: AngelHaloRefreshProbeView?
+
+    /// 供 `AngelHaloRefreshPacing.run(scrollViewIDProvider:)` 按滚动视图隔离手势与落位计时。
+    var scrollViewID: ObjectIdentifier? {
+        probe?.pacingScrollViewID
+    }
 
     func beginRefreshing() {
         isRefreshing = true
         isCompleting = false
+        completionOutcome = .success
         probe?.syncFromBridge(self)
     }
 
-    func willComplete() {
+    func willComplete(outcome: AngelHaloRefreshOutcome = .success) {
+        completionOutcome = outcome
         isCompleting = true
         probe?.syncFromBridge(self)
     }
@@ -49,11 +57,10 @@ final class AngelHaloRefreshBridge {
 /// - 将纯 UIKit 120Hz `AngelHaloRefreshControlDecoration` 挂载到系统原生 `UIRefreshControl` 槽位；
 /// - 100% 保留系统 `.refreshable`、`.large` 大标题折叠与 `.searchable` 行为，不重写页面结构。
 struct AngelHaloRefreshIndicator: UIViewRepresentable {
-    let isRefreshing: Bool
+    var isRefreshing: Bool = false
     var isCompleting: Bool = false
     var bridge: AngelHaloRefreshBridge? = nil
     var overBrightContent: Bool = false
-    var verticalOffset: CGFloat = 0
     var hasNewlyLiveProvider: (() -> Bool)? = nil
 
     func makeUIView(context: Context) -> AngelHaloRefreshProbeView {
@@ -66,12 +73,13 @@ struct AngelHaloRefreshIndicator: UIViewRepresentable {
             bridge.probe = view
             view.isRefreshing = bridge.isRefreshing
             view.isCompleting = bridge.isCompleting
+            view.completionOutcome = bridge.completionOutcome
         } else {
             view.isRefreshing = isRefreshing
             view.isCompleting = isCompleting
+            view.completionOutcome = .success
         }
         view.overBrightContent = overBrightContent
-        view.verticalOffset = verticalOffset
         view.hasNewlyLiveProvider = hasNewlyLiveProvider
         view.reconcile()
     }
@@ -86,17 +94,21 @@ final class AngelHaloRefreshProbeView: UIView {
     weak var bridge: AngelHaloRefreshBridge?
     var isRefreshing: Bool?
     var isCompleting: Bool = false
+    var completionOutcome: AngelHaloRefreshOutcome = .success
+
+    var pacingScrollViewID: ObjectIdentifier? {
+        decoration.pacingScrollViewID
+    }
 
     func syncFromBridge(_ bridge: AngelHaloRefreshBridge) {
         isRefreshing = bridge.isRefreshing
         isCompleting = bridge.isCompleting
+        completionOutcome = bridge.completionOutcome
         reconcile()
     }
+
     var overBrightContent: Bool = false {
         didSet { decoration.overBrightContent = overBrightContent }
-    }
-    var verticalOffset: CGFloat = 0 {
-        didSet { decoration.verticalOffset = verticalOffset }
     }
     var hasNewlyLiveProvider: (() -> Bool)? {
         didSet { decoration.hasNewlyLiveProvider = hasNewlyLiveProvider }
@@ -135,11 +147,12 @@ final class AngelHaloRefreshProbeView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else {
+            decoration.isActiveOnScreen = false
             detach()
             return
         }
+        decoration.isActiveOnScreen = true
         reconcile()
-        // SwiftUI 可能在视图挂载后的下一个 layout 事务才挂上 UIRefreshControl。
         attachmentTask?.cancel()
         attachmentTask = Task { @MainActor [weak self] in
             for delay in [0, 50, 150] {
@@ -176,13 +189,15 @@ final class AngelHaloRefreshProbeView: UIView {
             }
         }
         decoration.overBrightContent = overBrightContent
-        decoration.verticalOffset = verticalOffset
         decoration.hasNewlyLiveProvider = hasNewlyLiveProvider
         if let control = scrollView.refreshControl {
             decoration.attach(to: control, in: scrollView, isRefreshing: isRefreshing && !isCompleting)
             if isCompleting && !lastCompleting {
                 let newlyLive = hasNewlyLiveProvider?() ?? false
-                decoration.notifyRefreshFinished(hasNewlyLiveRooms: newlyLive)
+                decoration.notifyRefreshFinished(
+                    outcome: completionOutcome,
+                    hasNewlyLiveRooms: newlyLive
+                )
             }
             lastCompleting = isCompleting
         } else {

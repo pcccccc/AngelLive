@@ -2,40 +2,67 @@ import Foundation
 import SharedAssets
 import Testing
 
-@Suite("Angel Halo v4 refresh physics and palette")
+@Suite("Angel Halo v5 fluid polish physics, curves, and pacing")
 struct AngelHaloPhysicsTests {
 
-    @Test("Deadzone, gathering, 42% flip haptic, 72pt ignite haptic, and 66pt hysteresis")
-    func pullDeadzonePhasesHapticsAndHysteresis() {
+    @Test("Scheme A Silk Orbit Weave 0->1 continuous reveal with zero jump, 78pt ignite, 70pt hysteresis, and overpull tension")
+    func schemeAContinuousPullAndTension() {
         var state = AngelHaloPhysicsState()
 
-        // Within deadzone (0–10pt): idle, zero haptics.
+        // Deadzone [0, 6pt]: idle, zero alpha, zero haptics.
         #expect(state.updatePull(distance: 0, isDragging: true, reduceMotion: false).isEmpty)
         #expect(state.phase == .idle)
-        #expect(state.updatePull(distance: 10, isDragging: true, reduceMotion: false).isEmpty)
+        #expect(state.overallAlpha(reduceMotion: false) == 0)
+
+        #expect(state.updatePull(distance: 6.0, isDragging: true, reduceMotion: false).isEmpty)
         #expect(state.phase == .idle)
-        #expect(state.normalizedProgress == 0)
+        #expect(state.overallAlpha(reduceMotion: false) == 0)
 
-        // Gathering phase (10–36pt, p < 0.42): upright ring, no haptic yet.
-        #expect(state.updatePull(distance: 25, isDragging: true, reduceMotion: false).isEmpty)
-        #expect(state.phase == .gathering)
-        #expect(state.pitchDegrees(reduceMotion: false) == 0)
-        #expect(state.tiltDegrees(reduceMotion: false) == 0)
+        // Immediately past deadzone (6.5pt): true-zero smoothstep reveal (no 0.25 alpha jump, no 0.74 scale jump).
+        #expect(state.updatePull(distance: 6.5, isDragging: true, reduceMotion: false).isEmpty)
+        #expect(state.phase == .pulling)
+        let earlySnap = state.pullSnapshot(reduceMotion: false)
+        #expect(earlySnap.overallAlpha > 0 && earlySnap.overallAlpha < 0.01)
+        #expect(state.scaleFactor(reduceMotion: false) == 1.0)
+        #expect(earlySnap.seedStarAlpha > 0)
+        #expect(earlySnap.weaveFraction == 0)
+        #expect(earlySnap.tiltMix == 0)
+        #expect(earlySnap.rx == 12.0 && earlySnap.ry == 12.0)
 
-        // Crossing 42% (10 + 0.42 * 62 = 36.04pt): enters tilting and emits flip haptic once.
-        let flipEvents = state.updatePull(distance: 37, isDragging: true, reduceMotion: false)
+        // Stage 1 -> Stage 2 overlap (p ≈ 0.30, travel = 6 + 0.30*72 = 27.6pt):
+        // Seed star reached full 5.4pt, bilateral weave already underway.
+        #expect(state.updatePull(distance: 27.6, isDragging: true, reduceMotion: false).isEmpty)
+        let stage1Snap = state.pullSnapshot(reduceMotion: false)
+        #expect(stage1Snap.overallAlpha == 1.0)
+        #expect(abs(stage1Snap.seedStarRadius - 5.4) < 0.05)
+        #expect(stage1Snap.seedStarAlpha == 1.0)
+        #expect(stage1Snap.weaveFraction > 0.15 && stage1Snap.weaveFraction < 0.35)
+        #expect(stage1Snap.orbitStarAppear == 0)
+
+        // Crossing 3D unfold threshold p = 0.52 (travel = 6 + 0.52*72 = 43.44pt -> 44pt):
+        // Emits .flipThreshold once, seed star fades smoothly (zero hard cut), orbit star starts appearing.
+        let flipEvents = state.updatePull(distance: 44.0, isDragging: true, reduceMotion: false)
         #expect(flipEvents == [.flipThreshold])
         #expect(flipEvents[0].intensity == 0.25)
-        #expect(state.phase == .tilting)
-        #expect(state.pitchDegrees(reduceMotion: false) > 0)
-        #expect(state.tiltDegrees(reduceMotion: false) < 0)
+        let midSnap = state.pullSnapshot(reduceMotion: false)
+        #expect(midSnap.seedStarAlpha > 0.3 && midSnap.seedStarAlpha < 0.85)
+        #expect(midSnap.weaveFraction > 0.75 && midSnap.weaveFraction < 1.0)
+        #expect(midSnap.orbitStarAppear > 0 && midSnap.orbitStarAppear < 0.2)
 
-        // Continued pull in tilting: debounced, no duplicate flip haptic.
-        #expect(state.updatePull(distance: 56, isDragging: true, reduceMotion: false).isEmpty)
-        #expect(state.phase == .tilting)
+        // Stage 3 full 3D unfold approaching armed (p = 0.85, travel = 67.2pt):
+        // Seed star fully merged (0), weave closed (1), rx approaching 24, ry approaching 8.2.
+        #expect(state.updatePull(distance: 67.2, isDragging: true, reduceMotion: false).isEmpty)
+        let unfoldSnap = state.pullSnapshot(reduceMotion: false)
+        #expect(unfoldSnap.seedStarAlpha == 0)
+        #expect(unfoldSnap.weaveFraction == 1.0)
+        #expect(unfoldSnap.orbitStarAppear == 1.0)
+        #expect(unfoldSnap.rx > 21.0 && unfoldSnap.rx < 24.0)
+        #expect(unfoldSnap.ry > 8.2 && unfoldSnap.ry < 9.5)
+        #expect(unfoldSnap.pitchDegrees > 55.0 && unfoldSnap.pitchDegrees < 73.5)
+        #expect(unfoldSnap.tiltDegrees < -5.0 && unfoldSnap.tiltDegrees > -7.0)
 
-        // Crossing 72pt threshold: armed + ignite haptic + shockwave & recoil.
-        let igniteEvents = state.updatePull(distance: 72, isDragging: true, reduceMotion: false)
+        // Crossing 78pt trigger threshold: armed + ignite haptic + 48x16.4pt 3D geometry.
+        let igniteEvents = state.updatePull(distance: 78.0, isDragging: true, reduceMotion: false)
         #expect(igniteEvents == [.igniteThreshold])
         #expect(igniteEvents[0].intensity == 0.75)
         #expect(state.phase == .armed)
@@ -43,143 +70,359 @@ struct AngelHaloPhysicsTests {
         #expect(state.ignitionRecoil > 0)
         #expect(state.pitchDegrees(reduceMotion: false) == 73.5)
         #expect(state.tiltDegrees(reduceMotion: false) == -7.0)
+        let armedSnap = state.pullSnapshot(reduceMotion: false)
+        #expect(armedSnap.tensionScale == 1.0)
+        #expect(abs(armedSnap.rx / (1.0 + sin(state.ignitionRecoil * .pi) * 0.05) - 24.0) < 0.05)
+        #expect(abs(armedSnap.ry / (1.0 + sin(state.ignitionRecoil * .pi) * 0.05) - 8.2) < 0.05)
 
-        // Hysteresis: slight pull-back to 68pt stays armed with zero haptics.
-        #expect(state.updatePull(distance: 68, isDragging: true, reduceMotion: false).isEmpty)
+        // Over-pull elastic tension (travel > 78pt): smoothly scales up to +7% instead of clamping at 72pt.
+        #expect(state.updatePull(distance: 150.0, isDragging: true, reduceMotion: false).isEmpty)
+        let overpullSnap = state.pullSnapshot(reduceMotion: false)
+        #expect(overpullSnap.tensionScale > 1.02 && overpullSnap.tensionScale <= 1.07)
+        #expect(overpullSnap.glowRadius > 29.0)
+
+        // Hysteresis: pull-back to 71pt stays armed with zero haptics; below 70pt disarms back to pulling.
+        #expect(state.updatePull(distance: 71.0, isDragging: true, reduceMotion: false).isEmpty)
         #expect(state.phase == .armed)
-
-        // Pull-back below 66pt disarms back to tilting.
-        #expect(state.updatePull(distance: 65, isDragging: true, reduceMotion: false).isEmpty)
-        #expect(state.phase == .tilting)
+        #expect(state.updatePull(distance: 69.5, isDragging: true, reduceMotion: false).isEmpty)
+        #expect(state.phase == .pulling)
     }
 
-    @Test("Hovering refresh activates 30Hz gyro tilt after 1.5s and completion emits haptic and newly-live signal")
-    func refreshingGyroAndCompletionLifecycle() {
+    @Test("115pt/rev hand-tracked orbit star is linear, reverses on pull-back, adapts tail, and has zero autonomous orbit in pulling/armed")
+    func handTrackedOrbitStarAndZeroAutonomousDrift() {
         var state = AngelHaloPhysicsState()
-        _ = state.updatePull(distance: 76, isDragging: true, reduceMotion: false)
-        state.beginRefreshing(reduceMotion: false)
-        #expect(state.phase == .refreshing)
-        #expect(!state.shouldEnableGyro(reduceMotion: false))
 
-        // Before 1.5s: gyro remains disabled.
-        for _ in 0..<28 {
+        // At travel = 46pt: spinAngle starts at π/2.
+        _ = state.updatePull(distance: 46.0, isDragging: true, dt: 0.016, reduceMotion: false)
+        #expect(abs(state.spinAngle - .pi * 0.5) < 0.0001)
+
+        // Pull +115pt to 161pt: exactly 1 full revolution (π/2 + 2π).
+        _ = state.updatePull(distance: 161.0, isDragging: true, dt: 0.1, reduceMotion: false)
+        #expect(state.phase == .armed)
+        #expect(abs(state.spinAngle - (.pi * 0.5 + 2.0 * .pi)) < 0.0001)
+        let fastDownTail = state.currentTailArcSpan
+        #expect(fastDownTail > AngelHaloPhysicsState.restingTailArcSpan + 0.3)
+        #expect(state.smoothedTailDirection > 0)
+
+        // Pull another +115pt to 276pt: 2 full revolutions continuously!
+        _ = state.updatePull(distance: 276.0, isDragging: true, dt: 0.1, reduceMotion: false)
+        #expect(abs(state.spinAngle - (.pi * 0.5 + 4.0 * .pi)) < 0.0001)
+
+        // Hold finger still in .armed for 2 seconds: ZERO autonomous orbit drift, tail relaxes to 0.32 rad.
+        let heldAngle = state.spinAngle
+        for _ in 0..<40 {
             state.advance(dt: 0.05, reduceMotion: false)
         }
-        #expect(state.refreshElapsed < 1.5)
-        #expect(!state.shouldEnableGyro(reduceMotion: false))
-        state.updateGyroTilt(normalizedRoll: 1.0, reduceMotion: false)
-        #expect(state.gyroTiltDegrees == 0)
+        #expect(state.spinAngle == heldAngle)
+        #expect(abs(state.currentTailArcSpan - AngelHaloPhysicsState.restingTailArcSpan) < 0.02)
 
-        // Past 1.5s: gyro activates and tilts smoothly within ±4°.
-        for _ in 0..<4 {
+        // Push back up from 276pt -> 161pt -> 90pt: star smoothly reverses and tail flips direction!
+        for target in [230.0, 190.0, 161.0, 120.0, 90.0] {
+            _ = state.updatePull(distance: target, isDragging: true, dt: 0.04, reduceMotion: false)
+        }
+        #expect(state.spinAngle < heldAngle)
+        #expect(abs(state.spinAngle - AngelHaloPhysicsState.handTrackedSpinAngle(for: 90.0)) < 0.0001)
+        #expect(state.smoothedTailDirection < 0)
+
+        // Hold still in .pulling as well: ZERO autonomous drift.
+        _ = state.updatePull(distance: 62.0, isDragging: true, dt: 0.04, reduceMotion: false)
+        #expect(state.phase == .pulling)
+        let pullingHeldAngle = state.spinAngle
+        for _ in 0..<20 {
+            state.advance(dt: 0.05, reduceMotion: false)
+        }
+        #expect(state.spinAngle == pullingHeldAngle)
+    }
+
+    @Test("Settling follows spring rebound without reversing star, then seamlessly accelerates into refreshing at 4.85 rad/s")
+    func settlingReboundNoReverseAndSeamlessTakeoff() {
+        var state = AngelHaloPhysicsState()
+        _ = state.updatePull(distance: 150.0, isDragging: true, dt: 0.05, reduceMotion: false)
+        #expect(state.phase == .armed)
+        let releaseAngle = state.spinAngle
+
+        // Finger released at 150pt -> enters .settling with positive coast omega in [0.25, 1.4].
+        state.beginSettling(travel: 150.0, verticalVelocity: -240.0, reduceMotion: false)
+        #expect(state.phase == .settling)
+        #expect(state.settleCoastOmega >= 0.25 && state.settleCoastOmega <= 1.40)
+
+        // Simulate spring rebounding UP from 150pt -> 105pt -> 76pt -> 65pt -> 61pt.
+        // Star MUST NEVER reverse (spinAngle strictly non-decreasing), and coast decays smoothly.
+        var previousAngle = releaseAngle
+        let initialCoast = state.settleCoastOmega
+        for (travel, vy) in [(125.0, -320.0), (95.0, -220.0), (74.0, -120.0), (64.0, -45.0)] {
+            state.advance(dt: 0.03, reduceMotion: false)
+            let landed = state.updateSettling(travel: travel, verticalVelocity: vy, reduceMotion: false)
+            #expect(!landed)
+            #expect(state.phase == .settling)
+            #expect(state.spinAngle >= previousAngle)
+            previousAngle = state.spinAngle
+        }
+        #expect(state.settleCoastOmega <= initialCoast)
+
+        // Landing criteria met: |61.2 - 60| <= 2.5pt AND |vy| = 12 < 22pt/s -> transitions to .refreshing!
+        let angleBeforeLanding = state.spinAngle
+        let omegaBeforeLanding = state.settleCoastOmega
+        let landed = state.updateSettling(travel: 61.2, verticalVelocity: -12.0, reduceMotion: false)
+        #expect(landed)
+        #expect(state.phase == .refreshing)
+        // Zero angle jump, zero angular velocity cliff!
+        #expect(state.spinAngle == angleBeforeLanding)
+        #expect(state.currentOmega == omegaBeforeLanding)
+
+        // Smooth acceleration toward 4.85 rad/s.
+        for _ in 0..<20 {
+            state.advance(dt: 0.04, reduceMotion: false)
+        }
+        #expect(state.currentOmega > 4.6 && state.currentOmega <= 4.86)
+        #expect(state.spinAngle > angleBeforeLanding)
+
+        // Test fallback timeout (0.48s) if spring never slows below 22pt/s.
+        var timeoutState = AngelHaloPhysicsState()
+        _ = timeoutState.updatePull(distance: 110.0, isDragging: true, reduceMotion: false)
+        timeoutState.beginSettling(travel: 110.0, verticalVelocity: -60.0, reduceMotion: false)
+        #expect(timeoutState.phase == .settling)
+        for _ in 0..<10 {
+            timeoutState.advance(dt: 0.05, reduceMotion: false)
+        }
+        #expect(timeoutState.phase == .refreshing)
+    }
+
+    @Test("Continuous baselineTopInset, C1 slotCenterOffsetFromTop, and retractGuard active swipe-up release")
+    func layoutMathAndRetractGuardRelease() {
+        // Across beginRefreshing() (+60pt added to adjustedContentInset.top), baselineTopInset has zero jump.
+        let before = AngelHaloPhysicsState.baselineTopInset(
+            adjustedTopInset: 204,
+            safeAreaTop: 196,
+            isControlRefreshing: false,
+            nonRefreshingExtraInset: 8
+        )
+        let after = AngelHaloPhysicsState.baselineTopInset(
+            adjustedTopInset: 264,
+            safeAreaTop: 196,
+            isControlRefreshing: true,
+            nonRefreshingExtraInset: 8
+        )
+        #expect(before == 204)
+        #expect(after == 204)
+
+        // Nav bar collapses by 52pt during loading -> baselineTopInset tracks smoothly.
+        let collapsed = AngelHaloPhysicsState.baselineTopInset(
+            adjustedTopInset: 212,
+            safeAreaTop: 144,
+            isControlRefreshing: true,
+            nonRefreshingExtraInset: 8
+        )
+        #expect(collapsed == 152)
+
+        // iOS 26/27 .large + .searchable: UIRefreshControl adds +60pt to BOTH adjustedContentInset.top and safeAreaInsets.top.
+        // Using appliedRefreshInset = 60 keeps baseline continuous (222) at rest and collapses cleanly (106) on scroll-up.
+        let largeBefore = AngelHaloPhysicsState.baselineTopInset(
+            adjustedTopInset: 222,
+            safeAreaTop: 222,
+            isControlRefreshing: false,
+            nonRefreshingExtraInset: 0,
+            appliedRefreshInset: 0
+        )
+        let largeRefreshing = AngelHaloPhysicsState.baselineTopInset(
+            adjustedTopInset: 282,
+            safeAreaTop: 282,
+            isControlRefreshing: true,
+            nonRefreshingExtraInset: 0,
+            appliedRefreshInset: 60
+        )
+        let largeCollapsed = AngelHaloPhysicsState.baselineTopInset(
+            adjustedTopInset: 166,
+            safeAreaTop: 166,
+            isControlRefreshing: true,
+            nonRefreshingExtraInset: 0,
+            appliedRefreshInset: 60
+        )
+        #expect(largeBefore == 222)
+        #expect(largeRefreshing == 222)
+        #expect(largeCollapsed == 106)
+
+        // slotCenterOffsetFromTop: midpoint for [0, 60], C1 continuous rubber-band above 60, optional cap for Hero.
+        #expect(AngelHaloPhysicsState.slotCenterOffsetFromTop(travel: 0) == 0)
+        #expect(AngelHaloPhysicsState.slotCenterOffsetFromTop(travel: 30) == 15)
+        #expect(AngelHaloPhysicsState.slotCenterOffsetFromTop(travel: 60) == 30)
+        let justAbove = AngelHaloPhysicsState.slotCenterOffsetFromTop(travel: 60.01)
+        #expect(abs((justAbove - 30.0) / 0.01 - 0.5) < 0.005)
+        let capped = AngelHaloPhysicsState.slotCenterOffsetFromTop(travel: 220, maxOverpullOffset: 28)
+        #expect(capped == 58)
+
+        // retractGuard releases immediately on dragging, decelerating, or active upward swipe velocity.
+        #expect(!AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: false, panVelocityY: 0, contentOffsetDeltaY: 0))
+        #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: true, isDecelerating: false, panVelocityY: 0, contentOffsetDeltaY: 0))
+        #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: true, panVelocityY: 0, contentOffsetDeltaY: 0))
+        #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: false, panVelocityY: -80, contentOffsetDeltaY: 0))
+    }
+
+    @Test("Loading scroll-up fade, pause/resume DisplayLink & gyro, overpull nudge, and silent completion when scrolled away")
+    func loadingScrollLifecycleAndSilentCompletion() {
+        var state = AngelHaloPhysicsState()
+        _ = state.updatePull(distance: 84, isDragging: true, reduceMotion: false)
+        state.beginRefreshing(reduceMotion: false)
+        state.updateRefreshingExposure(exposedSlot: 60, isDragging: false, reduceMotion: false)
+
+        // Advance past 1.5s to activate gyro.
+        for _ in 0..<32 {
             state.advance(dt: 0.05, reduceMotion: false)
         }
         #expect(state.shouldEnableGyro(reduceMotion: false))
-        for _ in 0..<20 {
-            state.updateGyroTilt(normalizedRoll: 1.0, reduceMotion: false)
-        }
-        #expect(state.gyroTiltDegrees > 2.5 && state.gyroTiltDegrees <= 4.0)
-        #expect(state.tiltDegrees(reduceMotion: false) > -7.0)
-        #expect(state.orbitPhase > 0)
+        #expect(state.slotVisibility() == 1.0)
+        #expect(state.slotScale() == 1.0)
+        #expect(state.needsActiveDisplayLink)
 
-        // Completion with newly live rooms: emits .complete haptic (0.40) and preserves start momentum.
-        let completeEvents = state.endRefreshing(hasNewlyLiveRooms: true, reduceMotion: false)
-        #expect(completeEvents == [.complete])
-        #expect(completeEvents[0].intensity == 0.40)
-        #expect(state.phase == .completing)
-        #expect(state.hasNewlyLiveRooms)
-        #expect(state.completionStardustCount == 5)
-        #expect(state.gyroTiltDegrees == 0)
-        #expect(state.suppressPullUntilSettled)
+        // Over-pull downward during loading: boosts angular speed without resetting refreshElapsed.
+        let elapsedBeforeNudge = state.refreshElapsed
+        state.updateRefreshingExposure(exposedSlot: 88, isDragging: true, travelVelocity: 220, reduceMotion: false)
+        #expect(state.overpullOmegaBoost > 0)
+        #expect(state.refreshElapsed == elapsedBeforeNudge)
 
-        // Advance through full 0.70s completion duration -> settles cleanly to idle with zero residual flash.
-        for _ in 0..<16 {
-            state.advance(dt: 0.05, reduceMotion: false)
-        }
+        // Scroll up to half-exposed (30pt): partial visibility & gentle shrink in (0.82, 1.0).
+        state.updateRefreshingExposure(exposedSlot: 30, isDragging: true, travelVelocity: -120, reduceMotion: false)
+        #expect(state.slotVisibility() > 0.2 && state.slotVisibility() < 0.8)
+        #expect(state.slotScale() > 0.82 && state.slotScale() < 1.0)
+        #expect(state.needsActiveDisplayLink)
+
+        // Completely scrolled away (exposedSlot <= 4pt): pauses DisplayLink & gyro, preserves logical .refreshing!
+        let savedAngle = state.spinAngle
+        state.updateRefreshingExposure(exposedSlot: 3.0, isDragging: false, reduceMotion: false)
+        #expect(state.phase == .refreshing)
+        #expect(state.isScrolledAwayDuringRefresh)
+        #expect(state.slotVisibility() == 0)
+        #expect(!state.needsActiveDisplayLink)
+        #expect(!state.shouldEnableGyro(reduceMotion: false))
+
+        // Scroll back into view (> 4pt): seamlessly resumes without resetting spinAngle or phase.
+        state.updateRefreshingExposure(exposedSlot: 45.0, isDragging: false, reduceMotion: false)
+        #expect(state.phase == .refreshing)
+        #expect(!state.isScrolledAwayDuringRefresh)
+        #expect(state.needsActiveDisplayLink)
+        #expect(state.shouldEnableGyro(reduceMotion: false))
+        #expect(state.spinAngle == savedAngle)
+
+        // Scroll away again (< 14pt) and finish refresh -> SILENT completion (no haptic, no spiral-star)!
+        state.updateRefreshingExposure(exposedSlot: 6.0, isDragging: false, reduceMotion: false)
+        let silentEvents = state.endRefreshing(outcome: .success, hasNewlyLiveRooms: true, reduceMotion: false)
+        #expect(silentEvents.isEmpty)
         #expect(state.phase == .idle)
-        #expect(!state.hasNewlyLiveRooms)
         #expect(state.overallAlpha(reduceMotion: false) == 0)
-        #expect(state.suppressPullUntilSettled)
-
-        // Residual pull during collapse bounce stays suppressed until settled back to <=2pt.
-        #expect(state.updatePull(distance: 45, isDragging: false, reduceMotion: false).isEmpty)
-        #expect(state.phase == .idle)
-        #expect(state.overallAlpha(reduceMotion: false) == 0)
-        #expect(state.updatePull(distance: 1.5, isDragging: false, reduceMotion: false).isEmpty)
-        #expect(!state.suppressPullUntilSettled)
     }
 
-    @Test("Ribbon Spiral Star (1A pearl, 0.70s, no ripple) curves and 0.74s hold-then-collapse timing")
-    func ribbonSpiralStarPearlCurvesAndTimingContract() {
-        #expect(AngelHaloPhysicsState.completionDurationSeconds == 0.70)
-        #expect(AngelHaloPhysicsState.completionTailBufferSeconds == 0.04)
-        #expect(AngelHaloRefreshPacing.defaultMinimumHoverDuration == .milliseconds(900))
-        #expect(AngelHaloRefreshPacing.defaultCompletionFlightDuration == .milliseconds(740))
+    @Test("Seamless Spiral + Afterglow Ride-Up (0.80s / 0.48s) first-frame continuity and Warm Pearl Star geometry")
+    func seamlessSpiralPearlCompletionContinuity() {
+        #expect(AngelHaloPhysicsState.completionDurationSeconds == 0.80)
+        #expect(AngelHaloPhysicsState.completionCollapseDelaySeconds == 0.48)
+        #expect(AngelHaloRefreshPacing.defaultSuccessCollapseDelay == .milliseconds(480))
 
-        // Early beat (p = 0.12): ring inhales slightly (+7% peak around 0.13) and ribbon starts spiraling in.
-        let early = AngelHaloCompletionSnapshot.evaluate(
-            progress: 0.12,
-            startBobY: 1.6,
-            startTiltDegrees: -7.0,
-            reduceMotion: false
-        )
-        #expect(early.ringScale > 1.0)
-        #expect(early.ringAlpha == 1.0)
-        #expect(early.ribbonAlpha > 0)
-        #expect(early.starAlpha == 0)
-        #expect(early.rippleAlpha == 0)
+        var state = AngelHaloPhysicsState()
+        _ = state.updatePull(distance: 84, isDragging: true, reduceMotion: false)
+        state.beginRefreshing(reduceMotion: false)
+        state.updateRefreshingExposure(exposedSlot: 60, isDragging: false, reduceMotion: false)
+        for _ in 0..<15 {
+            state.advance(dt: 0.04, reduceMotion: false)
+        }
+        let liveAngle = state.spinAngle
+        let liveOmega = state.currentOmega
+        let liveTail = state.currentTailArcSpan
 
-        // Mid-spiral (p = 0.35): ring shrinks & lifts aspect toward ~0.59 while handing off to inward ribbon.
-        let midSpiral = AngelHaloCompletionSnapshot.evaluate(
-            progress: 0.35,
-            startBobY: 1.6,
-            startTiltDegrees: -7.0,
-            reduceMotion: false
-        )
-        #expect(midSpiral.bobY == 0)
-        #expect(midSpiral.ringScale < 0.75)
-        #expect(midSpiral.ringAspect > 0.48 && midSpiral.ringAspect <= 0.59)
-        #expect(midSpiral.ringTiltDegrees > -3.5 && midSpiral.ringTiltDegrees <= 0)
-        #expect(midSpiral.ribbonAlpha > 0.8)
-        #expect(midSpiral.ambientParticleAlpha == 0)
-        #expect(midSpiral.rippleAlpha == 0)
+        let events = state.endRefreshing(outcome: .success, hasNewlyLiveRooms: true, reduceMotion: false)
+        #expect(events == [.complete])
+        #expect(events[0].intensity == 0.40)
+        #expect(state.phase == .completing)
+        #expect(state.completionOutcome == .success)
+        #expect(state.completionStartAngle == liveAngle)
+        #expect(state.completionStartOmega == liveOmega)
+        #expect(state.completionTailSnapshot == liveTail)
+        #expect(state.completionStardustCount == 5)
 
-        // Center arrival & warm pearl star bloom (p = 0.62): peakRay = 12.2pt, pearl pinch >= 1.4, zero ripple.
-        let peakStar = AngelHaloCompletionSnapshot.evaluate(
-            progress: 0.62,
-            startBobY: 1.6,
-            startTiltDegrees: -7.0,
-            reduceMotion: false
-        )
-        #expect(peakStar.ringAlpha == 0)
-        #expect(peakStar.ribbonAlpha == 0)
-        #expect(peakStar.starAlpha == 1.0)
-        #expect(peakStar.starRayLength >= 12.0 && peakStar.starRayLength <= 13.1)
-        #expect(peakStar.starPinch >= 2.0)
-        #expect(peakStar.starAuraRadius > 30.0)
-        #expect(peakStar.starCoreRadius >= 3.0)
-        #expect(peakStar.rippleAlpha == 0)
-
-        // End of 0.70s timeline (p = 1.0): everything vanishes cleanly to exact 0 before 0.04s buffer + collapse.
-        let finished = AngelHaloCompletionSnapshot.evaluate(
-            progress: 1.0,
-            startBobY: 1.6,
-            startTiltDegrees: -7.0,
-            reduceMotion: false
-        )
-        #expect(finished.ringAlpha == 0)
-        #expect(finished.ribbonAlpha == 0)
-        #expect(finished.starAlpha == 0)
-        #expect(finished.starFloatY <= -8.9)
-        #expect(finished.rippleAlpha == 0)
-
-        // Spiral geometry reaches exact center (0, 0) at s = 1.
-        let endSpiralPt = AngelHaloCompletionSnapshot.spiralPoint(
-            s: 1.0,
-            startOrbitRadians: 0.5,
+        // Frame 0 (p = 0): spiral start point matches exact live 3D ellipse star position (zero pixel jump!).
+        let startPt = AngelHaloCompletionSnapshot.spiralPoint(
+            u: 0.0,
+            startAngle: liveAngle,
+            startOmega: liveOmega,
             startTiltDegrees: -7.0
         )
-        #expect(abs(endSpiralPt.x) < 0.0001 && abs(endSpiralPt.y) < 0.0001)
+        let tiltRad = -7.0 * .pi / 180.0
+        let expectedX = cos(liveAngle) * 24.0 * cos(tiltRad) - sin(liveAngle) * 8.2 * sin(tiltRad)
+        let expectedY = cos(liveAngle) * 24.0 * sin(tiltRad) + sin(liveAngle) * 8.2 * cos(tiltRad)
+        #expect(abs(startPt.x - expectedX) < 0.0001)
+        #expect(abs(startPt.y - expectedY) < 0.0001)
+
+        // Spiral reaches exact center (0, 0) at u = 1 (t = 0.32s).
+        let centerPt = AngelHaloCompletionSnapshot.spiralPoint(
+            u: 1.0,
+            startAngle: liveAngle,
+            startOmega: liveOmega,
+            startTiltDegrees: -7.0
+        )
+        #expect(abs(centerPt.x) < 0.0001 && abs(centerPt.y) < 0.0001)
+
+        // Full pearl star bloom around t = 0.40s (p = 0.50): peakRay ≈ 12.2pt, pinch >= 1.4, zero ripple.
+        let bloom = AngelHaloCompletionSnapshot.evaluate(
+            progress: 0.50,
+            startBobY: 1.2,
+            startTiltDegrees: -7.0,
+            startTailArcSpan: liveTail,
+            reduceMotion: false
+        )
+        #expect(bloom.starAlpha == 1.0)
+        #expect(bloom.starRayLength >= 12.0 && bloom.starRayLength <= 13.0)
+        #expect(bloom.starPinch >= 2.0)
+        #expect(bloom.rippleAlpha == 0)
+
+        // Afterglow ride-up window (0.48..0.80s): slotVisibility fades smoothly via smoothstep(4, 34, travel).
+        state.updatePull(distance: 19, isDragging: false, reduceMotion: false)
+        #expect(state.slotVisibility() > 0.4 && state.slotVisibility() < 0.6)
+        state.updatePull(distance: 4, isDragging: false, reduceMotion: false)
+        #expect(state.slotVisibility() == 0)
+
+        // End of 0.80s timeline: everything vanishes cleanly to exact 0.
+        let endSnap = AngelHaloCompletionSnapshot.evaluate(
+            progress: 1.0,
+            startBobY: 1.2,
+            startTiltDegrees: -7.0,
+            startTailArcSpan: liveTail,
+            reduceMotion: false
+        )
+        #expect(endSnap.ringAlpha == 0)
+        #expect(endSnap.spiralAlpha == 0)
+        #expect(endSnap.starAlpha == 0)
+        #expect(endSnap.rippleAlpha == 0)
+    }
+
+    @Test("Failure outcome emits zero success haptic, zero pearl star/stardust, and fades out over 0.34s")
+    func failureOutcomeRestrainedFadeOut() {
+        #expect(AngelHaloPhysicsState.failureDurationSeconds == 0.34)
+        #expect(AngelHaloPhysicsState.failureCollapseDelaySeconds == 0.16)
+        #expect(AngelHaloRefreshPacing.defaultFailureCollapseDelay == .milliseconds(160))
+
+        var state = AngelHaloPhysicsState()
+        _ = state.updatePull(distance: 84, isDragging: true, reduceMotion: false)
+        state.beginRefreshing(reduceMotion: false)
+        state.updateRefreshingExposure(exposedSlot: 60, isDragging: false, reduceMotion: false)
+        for _ in 0..<8 {
+            state.advance(dt: 0.04, reduceMotion: false)
+        }
+
+        let failEvents = state.endRefreshing(outcome: .failure, hasNewlyLiveRooms: true, reduceMotion: false)
+        #expect(failEvents.isEmpty)
+        #expect(state.phase == .completing)
+        #expect(state.completionOutcome == .failure)
+        #expect(!state.hasNewlyLiveRooms)
+        #expect(state.completionStardustCount == 0)
+
+        let midFail = state.failureSnapshot(reduceMotion: false)
+        #expect(midFail.alpha > 0.9)
+
+        // Advance through 0.34s -> settles cleanly back to idle with zero alpha.
+        for _ in 0..<9 {
+            state.advance(dt: 0.04, reduceMotion: false)
+        }
+        #expect(state.phase == .idle)
+        #expect(state.overallAlpha(reduceMotion: false) == 0)
     }
 
     @Test("Reduce Motion disables 3D flip, shockwave, hover bob, and gyro while keeping breathing alpha")
@@ -189,70 +432,112 @@ struct AngelHaloPhysicsTests {
         #expect(state.pitchDegrees(reduceMotion: true) == 73.5)
         #expect(state.tiltDegrees(reduceMotion: true) == -7.0)
 
-        _ = state.updatePull(distance: 76, isDragging: true, reduceMotion: true)
+        _ = state.updatePull(distance: 82, isDragging: true, reduceMotion: true)
         #expect(state.shockwaveProgress == 0)
-        state.beginRefreshing(reduceMotion: true)
+        state.beginSettling(travel: 82, verticalVelocity: -80, reduceMotion: true)
+        // Reduce Motion skips settling rebound and directly enters refreshing.
+        #expect(state.phase == .refreshing)
 
         for _ in 0..<40 {
             state.advance(dt: 0.05, reduceMotion: true)
         }
         #expect(!state.shouldEnableGyro(reduceMotion: true))
         #expect(state.hoverOffsetY(reduceMotion: true) == 0)
-        #expect(state.orbitPhase == 0)
         let alpha = state.overallAlpha(reduceMotion: true)
         #expect(alpha >= 0.68 && alpha <= 1.0)
     }
 
     @Test("Palette resolves Sacred Gold Coral default, Appearance 2.0 custom accent, light-mode contrast, and newly-live emerald")
     func paletteResolution() {
-        // Default dark mode: Sacred Gold Coral exact anchors.
         let defaultDark = AngelHaloPalette.resolve(themeAccent: nil, isDarkMode: true, hasNewlyLiveRooms: false)
         #expect(defaultDark.core == AngelHaloPalette.sacredWarmWhite)
         #expect(defaultDark.mid == AngelHaloPalette.sacredChampagneGold)
         #expect(defaultDark.outer == AngelHaloPalette.sacredCoralGlow)
         #expect(!defaultDark.usesDualToneCompletion)
 
-        // Light mode tightens glow and boosts contrast shadow.
         let defaultLight = AngelHaloPalette.resolve(themeAccent: nil, isDarkMode: false, hasNewlyLiveRooms: false)
         #expect(defaultLight.glowOpacity < defaultDark.glowOpacity)
         #expect(defaultLight.contrastShadowOpacity > defaultDark.contrastShadowOpacity)
         #expect(defaultLight.mid.relativeLuminance < defaultDark.mid.relativeLuminance)
 
-        // Custom Appearance 2.0 accent color blends warm white into core and uses custom outer glow.
         let oceanAccent = AngelHaloColorRGBA(rgb: 0x28546B)
         let customDark = AngelHaloPalette.resolve(themeAccent: oceanAccent, isDarkMode: true, hasNewlyLiveRooms: false)
         #expect(customDark.outer == oceanAccent)
         #expect(customDark.core.relativeLuminance > oceanAccent.relativeLuminance)
 
-        // Newly live rooms enable dual-tone emerald sparkle.
         let newlyLiveDark = AngelHaloPalette.resolve(themeAccent: nil, isDarkMode: true, hasNewlyLiveRooms: true)
         #expect(newlyLiveDark.usesDualToneCompletion)
         #expect(newlyLiveDark.sparkleSecondary == AngelHaloPalette.newlyLiveEmerald)
     }
 
-    @Test("Refresh pacing enforces minimum hover duration and runs completion hook before returning")
+    @Test("DragCoordinator isolates per scrollViewID and RefreshPacing honors success/failure delays and silent shortcut")
     @MainActor
-    func refreshPacingEnforcesMinimumHoverAndCompletionOrder() async {
+    func dragCoordinatorIsolationAndRefreshPacing() async {
+        final class DummyScroll {}
+        let verticalScroll = DummyScroll()
+        let bannerScroll = DummyScroll()
+        let verticalID = ObjectIdentifier(verticalScroll)
+        let bannerID = ObjectIdentifier(bannerScroll)
+        let coordinator = AngelHaloDragCoordinator.shared
+        defer {
+            coordinator.unregister(scrollViewID: verticalID)
+            coordinator.unregister(scrollViewID: bannerID)
+        }
+
+        // Horizontal banner dragging MUST NOT pollute vertical scrollView drag state.
+        coordinator.beginDrag(for: bannerID)
+        #expect(coordinator.isDragging(for: bannerID))
+        #expect(!coordinator.isDragging(for: verticalID))
+
+        // Success pacing waits minimumHoverDuration + successCollapseDelay.
+        coordinator.updateExposure(for: verticalID, exposedSlot: 60, isActiveOnScreen: true)
         let clock = ContinuousClock()
-        let started = clock.now
-        var events: [String] = []
-        var elapsedAtWillComplete: Duration = .zero
+        let start = clock.now
+        var observedOutcomes: [AngelHaloRefreshOutcome] = []
 
         await AngelHaloRefreshPacing.run(
-            minimumHoverDuration: .milliseconds(120),
-            completionFlightDuration: .milliseconds(80),
-            onWillComplete: {
-                events.append("willComplete")
-                elapsedAtWillComplete = started.duration(to: clock.now)
+            scrollViewIDProvider: { verticalID },
+            minimumHoverDuration: .milliseconds(90),
+            successCollapseDelay: .milliseconds(70),
+            failureCollapseDelay: .milliseconds(30),
+            onWillComplete: { outcome in
+                observedOutcomes.append(outcome)
             },
-            operation: {
-                events.append("operation")
-            }
+            operation: { .success }
         )
+        let successElapsed = start.duration(to: clock.now)
+        #expect(observedOutcomes == [.success])
+        #expect(successElapsed >= .milliseconds(140))
 
-        let totalElapsed = started.duration(to: clock.now)
-        #expect(events == ["operation", "willComplete"])
-        #expect(elapsedAtWillComplete >= .milliseconds(100))
-        #expect(totalElapsed >= .milliseconds(180))
+        // Failure pacing propagates .failure and uses shorter failureCollapseDelay.
+        let failStart = clock.now
+        await AngelHaloRefreshPacing.run(
+            scrollViewIDProvider: { verticalID },
+            minimumHoverDuration: .milliseconds(60),
+            successCollapseDelay: .milliseconds(200),
+            failureCollapseDelay: .milliseconds(30),
+            onWillComplete: { outcome in
+                observedOutcomes.append(outcome)
+            },
+            operation: { .failure }
+        )
+        let failElapsed = failStart.duration(to: clock.now)
+        #expect(observedOutcomes == [.success, .failure])
+        #expect(failElapsed < .milliseconds(180))
+
+        // Scrolled away (< 14pt): completes silently with zero hover/collapse wait!
+        coordinator.updateExposure(for: verticalID, exposedSlot: 4, isActiveOnScreen: true)
+        let silentStart = clock.now
+        await AngelHaloRefreshPacing.run(
+            scrollViewIDProvider: { verticalID },
+            minimumHoverDuration: .milliseconds(500),
+            successCollapseDelay: .milliseconds(480),
+            onWillComplete: { outcome in
+                observedOutcomes.append(outcome)
+            },
+            operation: { .success }
+        )
+        let silentElapsed = silentStart.duration(to: clock.now)
+        #expect(silentElapsed < .milliseconds(120))
     }
 }
