@@ -236,7 +236,7 @@ private struct AngelLiveSceneView: View {
             }
             .task(id: scenePhase == .background) {
                 guard scenePhase != .background else { return }
-                await StreamBookmarkService.shared.syncFromCloud()
+                await StreamBookmarkService.shared.syncFromCloudIfNeeded()
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background {

@@ -6,6 +6,58 @@ public enum FavoriteRefreshTrigger: Sendable, Equatable {
     case pathRecovery
 }
 
+public enum FavoriteAutoRefreshReason: Sendable, Equatable {
+    case coldStart
+    case pageAppear
+    case foregroundReturn
+    case catalogChanged
+}
+
+public struct FavoriteRoomRefreshResult: Sendable, Equatable {
+    public let roomKey: String
+    public let previousLiveState: String?
+    public let updatedRoom: LiveModel
+    public let didBecomeLive: Bool
+    public let didChangeState: Bool
+    public let succeeded: Bool
+
+    public init(
+        roomKey: String,
+        previousLiveState: String?,
+        updatedRoom: LiveModel,
+        didBecomeLive: Bool,
+        didChangeState: Bool,
+        succeeded: Bool
+    ) {
+        self.roomKey = roomKey
+        self.previousLiveState = previousLiveState
+        self.updatedRoom = updatedRoom
+        self.didBecomeLive = didBecomeLive
+        self.didChangeState = didChangeState
+        self.succeeded = succeeded
+    }
+}
+
+public enum FavoriteRefreshTimeFormatter {
+    public static func relativeText(since date: Date?, now: Date = Date()) -> String? {
+        guard let date else { return nil }
+        let elapsed = max(0, Int(now.timeIntervalSince(date)))
+        if elapsed < 60 {
+            return "刚刚"
+        }
+        let minutes = elapsed / 60
+        if minutes < 60 {
+            return "\(minutes) 分钟前"
+        }
+        let hours = minutes / 60
+        if hours < 24 {
+            return "\(hours) 小时前"
+        }
+        let days = hours / 24
+        return "\(days) 天前"
+    }
+}
+
 public enum FavoriteForegroundPhase: Sendable, Equatable {
     case idle
     case refreshing(generationID: UUID)

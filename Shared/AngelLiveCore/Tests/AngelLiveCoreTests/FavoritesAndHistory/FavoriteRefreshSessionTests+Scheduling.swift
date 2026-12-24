@@ -238,27 +238,31 @@ extension FavoriteRefreshSessionTests {
         #expect(!model.shouldSync())
     }
 
-    @Test("freshness permits manual refresh, expiry and changed membership")
+    @Test("freshness permits manual refresh, 5-minute expiry and changed membership")
     @MainActor
     func automaticRefreshFreshness() async throws {
         var now = Date(timeIntervalSince1970: 1_000)
         let harness = FavoriteSessionOperationHarness(defaultBehavior: .success("1"))
         let fixture = try FavoriteModelFixture()
         defer { fixture.cleanUp() }
-        let model = fixture.makeModel(refreshSession: makeSession(harness: harness), refreshNow: { now })
+        let model = fixture.makeModel(
+            refreshSession: makeSession(harness: harness),
+            refreshNow: { now },
+            refreshStrategyProvider: { .automatic }
+        )
         let room = sessionRoom(plugin: "source-a", id: "r1")
         model.roomList = [room]
         await model.refreshStatesAndApply(members: [room], trigger: .automatic)
         try await waitUntil { model.lastFavoriteRefreshSummary != nil }
         let firstGeneration = model.currentFavoriteGenerationID
-        now.addTimeInterval(60)
+        now.addTimeInterval(299)
         await model.refreshStatesAndApply(members: [room], trigger: .automatic)
         #expect(model.currentFavoriteGenerationID == firstGeneration)
         #expect(await harness.callCount("r1") == 1)
         await model.refreshStatesAndApply(members: [room], trigger: .manual)
         try await waitUntil { model.lastFavoriteRefreshSummary?.generationID != firstGeneration && !model.hasActiveFavoriteRefresh }
         #expect(await harness.callCount("r1") == 2)
-        now.addTimeInterval(61)
+        now.addTimeInterval(300)
         #expect(model.shouldSync())
         await model.refreshStatesAndApply(members: [room], trigger: .automatic)
         #expect(await harness.callCount("r1") == 3)
@@ -267,6 +271,7 @@ extension FavoriteRefreshSessionTests {
         #expect(model.shouldSync())
         await model.refreshStatesAndApply(members: [room, added], trigger: .automatic)
         #expect(await harness.callCount("r2") == 1)
+        #expect(await harness.callCount("r1") == 3)
     }
 }
 

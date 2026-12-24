@@ -185,8 +185,10 @@ struct HomeHeroArtworkLayout {
     let cardHeight: CGFloat
     let safeAreaInsets: EdgeInsets
     let isRegular: Bool
+    var overscrollPull: CGFloat = 0
 
-    var height: CGFloat { cardHeight + safeAreaInsets.top }
+    var topExtension: CGFloat { safeAreaInsets.top + max(0, overscrollPull) }
+    var height: CGFloat { cardHeight + topExtension }
     var backdropWidth: CGFloat { viewportWidth + safeAreaInsets.leading + safeAreaInsets.trailing }
     var wideMediaWidth: CGFloat? {
         let width = height * (16.0 / 9.0)
@@ -229,9 +231,11 @@ struct HomeHeroArtworkLayout {
     }
 
     @MainActor var gradient: some View {
-        VStack(spacing: 0) {
-            HomeHeroGradient.topShade.frame(height: safeAreaInsets.top)
-            HomeHeroGradient().frame(height: cardHeight)
+        let pullMix = min(max(overscrollPull / 72.0, 0), 1)
+        let shadeOpacity = 0.28 + 0.22 * pullMix
+        return VStack(spacing: 0) {
+            Color.black.opacity(shadeOpacity).frame(height: topExtension)
+            HomeHeroGradient(topShadeOpacity: shadeOpacity).frame(height: cardHeight)
         }
     }
 }
@@ -289,12 +293,12 @@ struct HomeHeroBackdrop: View {
 }
 
 private struct HomeHeroGradient: View {
-    static let topShade = Color.black.opacity(0.28)
+    var topShadeOpacity: Double = 0.28
 
     var body: some View {
         LinearGradient(
             stops: [
-                .init(color: Self.topShade, location: 0),
+                .init(color: Color.black.opacity(topShadeOpacity), location: 0),
                 .init(color: .clear, location: 0.34),
                 .init(color: .clear, location: 0.54),
                 .init(color: AppConstants.Colors.primaryBackground.opacity(0.12), location: 0.60),

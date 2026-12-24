@@ -221,7 +221,7 @@ private struct AppearanceInspectionSettings: View {
 private struct MacRefreshCommands: Commands {
     let isDisabled: Bool
     let production: MacProductionServices
-    @FocusedValue(\.macHomeRefreshAction) private var macHomeRefreshAction
+    @FocusedValue(\.macPageRefreshAction) private var macPageRefreshAction
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
@@ -232,14 +232,10 @@ private struct MacRefreshCommands: Commands {
             }
             #endif
             Button("刷新") {
-                if let macHomeRefreshAction {
-                    macHomeRefreshAction()
-                } else {
-                    NotificationCenter.default.post(name: NSNotification.Name("RefreshContent"), object: nil)
-                }
+                macPageRefreshAction?()
             }
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(isDisabled)
+            .disabled(isDisabled || macPageRefreshAction == nil)
         }
     }
 }

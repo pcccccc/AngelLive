@@ -162,7 +162,7 @@ struct TVHistoryListView: View {
             }
             .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
             .task(id: TVHistoryRefreshIdentity(kind: selectedKind, roomIDs: liveRooms.map(\.id))) {
-                await liveViewModel.refreshHistoryRooms(selectedKind == .live ? streamTitles.applying(to: liveRooms) : [])
+                liveViewModel.setHistoryRooms(selectedKind == .live ? streamTitles.applying(to: liveRooms) : [])
             }
             .onChange(of: streamTitles) { _, titles in
                 guard selectedKind == .live else { return }

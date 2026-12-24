@@ -7,11 +7,24 @@ struct TVPlatformCapabilitySheet: View {
     @Environment(AppState.self) private var app
 
     var body: some View {
-        TVPlatformCapabilityContent(snapshot: currentSnapshot)
-            .task {
-                guard nativeSummary == nil, app.capabilities.hasInstalledPlugins else { return }
-                await app.pluginSourceManager.refreshAvailableUpdates()
+        TVPlatformCapabilityContent(
+            snapshot: currentSnapshot,
+            isCheckingUpdates: app.pluginSourceManager.isCheckingUpdates,
+            onCheckUpdates: nativeSummary == nil && !app.pluginSourceManager.sourceURLs.isEmpty ? {
+                Task { @MainActor in
+                    await app.pluginSourceManager.refreshAvailableUpdates(force: true)
+                }
+            } : nil
+        )
+        .task {
+            guard nativeSummary == nil, app.capabilities.hasInstalledPlugins else { return }
+            // 优先读已缓存索引，未命中或已过 15m TTL 才静默拉取。
+            if currentSnapshot.latestVersion == nil {
+                await app.pluginSourceManager.refreshAvailableUpdates(force: false)
+            } else {
+                await app.pluginSourceManager.refreshCatalogFromLoadedSources()
             }
+        }
     }
 
     private var nativeSummary: String? {
@@ -64,14 +77,35 @@ struct TVPlatformCapabilityContent: View {
     }
 
     let snapshot: Snapshot
+    var isCheckingUpdates: Bool = false
+    var onCheckUpdates: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var closeFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             TVPlayerPanelHeader(title: Text(snapshot.name), subtitle: Text(snapshot.summary)) {
-                TVPlayerPanelCloseButton(isFocused: closeFocused) { dismiss() }
-                    .focused($closeFocused)
+                HStack(spacing: 16) {
+                    if let onCheckUpdates {
+                        Button(action: onCheckUpdates) {
+                            HStack(spacing: 8) {
+                                if isCheckingUpdates {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                Text("检查更新")
+                            }
+                            .font(TVTypography.cardMeta)
+                        }
+                        .buttonStyle(TVPillButtonStyle(idleFill: .white.opacity(0.14)))
+                        .focusEffectDisabled()
+                        .disabled(isCheckingUpdates)
+                    }
+                    TVPlayerPanelCloseButton(isFocused: closeFocused) { dismiss() }
+                        .focused($closeFocused)
+                }
             }
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {

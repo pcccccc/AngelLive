@@ -452,8 +452,10 @@ private extension TVHomeView {
 
     @MainActor
     func refreshFavoritesIfNeeded() async {
-        if appViewModel.favoriteViewModel.shouldSync() {
-            await appViewModel.favoriteViewModel.syncWithActor()
+        // 首页切回不再每 60s 顺带全量刷新收藏；仅在冷启动尚未完成首次收藏加载时按刷新策略触发。
+        guard appViewModel.favoriteViewModel.lastFavoriteRefreshTime == nil else { return }
+        if appViewModel.favoriteViewModel.shouldSync(reason: .coldStart) {
+            await appViewModel.favoriteViewModel.syncWithActor(reason: .coldStart)
         }
     }
 

@@ -216,7 +216,7 @@ struct TVPluginManagementView: View {
                     Spacer(minLength: 0)
                     if showSources {
                         TVPluginSourcesDrawer(manager: pluginSourceManager, isPreview: host == nil,
-                            onClose: closeSources, refreshAll: { startOperation(reloadCatalog) },
+                            onClose: closeSources, refreshAll: { startOperation { await reloadCatalog(force: true) } },
                             refreshCatalog: refreshAfterSourceAdded,
                             refreshAfterMutation: refreshAfterMutation, commitUninstall: commitUninstall)
                             .tvPlayerPanelFrame(in: geometry.size)
@@ -627,9 +627,9 @@ struct TVPluginManagementView: View {
         }
     }
 
-    private func reloadCatalog() async {
+    private func reloadCatalog(force: Bool = true) async {
         guard !pluginSourceManager.isManagementBusy else { return }
-        await pluginSourceManager.fetchAllSourceIndexes()
+        await pluginSourceManager.fetchAllSourceIndexes(force: force)
         guard !Task.isCancelled else { return }
         hasChecked = !pluginSourceManager.sourceURLs.isEmpty &&
             TVPluginStatus.sourceFailures(manager: pluginSourceManager).isEmpty

@@ -67,7 +67,12 @@ struct PlatformCapabilitySheet: View {
             .task {
                 guard !hasRefreshedUpdates else { return }
                 hasRefreshedUpdates = true
-                await pluginSourceManager.refreshAvailableUpdates()
+                // 优先读取已缓存索引，避免每次打开功能说明页都重复发网；缓存为空或已过 15m TTL 时才会拉取。
+                if latestVersion == nil {
+                    await pluginSourceManager.refreshAvailableUpdates(force: false)
+                } else {
+                    await pluginSourceManager.refreshCatalogFromLoadedSources()
+                }
             }
         }
         .tint(AppConstants.Colors.accent)
@@ -102,7 +107,10 @@ struct PlatformCapabilitySheet: View {
             HStack {
                 Text("更新状态")
                 Spacer()
-                if hasUpdate {
+                if pluginSourceManager.isCheckingUpdates {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if hasUpdate {
                     Text("可更新")
                         .font(.subheadline)
                         .foregroundStyle(.orange)
@@ -115,6 +123,24 @@ struct PlatformCapabilitySheet: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            if !pluginSourceManager.sourceURLs.isEmpty {
+                Button {
+                    Task {
+                        await pluginSourceManager.refreshAvailableUpdates(force: true)
+                    }
+                } label: {
+                    HStack {
+                        SettingRowLabel("检查更新", icon: .rotateCw, palette: .skyCyan)
+                        Spacer()
+                        if pluginSourceManager.isCheckingUpdates {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(pluginSourceManager.isCheckingUpdates)
             }
         }
     }

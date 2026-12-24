@@ -43,14 +43,9 @@ public final class HistoryModel {
     private static let watchListKey = "SimpleLive.History.WatchList"
     private static let standaloneMigrationKey = "AngelLive.StandaloneHistory.MigratedToUnifiedHistory"
 
-    // Some hosts still edit the public list directly before committing their changes.
-    @ObservationIgnored private var hasUnsavedEdits = false
-    public var watchList: [LiveModel] = [] {
-        didSet { hasUnsavedEdits = true }
-    }
+    public private(set) var watchList: [LiveModel] = []
 
     private func loadWatchList() {
-        defer { hasUnsavedEdits = false }
         if let pending = writes?.pending {
             watchList = pending
             return
@@ -66,12 +61,10 @@ public final class HistoryModel {
     private func saveWatchList() {
         if let writes {
             writes.schedule(watchList)
-            hasUnsavedEdits = false
             return
         }
         guard let encoded = try? JSONEncoder().encode(watchList) else { return }
         defaults.set(encoded, forKey: Self.watchListKey)
-        hasUnsavedEdits = false
     }
 
     /// Bypass the debounce and wait for the latest room list to reach UserDefaults.
@@ -99,7 +92,7 @@ public final class HistoryModel {
                 return LiveModel.directStream(from: byURL[url] ?? item.asBookmark)
             }
             // A different window may already have committed a deletion or scheduled a newer snapshot.
-            let local = pending ?? (hasUnsavedEdits ? watchList : stored ?? watchList)
+            let local = pending ?? stored ?? watchList
             replaceHistories(local + imported)
             let expected = watchList
             await writes?.flush()

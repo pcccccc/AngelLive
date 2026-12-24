@@ -16,18 +16,13 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
     let searchText: String
     let navigationState: LiveRoomNavigationState
     let namespace: Namespace.ID
-    let onPullDistanceChange: (CGFloat) -> Void
-    let onRefreshChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     static func dismantleUIViewController(_ uiViewController: FavoriteListViewController, coordinator: Coordinator) {
-        coordinator.invalidate()
         uiViewController.cancelPendingRefresh()
-        uiViewController.onPullDistanceChange = nil
-        uiViewController.onRefreshChange = nil
     }
 
     func makeUIViewController(context: Context) -> FavoriteListViewController {
@@ -37,19 +32,12 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
             namespace: namespace
         )
         vc.toastPresenter = { presentToast($0) }
-        context.coordinator.onPullDistanceChange = onPullDistanceChange
-        vc.onPullDistanceChange = { [weak coordinator = context.coordinator] distance in
-            coordinator?.reportPull(distance)
-        }
-        vc.onRefreshChange = onRefreshChange
         return vc
     }
 
     func updateUIViewController(_ uiViewController: FavoriteListViewController, context: Context) {
         // presentToast 的 PresentToastAction 是值类型,刷新时同步最新引用
         uiViewController.toastPresenter = { presentToast($0) }
-        context.coordinator.onPullDistanceChange = onPullDistanceChange
-        uiViewController.onRefreshChange = onRefreshChange
         // 当应用在后台时跳过 UI 更新，避免 iOS 18 的 DiffableDataSource 崩溃
         guard scenePhase == .active else { return }
 
@@ -59,7 +47,10 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
             cloudKitReady: viewModel.cloudKitReady,
             cloudKitStateString: viewModel.cloudKitStateString,
             syncError: viewModel.lastSyncError,
-            syncStatusID: syncStatusID(viewModel.syncStatus)
+            syncStatusID: syncStatusID(viewModel.syncStatus),
+            isFavoriteStatusRefreshing: viewModel.isFavoriteStatusRefreshing,
+            lastFavoriteRefreshTime: viewModel.lastFavoriteRefreshTime,
+            refreshingPluginIds: viewModel.refreshingPluginIds
         )
         let currentListVersion = viewModel.listVersion
         let searchChanged = searchText != context.coordinator.lastSearchText
@@ -85,8 +76,9 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
             context.coordinator.lastListVersion = currentListVersion
             context.coordinator.lastSignature = currentSignature
         } else if stateChanged {
-            // 仅状态变了（syncStatus/isLoading/error）→ 轻量更新状态视图，不动 collection
+            // 仅状态变了（syncStatus/isLoading/error/刷新时间/局部刷新）→ 轻量更新状态视图与可见分组头，不动 collection
             uiViewController.updateStateViewsOnly()
+            uiViewController.refreshVisibleSectionHeaders()
             context.coordinator.lastSignature = currentSignature
         }
     }
@@ -99,6 +91,9 @@ struct ViewStateSignature: Equatable {
     let cloudKitStateString: String
     let syncError: SyncError?
     let syncStatusID: Int
+    let isFavoriteStatusRefreshing: Bool
+    let lastFavoriteRefreshTime: Date?
+    let refreshingPluginIds: Set<String>
 }
 
 func syncStatusID(_ status: CloudSyncStatus) -> Int {
@@ -120,27 +115,5 @@ extension FavoriteListViewControllerWrapper {
         var lastListVersion: Int = -1
         var streamTitles: [String: String] = [:]
         var lastSignature: ViewStateSignature?
-        var onPullDistanceChange: ((CGFloat) -> Void)?
-        private var lastPull: CGFloat = 0
-        private var pullTask: Task<Void, Never>?
-
-        func invalidate() {
-            pullTask?.cancel()
-            pullTask = nil
-            onPullDistanceChange = nil
-        }
-
-        func reportPull(_ distance: CGFloat) {
-            guard distance != lastPull, distance == 0 || abs(distance - lastPull) >= 0.5 else { return }
-            lastPull = distance
-            pullTask?.cancel()
-            // Layout can synchronously invoke the scroll delegate during a
-            // representable update. Coalesce and publish after that pass.
-            pullTask = Task { @MainActor [weak self] in
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                self?.onPullDistanceChange?(distance)
-            }
-        }
     }
 }

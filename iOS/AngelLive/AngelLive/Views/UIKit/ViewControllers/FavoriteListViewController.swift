@@ -44,10 +44,9 @@ class FavoriteListViewController: UIViewController {
     private let namespace: Namespace.ID
     /// 由 SwiftUI wrapper 注入,用来在 contextMenu 失败时弹 swiftui-toasts 的 toast。
     var toastPresenter: ((ToastValue) -> Void)?
-    var onPullDistanceChange: ((CGFloat) -> Void)?
-    var onRefreshChange: ((Bool) -> Void)?
-    private let refreshGate = PullRefreshReleaseGate()
+    private let haloDecoration = AngelHaloRefreshControlDecoration()
     private var refreshTask: Task<Void, Never>?
+    private var headerClockTimer: Timer?
 
     private lazy var collectionView: UICollectionView = {
         let layout = createCompositionalLayout()
@@ -69,7 +68,7 @@ class FavoriteListViewController: UIViewController {
 
     private lazy var refreshControl: UIRefreshControl = {
         let rc = UIRefreshControl()
-        // 保留系统下拉刷新手势与状态机，只隐藏默认菊花；同步进度由页面自定义提示条展示。
+        // 保留系统下拉刷新手势与状态机，由 AngelHaloRefreshControlDecoration 在槽位内 120Hz 渲染 3D 光环。
         rc.tintColor = .clear
         rc.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
         return rc
@@ -99,6 +98,7 @@ class FavoriteListViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         setupUI()
+        setContentScrollView(collectionView, for: .top)
         gridLayout.observeChanges(in: view)
         updateFilteredSections()
     }
@@ -106,8 +106,9 @@ class FavoriteListViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         view.setNeedsLayout()
-        // 确保导航栏大标题可以正常折叠
+        // 确保导航栏大标题与 .searchable 可以 100% 原生折叠
         navigationController?.navigationBar.prefersLargeTitles = true
+        setContentScrollView(collectionView, for: .top)
         // The SwiftUI hosting controller owns the navigation item. Bind its
         // top edge to the list even when the tab swaps its root content in place.
         if let navigationController,
@@ -116,14 +117,22 @@ class FavoriteListViewController: UIViewController {
             owner.setContentScrollView(collectionView, for: .top)
             navigationScrollOwner = owner
         }
+        startHeaderClockTimer()
+        refreshVisibleSectionHeaders()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        stopHeaderClockTimer()
         if navigationScrollOwner?.contentScrollView(for: .top) === collectionView {
             navigationScrollOwner?.setContentScrollView(nil, for: .top)
         }
         navigationScrollOwner = nil
+    }
+
+    isolated deinit {
+        headerClockTimer?.invalidate()
+        haloDecoration.detach()
     }
 
     override func viewDidLayoutSubviews() {
@@ -145,6 +154,93 @@ class FavoriteListViewController: UIViewController {
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+
+        haloDecoration.themeAccentProvider = { AngelHaloThemeAccent.current() }
+        haloDecoration.hasNewlyLiveProvider = { [weak self] in
+            self?.viewModel.hasNewlyLiveRoomsFromLastRefresh ?? false
+        }
+        haloDecoration.attach(to: refreshControl, in: collectionView, isRefreshing: false)
+    }
+
+    private func startHeaderClockTimer() {
+        headerClockTimer?.invalidate()
+        headerClockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshVisibleSectionHeaders()
+            }
+        }
+    }
+
+    private func stopHeaderClockTimer() {
+        headerClockTimer?.invalidate()
+        headerClockTimer = nil
+    }
+
+    private var groupsByPlatform: Bool {
+        AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) == .section
+    }
+
+    private func pluginIdentifier(for section: FavoriteLiveSectionModel) -> String {
+        SandboxPluginCatalog.platform(for: section.type)?.pluginId ?? section.type.rawValue
+    }
+
+    func refreshVisibleSectionHeaders() {
+        for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(
+            ofKind: UICollectionView.elementKindSectionHeader
+        ) {
+            guard filteredSections.indices.contains(indexPath.section),
+                  let header = collectionView.supplementaryView(
+                      forElementKind: UICollectionView.elementKindSectionHeader,
+                      at: indexPath
+                  ) as? FavoriteSectionHeaderView else { continue }
+            configure(header: header, sectionIndex: indexPath.section)
+        }
+    }
+
+    private func configure(header: FavoriteSectionHeaderView, sectionIndex: Int) {
+        let section = filteredSections[sectionIndex]
+        let isFirstSection = sectionIndex == 0
+        let relativeText = isFirstSection ? viewModel.relativeLastRefreshText() : nil
+        let isStale = isFirstSection && viewModel.isFavoriteDataStale()
+        if groupsByPlatform {
+            let pluginId = pluginIdentifier(for: section)
+            let isRefreshingPlugin = viewModel.refreshingPluginIds.contains(pluginId)
+            header.configure(
+                title: section.title,
+                count: section.roomList.count,
+                trailingMode: .platformRefresh(
+                    relativeText: relativeText,
+                    isStale: isStale,
+                    isRefreshing: isRefreshingPlugin,
+                    onRefreshPlatform: { [weak self] in
+                        guard let self else { return }
+                        Task { @MainActor in
+                            await self.viewModel.refreshPlugin(pluginId)
+                            self.refreshVisibleSectionHeaders()
+                        }
+                    }
+                )
+            )
+        } else if isFirstSection, let relativeText {
+            header.configure(
+                title: section.title,
+                count: section.roomList.count,
+                trailingMode: .relativeTime(
+                    text: relativeText,
+                    isStale: isStale,
+                    isRefreshing: viewModel.isFavoriteStatusRefreshing,
+                    onRefreshAll: { [weak self] in
+                        guard let self else { return }
+                        Task { @MainActor in
+                            await self.viewModel.pullToRefresh()
+                            self.refreshVisibleSectionHeaders()
+                        }
+                    }
+                )
+            )
+        } else {
+            header.configure(title: section.title, count: section.roomList.count, trailingMode: .none)
+        }
     }
 
     // MARK: - Compositional Layout
@@ -368,23 +464,36 @@ class FavoriteListViewController: UIViewController {
 
     @objc private func handleRefresh() {
         guard refreshTask == nil else { return }
-        refreshGate.scrollView = collectionView
+        haloDecoration.update(isRefreshing: true)
         refreshTask = Task { @MainActor in
             defer {
                 refreshControl.endRefreshing()
-                onRefreshChange?(false)
                 refreshTask = nil
+                refreshVisibleSectionHeaders()
             }
-            guard await refreshGate.waitForRelease() else { return }
-            onRefreshChange?(true)
-            await viewModel.pullToRefresh()
-            guard !Task.isCancelled else { return }
-            updateFilteredSections()
+            await AngelHaloRefreshPacing.run(
+                onWillComplete: { [weak self] in
+                    guard let self else { return }
+                    self.haloDecoration.notifyRefreshFinished(
+                        hasNewlyLiveRooms: self.viewModel.hasNewlyLiveRoomsFromLastRefresh
+                    )
+                },
+                operation: { [weak self] in
+                    guard let self else { return }
+                    await self.viewModel.pullToRefresh()
+                    guard !Task.isCancelled else { return }
+                    self.updateFilteredSections()
+                }
+            )
+            if Task.isCancelled {
+                haloDecoration.update(isRefreshing: false, hasNewlyLiveRooms: false)
+            }
         }
     }
 
     func cancelPendingRefresh() {
         refreshTask?.cancel()
+        haloDecoration.detach()
     }
 }
 
@@ -443,8 +552,7 @@ extension FavoriteListViewController: UICollectionViewDataSource {
         guard indexPath.section < sections.count else {
             return header
         }
-        let section = sections[indexPath.section]
-        header.configure(title: section.title, count: section.roomList.count)
+        configure(header: header, sectionIndex: indexPath.section)
 
         return header
     }
@@ -453,10 +561,6 @@ extension FavoriteListViewController: UICollectionViewDataSource {
 // MARK: - UICollectionViewDelegate
 
 extension FavoriteListViewController: UICollectionViewDelegate {
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView === collectionView else { return }
-        onPullDistanceChange?(max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top)))
-    }
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         defer { collectionView.deselectItem(at: indexPath, animated: true) }
         let sections = filteredSections
@@ -494,6 +598,21 @@ extension FavoriteListViewController: UICollectionViewDelegate {
         let viewModel = self.viewModel
 
         return menu.configuration(for: room, toastPresenter: toastPresenter) { [weak self] in
+            let refreshStatus = UIAction(
+                title: "刷新直播状态",
+                image: menu.actionImage(.rotateCw)
+            ) { [weak self] _ in
+                let toastPresenter = self?.toastPresenter
+                Task { @MainActor in
+                    let result = await viewModel.refreshRoom(room)
+                    if result.succeeded {
+                        let statusText = result.updatedRoom.liveState == LiveState.live.rawValue ? "正在直播" : "暂未开播"
+                        toastPresenter?(menu.toast(.circleCheck, message: "状态已更新：\(statusText)"))
+                    } else {
+                        toastPresenter?(menu.toast(.circleAlert, message: "刷新直播状态失败"))
+                    }
+                }
+            }
             let unfavorite = UIAction(
                 title: "取消收藏",
                 image: menu.actionImage(.heart),
@@ -511,7 +630,7 @@ extension FavoriteListViewController: UICollectionViewDelegate {
                     }
                 }
             }
-            return menu.addingDirectStreamActions(to: [unfavorite], for: room, presenter: self, toast: self?.toastPresenter)
+            return menu.addingDirectStreamActions(to: [refreshStatus, unfavorite], for: room, presenter: self, toast: self?.toastPresenter)
         }
     }
 }
@@ -520,6 +639,12 @@ extension FavoriteListViewController: UICollectionViewDelegate {
 
 class FavoriteSectionHeaderView: UICollectionReusableView {
     static let reuseIdentifier = "FavoriteSectionHeaderView"
+
+    enum TrailingMode {
+        case none
+        case relativeTime(text: String, isStale: Bool, isRefreshing: Bool, onRefreshAll: () -> Void)
+        case platformRefresh(relativeText: String?, isStale: Bool, isRefreshing: Bool, onRefreshPlatform: () -> Void)
+    }
 
     private let indicatorView: UIView = {
         let view = UIView()
@@ -554,6 +679,46 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
         return label
     }()
 
+    private let trailingStack: UIStackView = {
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }()
+
+    private let relativeTimeLabel: UILabel = {
+        let label = UILabel()
+        label.font = .systemFont(ofSize: 13, weight: .regular)
+        label.textColor = .secondaryLabel
+        label.isHidden = true
+        return label
+    }()
+
+    private lazy var trailingActionButton: UIButton = {
+        var configuration = UIButton.Configuration.plain()
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 0)
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = .systemFont(ofSize: 13, weight: .medium)
+            return outgoing
+        }
+        let button = UIButton(configuration: configuration)
+        button.isHidden = true
+        button.addTarget(self, action: #selector(handleTrailingAction), for: .touchUpInside)
+        return button
+    }()
+
+    private let trailingSpinner: UIActivityIndicatorView = {
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.hidesWhenStopped = true
+        spinner.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+        return spinner
+    }()
+
+    private var trailingAction: (() -> Void)?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         setupUI()
@@ -563,11 +728,26 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        trailingAction = nil
+        relativeTimeLabel.isHidden = true
+        trailingActionButton.isHidden = true
+        trailingSpinner.stopAnimating()
+    }
+
     private func setupUI() {
         addSubview(indicatorView)
         addSubview(titleLabel)
         addSubview(countContainerView)
         countContainerView.addSubview(countLabel)
+        addSubview(trailingStack)
+        trailingStack.addArrangedSubview(relativeTimeLabel)
+        trailingStack.addArrangedSubview(trailingActionButton)
+        trailingStack.addArrangedSubview(trailingSpinner)
+
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        trailingStack.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         NSLayoutConstraint.activate([
             indicatorView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -585,17 +765,70 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
 
             countLabel.leadingAnchor.constraint(equalTo: countContainerView.leadingAnchor, constant: 8),
             countLabel.trailingAnchor.constraint(equalTo: countContainerView.trailingAnchor, constant: -8),
-            countLabel.centerYAnchor.constraint(equalTo: countContainerView.centerYAnchor)
+            countLabel.centerYAnchor.constraint(equalTo: countContainerView.centerYAnchor),
+
+            trailingStack.leadingAnchor.constraint(greaterThanOrEqualTo: countContainerView.trailingAnchor, constant: 8),
+            trailingStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            trailingStack.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
 
-    func configure(title: String, count: Int) {
+    @objc private func handleTrailingAction() {
+        trailingAction?()
+    }
+
+    func configure(title: String, count: Int, trailingMode: TrailingMode = .none) {
         titleLabel.text = title
         countLabel.text = "\(count)"
 
         // 颜色指示器：正在直播为绿色，其他为灰色
         let isLive = title == "正在直播"
         indicatorView.backgroundColor = isLive ? .systemGreen : .systemGray
+
+        trailingAction = nil
+        relativeTimeLabel.isHidden = true
+        trailingActionButton.isHidden = true
+        trailingSpinner.stopAnimating()
+
+        switch trailingMode {
+        case .none:
+            break
+        case let .relativeTime(text, isStale, isRefreshing, onRefreshAll):
+            if isRefreshing {
+                relativeTimeLabel.text = "刷新中"
+                relativeTimeLabel.textColor = .secondaryLabel
+                relativeTimeLabel.isHidden = false
+            } else if isStale {
+                trailingAction = onRefreshAll
+                var configuration = trailingActionButton.configuration ?? .plain()
+                configuration.title = "\(text) ↻"
+                configuration.baseForegroundColor = UIColor(AppConstants.Colors.accent)
+                trailingActionButton.configuration = configuration
+                trailingActionButton.accessibilityLabel = "上次刷新 \(text)，轻点刷新收藏"
+                trailingActionButton.isHidden = false
+            } else {
+                relativeTimeLabel.text = text
+                relativeTimeLabel.textColor = .secondaryLabel
+                relativeTimeLabel.isHidden = false
+            }
+        case let .platformRefresh(relativeText, isStale, isRefreshing, onRefreshPlatform):
+            if let relativeText {
+                relativeTimeLabel.text = relativeText
+                relativeTimeLabel.textColor = isStale ? UIColor(AppConstants.Colors.accent) : .secondaryLabel
+                relativeTimeLabel.isHidden = false
+            }
+            if isRefreshing {
+                trailingSpinner.startAnimating()
+            } else {
+                trailingAction = onRefreshPlatform
+                var configuration = trailingActionButton.configuration ?? .plain()
+                configuration.title = "刷新本平台"
+                configuration.baseForegroundColor = UIColor(AppConstants.Colors.accent)
+                trailingActionButton.configuration = configuration
+                trailingActionButton.accessibilityLabel = "刷新\(title)"
+                trailingActionButton.isHidden = false
+            }
+        }
     }
 }
 

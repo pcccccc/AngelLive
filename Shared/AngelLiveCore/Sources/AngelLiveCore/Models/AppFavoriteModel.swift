@@ -49,6 +49,22 @@ public final class AppFavoriteModel {
     public private(set) var lastFavoriteRefreshSummary: FavoriteRefreshSummary?
     public private(set) var lastFavoriteRefreshTime: Date?
     public private(set) var currentFavoriteGenerationID: UUID?
+    /// 最近一次刷新中由「非直播」变为「正在直播」的主播数量（用于 iOS 刷新完成彩蛋等状态反馈）。
+    public private(set) var lastRefreshNewlyLiveCount: Int = 0
+    /// 当前正在执行单平台局部刷新的插件 ID 集合。
+    public private(set) var refreshingPluginIds: Set<String> = []
+    /// 当前正在执行单房轻量刷新的房间 key 集合。
+    public private(set) var refreshingRoomKeys: Set<String> = []
+
+    /// 是否有原本未播的主播在最近一次刷新中变为正在直播。
+    public var hasNewlyLiveRoomsFromLastRefresh: Bool {
+        lastRefreshNewlyLiveCount > 0
+    }
+
+    /// 房间级 freshness 冷却（5 分钟 / 300 秒）。
+    public static let roomFreshnessTTL: TimeInterval = 300
+    /// 收藏列表进入陈旧提示态的时间阈值（5 分钟 / 300 秒）。
+    public static let staleIndicatorThreshold: TimeInterval = 300
     /// 收藏是否启用 iCloud 同步。关闭 = 纯本地(服务「只有一台设备」的用户)。默认开启,保留既有行为。
     private var syncPreferenceEnabled: Bool
     @MainActor public var favoriteICloudSyncEnabled: Bool {
@@ -63,6 +79,10 @@ public final class AppFavoriteModel {
                 cloudMembershipGeneration = nil
                 cloudMembershipTask?.cancel()
                 cloudMembershipTask = nil
+                lastCloudMembershipSyncCompletedAt = nil
+                lastCloudMembershipSyncEngineGeneration = nil
+                lastFullReconcileAt = nil
+                lastFullReconcileEngineGeneration = nil
                 cloudSyncBootstrap?.cancel()
                 cloudSyncBootstrap = nil
                 migrationTask?.cancel()
@@ -138,11 +158,23 @@ public final class AppFavoriteModel {
     @ObservationIgnored private var pendingRoomPatches: [String: LiveModel] = [:]
     @ObservationIgnored private var hasFlushedFirstRoomPatch = false
     @ObservationIgnored private var favoriteLastConfirmedAt: [String: Date] = [:]
+    @ObservationIgnored private var favoriteLastRefreshedAt: [String: Date] = [:]
+    @ObservationIgnored private var preRefreshLiveStatesByKey: [String: String?] = [:]
+    @ObservationIgnored private var generationNewlyLiveKeys: Set<String> = []
+    @ObservationIgnored private var inFlightSingleRoomRefreshes: [String: Task<FavoriteRoomRefreshResult, Never>] = [:]
+    @ObservationIgnored private var inFlightPluginRefreshes: [String: Task<Int, Never>] = [:]
+    @ObservationIgnored private let refreshStrategyProvider: @MainActor () -> RefreshStrategy
     @ObservationIgnored private var activePluginIDsByRoomKey: [String: String] = [:]
     @ObservationIgnored private var favoriteIdentityKeysByLiveType: [String: FavoriteIdentityKey] = [:]
     @ObservationIgnored private var latestPluginRefreshPhases: [String: FavoritePluginRefreshPhase] = [:]
     @ObservationIgnored private var cloudMembershipTask: Task<Void, Never>?
     @ObservationIgnored private var cloudMembershipGeneration: UUID?
+    @ObservationIgnored private var lastCloudMembershipSyncCompletedAt: Date?
+    @ObservationIgnored private var lastCloudMembershipSyncEngineGeneration: UInt64?
+    @ObservationIgnored private var lastFullReconcileAt: Date?
+    @ObservationIgnored private var lastFullReconcileEngineGeneration: UInt64?
+    static let automaticCloudSyncCooldown: TimeInterval = 60
+    static let automaticFullReconcileInterval: TimeInterval = 1_800
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let localStore: FavoriteLocalStore
@@ -166,9 +198,16 @@ public final class AppFavoriteModel {
     public convenience init(
         refreshSession: FavoriteRefreshSession = FavoriteRefreshSession(),
         refreshNow: @escaping @MainActor () -> Date = { Date() },
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        refreshStrategyProvider: @escaping @MainActor () -> RefreshStrategy = { GeneralSettingModel().refreshStrategy }
     ) {
-        self.init(refreshSession: refreshSession, refreshNow: refreshNow, defaults: defaults, localStore: .shared)
+        self.init(
+            refreshSession: refreshSession,
+            refreshNow: refreshNow,
+            defaults: defaults,
+            localStore: .shared,
+            refreshStrategyProvider: refreshStrategyProvider
+        )
     }
 
     init(
@@ -177,7 +216,8 @@ public final class AppFavoriteModel {
         defaults: UserDefaults,
         localStore: FavoriteLocalStore,
         syncEngine: FavoriteSyncEngine? = nil,
-        retryCoordinator: PersistentSyncRetryCoordinator? = nil
+        retryCoordinator: PersistentSyncRetryCoordinator? = nil,
+        refreshStrategyProvider: @escaping @MainActor () -> RefreshStrategy = { GeneralSettingModel().refreshStrategy }
     ) {
         self.defaults = defaults
         self.localStore = localStore
@@ -185,7 +225,34 @@ public final class AppFavoriteModel {
         self.injectedRetryCoordinator = retryCoordinator
         self.refreshSession = refreshSession
         self.refreshNow = refreshNow
+        self.refreshStrategyProvider = refreshStrategyProvider
         self.syncPreferenceEnabled = Self.storedFavoriteSyncEnabled(in: defaults)
+    }
+
+    @MainActor
+    public var currentRefreshStrategy: RefreshStrategy {
+        refreshStrategyProvider()
+    }
+
+    /// 距离上次收藏刷新是否已达到陈旧阈值（≥ 5 分钟）。
+    @MainActor
+    public func isFavoriteDataStale(at date: Date? = nil) -> Bool {
+        guard let lastFavoriteRefreshTime else { return false }
+        let current = date ?? refreshNow()
+        return current.timeIntervalSince(lastFavoriteRefreshTime) >= Self.staleIndicatorThreshold
+    }
+
+    /// 平衡档且收藏数据陈旧（≥ 5 分钟）时点亮原生刷新按钮微点。
+    @MainActor
+    public func shouldShowStaleRefreshIndicator(at date: Date? = nil) -> Bool {
+        guard !roomList.isEmpty, !isFavoriteStatusRefreshing else { return false }
+        return currentRefreshStrategy.showsStaleRefreshCue && isFavoriteDataStale(at: date)
+    }
+
+    /// 供三端导航栏 / 分组头展示的相对刷新时间文案（如「刚刚」「2 分钟前」）。
+    @MainActor
+    public func relativeLastRefreshText(at date: Date? = nil) -> String? {
+        FavoriteRefreshTimeFormatter.relativeText(since: lastFavoriteRefreshTime, now: date ?? refreshNow())
     }
 
     public func freshness(for room: LiveModel) -> FavoriteStatusFreshness? {
@@ -367,9 +434,33 @@ public final class AppFavoriteModel {
     }
 
     /// 成员同步只决定哪些收藏存在；已在内存中刷新的直播状态不被较旧成员快照覆盖。
+    /// 若快照内容与当前展示列表完全一致，则跳过重建分组与 listVersion 递增，避免无变更刷新风暴。
     @MainActor
-    private func applyMembershipSnapshot(_ members: [LiveModel]) {
-        applyRoomList(AppFavoriteModel.mergingMembership(members, preserving: roomList))
+    func applyMembershipSnapshot(_ members: [LiveModel]) {
+        let merged = AppFavoriteModel.mergingMembership(members, preserving: roomList)
+        let sorted = Self.sortedForDisplay(merged, prioritizePinnedLive: prioritizesPinnedLive)
+        let hasRenderedSections = !groupedRoomList.isEmpty || sorted.isEmpty
+        if hasRenderedSections && Self.roomsHaveIdenticalPresentation(sorted, displayedRooms) {
+            return
+        }
+        applyRoomList(merged)
+    }
+
+    private static func roomsHaveIdenticalPresentation(_ lhs: [LiveModel], _ rhs: [LiveModel]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { a, b in
+            a.liveType == b.liveType
+                && a.roomId == b.roomId
+                && a.userId == b.userId
+                && a.userName == b.userName
+                && a.roomTitle == b.roomTitle
+                && a.roomCover == b.roomCover
+                && a.userHeadImg == b.userHeadImg
+                && a.liveState == b.liveState
+                && a.liveWatchedCount == b.liveWatchedCount
+                && FavoriteSyncEngine.cloudDatesEqual(a.identityUpdatedAt, b.identityUpdatedAt)
+                && FavoriteSyncEngine.cloudDatesEqual(a.pinnedAt, b.pinnedAt)
+        }
     }
 
     /// 启动新代际并只等待页面前台预算；事件消费任务继续持有慢请求的增量结果。
@@ -409,8 +500,32 @@ public final class AppFavoriteModel {
         // Publish the shared task before the first suspension. MainActor alone
         // does not prevent another caller entering while plugin resolution awaits.
         let catalogRevision = favoriteCatalogRevision
+        let expired: [LiveModel]?
+        if trigger == .automatic, !members.isEmpty {
+            let candidates = expiredMembers(in: members)
+            if candidates.isEmpty {
+                // 仅删减成员或全部房间仍在 5 分钟有效期内：同步收敛 refreshedRoomKeys，不发起网络请求。
+                refreshedRoomKeys = Set(members.map { favoriteKey(for: $0) })
+                return
+            }
+            expired = candidates
+        } else {
+            expired = nil
+        }
+        let targetMembers = expired ?? members
+        let isIncremental = expired != nil && targetMembers.count < members.count
+        let preserveTimestamp = isIncremental
+            && lastFavoriteRefreshTime.map { refreshNow().timeIntervalSince($0) < Self.roomFreshnessTTL } == true
+
         let starting = Task { @MainActor in
-            let handle = await startFavoriteRefresh(members: members, trigger: trigger, catalogRevision: catalogRevision)
+            let handle = await startFavoriteRefresh(
+                members: targetMembers,
+                allMembers: members,
+                trigger: trigger,
+                catalogRevision: catalogRevision,
+                incremental: isIncremental,
+                preservesRefreshTimestamp: preserveTimestamp
+            )
             favoriteRefreshStartTask = nil
             return handle
         }
@@ -420,10 +535,39 @@ public final class AppFavoriteModel {
     }
 
     @MainActor
+    func expiredMembers(in members: [LiveModel], at date: Date? = nil) -> [LiveModel] {
+        guard !members.isEmpty else { return [] }
+        if refreshedCatalogRevision != favoriteCatalogRevision {
+            return members
+        }
+        let current = date ?? refreshNow()
+        return members.filter { room in
+            let key = favoriteKey(for: room)
+            if hasActiveFavoriteRefresh, favoriteStatusFreshness[key] == .refreshing {
+                return false
+            }
+            guard let refreshedAt = favoriteLastRefreshedAt[key] else { return true }
+            return current.timeIntervalSince(refreshedAt) >= Self.roomFreshnessTTL
+        }
+    }
+
+    @MainActor
+    private func neverRefreshedMembers(in members: [LiveModel]) -> [LiveModel] {
+        guard !members.isEmpty else { return [] }
+        if refreshedCatalogRevision != favoriteCatalogRevision {
+            return members
+        }
+        return members.filter { favoriteLastRefreshedAt[favoriteKey(for: $0)] == nil }
+    }
+
+    @MainActor
     private func startFavoriteRefresh(
         members: [LiveModel],
+        allMembers: [LiveModel]? = nil,
         trigger: FavoriteRefreshTrigger,
-        catalogRevision: UInt
+        catalogRevision: UInt,
+        incremental: Bool = false,
+        preservesRefreshTimestamp: Bool = false
     ) async -> FavoriteRefreshHandle? {
         guard !members.isEmpty else {
             refreshEventTask?.cancel()
@@ -436,6 +580,7 @@ public final class AppFavoriteModel {
             refreshedRoomKeys = []
             refreshedCatalogRevision = catalogRevision
             lastFavoriteRefreshTime = refreshNow()
+            lastRefreshNewlyLiveCount = 0
             applyRoomList([])
             return nil
         }
@@ -444,9 +589,22 @@ public final class AppFavoriteModel {
         patchFlushTask?.cancel()
         pendingRoomPatches.removeAll(keepingCapacity: true)
         hasFlushedFirstRoomPatch = false
+        preRefreshLiveStatesByKey = Dictionary(
+            roomList.map { (favoriteKey(for: $0), $0.liveState) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        generationNewlyLiveKeys.removeAll(keepingCapacity: true)
+        if !incremental {
+            lastRefreshNewlyLiveCount = 0
+        }
 
         let handle = await refreshSession.start(members: members, trigger: trigger)
-        refreshedRoomKeys = Set(handle.roomKeys)
+        if incremental, let previous = refreshedRoomKeys {
+            let currentSet = Set((allMembers ?? members).map { favoriteKey(for: $0) })
+            refreshedRoomKeys = previous.intersection(currentSet).union(handle.roomKeys)
+        } else {
+            refreshedRoomKeys = Set(handle.roomKeys)
+        }
         refreshedCatalogRevision = catalogRevision
         activeFavoriteRefreshGenerationID = handle.generationID
         activeFavoriteForegroundCompletion = handle.foregroundCompletion
@@ -454,8 +612,11 @@ public final class AppFavoriteModel {
         favoriteForegroundPhase = .refreshing(generationID: handle.generationID)
         lastFavoriteRefreshSummary = nil
         activePluginIDsByRoomKey = handle.pluginIDsByRoomKey
-        if favoriteIdentityKeysByLiveType != handle.identityKeysByLiveType {
-            favoriteIdentityKeysByLiveType = handle.identityKeysByLiveType
+        let mergedIdentityKeys = incremental
+            ? favoriteIdentityKeysByLiveType.merging(handle.identityKeysByLiveType) { _, new in new }
+            : handle.identityKeysByLiveType
+        if favoriteIdentityKeysByLiveType != mergedIdentityKeys {
+            favoriteIdentityKeysByLiveType = mergedIdentityKeys
             rebuildFavoriteKeys()
         }
 
@@ -478,7 +639,7 @@ public final class AppFavoriteModel {
         refreshEventTask = Task { @MainActor [weak self] in
             for await event in events {
                 guard let self else { return }
-                await self.consumeFavoriteRefreshEvent(event)
+                await self.consumeFavoriteRefreshEvent(event, preservesRefreshTimestamp: preservesRefreshTimestamp)
             }
             guard let self,
                   self.activeFavoriteRefreshGenerationID == generationID else { return }
@@ -489,7 +650,7 @@ public final class AppFavoriteModel {
     }
 
     @MainActor
-    private func consumeFavoriteRefreshEvent(_ event: FavoriteRefreshEvent) async {
+    private func consumeFavoriteRefreshEvent(_ event: FavoriteRefreshEvent, preservesRefreshTimestamp: Bool = false) async {
         guard event.generationID == currentFavoriteGenerationID else {
             Logger.debug(
                 "[FavoriteRefresh] dropped stale generation=\(event.generationID)",
@@ -504,9 +665,16 @@ public final class AppFavoriteModel {
 
         case .roomUpdated(_, let oldKey, let room):
             pendingRoomPatches[oldKey] = room
-            let updatedAt = Date()
+            let updatedAt = refreshNow()
             favoriteLastConfirmedAt[oldKey] = updatedAt
+            favoriteLastRefreshedAt[oldKey] = updatedAt
             favoriteStatusFreshness[oldKey] = .fresh(updatedAt: updatedAt)
+            if let previousState = preRefreshLiveStatesByKey[oldKey],
+               previousState != LiveState.live.rawValue,
+               room.liveState == LiveState.live.rawValue {
+                generationNewlyLiveKeys.insert(oldKey)
+                lastRefreshNewlyLiveCount = generationNewlyLiveKeys.count
+            }
             if let pluginId = activePluginIDsByRoomKey[oldKey],
                case .pending(let completed, let total) = latestPluginRefreshPhases[pluginId] {
                 latestPluginRefreshPhases[pluginId] = .reachable(completed: completed, total: total)
@@ -515,6 +683,7 @@ public final class AppFavoriteModel {
 
         case .roomStale(_, let key, let reason):
             let lastUpdatedAt = favoriteLastConfirmedAt[key]
+            favoriteLastRefreshedAt[key] = refreshNow()
             favoriteStatusFreshness[key] = .stale(reason: reason, lastUpdatedAt: lastUpdatedAt)
 
         case .pluginProgress(_, let pluginId, let completed, let total):
@@ -538,7 +707,9 @@ public final class AppFavoriteModel {
                 generationID: event.generationID,
                 pendingPluginIds: pendingPluginIds
             )
-            lastFavoriteRefreshTime = refreshNow()
+            if !preservesRefreshTimestamp || lastFavoriteRefreshTime == nil {
+                lastFavoriteRefreshTime = refreshNow()
+            }
 
         case .completed(_, let summary):
             patchFlushTask?.cancel()
@@ -565,7 +736,9 @@ public final class AppFavoriteModel {
                 pendingPluginIds: []
             )
             lastFavoriteRefreshSummary = summary
-            lastFavoriteRefreshTime = refreshNow()
+            if !preservesRefreshTimestamp || lastFavoriteRefreshTime == nil {
+                lastFavoriteRefreshTime = refreshNow()
+            }
         }
     }
 
@@ -637,10 +810,13 @@ public final class AppFavoriteModel {
                 refreshedRoomKeys?.insert(newKey)
             }
             let freshness = favoriteStatusFreshness.removeValue(forKey: oldKey)
-                ?? .fresh(updatedAt: Date())
+                ?? .fresh(updatedAt: refreshNow())
             favoriteStatusFreshness[newKey] = freshness
             if let lastConfirmed = favoriteLastConfirmedAt.removeValue(forKey: oldKey) {
                 favoriteLastConfirmedAt[newKey] = lastConfirmed
+            }
+            if let lastRefreshed = favoriteLastRefreshedAt.removeValue(forKey: oldKey) {
+                favoriteLastRefreshedAt[newKey] = lastRefreshed
             }
             if let pluginId = activePluginIDsByRoomKey.removeValue(forKey: oldKey) {
                 activePluginIDsByRoomKey[newKey] = pluginId
@@ -728,13 +904,19 @@ public final class AppFavoriteModel {
     private func matchesRefreshedInputs(_ members: [LiveModel]) -> Bool {
         guard refreshedCatalogRevision == favoriteCatalogRevision,
               let refreshedRoomKeys else { return false }
-        return Set(members.map { favoriteKey(for: $0) }) == refreshedRoomKeys
+        let currentKeys = Set(members.map { favoriteKey(for: $0) })
+        // 清空全部收藏时仍允许收口 UI；删减部分收藏时剩余成员均已刷新，不作废其余房间冷却。
+        if currentKeys.isEmpty { return refreshedRoomKeys.isEmpty }
+        return currentKeys.isSubset(of: refreshedRoomKeys)
     }
 
     @MainActor
     private func needsAutomaticRefresh(members: [LiveModel]) -> Bool {
-        guard matchesRefreshedInputs(members), let lastFavoriteRefreshTime else { return true }
-        return refreshNow().timeIntervalSince(lastFavoriteRefreshTime) > 60
+        if members.isEmpty {
+            guard matchesRefreshedInputs(members), let lastFavoriteRefreshTime else { return true }
+            return refreshNow().timeIntervalSince(lastFavoriteRefreshTime) >= Self.roomFreshnessTTL
+        }
+        return !expiredMembers(in: members).isEmpty
     }
 
     @MainActor
@@ -742,24 +924,59 @@ public final class AppFavoriteModel {
         favoriteRefreshStartTask != nil || activeFavoriteRefreshGenerationID != nil
     }
 
-    /// 同一批收藏的自动刷新共用一分钟有效期；手动刷新不受此限制。
+    /// 按当前刷新策略与 5 分钟房间级 freshness 冷却判断是否需要自动刷新。
+    /// - `.balanced`: 冷启动按优先级刷新；5 分钟内回页零请求；超 5 分钟回页不自动全量扫（仅新加入房间或目录变化时增量刷新）。
+    /// - `.automatic`: 冷启动及离开超 5 分钟返回时自动静默刷新过期房间。
+    /// - `.manualOnly`: 除本地缓存为空的首次加载外不自动刷新。
     @MainActor
-    public func shouldSync() -> Bool {
+    public func shouldSync(reason: FavoriteAutoRefreshReason = .pageAppear) -> Bool {
         if hasActiveFavoriteRefresh, matchesRefreshedInputs(roomList) { return false }
-        return needsAutomaticRefresh(members: roomList)
+        let strategy = currentRefreshStrategy
+        switch strategy {
+        case .manualOnly:
+            if reason == .coldStart, roomList.isEmpty, lastFavoriteRefreshTime == nil {
+                return true
+            }
+            return false
+        case .balanced:
+            switch reason {
+            case .coldStart:
+                return lastFavoriteRefreshTime == nil ? needsAutomaticRefresh(members: roomList) : false
+            case .catalogChanged:
+                return needsAutomaticRefresh(members: roomList)
+            case .pageAppear, .foregroundReturn:
+                if lastFavoriteRefreshTime == nil {
+                    return needsAutomaticRefresh(members: roomList)
+                }
+                if refreshedCatalogRevision != favoriteCatalogRevision {
+                    return true
+                }
+                if roomList.isEmpty {
+                    return refreshedRoomKeys?.isEmpty == false
+                }
+                return !neverRefreshedMembers(in: roomList).isEmpty
+            }
+        case .automatic:
+            return needsAutomaticRefresh(members: roomList)
+        }
     }
 
     @MainActor
-    public func syncWithActor() async {
+    public func syncWithActor(reason: FavoriteAutoRefreshReason = .pageAppear) async {
+        await syncWithActor(reason: reason, allowsFollowUp: true)
+    }
+
+    @MainActor
+    private func syncWithActor(reason: FavoriteAutoRefreshReason, allowsFollowUp: Bool) async {
         if let task = automaticFavoriteSyncTask {
             await task.value
-            if !matchesRefreshedInputs(roomList) {
-                await syncWithActor()
+            if allowsFollowUp, !matchesRefreshedInputs(roomList), shouldSync(reason: reason) {
+                await syncWithActor(reason: reason, allowsFollowUp: false)
             }
             return
         }
         let task = Task { @MainActor in
-            await performAutomaticFavoriteSync()
+            await performAutomaticFavoriteSync(reason: reason)
             automaticFavoriteSyncTask = nil
         }
         automaticFavoriteSyncTask = task
@@ -767,7 +984,7 @@ public final class AppFavoriteModel {
     }
 
     @MainActor
-    private func performAutomaticFavoriteSync() async {
+    private func performAutomaticFavoriteSync(reason: FavoriteAutoRefreshReason) async {
         // 本地优先:先用本地数据秒显(仅当内存为空,避免整页重建导致滚动卡顿)。
         let local = await localStore.load()
         let hasExistingData = !roomList.isEmpty
@@ -784,9 +1001,35 @@ public final class AppFavoriteModel {
         // 有(本地或旧)数据时不显示 loading 骨架屏，保持列表可滚动
         self.isLoading = roomList.isEmpty
 
-        // iCloud 关闭:纯本地,只刷新直播状态。
+        let effectiveMembers = roomList.isEmpty ? local : roomList
+        let strategy = currentRefreshStrategy
+        let shouldRefreshStates: Bool = {
+            switch strategy {
+            case .manualOnly:
+                // 仅手动档：除本地缓存为空外不自动全量刷
+                return local.isEmpty && !hasExistingData
+            case .balanced:
+                switch reason {
+                case .coldStart:
+                    return lastFavoriteRefreshTime == nil
+                case .catalogChanged:
+                    return true
+                case .pageAppear, .foregroundReturn:
+                    if lastFavoriteRefreshTime == nil || refreshedCatalogRevision != favoriteCatalogRevision {
+                        return true
+                    }
+                    return !neverRefreshedMembers(in: effectiveMembers).isEmpty
+                }
+            case .automatic:
+                return true
+            }
+        }()
+
+        // iCloud 关闭:纯本地,按策略刷新直播状态。
         guard favoriteICloudSyncEnabled else {
-            await refreshStatesAndApply(members: roomList.isEmpty ? local : roomList, trigger: .automatic)
+            if shouldRefreshStates {
+                await refreshStatesAndApply(members: effectiveMembers, trigger: .automatic)
+            }
             isLoading = false
             cloudKitReady = false
             syncStatus = .success
@@ -796,8 +1039,216 @@ public final class AppFavoriteModel {
         }
 
         beginCloudMembershipSync()
-        await refreshStatesAndApply(members: roomList.isEmpty ? local : roomList, trigger: .automatic)
+        if shouldRefreshStates {
+            await refreshStatesAndApply(members: effectiveMembers, trigger: .automatic)
+        }
         isLoading = false
+    }
+
+    /// 单房轻量刷新：不取消全量会话，不触发骨架屏，返回该房状态变化。
+    @MainActor
+    @discardableResult
+    public func refreshRoom(_ room: LiveModel) async -> FavoriteRoomRefreshResult {
+        let initialKey = favoriteKey(for: room)
+        if let existing = inFlightSingleRoomRefreshes[initialKey] {
+            return await existing.value
+        }
+
+        let task = Task { @MainActor [weak self] () -> FavoriteRoomRefreshResult in
+            guard let self else {
+                return FavoriteRoomRefreshResult(
+                    roomKey: initialKey,
+                    previousLiveState: room.liveState,
+                    updatedRoom: room,
+                    didBecomeLive: false,
+                    didChangeState: false,
+                    succeeded: false
+                )
+            }
+            defer {
+                self.inFlightSingleRoomRefreshes.removeValue(forKey: initialKey)
+                self.refreshingRoomKeys.remove(initialKey)
+            }
+
+            let targetRoom = self.roomList.first(where: { self.favoriteKey(for: $0) == initialKey }) ?? room
+            let previousState = targetRoom.liveState
+            self.refreshingRoomKeys.insert(initialKey)
+            self.favoriteStatusFreshness[initialKey] = .refreshing
+
+            let outcome = await self.refreshSession.fetchSingleRoom(targetRoom)
+            let now = self.refreshNow()
+
+            switch outcome.result {
+            case .success(let fetched):
+                let applied = self.applyScopedRoomUpdates([
+                    (oldKey: outcome.oldKey, identityKey: outcome.identityKey, room: fetched)
+                ], updatedAt: now)
+                let finalRoom = applied.first ?? fetched
+                let finalKey = self.favoriteKey(for: finalRoom)
+                let didBecomeLive = previousState != LiveState.live.rawValue
+                    && finalRoom.liveState == LiveState.live.rawValue
+                let didChangeState = previousState != finalRoom.liveState
+                return FavoriteRoomRefreshResult(
+                    roomKey: finalKey,
+                    previousLiveState: previousState,
+                    updatedRoom: finalRoom,
+                    didBecomeLive: didBecomeLive,
+                    didChangeState: didChangeState,
+                    succeeded: true
+                )
+
+            case .failure(let failure):
+                let lastUpdatedAt = self.favoriteLastConfirmedAt[initialKey]
+                self.favoriteStatusFreshness[initialKey] = .stale(
+                    reason: failure.kind,
+                    lastUpdatedAt: lastUpdatedAt
+                )
+                return FavoriteRoomRefreshResult(
+                    roomKey: initialKey,
+                    previousLiveState: previousState,
+                    updatedRoom: targetRoom,
+                    didBecomeLive: false,
+                    didChangeState: false,
+                    succeeded: false
+                )
+            }
+        }
+        inFlightSingleRoomRefreshes[initialKey] = task
+        return await task.value
+    }
+
+    /// 退出播放页时的单房微刷入口：平衡/自动档仅微刷刚退出房间（若已收藏），仅手动档不发网。
+    @MainActor
+    @discardableResult
+    public func refreshRoomAfterPlaybackExit(_ room: LiveModel) async -> FavoriteRoomRefreshResult? {
+        guard currentRefreshStrategy.allowsPlaybackExitRoomRefresh else { return nil }
+        guard isFavorited(room: room) || roomList.contains(where: { Self.isSameStreamer($0, room) }) else {
+            return nil
+        }
+        return await refreshRoom(room)
+    }
+
+    /// 按平台分组局部刷新：仅刷指定插件（或 liveType rawValue）下的收藏房间，返回新开播数量。
+    @MainActor
+    @discardableResult
+    public func refreshPlugin(_ pluginId: String) async -> Int {
+        let trimmed = pluginId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        if let existing = inFlightPluginRefreshes[trimmed] {
+            return await existing.value
+        }
+
+        let task = Task { @MainActor [weak self] () -> Int in
+            guard let self else { return 0 }
+            defer {
+                self.inFlightPluginRefreshes.removeValue(forKey: trimmed)
+                self.refreshingPluginIds.remove(trimmed)
+            }
+
+            self.refreshingPluginIds.insert(trimmed)
+            let snapshot = self.roomList
+            let previousStates = Dictionary(
+                snapshot.map { (self.favoriteKey(for: $0), $0.liveState) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let outcomes = await self.refreshSession.fetchRoomsForPlugin(
+                members: snapshot,
+                targetPluginId: trimmed
+            )
+            guard !outcomes.isEmpty else { return 0 }
+
+            let now = self.refreshNow()
+            var successfulUpdates: [(oldKey: String, identityKey: FavoriteIdentityKey, room: LiveModel)] = []
+            var newlyLiveCount = 0
+
+            for entry in outcomes {
+                switch entry.result {
+                case .success(let refreshed):
+                    successfulUpdates.append((entry.oldKey, entry.identityKey, refreshed))
+                    if let prev = previousStates[entry.oldKey],
+                       prev != LiveState.live.rawValue,
+                       refreshed.liveState == LiveState.live.rawValue {
+                        newlyLiveCount += 1
+                    }
+                case .failure(let failure):
+                    let lastConfirmed = self.favoriteLastConfirmedAt[entry.oldKey]
+                    self.favoriteStatusFreshness[entry.oldKey] = .stale(
+                        reason: failure.kind,
+                        lastUpdatedAt: lastConfirmed
+                    )
+                }
+            }
+
+            if !successfulUpdates.isEmpty {
+                _ = self.applyScopedRoomUpdates(successfulUpdates, updatedAt: now)
+            }
+            self.lastRefreshNewlyLiveCount = newlyLiveCount
+            return newlyLiveCount
+        }
+        inFlightPluginRefreshes[trimmed] = task
+        return await task.value
+    }
+
+    @MainActor
+    private func applyScopedRoomUpdates(
+        _ updates: [(oldKey: String, identityKey: FavoriteIdentityKey, room: LiveModel)],
+        updatedAt: Date
+    ) -> [LiveModel] {
+        guard !updates.isEmpty else { return [] }
+        var updatedList = roomList
+        let indexByKey = Dictionary(
+            updatedList.indices.map { (favoriteKey(for: updatedList[$0]), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var identities = FavoriteIdentityIndex(updatedList)
+        var didModifyList = false
+        var keysChanged = false
+        var appliedRooms: [LiveModel] = []
+
+        for item in updates {
+            favoriteIdentityKeysByLiveType[item.room.liveType.rawValue] = item.identityKey
+            if let index = indexByKey[item.oldKey] {
+                let old = updatedList[index]
+                identities.remove(old)
+                let replacement = AppFavoriteModel.mergingRefreshIdentity(
+                    old: old,
+                    incoming: item.room,
+                    identityKey: item.identityKey,
+                    conflicts: identities.contains
+                )
+                identities.insert(replacement)
+                updatedList[index] = replacement
+                didModifyList = true
+                appliedRooms.append(replacement)
+
+                let newKey = AppFavoriteModel.favoriteUniqueKey(
+                    for: replacement,
+                    identityKey: item.identityKey
+                )
+                if newKey != item.oldKey {
+                    keysChanged = true
+                    refreshedRoomKeys?.remove(item.oldKey)
+                    refreshedRoomKeys?.insert(newKey)
+                }
+                favoriteLastConfirmedAt.removeValue(forKey: item.oldKey)
+                favoriteLastRefreshedAt.removeValue(forKey: item.oldKey)
+                favoriteStatusFreshness.removeValue(forKey: item.oldKey)
+                favoriteLastConfirmedAt[newKey] = updatedAt
+                favoriteLastRefreshedAt[newKey] = updatedAt
+                favoriteStatusFreshness[newKey] = .fresh(updatedAt: updatedAt)
+            } else {
+                favoriteLastConfirmedAt[item.oldKey] = updatedAt
+                favoriteLastRefreshedAt[item.oldKey] = updatedAt
+                favoriteStatusFreshness[item.oldKey] = .fresh(updatedAt: updatedAt)
+                appliedRooms.append(item.room)
+            }
+        }
+
+        if didModifyList {
+            applyRoomList(updatedList, membershipChanged: keysChanged)
+            schedulePatchPersistence()
+        }
+        return appliedRooms
     }
 
     /// 下拉刷新专用方法 - 不清空数据，保持 List 结构稳定
@@ -834,15 +1285,59 @@ public final class AppFavoriteModel {
         await refreshStatesAndApply(members: members, trigger: .manual)
     }
 
+    /// 判断自动触发的云端成员同步是否可复用近期成功结果，避免启动/切页阶段反复全量对账。
+    @MainActor
+    func shouldSkipAutomaticCloudMembershipSync(now: Date? = nil) -> Bool {
+        guard cloudKitReady,
+              syncStatus == .success,
+              !cloudReturnError,
+              lastCloudMembershipSyncEngineGeneration == syncEngine.generation,
+              let lastCompleted = lastCloudMembershipSyncCompletedAt else {
+            return false
+        }
+        let current = now ?? refreshNow()
+        return current.timeIntervalSince(lastCompleted) < Self.automaticCloudSyncCooldown
+    }
+
+    @MainActor
+    func recordCloudMembershipSyncSuccess(engineGeneration: UInt64, now: Date? = nil) {
+        lastCloudMembershipSyncCompletedAt = now ?? refreshNow()
+        lastCloudMembershipSyncEngineGeneration = engineGeneration
+    }
+
+    /// 全量对账仅在冷启动首次、显式手动刷新、引擎重启或距上次全量对账达到间隔（30 分钟）时执行。
+    @MainActor
+    func shouldRunFullReconcile(force: Bool, now: Date? = nil) -> Bool {
+        if force { return true }
+        guard lastFullReconcileEngineGeneration == syncEngine.generation,
+              let lastFullReconcileAt else {
+            return true
+        }
+        let current = now ?? refreshNow()
+        return current.timeIntervalSince(lastFullReconcileAt) >= Self.automaticFullReconcileInterval
+    }
+
+    @MainActor
+    func recordFullReconcileSuccess(engineGeneration: UInt64, now: Date? = nil) {
+        lastFullReconcileAt = now ?? refreshNow()
+        lastFullReconcileEngineGeneration = engineGeneration
+    }
+
     /// CloudKit 成员同步独立运行，不占用直播状态刷新前台预算。
     @MainActor
     private func beginCloudMembershipSync(force: Bool = false) {
-        if cloudMembershipTask != nil, !force { return }
+        if !force {
+            if cloudMembershipTask != nil { return }
+            if shouldSkipAutomaticCloudMembershipSync() { return }
+        }
         cloudMembershipTask?.cancel()
 
         let generation = UUID()
         cloudMembershipGeneration = generation
-        syncStatus = .syncing
+        let shouldShowSyncingIndicator = force || !cloudKitReady || syncStatus != .success
+        if shouldShowSyncingIndicator {
+            syncStatus = .syncing
+        }
         cloudReturnError = false
         cloudMembershipTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -857,8 +1352,11 @@ public final class AppFavoriteModel {
             let engineGeneration = self.syncEngine.generation
             await self.syncEngine.fetchChanges()
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
-            await self.syncEngine.fullReconcile()
-            guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
+            if self.shouldRunFullReconcile(force: force) {
+                await self.syncEngine.fullReconcile()
+                guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
+                self.recordFullReconcileSuccess(engineGeneration: engineGeneration)
+            }
 
             await self.reloadFromLocalAfterRemoteChange(expectedCloudGeneration: generation, expectedEngineGeneration: engineGeneration)
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
@@ -866,9 +1364,20 @@ public final class AppFavoriteModel {
             let finalState = await self.actor.getState()
             guard !Task.isCancelled, self.cloudMembershipGeneration == generation else { return }
             if self.syncEngine.hasConflictingAccount {
+                self.lastCloudMembershipSyncCompletedAt = nil
+                self.lastCloudMembershipSyncEngineGeneration = nil
+                self.lastFullReconcileAt = nil
+                self.lastFullReconcileEngineGeneration = nil
                 self.applyCloudState(isReady: false, message: "收藏属于其他 iCloud 账号，请切回原账号以继续同步")
             } else {
-                self.applyCloudState(isReady: finalState.0, message: finalState.1)
+                let completedAt = self.refreshNow()
+                self.applyCloudState(isReady: finalState.0, message: finalState.1, now: completedAt)
+                if finalState.0 {
+                    self.recordCloudMembershipSyncSuccess(engineGeneration: engineGeneration, now: completedAt)
+                } else {
+                    self.lastCloudMembershipSyncCompletedAt = nil
+                    self.lastCloudMembershipSyncEngineGeneration = nil
+                }
             }
             self.cloudMembershipTask = nil
         }

@@ -49,13 +49,25 @@ struct SearchView: View {
     @Environment(\.applicationCapabilities) private var capabilities
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var searchRequest = SearchRequestModel.makeLiveModel()
     @State private var selectedSearchPluginID: String?
     @State private var submittedStreamSearch: RoomSearchRequest?
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     @FocusState private var platformFieldFocused: Bool
     private var horizontalPadding: CGFloat { horizontalSizeClass == .regular ? 20 : 16 }
+    private enum KindChangeBehavior {
+        case normal
+        case preserveTextOnly
+        case preserveSearch
+    }
+
     @State private var selectedKind: RoomSearchKind
+    @State private var kindChangeBehavior: KindChangeBehavior = .normal
+    @State private var userOverrodeToKeyword = false
+    @State private var clipboardBannerChangeCount: Int?
+    private static var clipboardTracker = ClipboardPromptTracker()
+    private var historyStore: SearchHistoryStore { SearchHistoryStore.shared }
 
     private let platform: Platformdescription?
     private let catalog: IOSRoomSearchCatalog
@@ -199,14 +211,58 @@ struct SearchView: View {
         .navigationTitle(searchTitle)
         .navigationBarTitleDisplayMode(platform == nil ? .large : .inline)
         .onChange(of: viewModel.searchText) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                userOverrodeToKeyword = false
                 searchRequest.clear()
+                return
+            }
+            if let currentKind = activeSearchKind,
+               SearchShareInputDetector.shouldAutoSwitchToShare(
+                   newText: trimmed,
+                   currentKind: currentKind,
+                   supportedKinds: searchKinds,
+                   userOverrodeToKeyword: userOverrodeToKeyword,
+                   platforms: catalog.shares
+               ) {
+                kindChangeBehavior = .preserveTextOnly
+                selectedKind = .share
             }
         }
-        .onChange(of: activeSearchKind) { _, kind in
+        .onChange(of: activeSearchKind) { oldKind, kind in
+            let behavior = kindChangeBehavior
+            kindChangeBehavior = .normal
+            switch behavior {
+            case .preserveSearch:
+                if kind == nil { platformFieldFocused = false }
+                return
+            case .preserveTextOnly:
+                searchRequest.clear()
+                if kind == nil { platformFieldFocused = false }
+                return
+            case .normal:
+                break
+            }
+            if oldKind == .share, kind == .keyword,
+               !viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                userOverrodeToKeyword = true
+            }
             searchRequest.clear()
             if platform != nil { viewModel.searchText = "" }
             if kind == nil { platformFieldFocused = false }
+        }
+        .onAppear { inspectPasteboardForShareLink() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                inspectPasteboardForShareLink()
+            }
+        }
+        .onChange(of: searchKinds) { _, kinds in
+            if kinds.contains(.share) {
+                inspectPasteboardForShareLink()
+            } else {
+                clipboardBannerChangeCount = nil
+            }
         }
         .onChange(of: searchPlatformOptions) { _, options in
             guard let selectedSearchPluginID,
@@ -245,6 +301,13 @@ struct SearchView: View {
                         selection: searchPlatformSelection
                     )
                     .padding(.horizontal, horizontalPadding)
+                }
+                if let bannerChangeCount = clipboardBannerChangeCount, searchKinds.contains(.share) {
+                    clipboardShareBanner(changeCount: bannerChangeCount)
+                        .padding(.horizontal, horizontalPadding)
+                        .padding(.top, AppConstants.Spacing.xs)
+                        .padding(.bottom, AppConstants.Spacing.sm)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 Group {
@@ -287,17 +350,138 @@ struct SearchView: View {
         return String(localized: "输入名称或标题开始搜索。")
     }
 
+    private var visibleHistoryEntries: [SearchHistoryEntry] {
+        historyStore.entries(matching: searchKinds)
+    }
+
+    @ViewBuilder
+    private func clipboardShareBanner(changeCount: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "link.badge.plus")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("识别到剪贴板分享链接")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text("点击自动填入并解析直播间")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Button("填入解析") {
+                applyClipboardShareLink(changeCount: changeCount)
+            }
+            .font(.subheadline.weight(.medium))
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button {
+                dismissClipboardBanner(changeCount: changeCount)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭剪贴板提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     @ViewBuilder
     private func searchEmptyState() -> some View {
-        AppEmptyStateView(
-            icon: .search, tone: .accent, surface: .page,
-            title: String(localized: "搜索直播间"),
-            message: searchEmptyMessage
-        )
-        .verticalOpticalOffset(0)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            hideKeyboard()
+        let entries = visibleHistoryEntries
+        if entries.isEmpty {
+            AppEmptyStateView(
+                icon: .search, tone: .accent, surface: .page,
+                title: String(localized: "搜索直播间"),
+                message: searchEmptyMessage
+            )
+            .verticalOpticalOffset(0)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                hideKeyboard()
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("搜索历史")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("清空") {
+                            historyStore.clearAll()
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            HStack(spacing: 10) {
+                                Button {
+                                    applyHistoryEntry(entry)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: entry.kind == .share ? "link" : "clock")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 20)
+                                        Text(entry.query)
+                                            .font(.body)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 8)
+                                        if searchKinds.count > 1 && entry.kind == .share {
+                                            Text("链接")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    historyStore.remove(entry)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.tertiary)
+                                        .frame(width: 36, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("删除搜索记录")
+                            }
+                            .padding(.leading, 14)
+                            .padding(.trailing, 6)
+
+                            if index < entries.count - 1 {
+                                Divider()
+                                    .padding(.leading, 44)
+                            }
+                        }
+                    }
+                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, AppConstants.Spacing.sm)
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -450,6 +634,7 @@ struct SearchView: View {
         let input = viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
         hideKeyboard()
+        historyStore.record(query: input, kind: kind)
 
         // 直链可按私有标题或地址搜索，诊断不记录这类输入。
         let includesStreams = kind == .keyword && (pluginID.map(DirectStreamPlatformIdentity.isDirectStream) ?? capabilities.hasDirectStreams)
@@ -481,6 +666,71 @@ struct SearchView: View {
         }
 
         performSearch()
+    }
+
+    private func applyHistoryEntry(_ entry: SearchHistoryEntry) {
+        if searchKinds.contains(entry.kind), selectedKind != entry.kind {
+            kindChangeBehavior = .preserveSearch
+            selectedKind = entry.kind
+        }
+        userOverrodeToKeyword = entry.kind == .keyword
+        viewModel.searchText = entry.query
+        performSearch()
+    }
+
+    private func inspectPasteboardForShareLink() {
+        guard searchKinds.contains(.share) else {
+            clipboardBannerChangeCount = nil
+            return
+        }
+        let pasteboard = UIPasteboard.general
+        let changeCount = pasteboard.changeCount
+        guard Self.clipboardTracker.shouldPrompt(changeCount: changeCount) else {
+            if clipboardBannerChangeCount != changeCount {
+                clipboardBannerChangeCount = nil
+            }
+            return
+        }
+        guard pasteboard.hasStrings else {
+            clipboardBannerChangeCount = nil
+            return
+        }
+        // 使用 detectPatterns 避免进入搜索页时触发系统剪贴板权限弹窗。
+        pasteboard.detectPatterns(for: [.probableWebURL]) { result in
+            let hasURL: Bool
+            switch result {
+            case .success(let patterns):
+                hasURL = patterns.contains(.probableWebURL)
+            case .failure:
+                hasURL = false
+            }
+            Task { @MainActor in
+                guard UIPasteboard.general.changeCount == changeCount,
+                      Self.clipboardTracker.shouldPrompt(changeCount: changeCount) else {
+                    return
+                }
+                clipboardBannerChangeCount = hasURL ? changeCount : nil
+            }
+        }
+    }
+
+    private func applyClipboardShareLink(changeCount: Int) {
+        clipboardBannerChangeCount = nil
+        let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        Self.clipboardTracker.markHandled(changeCount: changeCount, content: pasted.isEmpty ? nil : pasted)
+        guard !pasted.isEmpty else { return }
+        userOverrodeToKeyword = false
+        if searchKinds.contains(.share), selectedKind != .share {
+            kindChangeBehavior = .preserveSearch
+            selectedKind = .share
+        }
+        viewModel.searchText = pasted
+        performSearch()
+    }
+
+    private func dismissClipboardBanner(changeCount: Int) {
+        Self.clipboardTracker.markHandled(changeCount: changeCount)
+        clipboardBannerChangeCount = nil
     }
 
     private func hideKeyboard() {

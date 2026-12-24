@@ -24,28 +24,48 @@ public enum RoomListDisplayPhase: Equatable, Sendable {
 @MainActor
 @Observable
 public final class CategoryRoomListModel {
+    public static let defaultCacheCooldown: TimeInterval = 180
+
     public private(set) var rooms: [LiveModel] = []
     public private(set) var isLoading = false
     public private(set) var isLoadingMore = false
     public private(set) var hasMore = true
     public private(set) var hasResolved = false
+    public private(set) var lastRefreshedAt: Date?
     public private(set) var error: (any Error)?
 
     public var phase: RoomListDisplayPhase {
         RoomListDisplayPhase.resolve(hasRooms: !rooms.isEmpty, hasResolved: hasResolved, hasError: error != nil)
     }
 
+    public var isCacheFresh: Bool {
+        guard hasResolved, error == nil, let lastRefreshedAt else { return false }
+        return now().timeIntervalSince(lastRefreshedAt) < cacheCooldown
+    }
+
     @ObservationIgnored private var lastSuccessfulPage = 0
+    @ObservationIgnored private let cacheCooldown: TimeInterval
+    @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let fetch: @MainActor (Int) async throws -> [LiveModel]
 
-    public init(fetch: @escaping @MainActor (Int) async throws -> [LiveModel]) {
+    public init(
+        cacheCooldown: TimeInterval = CategoryRoomListModel.defaultCacheCooldown,
+        now: @escaping @MainActor () -> Date = Date.init,
+        fetch: @escaping @MainActor (Int) async throws -> [LiveModel]
+    ) {
+        self.cacheCooldown = cacheCooldown
+        self.now = now
         self.fetch = fetch
     }
 
     /// `refresh` keeps the current rooms until the new page arrives. Pagination
     /// appends. Cancellation leaves the previous phase untouched.
-    public func load(refresh: Bool = true) async {
+    /// Pass `force: false` (or call `loadIfNeeded()`) to honor the 3-minute memory cache cooldown.
+    public func load(refresh: Bool = true, force: Bool = true) async {
         guard !isLoading, !Task.isCancelled, refresh || hasMore else { return }
+        if refresh && !force && isCacheFresh {
+            return
+        }
         let requestedPage = refresh ? 1 : lastSuccessfulPage + 1
         isLoading = true
         isLoadingMore = !refresh && !rooms.isEmpty
@@ -63,6 +83,7 @@ public final class CategoryRoomListModel {
             if refresh {
                 rooms = fetched.removingDuplicates()
                 lastSuccessfulPage = 1
+                lastRefreshedAt = now()
             } else {
                 rooms = rooms.appendingUnique(contentsOf: fetched)
                 lastSuccessfulPage = requestedPage
@@ -72,6 +93,10 @@ public final class CategoryRoomListModel {
             guard !isRequestCancellation(error) else { return }
             self.error = error
         }
+    }
+
+    public func loadIfNeeded() async {
+        await load(refresh: true, force: false)
     }
 
     public func loadMore() async {

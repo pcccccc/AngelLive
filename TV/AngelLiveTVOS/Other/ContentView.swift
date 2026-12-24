@@ -32,6 +32,8 @@ struct ContentView: View {
     @State private var updateToastTitle = ""
     @State private var updateToastSuccess = true
     @State private var hasLoadedTopShelfFavorites = false
+    @State private var lastTopShelfSyncAt: Date?
+    private static let topShelfSyncCooldown: TimeInterval = 300
     private let updateToastOptions = SimpleToastOptions(alignment: .topTrailing, hideAfter: 2.0)
 
     private var capabilities: ApplicationCapabilities { appViewModel.capabilities }
@@ -107,7 +109,11 @@ struct ContentView: View {
                 NotificationCenter.default.publisher(for: .directStreamsDidChange)
                     .merge(with: NotificationCenter.default.publisher(for: .playlistInstancesDidChange))
                     .receive(on: RunLoop.main)
-            ) { _ in
+            ) { notification in
+                if notification.name == .directStreamsDidChange,
+                   (notification.userInfo?[Notification.Name.directStreamCatalogChangedKey] as? Bool) == false {
+                    return
+                }
                 nativeSourceRevision &+= 1
             }
             .task(id: shouldRunStartupUpdater, priority: .utility) {
@@ -192,8 +198,9 @@ struct ContentView: View {
         if platforms.platformInfo != catalog.platforms {
             platforms.platformInfo = catalog.platforms
         }
-        if appViewModel.favoriteViewModel.updateFavoriteRefreshCatalog(catalog.installedPlugins) {
-            await appViewModel.favoriteViewModel.syncWithActor()
+        if appViewModel.favoriteViewModel.updateFavoriteRefreshCatalog(catalog.installedPlugins),
+           appViewModel.favoriteViewModel.shouldSync(reason: .catalogChanged) {
+            await appViewModel.favoriteViewModel.syncWithActor(reason: .catalogChanged)
         }
     }
 
@@ -273,8 +280,15 @@ struct ContentView: View {
             TopShelfManager.publish(favorites: favorites.roomList)
         }
 
-        await favorites.syncWithActor()
-        guard !Task.isCancelled, scenePhase == .active else { return }
+        let cooldownElapsed = lastTopShelfSyncAt.map {
+            Date().timeIntervalSince($0) >= Self.topShelfSyncCooldown
+        } ?? true
+        let syncReason: FavoriteAutoRefreshReason = hasLoadedTopShelfFavorites ? .foregroundReturn : .coldStart
+        if cooldownElapsed, favorites.shouldSync(reason: syncReason) {
+            await favorites.syncWithActor(reason: syncReason)
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            lastTopShelfSyncAt = Date()
+        }
         hasLoadedTopShelfFavorites = true
         TopShelfManager.publish(favorites: favorites.roomList)
     }

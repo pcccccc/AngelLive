@@ -197,17 +197,17 @@ struct FavoriteRefreshSessionTests {
         }
         let handle = await session.start(members: rooms, trigger: .automatic)
         let collector = Task { await collectEvents(handle.events) }
-        await harness.waitUntilStarted(20)
+        await harness.waitUntilStarted(8)
 
-        #expect(await harness.maximumActive == 20)
-        #expect(await harness.maximumActivePerPlugin.values.allSatisfy { $0 == 5 })
-        #expect(await harness.totalCalls == 20)
+        #expect(await harness.maximumActive == 8)
+        #expect(await harness.maximumActivePerPlugin.values.allSatisfy { $0 == 2 })
+        #expect(await harness.totalCalls == 8)
 
         await harness.releaseAll()
         _ = await collector.value
         #expect(await harness.totalCalls == 160)
-        #expect(await harness.maximumActive <= 20)
-        #expect(await harness.maximumActivePerPlugin.values.allSatisfy { $0 <= 5 })
+        #expect(await harness.maximumActive <= 8)
+        #expect(await harness.maximumActivePerPlugin.values.allSatisfy { $0 <= 2 })
     }
 
     @Test("large refresh resolves plugin metadata once and buckets progress events")

@@ -6,6 +6,7 @@
 //  Supported by AI助手Claude
 //
 
+import AppKit
 import SwiftUI
 import AngelLiveCore
 import AngelLiveDependencies
@@ -32,9 +33,21 @@ struct SearchView: View {
     @FocusState private var searchFieldFocused: Bool
     @State private var searchRequest = SearchRequestModel.makeLiveModel()
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
+    private enum KindChangeBehavior {
+        case normal
+        case preserveTextOnly
+        case preserveSearch
+    }
+
     @State private var searchKind: RoomSearchKind
     @State private var availableSearchKinds: [RoomSearchKind]?
+    @State private var availableShareRules: [ManifestShareResolve] = []
     @State private var nativeRevision: UInt = 0
+    @State private var kindChangeBehavior: KindChangeBehavior = .normal
+    @State private var userOverrodeToKeyword = false
+    @State private var clipboardSuggestion: (changeCount: Int, text: String)?
+    private static var clipboardTracker = ClipboardPromptTracker()
+    private var historyStore: SearchHistoryStore { SearchHistoryStore.shared }
     private let platform: Platformdescription?
 
     private var searchKinds: [RoomSearchKind] { availableSearchKinds ?? [] }
@@ -45,13 +58,21 @@ struct SearchView: View {
     }
 
     @concurrent
-    private static func availableKinds(installedPluginIDs: [String], platformID: String?) async -> [RoomSearchKind] {
+    private static func loadSearchCapabilities(
+        installedPluginIDs: [String],
+        platformID: String?
+    ) async -> (kinds: [RoomSearchKind], shareRules: [ManifestShareResolve]) {
         let sources = SandboxPluginCatalog.availablePlatforms(installedPluginIds: installedPluginIDs)
         var kinds = Set<RoomSearchKind>()
+        var rules: [ManifestShareResolve] = []
         for source in sources where platformID == nil || source.pluginId == platformID {
-            kinds.formUnion(RoomSearchKind.platformOptions(for: source.liveType))
+            let options = RoomSearchKind.platformOptions(for: source.liveType)
+            kinds.formUnion(options)
+            if options.contains(.share), let rule = source.shareResolve {
+                rules.append(rule)
+            }
         }
-        return [.share, .keyword].filter(kinds.contains)
+        return ([.share, .keyword].filter(kinds.contains), rules)
     }
 
     private func invalidateNativeResults() {
@@ -80,9 +101,22 @@ struct SearchView: View {
         }
         .navigationTitle(platform.map { "在\($0.title)中搜索" } ?? "搜索")
         .onChange(of: viewModel.searchText) { _, newValue in
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             // 当搜索框清空时，恢复到初始状态
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if trimmed.isEmpty {
+                userOverrodeToKeyword = false
                 searchRequest.clear()
+                return
+            }
+            if SearchShareInputDetector.shouldAutoSwitchToShare(
+                newText: trimmed,
+                currentKind: searchKind,
+                supportedKinds: searchKinds,
+                userOverrodeToKeyword: userOverrodeToKeyword,
+                shareResolveRules: availableShareRules
+            ) {
+                kindChangeBehavior = .preserveTextOnly
+                searchKind = .share
             }
         }
         .onChange(of: pluginAvailability.installedPluginIds) { previous, installedIDs in
@@ -105,21 +139,41 @@ struct SearchView: View {
             invalidateNativeResults()
         }
         .task(id: pluginAvailability.catalogRevision &+ nativeRevision) {
-            let kinds = await Self.availableKinds(
+            let loaded = await Self.loadSearchCapabilities(
                 installedPluginIDs: pluginAvailability.installedPluginIds, platformID: platform?.pluginId
             )
             guard !Task.isCancelled else { return }
-            if kinds != availableSearchKinds {
+            availableShareRules = loaded.shareRules
+            if loaded.kinds != availableSearchKinds {
                 searchRequest.clear()
-                availableSearchKinds = kinds
+                availableSearchKinds = loaded.kinds
             }
-            if !kinds.contains(searchKind), let replacement = kinds.first {
+            if !loaded.kinds.contains(searchKind), let replacement = loaded.kinds.first {
                 searchKind = replacement
             }
+            inspectPasteboardForShareLink()
         }
-        .onChange(of: searchKind) { _, _ in
+        .onChange(of: searchKind) { oldKind, newKind in
+            let behavior = kindChangeBehavior
+            kindChangeBehavior = .normal
+            switch behavior {
+            case .preserveSearch:
+                return
+            case .preserveTextOnly:
+                searchRequest.clear()
+                return
+            case .normal:
+                break
+            }
+            if oldKind == .share, newKind == .keyword, !searchInput.isEmpty {
+                userOverrodeToKeyword = true
+            }
             searchRequest.clear()
             if platform != nil { viewModel.searchText = "" }
+        }
+        .onAppear { inspectPasteboardForShareLink() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            inspectPasteboardForShareLink()
         }
         .onDisappear { searchRequest.cancel() }
         .sheet(item: $authenticationRecoveryRequest) { request in
@@ -145,7 +199,13 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
-                .padding(.bottom, 20)
+                .padding(.bottom, clipboardSuggestion == nil ? 20 : 10)
+
+                if let suggestion = clipboardSuggestion, searchKinds.contains(.share) {
+                    clipboardShareBanner(changeCount: suggestion.changeCount, text: suggestion.text)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 12)
+                }
 
                 // 搜索结果
                 Group {
@@ -211,14 +271,133 @@ struct SearchView: View {
         isShareSearch ? "输入链接、分享口令或房间号…" : "输入名称或标题…"
     }
 
+    private var visibleHistoryEntries: [SearchHistoryEntry] {
+        historyStore.entries(matching: searchKinds)
+    }
+
+    @ViewBuilder
+    private func clipboardShareBanner(changeCount: Int, text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "link.badge.plus")
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("识别到剪贴板分享链接")
+                    .font(.subheadline.weight(.medium))
+                Text(SearchShareInputDetector.previewText(for: text))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 12)
+
+            Button("填入并解析") {
+                applyClipboardShareLink(changeCount: changeCount, text: text)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button {
+                dismissClipboardBanner(changeCount: changeCount, text: text)
+            } label: {
+                Image(systemName: "xmark")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("忽略")
+            .accessibilityLabel("关闭剪贴板提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
     @ViewBuilder
     private func searchEmptyState() -> some View {
-        ErrorView.empty(
-            title: isShareSearch ? "解析分享链接或口令" : "搜索内容",
-            message: searchEmptyMessage,
-            symbolName: isShareSearch ? "link" : "magnifyingglass.circle",
-            tint: .secondary
-        )
+        let entries = visibleHistoryEntries
+        if entries.isEmpty {
+            ErrorView.empty(
+                title: isShareSearch ? "解析分享链接或口令" : "搜索内容",
+                message: searchEmptyMessage,
+                symbolName: isShareSearch ? "link" : "magnifyingglass.circle",
+                tint: .secondary
+            )
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("搜索历史")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("清空") {
+                            historyStore.clearAll()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            HStack(spacing: 10) {
+                                Button {
+                                    applyHistoryEntry(entry)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: entry.kind == .share ? "link" : "clock")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 18)
+                                        Text(entry.query)
+                                            .font(.body)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 8)
+                                        if searchKinds.count > 1 && entry.kind == .share {
+                                            Text("链接/口令")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .padding(.vertical, 8)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    historyStore.remove(entry)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                        .frame(width: 24, height: 24)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("删除记录")
+                                .accessibilityLabel("删除搜索记录")
+                            }
+                            .padding(.horizontal, 12)
+
+                            if index < entries.count - 1 {
+                                Divider()
+                                    .padding(.leading, 38)
+                            }
+                        }
+                    }
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .frame(maxWidth: 680, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity)
+            }
+        }
     }
 
     private var searchEmptyMessage: String {
@@ -337,11 +516,67 @@ struct SearchView: View {
         guard !input.isEmpty else { return }
 
         guard searchKinds.contains(searchKind) else { return }
+        historyStore.record(query: input, kind: searchKind)
         searchRequest.submit(
             input: input,
             kind: searchKind,
             pluginID: platform?.pluginId
         )
+    }
+
+    private func applyHistoryEntry(_ entry: SearchHistoryEntry) {
+        if searchKinds.contains(entry.kind), searchKind != entry.kind {
+            kindChangeBehavior = .preserveSearch
+            searchKind = entry.kind
+        }
+        userOverrodeToKeyword = entry.kind == .keyword
+        viewModel.searchText = entry.query
+        performSearch()
+    }
+
+    private func inspectPasteboardForShareLink() {
+        guard searchKinds.contains(.share) else {
+            clipboardSuggestion = nil
+            return
+        }
+        let pasteboard = NSPasteboard.general
+        let changeCount = pasteboard.changeCount
+        guard Self.clipboardTracker.shouldPrompt(changeCount: changeCount) else {
+            if clipboardSuggestion?.changeCount != changeCount {
+                clipboardSuggestion = nil
+            }
+            return
+        }
+        guard let raw = pasteboard.string(forType: .string) else {
+            clipboardSuggestion = nil
+            return
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != searchInput,
+              Self.clipboardTracker.shouldPrompt(changeCount: changeCount, content: trimmed),
+              SearchShareInputDetector.isLikelyShareInput(trimmed, shareResolveRules: availableShareRules) else {
+            clipboardSuggestion = nil
+            return
+        }
+        clipboardSuggestion = (changeCount, trimmed)
+    }
+
+    private func applyClipboardShareLink(changeCount: Int, text: String) {
+        Self.clipboardTracker.markHandled(changeCount: changeCount, content: text)
+        clipboardSuggestion = nil
+        userOverrodeToKeyword = false
+        if searchKinds.contains(.share), searchKind != .share {
+            kindChangeBehavior = .preserveSearch
+            searchKind = .share
+        }
+        viewModel.searchText = text
+        performSearch()
+    }
+
+    private func dismissClipboardBanner(changeCount: Int, text: String) {
+        Self.clipboardTracker.markHandled(changeCount: changeCount, content: text)
+        clipboardSuggestion = nil
     }
 }
 

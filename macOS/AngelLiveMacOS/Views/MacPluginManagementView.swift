@@ -117,7 +117,7 @@ struct MacPluginManagementView: View {
                 lastChecked: lastChecked, preparationError: preparationError,
                 installedIDs: installedIDs, retryUpdateIDs: retryUpdateIDs, update: { update(updates) },
                 retry: retry, check: check, stop: stop,
-                reloadCatalog: reloadCatalog, commitPending: commitPending
+                reloadCatalog: { await reloadCatalog(force: true) }, commitPending: commitPending
             )
             HSplitView {
                 MacPluginSidebar(
@@ -328,7 +328,7 @@ struct MacPluginManagementView: View {
                 defer { operationTask = nil }
                 guard await commitPending(), !Task.isCancelled else { return }
                 preparationError = nil
-                await manager.fetchAllSourceIndexes()
+                await manager.fetchAllSourceIndexes(force: true)
                 guard !Task.isCancelled else { return }
                 guard ids.allSatisfy({ id in manager.remotePlugins.contains { $0.id == id } }) else {
                     pendingPreparationIDs = ids
@@ -357,12 +357,12 @@ struct MacPluginManagementView: View {
         manager.updateBatch.clearResult()
         manager.installBatch.clearResult()
         refreshTask?.cancel()
-        refreshTask = Task { await reloadCatalog(); refreshTask = nil }
+        refreshTask = Task { await reloadCatalog(force: true); refreshTask = nil }
     }
 
-    private func reloadCatalog() async {
+    private func reloadCatalog(force: Bool = false) async {
         guard !manager.isManagementBusy else { return }
-        await manager.fetchAllSourceIndexes()
+        await manager.fetchAllSourceIndexes(force: force)
         guard !Task.isCancelled else { return }
         lastChecked = Date()
     }

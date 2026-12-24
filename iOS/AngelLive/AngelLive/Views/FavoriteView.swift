@@ -17,13 +17,10 @@ struct FavoriteView: View {
     let embeddedInNavigationStack: Bool
     @State private var searchText = ""
     @State private var showsCloudSyncDetails = false
-    @State private var refreshState = LiquidRefreshState()
     /// 共享导航状态 - 在 PiP 背景/前台切换时保持稳定
     @State private var navigationState = LiveRoomNavigationState()
     /// 共享命名空间 - 用于 zoom 过渡动画
     @Namespace private var roomTransitionNamespace
-    private static var lastLeaveTimestamp: Date?
-    private static let syncCooldown: TimeInterval = 180
 
     init(embeddedInNavigationStack: Bool = false) {
         self.embeddedInNavigationStack = embeddedInNavigationStack
@@ -31,20 +28,9 @@ struct FavoriteView: View {
 
     var body: some View {
         playerPresentation
-            .overlay(alignment: .top) {
-                LiquidRefreshIndicator(
-                    state: refreshState,
-                    isStatusRefreshing: viewModel.isFavoriteStatusRefreshing,
-                    accessibilityTitle: "正在刷新收藏"
-                )
-            }
             .searchable(text: $searchText, prompt: "搜索主播名或房间标题")
             .task {
                 await loadIfNeeded()
-            }
-            .onDisappear {
-                FavoriteView.lastLeaveTimestamp = Date()
-                refreshState.updatePullDistance(0)
             }
     }
 
@@ -65,20 +51,18 @@ struct FavoriteView: View {
         }
     }
 
-    /// 收藏列表主体(UIKit 集合视图包装 + 安全区域/大标题处理),iOS 17/18 共用。
+    /// 收藏列表主体(UIKit 集合视图包装 + 安全区域/大标题处理),iOS 17/18/26 共用。
     private var favoriteList: some View {
         FavoriteListViewControllerWrapper(
             searchText: searchText,
             navigationState: navigationState,
-            namespace: roomTransitionNamespace,
-            onPullDistanceChange: refreshState.updatePullDistance,
-            onRefreshChange: refreshState.setRefreshing
+            namespace: roomTransitionNamespace
         )
         // 安全区域处理 - 同时支持 TabBar 透视和大标题动画
         .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 0) }
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 0) }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
-        // Preserve the original large-title collapse behavior.
+        // 严格保留原生大标题结构与折叠行为，不加自定义副标题与横幅。
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -93,6 +77,7 @@ struct FavoriteView: View {
                     .accessibilityLabel("云同步暂不可用")
                     .accessibilityHint("本地收藏仍可使用，查看同步说明")
                 }
+                FavoriteRefreshToolbarButton(viewModel: viewModel)
                 LiveRoomDensityToolbarMenu()
             }
         }
@@ -132,20 +117,44 @@ struct FavoriteView: View {
 
     @MainActor
     private func loadIfNeeded() async {
-        if shouldSkipSyncAfterReturn() {
-            return
-        }
-        if viewModel.shouldSync() {
-            await viewModel.syncWithActor()
+        if viewModel.shouldSync(reason: .pageAppear) {
+            await viewModel.syncWithActor(reason: .pageAppear)
         }
     }
+}
 
-    private func shouldSkipSyncAfterReturn() -> Bool {
-        guard let lastLeave = FavoriteView.lastLeaveTimestamp else {
-            return false
+/// 收藏页导航栏原生刷新按钮：与密度菜单同属 topBarTrailing 组，iOS 26 自动融合进同一 Liquid Glass 胶囊。
+/// 平衡档且数据陈旧（≥ 5 分钟）时仅在图标右上角点亮 6pt 主强调色微点，点击立即手动刷新。
+private struct FavoriteRefreshToolbarButton: View {
+    let viewModel: AppFavoriteModel
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let showsStaleDot = viewModel.shouldShowStaleRefreshIndicator(at: context.date)
+            Button {
+                Task { await viewModel.pullToRefresh() }
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
+                    if showsStaleDot {
+                        Circle()
+                            .fill(AppConstants.Colors.accent)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 2, y: -2)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .disabled(viewModel.isFavoriteStatusRefreshing || viewModel.isLoading)
+            .accessibilityLabel("刷新收藏")
+            .accessibilityValue(
+                viewModel.isFavoriteStatusRefreshing
+                    ? "正在刷新"
+                    : (showsStaleDot ? "数据已超过 5 分钟，轻点刷新" : (viewModel.relativeLastRefreshText(at: context.date) ?? ""))
+            )
+            .accessibilityIdentifier("favorite.toolbar.refresh")
         }
-        let timeSinceLeave = Date().timeIntervalSince(lastLeave)
-        return timeSinceLeave < FavoriteView.syncCooldown
     }
 }
 

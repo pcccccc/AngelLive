@@ -176,7 +176,7 @@ struct ContentView: View {
                     }
 
                     Tab(value: TabSelection.favorite) {
-                        FavoriteView()
+                        FavoriteView(isSelected: currentTab == .favorite)
                     } label: {
                         Label("收藏", systemImage: "heart.fill")
                     }
@@ -344,38 +344,24 @@ struct ContentView: View {
             if !canRestore { showPluginSyncPrompt = false }
         }
         .task(id: pluginAvailability.hasCheckedAvailability && capabilities.supportsPluginSilentUpdates, priority: .utility) {
-            let availability = pluginAvailability
-            let manager = pluginSourceManager
-            guard availability.hasCheckedAvailability, capabilities.supportsPluginSilentUpdates, !manager.sourceURLs.isEmpty else { return }
-
-            // 让首页和收藏先渲染，再检查插件更新。
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled, capabilities.supportsPluginSilentUpdates, !manager.sourceURLs.isEmpty else { return }
-            await manager.refreshAvailableUpdates()
-            guard !Task.isCancelled, capabilities.supportsPluginSilentUpdates, !manager.isManagementBusy else { return }
-
-            let updatableIds = availability.installedPluginIds.filter { manager.canAttemptSilentUpdate(for: $0) }
-            guard !updatableIds.isEmpty else { return }
-            toastManager.show(
-                icon: "arrow.triangle.2.circlepath",
-                message: "有 \(updatableIds.count) 个插件需要更新，正在更新..."
+            guard capabilities.supportsPluginSilentUpdates else { return }
+            await PluginSilentStartupUpdater.run(
+                availability: pluginAvailability,
+                manager: pluginSourceManager,
+                onStart: { count in
+                    toastManager.show(
+                        icon: "arrow.triangle.2.circlepath",
+                        message: "有 \(count) 个插件需要更新，正在更新..."
+                    )
+                },
+                onSuccess: { count in
+                    toastManager.show(
+                        icon: "checkmark.circle.fill",
+                        message: "\(count) 个插件已更新完成",
+                        type: .success
+                    )
+                }
             )
-            let successCount = await manager.updateAllPlugins(
-                pluginIds: updatableIds, allowInteractiveConsent: false
-            )
-            let succeededIds = manager.updateBatch.succeededPluginIds
-            let failedIds = manager.updateBatch.failedPluginIds
-            if failedIds.isEmpty { manager.updateBatch.clearResult() }
-
-            if !succeededIds.isEmpty {
-                await availability.refreshAfterPluginUpdates(updatedPluginIds: succeededIds)
-                guard !Task.isCancelled else { return }
-                toastManager.show(
-                    icon: "checkmark.circle.fill",
-                    message: "\(successCount) 个插件已更新完成",
-                    type: .success
-                )
-            }
         }
         .alert("从 iCloud 恢复订阅源", isPresented: $showPluginSyncPrompt) {
             Button("恢复并安装") {
@@ -424,7 +410,8 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .playlistInstancesDidChange)) { _ in
             nativeCatalogRevision &+= 1
         }
-        .onReceive(NotificationCenter.default.publisher(for: .directStreamsDidChange)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .directStreamsDidChange)) { notification in
+            guard (notification.userInfo?[Notification.Name.directStreamCatalogChangedKey] as? Bool) ?? true else { return }
             nativeCatalogRevision &+= 1
         }
         .task(id: catalogRevision) {
@@ -460,8 +447,11 @@ struct ContentView: View {
             selectedTab = currentTab
         }
 
-        if (firstLoad || catalogChanged) && favoriteViewModel.shouldSync() {
-            await favoriteViewModel.syncWithActor()
+        if firstLoad || catalogChanged {
+            let reason: FavoriteAutoRefreshReason = firstLoad ? .coldStart : .catalogChanged
+            if favoriteViewModel.shouldSync(reason: reason) {
+                await favoriteViewModel.syncWithActor(reason: reason)
+            }
         }
     }
 
@@ -556,7 +546,7 @@ struct PlatformDetailTab: View {
 
     var body: some View {
         if let viewModel {
-            PlatformDetailView()
+            PlatformDetailView(isSelected: isSelected)
                 .environment(viewModel)
         } else {
             Color.clear.task(id: isSelected) {

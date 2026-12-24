@@ -198,34 +198,50 @@ public actor PlatformAppearanceSyncService {
         isEnabled: { syncEnabled && PlatformCredentialSyncService.iCloudSyncSettingEnabled }
     )
 
+    private enum SyncTrigger {
+        case explicit
+        case localChange
+        case foreground
+    }
+
     private let store: PlatformAppearanceStore
     private let assets: PlatformAppearanceAssetCache
     private let cloud: any PlatformAppearanceCloudStoring
     private let status: PlatformAppearanceSyncStatus?
     private let isEnabled: @Sendable () -> Bool
+    private let now: @Sendable () -> Date
+    private let foregroundCooldown: TimeInterval
+    private let notificationCenter: NotificationCenter
     private var syncAvailable: Bool
     private var configuredEnabled = false
     private var observers: [any NSObjectProtocol] = []
     private var running: Task<Outcome, Never>?
     private var pending = false
+    private var lastSuccessfulSyncAt: Date?
     private var localChangeTask: Task<Void, Never>?
     private var lastOrphanCleanup: Date?
 
     init(store: PlatformAppearanceStore, assets: PlatformAppearanceAssetCache, cloud: any PlatformAppearanceCloudStoring,
          status: PlatformAppearanceSyncStatus? = nil, syncAvailable: Bool = true,
-         isEnabled: @escaping @Sendable () -> Bool) {
+         isEnabled: @escaping @Sendable () -> Bool,
+         notificationCenter: NotificationCenter = .default,
+         now: @escaping @Sendable () -> Date = Date.init,
+         foregroundCooldown: TimeInterval = 30) {
         self.store = store
         self.assets = assets
         self.cloud = cloud
         self.status = status
         self.syncAvailable = syncAvailable
         self.isEnabled = isEnabled
+        self.notificationCenter = notificationCenter
+        self.now = now
+        self.foregroundCooldown = foregroundCooldown
     }
 
     public func start() {
         guard observers.isEmpty else { return }
         configuredEnabled = isEnabled()
-        let center = NotificationCenter.default
+        let center = notificationCenter
         observers.append(center.addObserver(forName: .platformAppearanceDidChange, object: nil, queue: nil) { [weak self, store] notification in
             guard notification.object as? PlatformAppearanceStore === store,
                   notification.userInfo?[PlatformAppearanceStore.changeSourceKey] as? String
@@ -240,10 +256,10 @@ public actor PlatformAppearanceSyncService {
         })
         for name in ["UIApplicationDidBecomeActiveNotification", "NSApplicationDidBecomeActiveNotification"] {
             observers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak self] _ in
-                Task { await self?.sync() }
+                Task { await self?.sync(trigger: .foreground) }
             })
         }
-        if syncAvailable { Task { await sync() } }
+        if syncAvailable { Task { await sync(trigger: .foreground) } }
     }
 
     /// Controls appearance sync only. A unified host can enable it for native
@@ -253,7 +269,7 @@ public actor PlatformAppearanceSyncService {
         guard !Task.isCancelled, available != syncAvailable else { return }
         syncAvailable = available
         if available {
-            await sync()
+            await sync(trigger: .foreground)
         } else {
             pause()
         }
@@ -261,10 +277,22 @@ public actor PlatformAppearanceSyncService {
 
     @discardableResult
     public func sync() async -> Outcome {
+        await sync(trigger: .explicit)
+    }
+
+    @discardableResult
+    private func sync(trigger: SyncTrigger) async -> Outcome {
         guard syncAvailable, isEnabled() else { return .disabled }
         if let running {
-            pending = true
+            if trigger != .foreground {
+                pending = true
+            }
             return await running.value
+        }
+        if trigger == .foreground,
+           let lastSuccessfulSyncAt,
+           now().timeIntervalSince(lastSuccessfulSyncAt) < foregroundCooldown {
+            return .synced
         }
         let task = Task { await runUntilIdle() }
         running = task
@@ -278,6 +306,9 @@ public actor PlatformAppearanceSyncService {
             pending = false
             result = await performSync()
         } while pending && !Task.isCancelled
+        if result == .synced {
+            lastSuccessfulSyncAt = now()
+        }
         await MainActor.run {
             status?.isSyncing = false
             status?.outcome = result
@@ -285,7 +316,7 @@ public actor PlatformAppearanceSyncService {
         }
         running = nil
         if pending {
-            Task { await sync() }
+            Task { await sync(trigger: .localChange) }
         }
         return result
     }
@@ -296,7 +327,7 @@ public actor PlatformAppearanceSyncService {
         localChangeTask = Task {
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
             await cleanOrphansIfNeeded()
-            await sync()
+            await sync(trigger: .localChange)
         }
     }
 
@@ -305,7 +336,8 @@ public actor PlatformAppearanceSyncService {
         guard enabled != configuredEnabled else { return }
         configuredEnabled = enabled
         if enabled {
-            await sync()
+            lastSuccessfulSyncAt = nil
+            await sync(trigger: .explicit)
         } else {
             pause()
         }
@@ -313,8 +345,9 @@ public actor PlatformAppearanceSyncService {
 
     private func accountChanged() async {
         pause()
+        lastSuccessfulSyncAt = nil
         await MainActor.run { status?.lastSuccessfulSync = nil }
-        await sync()
+        await sync(trigger: .explicit)
     }
 
     private func pause() {

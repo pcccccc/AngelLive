@@ -13,10 +13,11 @@ import os
 
 public extension Notification.Name {
     static let directStreamsDidChange = Notification.Name("AngelLive.DirectStreamsDidChange")
+    static let directStreamCatalogChangedKey = "catalogChanged"
 }
 
-private struct BookmarkChange: Codable {
-    enum State: String, Codable {
+private struct BookmarkChange: Codable, Equatable {
+    enum State: String, Codable, Equatable {
         case localOnly, pending, uploaded
     }
 
@@ -61,6 +62,7 @@ private final class BookmarkJournal {
     var protectedDuringFetch = Set<String>()
     var isLoading = false
     var syncError: String?
+    var lastCloudSyncSuccessAt: Date?
 
     nonisolated init(cache: Any?, cloud: any StreamBookmarkCloud) {
         self.cloud = cloud
@@ -90,18 +92,21 @@ public final class StreamBookmarkService: Observable {
     ))
     nonisolated private let journal: BookmarkJournal
     private var injectedDefaults: UserDefaults?
+    private let now: @Sendable () -> Date
 
     nonisolated public convenience init() {
         self.init(journal: Self.shared.journal)
     }
 
-    nonisolated private init(journal: BookmarkJournal) {
+    nonisolated private init(journal: BookmarkJournal, now: @escaping @Sendable () -> Date = Date.init) {
         self.journal = journal
+        self.now = now
     }
 
-    init(defaults: UserDefaults, cloud: any StreamBookmarkCloud) {
+    init(defaults: UserDefaults, cloud: any StreamBookmarkCloud, now: @escaping @Sendable () -> Date = Date.init) {
         journal = BookmarkJournal(cache: defaults.object(forKey: Self.cacheKey), cloud: cloud)
         injectedDefaults = defaults
+        self.now = now
     }
 
     nonisolated public var bookmarks: [StreamBookmark] {
@@ -142,13 +147,21 @@ public final class StreamBookmarkService: Observable {
     }
 
     private func publish(_ items: [StreamBookmark]) {
+        let previous = currentBookmarksSnapshot()
+        let catalogChanged = !previous.elementsEqual(items) {
+            $0.id == $1.id && $0.title == $1.title && $0.url == $1.url
+        }
         journal.changes.withMutation(of: self, keyPath: \.bookmarks) {
             journal.snapshot.withLock {
                 $0.revision &+= 1
                 $0.bookmarks = items
             }
         }
-        NotificationCenter.default.post(name: .directStreamsDidChange, object: self)
+        NotificationCenter.default.post(
+            name: .directStreamsDidChange,
+            object: self,
+            userInfo: [Notification.Name.directStreamCatalogChangedKey: catalogChanged]
+        )
     }
 
     private func persist() throws {
@@ -253,7 +266,10 @@ public final class StreamBookmarkService: Observable {
             journal.pending[id]?.state = .pending
             try persist()
             try await upload(id: id, revision: revision, owner: scope)
-            if !hasUnsentChanges { syncError = nil }
+            if !hasUnsentChanges {
+                syncError = nil
+                journal.lastCloudSyncSuccessAt = now()
+            }
         } catch {
             guard journal.pending[id]?.revision == revision else { return }
             syncError = Self.cloudError(error)
@@ -294,6 +310,17 @@ public final class StreamBookmarkService: Observable {
         try persist()
     }
 
+    /// 前台恢复时带冷却的轻量拉取；有未发送变更或上次同步失败时立即补跑。
+    public func syncFromCloudIfNeeded(minInterval: TimeInterval = 60) async {
+        if !hasUnsentChanges,
+           syncError == nil,
+           let last = journal.lastCloudSyncSuccessAt,
+           now().timeIntervalSince(last) < minInterval {
+            return
+        }
+        await syncFromCloud()
+    }
+
     public func syncFromCloud() async {
         guard journal.cacheReadable, !isLoading else { return }
         isLoading = true
@@ -312,6 +339,11 @@ public final class StreamBookmarkService: Observable {
             confirmations[bookmark.id] = bookmark
         }
         do {
+            let previousBookmarks = currentBookmarksSnapshot()
+            let previousOwner = journal.owner
+            let previousPending = journal.pending
+            let previousLegacyNames = journal.legacyNames
+
             let scope = try await verifiedOwner()
             let remote = try await journal.cloud.fetchAll(owner: scope, confirming: confirmations)
             _ = try await verifiedOwner()
@@ -338,8 +370,18 @@ public final class StreamBookmarkService: Observable {
                 journal.legacyNames[id, default: []].formUnion(names)
             }
             journal.legacyNames = journal.legacyNames.filter { merged[$0.key] != nil || journal.pending[$0.key] != nil }
-            publish(merged.values.sorted { ($0.addedAt, $0.id) > ($1.addedAt, $1.id) })
-            try persist()
+            let sorted = merged.values.sorted { ($0.addedAt, $0.id) > ($1.addedAt, $1.id) }
+            let bookmarksChanged = sorted != previousBookmarks
+            let journalChanged = bookmarksChanged
+                || journal.owner != previousOwner
+                || journal.pending != previousPending
+                || journal.legacyNames != previousLegacyNames
+            if bookmarksChanged {
+                publish(sorted)
+            }
+            if journalChanged {
+                try persist()
+            }
 
             for (id, change) in retries where journal.pending[id]?.revision == change.revision {
                 try Task.checkCancellation()
@@ -349,7 +391,10 @@ public final class StreamBookmarkService: Observable {
                     syncError = Self.cloudError(error)
                 }
             }
-            if !hasUnsentChanges { syncError = nil }
+            if !hasUnsentChanges {
+                syncError = nil
+                journal.lastCloudSyncSuccessAt = now()
+            }
         } catch is CancellationError {
             return
         } catch {

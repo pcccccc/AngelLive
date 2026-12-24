@@ -116,7 +116,7 @@ struct PluginUpdateSecurityTests {
         let extra = try await f.archive(id: "fixture.extra", version: "1.0.0")
         try f.publish([update], at: f.source)
         try f.publish([initial, extra, mirror], at: f.otherSource)
-        await f.manager.fetchAllSourceIndexes()
+        await f.manager.fetchAllSourceIndexes(force: true)
         let consent = SecurityConsent()
         f.manager.consentRequester = consent
         #expect(f.manager.canAttemptSilentUpdate(for: id))
@@ -131,9 +131,9 @@ struct PluginUpdateSecurityTests {
         let next = try await f.archive(version: "3.0.0", domains: domains, indexed: indexed)
         try f.publish([next], at: f.source)
         try f.publish([next], at: f.otherSource)
-        await f.manager.fetchAllSourceIndexes()
+        await f.manager.fetchAllSourceIndexes(force: true)
         try FileManager.default.removeItem(at: f.otherSource)
-        await f.manager.fetchAllSourceIndexes()
+        await f.manager.fetchAllSourceIndexes(force: true)
         #expect(await f.manager.updateAllPlugins(pluginIds: [id], allowInteractiveConsent: false) == 0)
         #expect(f.storage.loadState().plugins[id] == record)
 
@@ -141,7 +141,7 @@ struct PluginUpdateSecurityTests {
                                       script: "var LiveParsePlugin = { apiVersion: 1, revision: 2 };")
         #expect(alternate.sha256 != next.sha256)
         try f.publish([next, alternate], at: f.otherSource)
-        await f.manager.fetchAllSourceIndexes()
+        await f.manager.fetchAllSourceIndexes(force: true)
         if indexed { #expect(!f.manager.canAttemptSilentUpdate(for: id)) }
         #expect(await f.manager.updateAllPlugins(pluginIds: [id], allowInteractiveConsent: false) == 0)
         #expect(f.storage.loadState().plugins[id] == record)

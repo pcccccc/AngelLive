@@ -8,6 +8,7 @@
 import AngelLiveCore
 import AngelLiveDependencies
 import Combine
+import SharedAssets
 import SwiftUI
 
 struct HomeView: View {
@@ -108,11 +109,6 @@ private extension HomeView {
                     containerSize: geometry.size,
                     safeAreaInsets: geometry.safeAreaInsets
                 )
-                .overlay(alignment: .top) {
-                    if #available(iOS 26, *) {
-                        LiquidRefreshIndicator(state: homeNavigationModel.refreshState)
-                    }
-                }
             }
             .tabBarVisibilityRoot()
         }
@@ -162,7 +158,7 @@ private extension HomeView {
                         entries: viewModel.bannerEntries,
                         containerSize: containerSize,
                         safeAreaInsets: safeAreaInsets,
-                        refreshState: homeNavigationModel.refreshState,
+                        navigationModel: homeNavigationModel,
                         onOpenRoom: { room, rooms in
                             openRoom(room, rooms: rooms, mode: .direct)
                         }
@@ -232,13 +228,20 @@ private extension HomeView {
             .padding(.trailing, safeAreaInsets.trailing)
             .padding(.bottom, 128)
             .background {
-                HomeScrollOffsetProbe(onChange: homeNavigationModel.updateScrollMetrics,
-                                      releaseGate: homeNavigationModel.refreshGate)
+                HomeScrollOffsetProbe(onChange: homeNavigationModel.updateScrollMetrics)
                     .frame(width: 0, height: 0)
             }
             .background {
-                ArcRefreshIndicator(isRefreshing: homeNavigationModel.refreshState.isRefreshing)
-                    .frame(width: 0, height: 0)
+                AngelHaloRefreshIndicator(
+                    isRefreshing: homeNavigationModel.isRefreshing,
+                    isCompleting: homeNavigationModel.isCompletingRefresh,
+                    overBrightContent: !viewModel.bannerEntries.isEmpty,
+                    verticalOffset: viewModel.bannerEntries.isEmpty ? 0 : -50,
+                    hasNewlyLiveProvider: {
+                        viewModel.selectedPluginId == nil && favoriteModel.hasNewlyLiveRoomsFromLastRefresh
+                    }
+                )
+                .frame(width: 0, height: 0)
             }
         }
         // The canvas can paint beneath the system bars; its vertical scroll bounds stay in the safe area.
@@ -248,9 +251,6 @@ private extension HomeView {
         .padding(.trailing, -safeAreaInsets.trailing)
         .background(AppConstants.Colors.primaryBackground)
         .refreshable {
-            if #available(iOS 26, *) {
-                guard await homeNavigationModel.refreshGate.waitForRelease() else { return }
-            }
             await refreshAll()
         }
         .navigationDestination(for: HomeCategoryRoute.self) { route in
@@ -299,8 +299,10 @@ private extension HomeView {
 
     @MainActor
     func refreshFavoritesIfNeeded() async {
-        if favoriteModel.shouldSync() {
-            await favoriteModel.syncWithActor()
+        // 首页切回不再每 60s 顺带全量刷新收藏；仅在冷启动尚未完成首次收藏加载时按刷新策略触发。
+        guard favoriteModel.lastFavoriteRefreshTime == nil else { return }
+        if favoriteModel.shouldSync(reason: .coldStart) {
+            await favoriteModel.syncWithActor(reason: .coldStart)
         }
     }
 
@@ -313,27 +315,42 @@ private extension HomeView {
                 installedPluginIds: installedPluginIds,
                 availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
                 context: context,
-                force: true
+                force: true,
+                scopedToSelectedPlugin: true
             )
         }
     }
 
     @MainActor
     func refreshAll() async {
-        let refreshState = homeNavigationModel.refreshState
-        guard !refreshState.isRefreshing else { return }
-        refreshState.setRefreshing(true)
-        defer { refreshState.setRefreshing(false) }
-        let installedPluginIds = pluginAvailability.installedPluginIds
-        let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
-        guard !Task.isCancelled else { return }
-        await viewModel.refresh(
-            installedPluginIds: installedPluginIds,
-            availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
-            context: context,
-            force: true
+        guard !homeNavigationModel.isRefreshing else { return }
+        homeNavigationModel.isRefreshing = true
+        homeNavigationModel.isCompletingRefresh = false
+        defer {
+            homeNavigationModel.isCompletingRefresh = false
+            homeNavigationModel.isRefreshing = false
+        }
+        await AngelHaloRefreshPacing.run(
+            onWillComplete: {
+                homeNavigationModel.isCompletingRefresh = true
+            },
+            operation: {
+                let installedPluginIds = pluginAvailability.installedPluginIds
+                let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
+                guard !Task.isCancelled else { return }
+                await viewModel.refresh(
+                    installedPluginIds: installedPluginIds,
+                    availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
+                    context: context,
+                    force: true,
+                    scopedToSelectedPlugin: true
+                )
+                // 单平台筛选时下拉仅刷新当前平台，不顺带全量扫收藏。
+                if viewModel.selectedPluginId == nil {
+                    await favoriteModel.pullToRefresh()
+                }
+            }
         )
-        await favoriteModel.pullToRefresh()
     }
 }
 

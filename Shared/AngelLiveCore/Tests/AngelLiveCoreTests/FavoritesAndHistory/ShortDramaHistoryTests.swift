@@ -211,7 +211,7 @@ struct HistoryCategoryRemovalTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = HistoryModel(defaults: defaults)
         let first = room(source: "source-a"), second = room(source: "source-b")
-        model.watchList = [first, second]
+        model.replaceHistories([first, second])
         model.removeHistories(ids: [first.id])
         #expect(model.watchList.map(\.id) == [second.id])
         #expect(HistoryModel(defaults: defaults).watchList.map(\.id) == [second.id])

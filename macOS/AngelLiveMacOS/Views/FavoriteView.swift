@@ -11,12 +11,16 @@ import AngelLiveCore
 import AngelLiveDependencies
 
 struct FavoriteView: View {
+    let isSelected: Bool
     @Environment(AppFavoriteModel.self) private var viewModel
     @State private var searchText = ""
     @State private var isSearching = false
     @State private var contentWidth: CGFloat = 900
-    private static var lastLeaveTimestamp: Date?
-    private static var hasPerformedInitialSync = false
+    @State private var clockTick = Date()
+
+    init(isSelected: Bool = true) {
+        self.isSelected = isSelected
+    }
 
     private var gridLayout: FavoriteGridLayout {
         let density = PlatformAppearanceStore.shared.liveRoomDensity(for: .mac)
@@ -73,21 +77,12 @@ struct FavoriteView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if viewModel.isFavoriteStatusRefreshing {
-                syncBanner
-                    .padding(.horizontal, 20)
-                    .padding(.top, 10)
-                    .padding(.bottom, 4)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: viewModel.isFavoriteStatusRefreshing)
         .navigationTitle("收藏")
+        .navigationSubtitle(navigationSubtitleText)
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 MacLiveRoomDensityMenu()
-                FavoriteRefreshButton(viewModel: viewModel)
+                FavoriteRefreshButton(viewModel: viewModel, referenceDate: clockTick)
             }
 
             if #available(macOS 26.0, *) {
@@ -131,12 +126,39 @@ struct FavoriteView: View {
                 .animation(.spring(duration: 0.25), value: isSearching)
             }
         }
+        .modifier(
+            MacPageRefreshRegistration(
+                isSelected: isSelected,
+                action: MacPageRefreshAction(id: ObjectIdentifier(viewModel)) {
+                    Task { await viewModel.pullToRefresh() }
+                }
+            )
+        )
         .task {
-            handleOnAppear()
+            clockTick = Date()
+            if viewModel.shouldSync(reason: .pageAppear) {
+                await viewModel.syncWithActor(reason: .pageAppear)
+            }
         }
-        .onDisappear {
-            FavoriteView.lastLeaveTimestamp = Date()
+        .task(id: isSelected) {
+            guard isSelected else { return }
+            clockTick = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                clockTick = Date()
+            }
         }
+    }
+
+    private var navigationSubtitleText: String {
+        if viewModel.isFavoriteStatusRefreshing {
+            return "正在更新直播状态…"
+        }
+        if let relative = viewModel.relativeLastRefreshText(at: clockTick) {
+            return "上次更新：\(relative)"
+        }
+        return ""
     }
 
     @ViewBuilder
@@ -171,46 +193,9 @@ struct FavoriteView: View {
     private func loadFavorites(force: Bool = false) async {
         if force {
             await viewModel.pullToRefresh()
-        } else if viewModel.shouldSync() {
-            await viewModel.syncWithActor()
+        } else if viewModel.shouldSync(reason: .pageAppear) {
+            await viewModel.syncWithActor(reason: .pageAppear)
         }
-    }
-
-    private func handleOnAppear() {
-        if !FavoriteView.hasPerformedInitialSync {
-            FavoriteView.hasPerformedInitialSync = true
-            startFavoriteSync(force: false)
-            return
-        }
-
-        guard shouldForceRefresh() else { return }
-
-        startFavoriteSync(force: false)
-        FavoriteView.lastLeaveTimestamp = Date()
-    }
-
-    private func shouldForceRefresh() -> Bool {
-        guard let lastLeave = FavoriteView.lastLeaveTimestamp else {
-            return false
-        }
-        return Date().timeIntervalSince(lastLeave) > 300
-    }
-
-    /// 顶部 loading 只跟随收藏状态刷新的前台阶段，完成后自动隐藏。
-    private var syncBanner: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            Text("正在同步收藏…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(
-            Capsule().fill(.quaternary.opacity(0.5))
-        )
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder
@@ -304,13 +289,19 @@ struct FavoriteView: View {
         return merged
     }
 
+    private var groupsByPlatform: Bool {
+        AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) == .section
+    }
+
     @ViewBuilder
     private func favoriteElementView(
         _ element: FavoriteGridElement,
         layout: FavoriteGridLayout
     ) -> some View {
         switch element {
-        case let .header(title, count, isLive, isFirst):
+        case let .header(title, count, isLive, isFirst, liveType):
+            let pluginId = SandboxPluginCatalog.platform(for: liveType)?.pluginId ?? liveType.rawValue
+            let isRefreshingPlugin = viewModel.refreshingPluginIds.contains(pluginId)
             HStack(alignment: .center, spacing: 8) {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(isLive ? Color.green.gradient : Color.gray.gradient)
@@ -331,6 +322,27 @@ struct FavoriteView: View {
                     )
 
                 Spacer()
+
+                if groupsByPlatform {
+                    Button {
+                        Task { await viewModel.refreshPlugin(pluginId) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isRefreshingPlugin {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.trianglehead.2.counterclockwise")
+                                    .font(.caption)
+                            }
+                            Text("刷新本平台")
+                                .font(.caption)
+                        }
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isRefreshingPlugin)
+                }
             }
             .padding(.horizontal, layout.horizontalPadding)
             .padding(.top, isFirst ? 16 : 32)
@@ -408,7 +420,8 @@ private struct FavoriteGridLayout {
                     title: section.title,
                     count: section.roomList.count,
                     isLive: section.title == "正在直播",
-                    isFirst: sectionIndex == sections.startIndex
+                    isFirst: sectionIndex == sections.startIndex,
+                    liveType: section.type
                 )
             )
 
@@ -432,7 +445,7 @@ private struct FavoriteGridLayout {
 }
 
 private enum FavoriteGridElement: Identifiable {
-    case header(title: String, count: Int, isLive: Bool, isFirst: Bool)
+    case header(title: String, count: Int, isLive: Bool, isFirst: Bool, liveType: LiveType)
     case roomRow(
         sectionID: String,
         rowIndex: Int,
@@ -442,7 +455,7 @@ private enum FavoriteGridElement: Identifiable {
 
     var id: String {
         switch self {
-        case let .header(title, _, _, _):
+        case let .header(title, _, _, _, _):
             return "header::\(title)"
         case let .roomRow(sectionID, rowIndex, _, _):
             return "row::\(sectionID)::\(rowIndex)"
@@ -452,19 +465,46 @@ private enum FavoriteGridElement: Identifiable {
 
 private struct FavoriteRefreshButton: View {
     let viewModel: AppFavoriteModel
+    let referenceDate: Date
     @State private var isRefreshing = false
     @State private var rotationAngle: Double = 0
 
+    private var showsStaleDot: Bool {
+        !isRefreshing && viewModel.shouldShowStaleRefreshIndicator(at: referenceDate)
+    }
+
+    private var tooltipText: String {
+        if isRefreshing || viewModel.isFavoriteStatusRefreshing {
+            return "正在刷新收藏…"
+        }
+        if showsStaleDot, let relative = viewModel.relativeLastRefreshText(at: referenceDate) {
+            return "上次更新：\(relative)，点击或按 ⌘R 刷新收藏"
+        }
+        return "刷新收藏 (⌘R)"
+    }
+
     var body: some View {
         Button(action: refreshContent) {
-            Image(systemName: "arrow.trianglehead.2.counterclockwise")
-                .font(.body)
-                .frame(width: 16, height: 16)
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "arrow.trianglehead.2.counterclockwise")
+                    .font(.body)
+                    .frame(width: 16, height: 16)
+                    .rotationEffect(.degrees(rotationAngle))
+
+                if showsStaleDot {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 6, height: 6)
+                        .offset(x: 3, y: -3)
+                        .accessibilityHidden(true)
+                }
+            }
         }
-        .rotationEffect(.degrees(rotationAngle))
-        .disabled(isRefreshing || viewModel.isLoading)
+        .disabled(isRefreshing || viewModel.isLoading || viewModel.isFavoriteStatusRefreshing)
         .buttonStyle(.plain)
         .frame(width: 36, height: 36)
+        .help(tooltipText)
+        .accessibilityLabel("刷新收藏")
     }
 
     private func refreshContent() {

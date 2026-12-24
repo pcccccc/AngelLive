@@ -175,6 +175,10 @@ struct LiveCardView: View {
         .fullScreenCover(isPresented: $isLive, onDismiss: {
             onCoverPresentationChange?(false)
             restoreOnDemandCardFocus()
+            let exitedRoom = liveViewModel.roomInfoViewModel?.currentRoom ?? currentLiveModel
+            Task { @MainActor in
+                await appViewModel.favoriteViewModel.refreshRoomAfterPlaybackExit(exitedRoom)
+            }
         }) {
             playerFullScreenContent
         }
@@ -423,6 +427,21 @@ struct LiveCardView: View {
         if historySelection != nil {
             originalLinkQRCodeButton(for: historyOriginalRoom ?? room)
         } else {
+            if liveViewModel.roomListType != .history && room.liveType != .placeholder {
+                Button {
+                    Task { @MainActor in
+                        let result = await appViewModel.favoriteViewModel.refreshRoom(room)
+                        if result.succeeded {
+                            let statusText = result.updatedRoom.liveState == LiveState.live.rawValue ? "正在直播" : "暂未开播"
+                            presentToast(true, title: "状态已更新：\(statusText)")
+                        } else {
+                            presentToast(false, title: "刷新直播状态失败")
+                        }
+                    }
+                } label: {
+                    Label("刷新直播状态", systemImage: "arrow.clockwise")
+                }
+            }
             if showsPinAction {
                 FavoritePinButton(favorites: appViewModel.favoriteViewModel, room: room)
             }

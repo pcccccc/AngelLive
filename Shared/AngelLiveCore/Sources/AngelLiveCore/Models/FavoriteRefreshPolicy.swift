@@ -9,22 +9,47 @@ public struct FavoriteRefreshRequestPolicy: Sendable, Equatable {
     public var notFoundRetryDelay: Duration
     public var maximumConcurrentRequests: Int
     public var maximumConcurrentRequestsPerPlugin: Int
+    public var manualMaximumConcurrentRequests: Int
+    public var manualMaximumConcurrentRequestsPerPlugin: Int
 
     public init(
         foregroundBudget: Duration = .seconds(4),
         totalBudget: Duration = .seconds(20),
         notFoundRetryDelay: Duration = .milliseconds(400),
-        maximumConcurrentRequests: Int = 20,
-        maximumConcurrentRequestsPerPlugin: Int = 5
+        maximumConcurrentRequests: Int = 8,
+        maximumConcurrentRequestsPerPlugin: Int = 2,
+        manualMaximumConcurrentRequests: Int? = nil,
+        manualMaximumConcurrentRequestsPerPlugin: Int? = nil
     ) {
         self.foregroundBudget = foregroundBudget
         self.totalBudget = totalBudget
         self.notFoundRetryDelay = notFoundRetryDelay
-        self.maximumConcurrentRequests = max(1, maximumConcurrentRequests)
-        self.maximumConcurrentRequestsPerPlugin = max(1, maximumConcurrentRequestsPerPlugin)
+        let automaticGlobal = max(1, maximumConcurrentRequests)
+        let automaticPerPlugin = max(1, maximumConcurrentRequestsPerPlugin)
+        self.maximumConcurrentRequests = automaticGlobal
+        self.maximumConcurrentRequestsPerPlugin = automaticPerPlugin
+        self.manualMaximumConcurrentRequests = max(1, manualMaximumConcurrentRequests ?? automaticGlobal)
+        self.manualMaximumConcurrentRequestsPerPlugin = max(1, manualMaximumConcurrentRequestsPerPlugin ?? automaticPerPlugin)
     }
 
-    public static let `default` = FavoriteRefreshRequestPolicy()
+    public func concurrencyLimits(for trigger: FavoriteRefreshTrigger) -> (global: Int, perPlugin: Int) {
+        switch trigger {
+        case .manual:
+            (manualMaximumConcurrentRequests, manualMaximumConcurrentRequestsPerPlugin)
+        case .automatic, .pathRecovery:
+            (maximumConcurrentRequests, maximumConcurrentRequestsPerPlugin)
+        }
+    }
+
+    public static let `default` = FavoriteRefreshRequestPolicy(
+        foregroundBudget: .seconds(4),
+        totalBudget: .seconds(20),
+        notFoundRetryDelay: .milliseconds(400),
+        maximumConcurrentRequests: 8,
+        maximumConcurrentRequestsPerPlugin: 2,
+        manualMaximumConcurrentRequests: 12,
+        manualMaximumConcurrentRequestsPerPlugin: 3
+    )
 }
 
 /// Phase 0 的可注入房间状态边界。生产实现调用插件，测试实现不需要真实网络或 JS runtime。

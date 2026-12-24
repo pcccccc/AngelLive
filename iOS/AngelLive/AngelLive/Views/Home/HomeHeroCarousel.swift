@@ -6,7 +6,7 @@ struct HomeHeroCarousel: View {
     let entries: [HomeBannerEntry]
     let containerSize: CGSize
     let safeAreaInsets: EdgeInsets
-    let refreshState: LiquidRefreshState
+    let navigationModel: HomeNavigationModel
     let onOpenRoom: (LiveModel, [LiveModel]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -39,21 +39,18 @@ struct HomeHeroCarousel: View {
         HomeHeroLayout.cardHeight(for: containerSize)
     }
 
-    private var pullExtension: CGFloat {
-        reduceMotion ? 0 : refreshState.pullDistance
-    }
-
-    private var displayedCardHeight: CGFloat {
-        cardHeight + pullExtension
+    private var overscrollPull: CGFloat {
+        reduceMotion ? 0 : navigationModel.overscrollPull
     }
 
     private var artworkLayout: HomeHeroArtworkLayout {
-        HomeHeroArtworkLayout(viewportWidth: viewportWidth, cardHeight: displayedCardHeight,
-                              safeAreaInsets: safeAreaInsets, isRegular: horizontalSizeClass == .regular)
-    }
-
-    private var isPulling: Bool {
-        refreshState.pullDistance > 1
+        HomeHeroArtworkLayout(
+            viewportWidth: viewportWidth,
+            cardHeight: cardHeight,
+            safeAreaInsets: safeAreaInsets,
+            isRegular: horizontalSizeClass == .regular,
+            overscrollPull: overscrollPull
+        )
     }
 
     private var presentedEntries: [HomeBannerEntry] {
@@ -93,7 +90,7 @@ struct HomeHeroCarousel: View {
                     ForEach(pages) { page in
                         heroPage(for: page.entry, indicatorSpace: indicatorSpace)
                             .id(page.entry.id)
-                            .frame(width: viewportWidth, height: displayedCardHeight)
+                            .frame(width: viewportWidth, height: cardHeight)
                             .id(page.id)
                     }
                 }
@@ -116,8 +113,8 @@ struct HomeHeroCarousel: View {
             // Keep the real interaction viewport below the safe origin.
             // Only drawing extends upward, using the same page reveal.
             .scrollClipDisabled()
-            .frame(width: viewportWidth, height: displayedCardHeight)
-            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top))
+            .frame(width: viewportWidth, height: cardHeight)
+            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top + overscrollPull))
             .onChange(of: viewportWidth) { normalizeSelection() }
             .onChange(of: layoutDirection) { normalizeSelection() }
 
@@ -133,7 +130,7 @@ struct HomeHeroCarousel: View {
                     .padding(.bottom, AppConstants.Spacing.xxl)
             }
         }
-        .frame(width: viewportWidth, height: displayedCardHeight)
+        .frame(width: viewportWidth, height: cardHeight)
         .background(alignment: .bottomLeading) {
             if let backdropEntry {
                 let backdrop = ZStack {
@@ -159,10 +156,7 @@ struct HomeHeroCarousel: View {
                 .accessibilityHidden(true)
             }
         }
-        // Extend the image viewport, rather than distorting the entire page.
-        // Counter-offset tracks the live scroll through refresh and settling;
-        // the outer layout height stays fixed, so this cannot feed back into it.
-        .offset(y: -pullExtension)
+        // 固定 Banner 高度，避免下拉刷新时动态改 frame(height:) 引发回弹抽搐。
         .frame(height: cardHeight, alignment: .top)
         .frame(maxWidth: .infinity)
         .onAppear {
@@ -193,7 +187,12 @@ struct HomeHeroCarousel: View {
     }
 
     private var canAutoplay: Bool {
-        entries.count > 1 && scenePhase == .active && !reduceMotion && !isScrolling && !isPulling
+        entries.count > 1
+            && scenePhase == .active
+            && !reduceMotion
+            && !isScrolling
+            && overscrollPull <= 1
+            && !navigationModel.isRefreshing
     }
 
     private func normalizeSelection() {
@@ -270,8 +269,8 @@ struct HomeHeroCarousel: View {
     @ViewBuilder
     private func heroPage(for entry: HomeBannerEntry, indicatorSpace: CGFloat) -> some View {
         heroDestination(for: entry, indicatorSpace: indicatorSpace)
-            .frame(width: cardWidth, height: displayedCardHeight)
-            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top))
+            .frame(width: cardWidth, height: cardHeight)
+            .clipShape(HomeHeroArtworkClip(topExtension: safeAreaInsets.top + overscrollPull))
     }
 
     @ViewBuilder

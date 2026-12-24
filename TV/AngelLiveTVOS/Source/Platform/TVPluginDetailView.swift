@@ -17,7 +17,15 @@ struct TVPluginDetailView: View {
     @ObservedObject private var credentials = PlatformCredentialSyncService.shared
     @FocusState private var focus: TVPluginFocus?
     @State private var showLogin = false
+    @State private var isUpdatingVersion = false
+    @State private var versionErrorMessage: String?
     @ScaledMetric(relativeTo: .title) private var nameSize: CGFloat = 36
+
+    private var versionInfo: PluginVersionManagementInfo {
+        _ = availability.catalogRevision
+        _ = manager.latestRemoteItemsByPluginId
+        return manager.versionManagementInfo(for: pluginID)
+    }
 
     private var remote: RemotePluginDisplayItem? {
         manager.latestDisplayItem(for: pluginID) ?? manager.remotePlugins.first { $0.id == pluginID }
@@ -97,7 +105,8 @@ struct TVPluginDetailView: View {
     private var identity: some View {
         let name = manager.managementDisplayName(for: pluginID)
         let item = remote?.item
-        let version = manager.installedVersion(for: pluginID) ?? item?.version
+        let info = versionInfo
+        let version = info.activeVersion ?? manager.installedVersion(for: pluginID) ?? item?.version
         return VStack(alignment: .leading, spacing: 18) {
             TVPluginManagementIcon(pluginID: pluginID, name: name, remote: item,
                 size: TVPluginLayout.detailIcon, revision: availability.catalogRevision)
@@ -117,6 +126,15 @@ struct TVPluginDetailView: View {
                     Text("· \(TVPluginLayout.versionText(version))")
                         .monospacedDigit().lineLimit(1).truncationMode(.middle)
                 }
+                if info.isPinned {
+                    Label("已锁定", systemImage: "lock.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.orange.opacity(0.18), in: Capsule())
+                        .fixedSize()
+                }
             }
             .font(TVTypography.cardMeta)
             .accessibilityElement(children: .combine)
@@ -127,9 +145,20 @@ struct TVPluginDetailView: View {
                 if needsLogin {
                     Text(credentials.isLoggedIn(pluginId: pluginID) ? "已登录" : "需要登录")
                 }
-                if manager.hasUpdate(for: pluginID), let latest = manager.latestVersion(for: pluginID) {
+                if let remoteWhilePinned = info.availableRemoteUpdateWhilePinned {
+                    Text("有新版本 \(TVPluginLayout.versionText(remoteWhilePinned))（已锁定，将跳过更新）")
+                        .monospacedDigit().lineLimit(2)
+                } else if manager.hasUpdate(for: pluginID), let latest = manager.latestVersion(for: pluginID) {
                     Text("可更新至 \(TVPluginLayout.versionText(latest))")
                         .monospacedDigit().lineLimit(1).truncationMode(.middle)
+                } else if info.isPinned {
+                    Text("已锁定版本，自动更新与全部更新将跳过")
+                        .lineLimit(2)
+                }
+                if let errorMessage = versionErrorMessage {
+                    Text(errorMessage)
+                        .foregroundStyle(TVPluginLayout.failure)
+                        .lineLimit(2)
                 }
             }
             .font(TVTypography.cardMeta)
@@ -166,8 +195,35 @@ struct TVPluginDetailView: View {
                 TVPluginConfirmRow(title: "取消安装", symbol: "xmark", action: close)
             }
             if installed {
+                let info = versionInfo
+                let versionBusy = manager.isManagementBusy || isUpdatingVersion
+                if info.isPinned {
+                    TVPluginConfirmRow(title: "解除版本锁定", symbol: "lock.open", disabled: versionBusy) {
+                        performVersionMutation { try manager.unpinPlugin(pluginId: pluginID) }
+                    }
+                    .focused($focus, equals: .detailPin)
+                    .accessibilityIdentifier("plugins.detail.unpin")
+                } else if let active = info.activeVersion {
+                    TVPluginConfirmRow(title: "锁定当前版本", symbol: "lock", disabled: versionBusy) {
+                        performVersionMutation { try manager.pinPlugin(pluginId: pluginID, version: active) }
+                    }
+                    .focused($focus, equals: .detailPin)
+                    .accessibilityIdentifier("plugins.detail.pin")
+                }
+                if let candidate = info.rollbackCandidateVersion {
+                    TVPluginConfirmRow(
+                        title: "回滚至 \(TVPluginLayout.versionText(candidate))",
+                        symbol: "arrow.uturn.backward",
+                        confirmation: "再按一次回滚",
+                        disabled: versionBusy
+                    ) {
+                        performVersionMutation { _ = try manager.rollbackPlugin(pluginId: pluginID, to: candidate) }
+                    }
+                    .focused($focus, equals: .detailRollback)
+                    .accessibilityIdentifier("plugins.detail.rollback")
+                }
                 TVPluginConfirmRow(title: "卸载插件", symbol: "trash", confirmation: "再按一次卸载",
-                    destructive: true, disabled: manager.isManagementBusy,
+                    destructive: true, disabled: versionBusy,
                     action: { uninstall(pluginID) })
                     .focused($focus, equals: .detailUninstall)
                     .accessibilityIdentifier("plugins.detail.uninstall")
@@ -219,6 +275,22 @@ struct TVPluginDetailView: View {
             return
         }
         onClose()
+    }
+
+    private func performVersionMutation(_ mutation: @escaping @MainActor () throws -> Void) {
+        guard !manager.isManagementBusy, !isUpdatingVersion else { return }
+        versionErrorMessage = nil
+        isUpdatingVersion = true
+        Task {
+            defer { isUpdatingVersion = false }
+            do {
+                try mutation()
+                await PluginAppGroupSync.syncToAppGroupAsync()
+                await availability.refresh()
+            } catch {
+                versionErrorMessage = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -317,9 +389,16 @@ private struct TVPluginDetailInformation: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let changes = (item?.changelog ?? manifest?.changelog ?? []).filter { !$0.isEmpty }
         let release = item?.changelog != nil ? item?.version : manifest?.version
+        let info = manager.versionManagementInfo(for: pluginID)
         return VStack(alignment: .leading, spacing: 24) {
             if case .failed(let reason) = TVPluginStatus.phase(pluginID, manager: manager) {
                 Text("操作失败 · \(TVPluginStatus.failureReason(reason))").foregroundStyle(TVPluginLayout.failure)
+            }
+            if !info.cachedVersions.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("版本状态").font(TVTypography.panelSection)
+                    Text(versionSummary(for: info))
+                }
             }
             if !description.isEmpty {
                 Text(description)
@@ -337,7 +416,7 @@ private struct TVPluginDetailInformation: View {
                     Text(changes.map { "• \($0)" }.joined(separator: "\n"))
                 }
             }
-            if description.isEmpty && features.isEmpty && changes.isEmpty {
+            if description.isEmpty && features.isEmpty && changes.isEmpty && info.cachedVersions.isEmpty {
                 Text("暂无更新日志或说明").foregroundStyle(.secondary)
             }
         }
@@ -345,6 +424,21 @@ private struct TVPluginDetailInformation: View {
         .lineSpacing(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func versionSummary(for info: PluginVersionManagementInfo) -> String {
+        var lines: [String] = []
+        if let active = info.activeVersion {
+            lines.append("当前生效：\(TVPluginLayout.versionText(active))" + (info.isPinned ? "（已锁定）" : ""))
+        }
+        if let lastGood = info.lastGoodVersion, lastGood != info.activeVersion {
+            lines.append("上一可用版本：\(TVPluginLayout.versionText(lastGood))")
+        }
+        if info.cachedVersions.count > 1 {
+            let list = info.cachedVersions.map(TVPluginLayout.versionText).joined(separator: "、")
+            lines.append("本地已缓存：\(list)")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

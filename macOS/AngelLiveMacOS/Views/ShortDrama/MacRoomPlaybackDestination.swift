@@ -52,6 +52,7 @@ struct MacRoomPlaybackDestination: View {
     let presentation: MacPlaybackPresentation
     @Environment(\.dismiss) private var dismiss
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
+    @Environment(AppFavoriteModel.self) private var favoriteModel: AppFavoriteModel?
     @State private var playerWindow: NSWindow?
     @State private var closeCoordinator = MacPlayerCloseCoordinator()
     @State private var windowAspectController = MacPlayerWindowAspectController()
@@ -126,6 +127,12 @@ struct MacRoomPlaybackDestination: View {
         .onDisappear {
             closeCoordinator.invalidate()
             windowAspectController.invalidate()
+            if let favoriteModel {
+                let exitedRoom = routedRoom
+                Task { @MainActor in
+                    await favoriteModel.refreshRoomAfterPlaybackExit(exitedRoom)
+                }
+            }
         }
     }
 

@@ -120,12 +120,14 @@ extension PluginSourceManager {
         return .sources([primary])
     }
 
+    @MainActor
     private func applyFetchedIndex(_ index: LiveParseRemotePluginIndex, sourceURL: String) {
         let trimmed = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
         sourcePluginIds[trimmed] = Set(index.plugins.map(\.pluginId))
         updateSourceCatalog(index.plugins, sourceURL: trimmed)
         saveSourcePluginIds()
         sourceHealth[trimmed] = .healthy(pluginCount: index.plugins.count)
+        sourceIndexFetchedAt[trimmed] = now()
         displayedSources = [trimmed]
         publishCatalogs()
     }
@@ -179,10 +181,19 @@ extension PluginSourceManager {
         }
     }
 
-    /// 从所有订阅源检查可更新版本
+    /// 判断指定订阅源的内存索引缓存是否仍在 15 分钟有效期内。
     @MainActor
-    public func refreshAvailableUpdates() async {
-        await refreshSourceIndexes(displaysAllSources: false)
+    public func isSourceIndexCacheFresh(for urlString: String) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard case .healthy = sourceHealth[trimmed],
+              let fetchedAt = sourceIndexFetchedAt[trimmed] else { return false }
+        return now().timeIntervalSince(fetchedAt) < Self.indexCacheTTL
+    }
+
+    /// 从所有订阅源检查可更新版本（默认复用 15 分钟内存索引缓存，显式检查传 `force: true`）
+    @MainActor
+    public func refreshAvailableUpdates(force: Bool = false) async {
+        await refreshSourceIndexes(displaysAllSources: false, force: force)
     }
 
     @MainActor
@@ -200,20 +211,20 @@ extension PluginSourceManager {
             return
         }
         if sourceRemotePlugins.isEmpty && !sourceURLs.isEmpty {
-            await refreshAvailableUpdates()
+            await refreshAvailableUpdates(force: false)
         } else {
             publishCatalogs()
         }
     }
 
-    /// 从所有已添加的订阅源拉取索引并合并到 remotePlugins（不覆盖，按 pluginId 去重）
+    /// 从所有已添加的订阅源拉取索引并合并到 remotePlugins（默认复用 15 分钟内存缓存，显式刷新传 `force: true`）
     @MainActor
-    public func fetchAllSourceIndexes() async {
-        await refreshSourceIndexes(displaysAllSources: true)
+    public func fetchAllSourceIndexes(force: Bool = false) async {
+        await refreshSourceIndexes(displaysAllSources: true, force: force)
     }
 
     @MainActor
-    private func refreshSourceIndexes(displaysAllSources: Bool) async {
+    private func refreshSourceIndexes(displaysAllSources: Bool, force: Bool) async {
         if displaysAllSources {
             refreshDisplaysAllSources = true
             isFetchingIndex = true
@@ -224,8 +235,8 @@ extension PluginSourceManager {
             // A request started before a source was added cannot cover the new URL.
             let needsFollowUp = !Set(sourceURLs).isSubset(of: sourceRefreshURLs)
             await sourceRefreshTask.value
-            if needsFollowUp && !Task.isCancelled {
-                await refreshSourceIndexes(displaysAllSources: displaysAllSources)
+            if (needsFollowUp || force) && !Task.isCancelled {
+                await refreshSourceIndexes(displaysAllSources: displaysAllSources, force: force)
             }
             return
         }
@@ -240,17 +251,20 @@ extension PluginSourceManager {
                 isFetchingIndex = false
                 isCheckingUpdates = false
             }
-            await fetchSourceIndexSnapshots(sources)
+            await fetchSourceIndexSnapshots(sources, force: force)
         }
         sourceRefreshTask = task
         await task.value
     }
 
     @MainActor
-    private func fetchSourceIndexSnapshots(_ sources: [String]) async {
+    private func fetchSourceIndexSnapshots(_ sources: [String], force: Bool) async {
         let token = UUID()
         var requests: [(source: String, url: URL)] = []
         for source in sources where sourceRefreshURLs.contains(source) && sourceRefreshTokens[source] != token {
+            if !force && isSourceIndexCacheFresh(for: source) {
+                continue
+            }
             sourceRefreshTokens[source] = token
             guard let url = URL(string: source) else {
                 sourceHealth[source] = .failed(invalidSourceURLDescription)
@@ -258,6 +272,18 @@ extension PluginSourceManager {
             }
             if refreshDisplaysAllSources { sourceHealth[source] = .checking }
             requests.append((source, url))
+        }
+        guard !requests.isEmpty else {
+            if sourceURLs.isEmpty && !refreshDisplaysAllSources {
+                sourceRemotePlugins = [:]
+                sourceHealth = [:]
+                sourceIndexFetchedAt = [:]
+                displayedSources = []
+            } else if refreshDisplaysAllSources {
+                displayedSources = healthySourceURLs
+            }
+            publishCatalogs()
+            return
         }
         // Keep each key in the owner that publishes the catalog. Swift 6.4 release
         // builds lost it when a throwing child returned both the key and its result.
@@ -275,6 +301,7 @@ extension PluginSourceManager {
         }
         let subscribed = Set(sourceURLs)
         sourcePluginIds = sourcePluginIds.filter { subscribed.contains($0.key) }
+        sourceIndexFetchedAt = sourceIndexFetchedAt.filter { subscribed.contains($0.key) }
         for source in sources where sourceRefreshTokens[source] == token {
             sourceRefreshTokens.removeValue(forKey: source)
             switch results[source] {
@@ -282,8 +309,10 @@ extension PluginSourceManager {
                 sourcePluginIds[source] = Set(index.plugins.map(\.pluginId))
                 updateSourceCatalog(index.plugins, sourceURL: source)
                 sourceHealth[source] = .healthy(pluginCount: index.plugins.count)
+                sourceIndexFetchedAt[source] = now()
             case .failure(let error):
                 sourceHealth[source] = .failed(sourceErrorDescription(error))
+                sourceIndexFetchedAt.removeValue(forKey: source)
             case nil:
                 break
             }
@@ -291,6 +320,7 @@ extension PluginSourceManager {
         if sourceURLs.isEmpty && !refreshDisplaysAllSources {
             sourceRemotePlugins = [:]
             sourceHealth = [:]
+            sourceIndexFetchedAt = [:]
             displayedSources = []
         } else if refreshDisplaysAllSources {
             displayedSources = healthySourceURLs
@@ -325,12 +355,14 @@ extension PluginSourceManager {
             updateSourceCatalog(index.plugins, sourceURL: trimmed)
             saveSourcePluginIds()
             sourceHealth[trimmed] = .healthy(pluginCount: index.plugins.count)
+            sourceIndexFetchedAt[trimmed] = now()
             if !displayedSources.contains(trimmed) { displayedSources.append(trimmed) }
             publishCatalogs()
             return true
         } catch {
             guard sourceRefreshTokens[trimmed] == token else { return false }
             sourceHealth[trimmed] = .failed(sourceErrorDescription(error))
+            sourceIndexFetchedAt.removeValue(forKey: trimmed)
             publishCatalogs()
             return false
         }

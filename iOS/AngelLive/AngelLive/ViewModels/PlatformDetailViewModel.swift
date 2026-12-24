@@ -141,11 +141,12 @@ class PlatformDetailViewModel {
     // MARK: - 获取房间列表
 
     @MainActor
-    func loadRoomList(refresh: Bool = true) async {
+    func loadRoomList(refresh: Bool = true, force: Bool = true) async {
         await loadRoomList(
             mainCategoryIndex: selectedMainCategoryIndex,
             subCategoryIndex: selectedSubCategoryIndex,
-            refresh: refresh
+            refresh: refresh,
+            force: force
         )
     }
 
@@ -160,7 +161,7 @@ class PlatformDetailViewModel {
         }
     }
 
-    /// 切到这个分类：取消其它分类仍在进行的请求，有缓存就先显示再刷新。
+    /// 切到这个分类：取消其它分类仍在进行的请求，3 分钟内存缓存有效时直读缓存不重发网。
     @MainActor
     func activateCategory(mainCategoryIndex: Int, subCategoryIndex: Int) async {
         let key = cacheKey(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex)
@@ -175,16 +176,16 @@ class PlatformDetailViewModel {
         if isNewSelection {
             // 这个分类自己的请求还在飞（例如首屏）时接着用，不重新开始。
             guard !keepsInFlightLoad else { return }
-            await loadRoomList(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex)
+            await loadRoomList(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex, force: false)
             return
         }
         let phase = roomListPhase(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex)
         guard phase == .skeleton, !keepsInFlightLoad else { return }
-        await loadRoomList(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex)
+        await loadRoomList(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex, force: false)
     }
 
     @MainActor
-    func loadRoomList(mainCategoryIndex: Int, subCategoryIndex: Int, refresh: Bool = true) async {
+    func loadRoomList(mainCategoryIndex: Int, subCategoryIndex: Int, refresh: Bool = true, force: Bool = true) async {
         guard categories.indices.contains(mainCategoryIndex) else { return }
         let mainCategory = categories[mainCategoryIndex]
         guard mainCategory.subList.indices.contains(subCategoryIndex) else { return }
@@ -216,6 +217,10 @@ class PlatformDetailViewModel {
             }
         }
 
+        if refresh && !force, let cached = roomModels[requestKey], cached.isCacheFresh {
+            return
+        }
+
         let previous = roomTasks[requestKey]
         previous?.cancel()
         await previous?.value
@@ -223,7 +228,7 @@ class PlatformDetailViewModel {
         guard let model = roomModels[requestKey] else { return }
 
         let task = Task { @MainActor in
-            await model.load(refresh: refresh)
+            await model.load(refresh: refresh, force: force)
             if DirectStreamPlatformIdentity.isDirectStream(liveType), !Task.isCancelled {
                 // An edit may have arrived while the page was resolving.
                 updateDirectStreamTitles()

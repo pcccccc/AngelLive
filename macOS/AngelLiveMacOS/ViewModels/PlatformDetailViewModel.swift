@@ -161,7 +161,7 @@ class PlatformDetailViewModel {
     // MARK: - 获取房间列表
 
     @MainActor
-    func loadRoomList(refresh: Bool = true) async {
+    func loadRoomList(refresh: Bool = true, force: Bool = true) async {
         guard let subCategory = currentSubCategory else { return }
         let generation = catalogGeneration
         let key = cacheKey
@@ -191,25 +191,29 @@ class PlatformDetailViewModel {
             roomModels[key] = model
         }
 
+        if refresh && !force && model.isCacheFresh {
+            return
+        }
+
         let previous = roomTasks[key]
         previous?.cancel()
         await previous?.value
         guard !Task.isCancelled, catalogGeneration == generation, roomModels[key] != nil else { return }
         let task = Task { @MainActor in
-            await model.load(refresh: refresh)
+            await model.load(refresh: refresh, force: force)
         }
         roomTasks[key] = task
         await task.value
     }
 
-    /// 切到当前分类：取消其它分类的请求，有缓存就留在原地再刷新。
+    /// 切到当前分类：取消其它分类的请求，3 分钟内存缓存有效时直读缓存不重发网。
     @MainActor
     private func activateCurrentCategory() async {
         let key = cacheKey
         for (other, task) in roomTasks where other != key {
             task.cancel()
         }
-        await loadRoomList(refresh: true)
+        await loadRoomList(refresh: true, force: false)
     }
 
     @MainActor

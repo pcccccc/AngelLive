@@ -190,7 +190,7 @@ class LiveViewModel {
     func refreshDisplayedRooms() {
         guard roomListType == .live, !isLoading else { return }
         if let key = displayedCategoryKey {
-            startCategoryLoad(key: key, refresh: true)
+            startCategoryLoad(key: key, refresh: true, force: true)
             return
         }
 
@@ -240,7 +240,14 @@ class LiveViewModel {
         }
         ensureCategoryModel(key: key, parent: parent, subIndex: subIndex)
         displayedCategoryKey = key
-        startCategoryLoad(key: key, refresh: true)
+        if let cached = categoryModels[key], cached.isCacheFresh {
+            roomList = cached.rooms
+            hasError = false
+            currentError = nil
+            isLoading = false
+            return true
+        }
+        startCategoryLoad(key: key, refresh: true, force: false)
         return true
     }
 
@@ -294,6 +301,22 @@ class LiveViewModel {
         }
         guard !sameBookmarks || previous.playlists != current.playlists else { return }
         submitSearch(input: query.input, kind: query.kind, pluginID: query.pluginID)
+    }
+
+    /// 同步更新历史列表展示数据而不逐条串行轮询所有历史房间；点击房间前由 LiveCardView 实时校验开播状态。
+    func setHistoryRooms(_ rooms: [LiveModel]) {
+        historyGeneration = UUID()
+        let previousByID = Dictionary(roomList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        roomList = rooms.map { room in
+            if let existing = previousByID[room.id], existing.liveState?.isEmpty == false {
+                var preserved = room
+                preserved.liveState = existing.liveState
+                return preserved
+            }
+            return room
+        }
+        currentRoom = nil
+        selectedRoomListIndex = -1
     }
 
     func refreshHistoryRooms(_ rooms: [LiveModel]) async {
@@ -410,8 +433,12 @@ class LiveViewModel {
         }
     }
 
-    private func startCategoryLoad(key: String, refresh: Bool) {
+    private func startCategoryLoad(key: String, refresh: Bool, force: Bool = true) {
         guard let model = categoryModels[key] else { return }
+        if refresh && !force && model.isCacheFresh {
+            roomList = model.rooms
+            return
+        }
         let previous = categoryTasks[key]
         previous?.cancel()
         let generation = catalogRequestGeneration
@@ -430,7 +457,7 @@ class LiveViewModel {
                   self?.categoryTaskTokens[key] == token,
                   self?.displayedCategoryModel === model else { return }
             let previousRooms = model.rooms
-            await model.load(refresh: refresh)
+            await model.load(refresh: refresh, force: force)
             guard let self, !Task.isCancelled, catalogRequestGeneration == generation,
                   categoryTaskTokens[key] == token, displayedCategoryModel === model else { return }
             if !previousRooms.isTriviallyIdentical(to: model.rooms) {
