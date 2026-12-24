@@ -20,7 +20,7 @@ struct MacPlayerDrawer<Subtitle: View, Content: View>: View {
                         .foregroundStyle(.white.opacity(0.72))
                 }
                 Spacer(minLength: 0)
-                PanelCloseButton(closesOnEscape: true, expandsHitTarget: true, action: onClose)
+                PanelCloseButton(closesOnEscape: true, expandsHitTarget: true, usesDarkGlassStyle: true, action: onClose)
                     .accessibilityLabel("关闭")
                     .help("关闭")
             }
@@ -29,7 +29,7 @@ struct MacPlayerDrawer<Subtitle: View, Content: View>: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
-        .adaptiveGlassEffectRoundedRect(cornerRadius: 24)
+        .adaptiveGlassEffectRoundedRect(cornerRadius: 24, interactive: false)
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(.white.opacity(0.12), lineWidth: 1)

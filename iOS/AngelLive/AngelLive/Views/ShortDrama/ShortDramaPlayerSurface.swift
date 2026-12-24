@@ -9,10 +9,11 @@ import SwiftUI
 import UIKit
 
 extension ShortDramaPlayerView {
-    func playbackSurface(in viewport: CGSize) -> some View {
+    func playbackSurface(in viewport: CGSize, landscape: Bool) -> some View {
         let fittedSize = fittedVideoSize(in: viewport)
+        let alignment = playbackSurfaceAlignment(landscape: landscape)
 
-        return ZStack(alignment: playbackSurfaceAlignment) {
+        return ZStack(alignment: alignment) {
             coverBackground
 
             if let playback = model.playback {
@@ -53,7 +54,7 @@ extension ShortDramaPlayerView {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isPreparingPlayback)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: playbackSurfaceAlignment)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
         .background(Color.black)
     }
 
@@ -70,14 +71,11 @@ extension ShortDramaPlayerView {
         return CGSize(width: width, height: width / aspectRatio)
     }
 
-    private var playbackSurfaceAlignment: Alignment {
-        guard let videoNaturalSize,
-              videoNaturalSize.width.isFinite, videoNaturalSize.height.isFinite,
-              videoNaturalSize.width > 1, videoNaturalSize.height > 1,
-              videoNaturalSize.width > videoNaturalSize.height else {
-            return .bottom
-        }
-        return .center
+    private func playbackSurfaceAlignment(landscape: Bool) -> Alignment {
+        PlayerChromeLayoutGeometry.shortDramaCentersSurface(
+            isLandscapeContainer: landscape,
+            videoNaturalSize: videoNaturalSize
+        ) ? .center : .bottom
     }
 
     private var isPreparingPlayback: Bool {

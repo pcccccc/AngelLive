@@ -122,12 +122,9 @@ struct ShortDramaDetentPanel<Content: View>: View {
             .padding(.bottom, visibleHeight > 0 ? bottomInset : 0)
             .contentShape(shape)
             .background {
-                if #available(iOS 26.0, *) {
-                    Color.clear.glassEffect(.regular, in: shape)
-                } else {
-                    shape.fill(.regularMaterial)
-                }
+                Color.clear.playerDrawerGlass(in: shape, interactive: false)
             }
+            .environment(\.colorScheme, .dark)
             .clipShape(shape)
             .opacity(presentationOpacity)
             .accessibilityElement(children: .contain)

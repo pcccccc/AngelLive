@@ -9,19 +9,34 @@ struct PanelCloseButton: View {
     /// 是否绑定 Esc 快捷键关闭(自带 dismiss 的 sheet/popover 无需开启)。
     private let closesOnEscape: Bool
     private let expandsHitTarget: Bool
+    private let usesDarkGlassStyle: Bool
 
-    init(closesOnEscape: Bool = false, expandsHitTarget: Bool = false, action: @escaping () -> Void) {
+    init(
+        closesOnEscape: Bool = false,
+        expandsHitTarget: Bool = false,
+        usesDarkGlassStyle: Bool = false,
+        action: @escaping () -> Void
+    ) {
         self.expandsHitTarget = expandsHitTarget
         self.closesOnEscape = closesOnEscape
+        self.usesDarkGlassStyle = usesDarkGlassStyle
         self.action = action
     }
 
     var body: some View {
         let glyph = Image(systemName: "xmark")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 22, height: 22)
-            .background(Color.primary.opacity(0.06), in: Circle())
+            .font(.system(size: usesDarkGlassStyle ? 12 : 11, weight: .bold))
+            .foregroundStyle(usesDarkGlassStyle ? AnyShapeStyle(Color.white.opacity(0.92)) : AnyShapeStyle(.secondary))
+            .frame(width: usesDarkGlassStyle ? 26 : 22, height: usesDarkGlassStyle ? 26 : 22)
+            .background(
+                usesDarkGlassStyle ? Color.white.opacity(0.16) : Color.primary.opacity(0.06),
+                in: Circle()
+            )
+            .overlay {
+                if usesDarkGlassStyle {
+                    Circle().strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+                }
+            }
         Button(action: action) {
             if expandsHitTarget {
                 glyph.frame(width: 44, height: 44).contentShape(Rectangle())
@@ -30,7 +45,7 @@ struct PanelCloseButton: View {
             }
         }
         .buttonStyle(.plain)
-        .padding(expandsHitTarget ? -11 : 0)
+        .padding(expandsHitTarget ? (usesDarkGlassStyle ? -9 : -11) : 0)
         .modifier(EscapeShortcut(enabled: closesOnEscape))
     }
 

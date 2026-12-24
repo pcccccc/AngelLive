@@ -80,13 +80,16 @@ struct PlayerDrawerHeader: View {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder func playerDrawerGlass(in shape: some Shape, interactive: Bool) -> some View {
-        if #available(iOS 26.0, *) {
-            glassEffect(.regular.interactive(interactive).tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)), in: shape)
-        } else {
-            background(.ultraThinMaterial, in: shape)
+        Group {
+            if #available(iOS 26.0, *) {
+                glassEffect(.regular.interactive(interactive).tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)), in: shape)
+            } else {
+                background(.ultraThinMaterial, in: shape)
+            }
         }
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -116,21 +119,13 @@ private struct PlayerDrawerSurface: ViewModifier {
             }
             .overlay { border.allowsHitTesting(false) }
             .shadow(color: .black.opacity(0.2), radius: 20, y: 10)
+            .environment(\.colorScheme, .dark)
     }
 }
 
 extension View {
     func playerDrawerSurface(concentricMinimumRadius: CGFloat? = nil) -> some View {
         modifier(PlayerDrawerSurface(concentricMinimumRadius: concentricMinimumRadius))
-    }
-
-    @ViewBuilder
-    func playerGlassContainer(spacing: CGFloat) -> some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) { self }
-        } else {
-            self
-        }
     }
 
     func playerGlass(in shape: some Shape, interactive: Bool = true) -> some View {
@@ -354,14 +349,17 @@ private struct PlayerGlassModifier<GlassShape: Shape>: ViewModifier {
     let interactive: Bool
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            let glass = Glass.regular.tint(.black.opacity(0.45)).interactive(interactive)
-            content.background {
-                Color.clear.glassEffect(glass, in: glassShape)
+        Group {
+            if #available(iOS 26.0, *) {
+                let glass = Glass.regular.tint(.black.opacity(0.45)).interactive(interactive)
+                content.background {
+                    Color.clear.glassEffect(glass, in: glassShape)
+                }
+            } else {
+                content.background(.ultraThinMaterial, in: glassShape)
             }
-        } else {
-            content.background(.ultraThinMaterial, in: glassShape)
         }
+        .environment(\.colorScheme, .dark)
     }
 }
 

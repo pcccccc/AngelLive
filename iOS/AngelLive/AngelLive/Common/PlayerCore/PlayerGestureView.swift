@@ -44,6 +44,8 @@ struct PlayerGestureView: View {
     @Environment(\.playerBackAction) private var playerBackAction
     @Environment(\.playerIsFullscreen) private var playerIsFullscreen
     @Environment(\.playerUsesInPlaceFullscreen) private var playerUsesInPlaceFullscreen
+    @Environment(\.requestPlayerOrientation) private var requestOrientation
+    @Environment(\.isVerticalLiveMode) private var isVerticalLiveMode
 
     /// 单击回调
     var onSingleTap: (() -> Void)?
@@ -93,6 +95,7 @@ struct PlayerGestureView: View {
     private enum DragRoute { case horizontal, vertical, pageBack }
     @State private var dragRoute: DragRoute?
     @GestureState private var dragIsActive = false
+    @State private var orientationRequestID: UUID?
 
     /// 硬件音量键监听器（KVO 观察 outputVolume）
     @State private var volumeObserver = VolumeButtonObserver()
@@ -198,6 +201,7 @@ struct PlayerGestureView: View {
             volumeObserver.start()
         }
         .onDisappear {
+            orientationRequestID = nil
             volumeObserver.stop()
             volumeObserver.onChange = nil
             if onHorizontalSwipe != nil || blocksCanvasDismissal {
@@ -310,14 +314,20 @@ struct PlayerGestureView: View {
             }
         } else {
             isIPadFullscreen.wrappedValue = entersFullscreen
-            toggleiPhoneOrientation(fullscreenBeforeAction: wasFullscreen)
+            if let requestOrientation {
+                requestOrientation(entersFullscreen ? .landscape : .portrait)
+            } else {
+                toggleiPhoneOrientation(fullscreenBeforeAction: wasFullscreen)
+            }
         }
     }
 
-    /// 切换 iPhone 屏幕方向
+    /// 切换 iPhone 屏幕方向（无宿主方向协调器时的兜底路径）
     private func toggleiPhoneOrientation(fullscreenBeforeAction: Bool) {
         if let windowScene = appWindowContext?.windowScene {
             let targetOrientation: UIInterfaceOrientationMask = fullscreenBeforeAction ? .portrait : .landscape
+            let requestID = UUID()
+            orientationRequestID = requestID
             KSOptions.supportedInterfaceOrientations = targetOrientation
 
             // 先通知 ViewController 刷新支持的方向
@@ -326,6 +336,7 @@ struct PlayerGestureView: View {
             }
             // 延迟到下一个 run loop，确保 VC 已刷新支持的方向
             DispatchQueue.main.async {
+                guard orientationRequestID == requestID else { return }
                 let geometryPreferences = UIWindowScene.GeometryPreferences.iOS(
                     interfaceOrientations: targetOrientation
                 )
@@ -336,9 +347,11 @@ struct PlayerGestureView: View {
                         Logger.warning("切换屏幕方向失败: \(error)", category: .ui)
                     }
                 }
-                // 旋转完成后恢复自由旋转，允许后续横屏自动全屏
+                // 旋转完成后恢复当前应有的方向策略，页面销毁或被新请求取代时跳过
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    KSOptions.supportedInterfaceOrientations = .allButUpsideDown
+                    guard orientationRequestID == requestID else { return }
+                    orientationRequestID = nil
+                    KSOptions.supportedInterfaceOrientations = isVerticalLiveMode ? .portrait : .allButUpsideDown
                     if let rootVC = windowScene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
                         rootVC.setNeedsUpdateOfSupportedInterfaceOrientations()
                     }

@@ -199,6 +199,7 @@ struct ShortDramaPlayerView: View {
             ))
         }
         .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled()
         .onChange(of: panel?.id) { _, newValue in

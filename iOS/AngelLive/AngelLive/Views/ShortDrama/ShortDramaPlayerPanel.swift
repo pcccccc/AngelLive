@@ -25,6 +25,7 @@ extension ShortDramaPlayerView {
             HStack(spacing: 8) {
                 Text(selectedPanel == .episodes ? "选集" : "播放设置")
                     .font(.headline)
+                    .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($accessibilityFocus, equals: selectedPanel == .episodes ? .episodesTitle : .settingsTitle)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -33,16 +34,18 @@ extension ShortDramaPlayerView {
                         onEnded: { finishPanelDetentDrag($0, metrics: metrics) },
                         onCancelled: { cancelActivePanelDetentDrag(using: metrics) }
                     )
-                if #available(iOS 26.0, *) {
-                    Button(role: .close, action: dismissPanel)
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .controlSize(.large)
-                } else {
-                    Button("关闭", systemImage: "xmark", action: dismissPanel)
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
+                Button(action: dismissPanel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .playerDrawerGlass(in: Circle(), interactive: true)
+                        .frame(width: PlayerChrome.controlSize, height: PlayerChrome.controlSize)
+                        .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("关闭")
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 12)

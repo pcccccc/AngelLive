@@ -1,3 +1,4 @@
+import AngelLiveCore
 import SwiftUI
 import SharedAssets
 import UIKit
@@ -22,7 +23,10 @@ struct LandscapePlayerLayout {
         let isDisplayFullscreen = Self.coversDisplay(window)
         defersSystemGestures = isDisplayFullscreen
         safeAreaBottom = safe.bottom
-        lockInset = max(left, windowSafe.left) + Self.edgeInset
+
+        let windowLeading = direction == .leftToRight ? windowSafe.left : windowSafe.right
+        let windowTrailing = direction == .leftToRight ? windowSafe.right : windowSafe.left
+        var concentricEdge: CGFloat?
 
         // SDK 27 resolves the system container shape at the full viewport bounds.
         // At zero corner offset the resolved radius is the container radius itself.
@@ -34,20 +38,30 @@ struct LandscapePlayerLayout {
             let largest = max(corners.topLeading, corners.topTrailing,
                               corners.bottomLeading, corners.bottomTrailing)
             if radius >= PlayerChrome.controlSize / 2, largest - radius < 0.5 {
-                let edge = radius - PlayerChrome.controlSize / 2
-                insets = EdgeInsets(top: edge, leading: edge, bottom: edge, trailing: edge)
-                return
+                concentricEdge = radius - PlayerChrome.controlSize / 2
             }
         }
 
-        let leading = direction == .leftToRight ? windowSafe.left : windowSafe.right
-        let trailing = direction == .leftToRight ? windowSafe.right : windowSafe.left
-        // The bottom safe area already provides clearance for the home indicator.
-        insets = EdgeInsets(top: max(max(safe.top, windowSafe.top) + Self.edgeInset,
-                                    LandscapePlayerStatus.bottomEdge),
-                            leading: max(safe.leading, leading) + Self.edgeInset,
-                            bottom: max(safe.bottom, windowSafe.bottom, Self.edgeInset),
-                            trailing: max(safe.trailing, trailing) + Self.edgeInset)
+        let resolved = PlayerChromeLayoutGeometry.landscapeInsets(
+            concentricEdge: concentricEdge,
+            safeTop: safe.top,
+            safeLeading: safe.leading,
+            safeBottom: safe.bottom,
+            safeTrailing: safe.trailing,
+            windowTop: windowSafe.top,
+            windowLeading: windowLeading,
+            windowBottom: windowSafe.bottom,
+            windowTrailing: windowTrailing,
+            edgeInset: Self.edgeInset,
+            statusBottomEdge: LandscapePlayerStatus.bottomEdge
+        )
+        insets = EdgeInsets(
+            top: resolved.top,
+            leading: resolved.leading,
+            bottom: resolved.bottom,
+            trailing: resolved.trailing
+        )
+        lockInset = direction == .leftToRight ? resolved.leading : resolved.trailing
     }
 
     var bottomControlBand: CGFloat { insets.bottom + PlayerChrome.controlSize }

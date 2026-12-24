@@ -14,7 +14,7 @@ extension ShortDramaPlayerView {
     ) -> some View {
         ZStack {
             GeometryReader { mediaGeometry in
-                playbackSurface(in: mediaGeometry.size)
+                playbackSurface(in: mediaGeometry.size, landscape: landscape)
                     .offset(y: playbackSurfaceOffset)
                     .opacity(playbackSurfaceOpacity)
                     .accessibilityHidden(panel != nil || panelTransitioning)
@@ -174,7 +174,6 @@ extension ShortDramaPlayerView {
                         progressControl()
                         regularControls(
                             bottomButtons(metrics: metrics, landscape: true)
-                                .playerGlassContainer(spacing: 0)
                         )
                     }
                 }
@@ -253,36 +252,38 @@ extension ShortDramaPlayerView {
     }
 
     private func episodeDock(metrics: ShortDramaPanelMetrics, landscape: Bool) -> some View {
-        Button {
+        let label = HStack(spacing: 8) {
+            Label {
+                Text("选集")
+                    .font(.subheadline.weight(.semibold))
+            } icon: {
+                KubaiLineIcon(.list, progress: 0, size: 19, strokeWidth: 2.1, color: .white)
+                    .accessibilityHidden(true)
+            }
+            Spacer()
+            Image(systemName: "chevron.down")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(landscape ? 0.74 : 1))
+        }
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity)
+        .frame(height: PlayerChrome.controlSize)
+
+        return Button {
             present(.episodes, metrics: metrics)
         } label: {
-            HStack(spacing: 8) {
-                Label {
-                    Text("选集")
-                        .font(.subheadline.weight(.semibold))
-                } icon: {
-                    KubaiLineIcon(.list, progress: 0, size: 19, strokeWidth: 2.1, color: .white)
-                        .accessibilityHidden(true)
-                }
-                Spacer()
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(landscape ? 0.74 : 1))
+            if landscape {
+                label
+                    .playerGlass(in: Capsule())
+                    .contentShape(Capsule())
+            } else {
+                label
+                    .background(Self.portraitDockFill, in: Capsule())
+                    .contentShape(Capsule())
             }
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .frame(height: PlayerChrome.controlSize)
-            .background {
-                if landscape {
-                    Color.clear.playerGlass(in: Capsule())
-                } else {
-                    Capsule().fill(Self.portraitDockFill)
-                }
-            }
-            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(episodeDockAccessibilityLabel)
@@ -294,27 +295,28 @@ extension ShortDramaPlayerView {
         let rateText = ShortDramaRateLabel.text(for: playbackRate)
         let nextRateText = ShortDramaRateLabel.text(for: ShortDramaRateLabel.nextCycleRate(after: playbackRate))
         let diameter = PlayerChrome.controlSize
+        let label = Text(rateText)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .contentTransition(.numericText())
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: playbackRate)
+            .padding(.horizontal, 4)
 
         return Button {
             playbackRate = ShortDramaRateLabel.nextCycleRate(after: playbackRate)
         } label: {
-            Text(rateText)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: playbackRate)
-                .padding(.horizontal, 4)
-                .frame(width: diameter, height: diameter)
-                .background {
-                    if landscape {
-                        Color.clear.playerCircularControl()
-                    } else {
-                        Circle().fill(Self.portraitDockFill)
-                    }
-                }
-                .contentShape(Circle())
+            if landscape {
+                label
+                    .playerCircularControl()
+                    .contentShape(Circle())
+            } else {
+                label
+                    .frame(width: diameter, height: diameter)
+                    .background(Self.portraitDockFill, in: Circle())
+                    .contentShape(Circle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("倍速，当前\(rateText)")
