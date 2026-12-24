@@ -63,6 +63,7 @@ struct MacVodWorkDetailView: View {
             Button(action: onClose) {
                 Image(systemName: isNavigation ? "chevron.backward" : "xmark")
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
                     .frame(width: 32, height: 32)
                     .contentShape(Circle())
             }
@@ -152,6 +153,7 @@ struct MacVodWorkDetailView: View {
             actionLabel(sources.first { $0.id == sourceID }?.title ?? "选择线路",
                         symbol: "point.3.connected.trianglepath.dotted")
                 .font(Self.actionFont)
+                .foregroundStyle(.white)
                 .padding(.horizontal, 16)
                 .frame(height: Self.actionHeight)
                 .contentShape(Capsule())

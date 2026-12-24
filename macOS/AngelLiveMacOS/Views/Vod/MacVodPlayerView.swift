@@ -29,9 +29,7 @@ struct MacVodPlayerView: View {
     @State private var playbackRate: Float = 1
     @State private var volume: Float = 1
     @State private var preMuteVolume: Float = 1
-    @State private var volumeHovered = false
-    @State private var volumeEditing = false
-    private var volumeExpanded: Bool { volumeHovered || volumeEditing || voiceOverEnabled }
+    @State private var volumeExpanded = false
     @State private var timeline = MacPlayerTimeline()
     @State private var seek: (id: UUID, resume: Bool)?
     @State private var seekTask: Task<Void, Never>?
@@ -61,7 +59,7 @@ struct MacVodPlayerView: View {
     }
 
     private let inset = MacPlayerChrome.inset
-    private let controlHeight: CGFloat = 34
+    private let controlSize = MacPlayerChrome.controlSize
     private var isSeries: Bool { model.detail?.kind == .series }
     private var isPlaying: Bool { playbackStatus.isPlaying && !model.hasFinished }
     private var isScrubbing: Bool { timeline.scrub.isScrubbing }
@@ -128,7 +126,7 @@ struct MacVodPlayerView: View {
                     .accessibilityHidden(true)
                 if !isFullscreen {
                     WindowDragArea()
-                        .frame(height: inset + controlHeight)
+                        .frame(height: inset + controlSize)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .allowsHitTesting(!hasPanel && seek == nil)
                         .accessibilityHidden(true)
@@ -151,7 +149,7 @@ struct MacVodPlayerView: View {
                 let overControls: Bool
                 switch phase {
                 case .active(let point):
-                    overControls = (0..<(inset + controlHeight)).contains(point.y) || bottomFrame.contains(point)
+                    overControls = MacPlayerChrome.isPointerOverControls(point, inset: inset, bottomFrame: bottomFrame)
                 case .ended: overControls = false
                 }
                 if pointerOverControls != overControls { pointerOverControls = overControls }
@@ -286,53 +284,43 @@ struct MacVodPlayerView: View {
                 .allowsHitTesting(controlsVisible)
                 .accessibilityHidden(!controlsVisible)
         }
+        .foregroundStyle(.white)
         .padding(inset)
         .animation(controlsAnimation, value: chromeVisible)
     }
 
     private func topControls(width: CGFloat) -> some View {
         let title = model.detail?.title ?? ""
-        return HStack(spacing: 10) {
-            Button(action: returnToDetail) { controlIcon("xmark") }
-                .buttonStyle(.plain)
-                .macPlayerGlass(in: Circle())
-                .accessibilityLabel(episode == nil ? "关闭播放器" : "返回作品详情")
-                .help(episode == nil ? "关闭播放器" : "返回作品详情")
-            VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: title).font(.system(size: 13, weight: .semibold))
-                if let subtitle = episodeSubtitle(workTitle: title) {
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.white.opacity(0.75))
-                }
+        return HStack(alignment: .center, spacing: MacPlayerChrome.topControlSpacing) {
+            Button(action: returnToDetail) {
+                macPlayerIcon("xmark")
+                    .contentShape(Circle())
             }
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .frame(height: controlHeight)
-            .macPlayerGlass(in: Capsule(), interactive: false)
-            .accessibilityElement(children: .combine)
-            .frame(maxWidth: width * MacPlayerChrome.titleWidthFraction, alignment: .leading)
-            .allowsHitTesting(false)
+            .buttonStyle(.plain)
+            .macPlayerGlass(in: Circle())
+            .accessibilityLabel(episode == nil ? "关闭播放器" : "返回作品详情")
+            .help(episode == nil ? "关闭播放器" : "返回作品详情")
+            MacPlayerTitle(
+                title: title,
+                subtitle: episodeSubtitle(workTitle: title),
+                maximumWidth: width * MacPlayerChrome.titleWidthFraction
+            )
             Spacer(minLength: 0)
             MacPlayerGlassGroup {
                 if !controller.subtitleTracks.isEmpty {
-                    Button { openDrawer(.tracks) } label: { controlIcon("captions.bubble") }
+                    Button { openDrawer(.tracks) } label: { macPlayerIcon("captions.bubble") }
                         .accessibilityLabel("字幕")
                 }
-                Button { openDrawer(.settings) } label: { controlIcon("gearshape") }
+                Button { openDrawer(.settings) } label: { macPlayerIcon("gearshape") }
                     .accessibilityLabel("播放设置")
-                Button(action: togglePin) { controlIcon(originalWindowLevel == nil ? "pin" : "pin.fill") }
+                Button(action: togglePin) { macPlayerIcon(originalWindowLevel == nil ? "pin" : "pin.fill") }
                     .accessibilityLabel(originalWindowLevel == nil ? "置顶" : "取消置顶")
             }
             .buttonStyle(.plain)
             .fixedSize()
         }
-        .frame(height: controlHeight)
-    }
-
-    private func controlIcon(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 14, weight: .semibold))
-            .frame(width: controlHeight, height: controlHeight)
-            .contentShape(Rectangle())
+        .foregroundStyle(.white)
+        .frame(height: controlSize)
     }
 
     private func episodeSubtitle(workTitle: String) -> LocalizedStringResource? {
@@ -347,15 +335,12 @@ struct MacVodPlayerView: View {
             // A separate row keeps the prompt above the timeline instead of covering the elapsed time.
             if chromeVisible, canSeek, model.activeIntroSkipTarget != nil, !hasPanel, menuDepth == 0, seek == nil {
                 Button(action: skipIntro) {
-                    Text("跳过片头")
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 14)
-                        .frame(height: 32)
+                    macPlayerText("跳过片头")
                         .contentShape(Capsule())
                 }
-                    .buttonStyle(.plain)
-                    .macPlayerGlass(in: Capsule())
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.plain)
+                .macPlayerGlass(in: Capsule())
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             if timeline.clock.hasDuration { progressRow }
             controlGroups(width: width)
@@ -363,6 +348,7 @@ struct MacVodPlayerView: View {
                 .allowsHitTesting(chromeVisible)
                 .accessibilityHidden(!chromeVisible)
         }
+        .foregroundStyle(.white)
     }
 
     private var progressRow: some View {
@@ -389,15 +375,15 @@ struct MacVodPlayerView: View {
     }
 
     private func controlGroups(width: CGFloat) -> some View {
-        let sliderWidth = min(80, max(40, width - 395))
-        let showsPercentage = width >= 510
-        let layout = width < (isSeries ? 412 : 282)
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+        let showsPercentage = width >= 400
+        let sliderWidth = min(80, max(40, width - 200))
+        let expandedWidth = sliderWidth + (showsPercentage ? 64 : 12)
+        return MacPlayerControlGroupsLayout(
+            additionalLeadingWidth: volumeExpanded ? 0 : expandedWidth
+        ) {
             MacPlayerGlassGroup {
                 Button(action: togglePlayback) {
-                    controlIcon(model.hasFinished ? "arrow.counterclockwise" : isPlaying ? "pause.fill" : "play.fill")
+                    macPlayerIcon(model.hasFinished ? "arrow.counterclockwise" : isPlaying ? "pause.fill" : "play.fill")
                 }
                 .accessibilityLabel(model.hasFinished ? "重播" : isPlaying ? "暂停" : "播放")
                 .disabled(model.playback == nil || errorMessage != nil)
@@ -405,86 +391,45 @@ struct MacVodPlayerView: View {
                     episodeButton(offset: -1, symbol: "backward.end.fill", label: "上一集", key: .leftArrow)
                     episodeButton(offset: 1, symbol: "forward.end.fill", label: "下一集", key: .rightArrow)
                 }
-                volumeControl(sliderWidth: sliderWidth, showsPercentage: showsPercentage)
+                MacPlayerVolumeControl(
+                    volume: $volume,
+                    isMuted: volume == 0,
+                    sliderWidth: sliderWidth,
+                    showsPercentage: showsPercentage,
+                    toggleMute: toggleMute,
+                    onExpansionChanged: { volumeExpanded = $0 }
+                )
             }
             .fixedSize()
-            .frame(maxWidth: .infinity, alignment: .leading)
             MacPlayerGlassGroup {
                 if isSeries {
                     Button { openDrawer(.episodes) } label: {
-                        Label("选集", systemImage: "list.bullet")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .frame(height: controlHeight)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 8) {
+                            Image(systemName: "list.bullet").font(MacPlayerChrome.symbolFont)
+                            Text("选集").font(.system(size: 15, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: controlSize)
+                        .contentShape(Rectangle())
                     }
                     .disabled(model.detail?.episodes.isEmpty != false)
                 }
-                rateMenu
+                MacPlayerRateMenu(rate: $playbackRate)
                 Button(action: toggleFullscreen) {
-                    controlIcon(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    macPlayerIcon(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 }
                 .accessibilityLabel(isFullscreen ? "退出全屏" : "进入全屏")
             }
             .fixedSize()
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .buttonStyle(.plain)
-    }
-
-    private var rateMenu: some View {
-        Menu {
-            Picker("播放速度", selection: $playbackRate) {
-                ForEach([Float(0.75), 1, 1.25, 1.5, 2, 3], id: \.self) { rate in
-                    Text("\(rate.formatted())×").tag(rate)
-                }
-            }
-        } label: {
-            Text("\(playbackRate.formatted())×")
-                .font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 8)
-                .frame(minWidth: controlHeight, minHeight: controlHeight)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("播放速度")
-        .accessibilityValue("\(playbackRate.formatted())×")
-    }
-
-    private func volumeControl(sliderWidth: CGFloat, showsPercentage: Bool) -> some View {
-        HStack(spacing: 0) {
-            Button(action: toggleMute) {
-                controlIcon(volume == 0 ? "speaker.slash.fill" : volume > 0.5 ? "speaker.wave.2.fill" : "speaker.wave.1.fill")
-            }
-            .accessibilityLabel(volume == 0 ? "取消静音" : "静音")
-            .help(volume == 0 ? "取消静音" : "静音")
-            if volumeExpanded {
-                HStack(spacing: 8) {
-                    Slider(value: $volume, in: 0...1) { volumeEditing = $0 }
-                        .controlSize(.small)
-                        .tint(.white)
-                        .frame(width: sliderWidth)
-                        .accessibilityLabel("音量")
-                    if showsPercentage {
-                        Text(volume.formatted(.percent.precision(.fractionLength(0))))
-                            .font(.system(size: 12).monospacedDigit())
-                            .frame(width: 36, alignment: .trailing)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .padding(.trailing, 10)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { volumeHovered = $0 }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: volumeExpanded)
     }
 
     private func episodeButton(offset: Int, symbol: String, label: LocalizedStringKey, key: KeyEquivalent) -> some View {
         Button {
             if let next = adjacentEpisode(offset) { select(next) }
-        } label: { controlIcon(symbol) }
+        } label: { macPlayerIcon(symbol) }
             .keyboardShortcut(key, modifiers: .command)
             .accessibilityLabel(label)
             .disabled(adjacentEpisode(offset) == nil || !commands.canControlPlayback)
@@ -504,7 +449,7 @@ struct MacVodPlayerView: View {
             .environment(\.colorScheme, .dark)
             .frame(maxWidth: 480)
             .macPlayerGlass(in: .rect(cornerRadius: 16))
-            .padding(.vertical, inset + controlHeight)
+            .padding(.vertical, inset + controlSize)
             .transition(.identity)
         } else if isLoading {
             ProgressView("正在准备播放").arcLoadingStyle()
@@ -582,9 +527,10 @@ struct MacVodPlayerView: View {
         if let notice {
             Text(verbatim: notice)
                 .font(.callout)
+                .foregroundStyle(.white)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .macPlayerGlass(in: Capsule(), interactive: false)
-                .padding(.top, inset + controlHeight + 8)
+                .padding(.top, inset + controlSize + 8)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
         }

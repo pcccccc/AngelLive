@@ -30,12 +30,15 @@ struct InfoRow: View {
 
 extension View {
     @ViewBuilder
-    func adaptiveGlassEffectRoundedRect(cornerRadius: CGFloat) -> some View {
-        if #available(macOS 26.0, *) {
-            self.glassEffect(.regular.interactive().tint(.black.opacity(0.6)), in: .rect(cornerRadius: cornerRadius))
-        } else {
-            self.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    func adaptiveGlassEffectRoundedRect(cornerRadius: CGFloat, interactive: Bool = false) -> some View {
+        Group {
+            if #available(macOS 26.0, *) {
+                self.glassEffect(.regular.interactive(interactive).tint(.black.opacity(0.6)), in: .rect(cornerRadius: cornerRadius))
+            } else {
+                self.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
         }
+        .environment(\.colorScheme, .dark)
     }
 }
 

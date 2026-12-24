@@ -250,12 +250,15 @@ private struct MacPlayerGlassModifier<GlassShape: Shape>: ViewModifier {
     let interactive: Bool
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            let glass = Glass.regular.tint(.black.opacity(0.45)).interactive(interactive)
-            content.glassEffect(glass, in: glassShape)
-        } else {
-            content.background(.ultraThinMaterial, in: glassShape)
+        Group {
+            if #available(macOS 26.0, *) {
+                let glass = Glass.regular.tint(.black.opacity(0.45)).interactive(interactive)
+                content.glassEffect(glass, in: glassShape)
+            } else {
+                content.background(.ultraThinMaterial, in: glassShape)
+            }
         }
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -266,6 +269,55 @@ struct MacPlayerGlassGroup<Content: View>: View {
         HStack(spacing: 0, content: content)
             .macPlayerGlass(in: Capsule())
             .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Keeps the bottom-left playback group anchored while wrapping the trailing group
+/// onto a second row when a narrow (e.g. portrait) player window cannot fit both side by side.
+struct MacPlayerControlGroupsLayout: Layout {
+    let additionalLeadingWidth: CGFloat
+    private let horizontalSpacing: CGFloat = 12
+    private let verticalSpacing: CGFloat = 12
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let leading = subviews[0].sizeThatFits(.unspecified)
+        let trailing = subviews[1].sizeThatFits(.unspecified)
+        let rowWidth = leading.width + additionalLeadingWidth + horizontalSpacing + trailing.width
+        let width = proposal.width ?? rowWidth
+        let wraps = PlayerChromeLayoutGeometry.wrapsControlGroupsToTwoRows(
+            availableWidth: width,
+            leadingWidth: leading.width,
+            additionalLeadingWidth: additionalLeadingWidth,
+            trailingWidth: trailing.width,
+            horizontalSpacing: horizontalSpacing
+        )
+        let height = wraps
+            ? leading.height + verticalSpacing + trailing.height
+            : max(leading.height, trailing.height)
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let leading = subviews[0].sizeThatFits(.unspecified)
+        let trailing = subviews[1].sizeThatFits(.unspecified)
+        let wraps = PlayerChromeLayoutGeometry.wrapsControlGroupsToTwoRows(
+            availableWidth: bounds.width,
+            leadingWidth: leading.width,
+            additionalLeadingWidth: additionalLeadingWidth,
+            trailingWidth: trailing.width,
+            horizontalSpacing: horizontalSpacing
+        )
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.maxY - leading.height),
+            proposal: ProposedViewSize(leading)
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.maxX - trailing.width,
+                        y: wraps ? bounds.minY : bounds.maxY - trailing.height),
+            proposal: ProposedViewSize(trailing)
+        )
     }
 }
 

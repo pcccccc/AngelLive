@@ -1,6 +1,7 @@
 #if canImport(KSPlayer)
 import AngelLiveCore
 import AngelLiveDependencies
+import AppKit
 import SwiftUI
 
 struct MacVodPlayerDrawer: View {
@@ -41,12 +42,15 @@ struct MacVodPlayerDrawer: View {
             if kind == .episodes, let detail = model.detail {
                 MacVodDrawerEpisodeList(detail: detail, model: model, onSelect: onEpisode)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if kind == .tracks { tracks } else { settings }
+                MacDarkAquaHost {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if kind == .tracks { tracks } else { settings }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -142,6 +146,25 @@ private struct MacVodDrawerEpisodeList: View {
         MacVodEpisodeList(detail: detail, snapshot: model.progressSnapshot,
                           selectedEpisodeID: model.selectedEpisodeID, locatesCurrentEpisode: true,
                           onSelect: onSelect)
+    }
+}
+
+private struct MacDarkAquaHost<Content: View>: NSViewRepresentable {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    func makeNSView(context: Context) -> NSHostingView<AnyView> {
+        let view = NSHostingView(rootView: AnyView(content.environment(\.colorScheme, .dark)))
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ view: NSHostingView<AnyView>, context: Context) {
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.rootView = AnyView(content.environment(\.colorScheme, .dark))
     }
 }
 #endif

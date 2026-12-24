@@ -138,8 +138,10 @@ struct MacRoomControls: View {
                         .frame(maxHeight: .infinity, alignment: .top)
                         .accessibilityHidden(true)
                 }
+                let usableWidth = max(0, geometry.size.width - 2 * inset)
                 VStack {
-                    topRow(width: geometry.size.width)
+                    topRow(width: geometry.size.width, usableWidth: usableWidth)
+                        .frame(width: usableWidth)
                         .opacity(chromeVisible ? 1 : 0)
                         .animation(chromeAnimation, value: chromeVisible)
                         .allowsHitTesting(chromeVisible)
@@ -154,6 +156,7 @@ struct MacRoomControls: View {
                                 .animation(chromeAnimation, value: chromeVisible)
                         }
                     }
+                    .frame(width: usableWidth)
                     .onGeometryChange(for: CGRect.self) { [hoverSpace = MacPlayerChrome.hoverSpace] in
                         $0.frame(in: .named(hoverSpace))
                     } action: {
@@ -275,30 +278,38 @@ struct MacRoomControls: View {
         MacPlayerChrome.visibilityAnimation(reduceMotion: reduceMotion)
     }
 
-    private func topRow(width: CGFloat) -> some View {
-        let titleWidth = width * MacPlayerChrome.titleWidthFraction
+    private func topRow(width: CGFloat, usableWidth: CGFloat) -> some View {
+        let rightButtonCount = isOnDemand ? 3 : 4
+        let reservedWidth = MacPlayerChrome.controlSize
+            + CGFloat(rightButtonCount) * MacPlayerChrome.controlSize
+            + 2 * MacPlayerChrome.topControlSpacing
+        let availableTitleWidth = max(0, usableWidth - reservedWidth)
+        let titleWidth = min(width * MacPlayerChrome.titleWidthFraction, availableTitleWidth)
+        let showsTitle = titleWidth >= 56
         return HStack(alignment: .center, spacing: MacPlayerChrome.topControlSpacing) {
             MacPlayerCloseButton(action: closePlayer)
-            if isOnDemand {
-                MacPlayerTitle(
-                    title: room.roomTitle.isEmpty ? room.userName.orDash : room.roomTitle,
-                    maximumWidth: titleWidth
-                )
-            } else {
-                Button { showStreamer = true } label: {
-                    MacPlayerName(
-                        room.userName.orDash, font: .systemFont(ofSize: 13, weight: .semibold),
-                        maximumWidth: max(0, titleWidth - 2 * MacPlayerChrome.titleHorizontalPadding)
+            if showsTitle {
+                if isOnDemand {
+                    MacPlayerTitle(
+                        title: room.roomTitle.isEmpty ? room.userName.orDash : room.roomTitle,
+                        maximumWidth: titleWidth
                     )
-                    .macPlayerTitleCapsule(interactive: true)
-                }
-                .buttonStyle(.plain)
-                .help("查看主播信息")
-                .popover(isPresented: $showStreamer, arrowEdge: .bottom) {
-                    StreamerInfoPopover(room: room)
-                        .playerPopoverBackground(for: hostColorScheme)
-                        .foregroundStyle(Color.primary)
-                        .environment(\.colorScheme, hostColorScheme)
+                } else {
+                    Button { showStreamer = true } label: {
+                        MacPlayerName(
+                            room.userName.orDash, font: .systemFont(ofSize: 13, weight: .semibold),
+                            maximumWidth: max(0, titleWidth - 2 * MacPlayerChrome.titleHorizontalPadding)
+                        )
+                        .macPlayerTitleCapsule(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看主播信息")
+                    .popover(isPresented: $showStreamer, arrowEdge: .bottom) {
+                        StreamerInfoPopover(room: room)
+                            .playerPopoverBackground(for: hostColorScheme)
+                            .foregroundStyle(Color.primary)
+                            .environment(\.colorScheme, hostColorScheme)
+                    }
                 }
             }
             Spacer(minLength: 0)
@@ -332,11 +343,12 @@ struct MacRoomControls: View {
 
     private func bottomRow(width: CGFloat) -> some View {
         let usableWidth = width - 2 * inset
-        let qualityWidth: CGFloat = viewModel.currentRoomPlayArgs?.isEmpty == false ? 114 : 0
-        let rightWidth = (viewModel.supportsDanmu ? 88.0 : 44.0) + qualityWidth
-        let sliderRoom = usableWidth - rightWidth - 3 * MacPlayerChrome.controlSize - 24
-        let includesPercentage = sliderRoom >= 80 + 64
-        return HStack(spacing: 12) {
+        let showsPercentage = usableWidth >= 400
+        let sliderWidth: CGFloat = min(80, max(40, usableWidth - 200))
+        let expandedWidth = sliderWidth + (showsPercentage ? 64 : 12)
+        return MacPlayerControlGroupsLayout(
+            additionalLeadingWidth: volumeExpanded ? 0 : expandedWidth
+        ) {
             MacPlayerGlassGroup {
                 Button(action: togglePlayback) { macPlayerIcon(viewModel.isPlaying ? "pause.fill" : "play.fill") }
                     .accessibilityLabel(viewModel.isPlaying ? "暂停" : "播放")
@@ -351,10 +363,9 @@ struct MacRoomControls: View {
                 .onHover { if $0 && !viewModel.isLoading { refreshTrigger += 1 } }
                 .accessibilityLabel("刷新")
                 .disabled(viewModel.isLoading)
-                volumeControl(width: includesPercentage ? 80 : min(80, max(40, sliderRoom)), showsPercentage: includesPercentage)
+                volumeControl(width: sliderWidth, showsPercentage: showsPercentage)
             }
             .fixedSize()
-            Spacer(minLength: 0)
             MacPlayerGlassGroup {
                 if viewModel.supportsDanmu { danmakuButton }
                 if let lines = viewModel.currentRoomPlayArgs, !lines.isEmpty { qualityMenu(lines) }
@@ -366,7 +377,11 @@ struct MacRoomControls: View {
     }
 
     private func onDemandBottom(width: CGFloat) -> some View {
-        VStack(spacing: 0) {
+        let usableWidth = width - 2 * inset
+        let showsPercentage = usableWidth >= 400
+        let sliderWidth: CGFloat = min(80, max(40, usableWidth - 200))
+        let expandedWidth = sliderWidth + (showsPercentage ? 64 : 12)
+        return VStack(spacing: 0) {
             if timeline.clock.hasDuration {
                 MacSampledPlayerProgressRow(
                     timeline: timeline, canSeek: canSeek && !seekCommitInFlight, updatePosition: updateScrub,
@@ -376,14 +391,15 @@ struct MacRoomControls: View {
                 .opacity(controlsVisible ? 1 : 0)
                 .animation(chromeAnimation, value: controlsVisible)
             }
-            HStack(spacing: 12) {
+            MacPlayerControlGroupsLayout(
+                additionalLeadingWidth: volumeExpanded ? 0 : expandedWidth
+            ) {
                 MacPlayerGlassGroup {
                     Button(action: togglePlayback) { macPlayerIcon(viewModel.isPlaying ? "pause.fill" : "play.fill") }
                         .accessibilityLabel(viewModel.isPlaying ? "暂停" : "播放")
-                    volumeControl(width: 80, showsPercentage: width >= 380)
+                    volumeControl(width: sliderWidth, showsPercentage: showsPercentage)
                 }
                 .fixedSize()
-                Spacer(minLength: 0)
                 MacPlayerGlassGroup {
                     MacPlayerRateMenu(rate: $playbackRate)
                     fullscreenButton
@@ -463,6 +479,7 @@ struct MacRoomControls: View {
             lineOptions(lines)
         } label: {
             MacPlayerName(qualityTitle, font: .systemFont(ofSize: 15, weight: .semibold), maximumWidth: 90)
+                .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())

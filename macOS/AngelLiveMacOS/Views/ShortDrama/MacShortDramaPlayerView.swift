@@ -397,8 +397,8 @@ struct MacShortDramaPlayerView: View {
                 .opacity(controlsVisible ? 1 : 0)
                 .animation(chromeAnimation, value: controlsVisible)
             }
-            MacShortDramaControlGroupsLayout(
-                additionalPlaybackWidth: volumeExpanded ? 0 : expandedWidth
+            MacPlayerControlGroupsLayout(
+                additionalLeadingWidth: volumeExpanded ? 0 : expandedWidth
             ) {
                 MacPlayerGlassGroup {
                     Button(action: togglePlayback) { macPlayerIcon(isPlaying ? "pause.fill" : "play.fill") }
@@ -750,44 +750,6 @@ struct MacShortDramaPlayerView: View {
 
 }
 
-/// Keep the playback/volume group at the same bottom-left anchor during hover.
-/// If both groups cannot fit, move only the episode picker above it instead of clipping controls.
-private struct MacShortDramaControlGroupsLayout: Layout {
-    // Reserve the expanded audio width when choosing rows so the episode target
-    // stays put as the pointer moves between audio and episode controls.
-    let additionalPlaybackWidth: CGFloat
-    private let horizontalSpacing: CGFloat = 12
-    private let verticalSpacing: CGFloat = 12
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard subviews.count == 2 else { return .zero }
-        let playback = subviews[0].sizeThatFits(.unspecified)
-        let episodes = subviews[1].sizeThatFits(.unspecified)
-        let rowWidth = playback.width + additionalPlaybackWidth + horizontalSpacing + episodes.width
-        let width = proposal.width ?? rowWidth
-        let height = rowWidth <= width
-            ? max(playback.height, episodes.height)
-            : playback.height + verticalSpacing + episodes.height
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 2 else { return }
-        let playback = subviews[0].sizeThatFits(.unspecified)
-        let episodes = subviews[1].sizeThatFits(.unspecified)
-        let fitsRow = playback.width + additionalPlaybackWidth + horizontalSpacing + episodes.width <= bounds.width
-        subviews[0].place(
-            at: CGPoint(x: bounds.minX, y: bounds.maxY - playback.height),
-            proposal: ProposedViewSize(playback)
-        )
-        subviews[1].place(
-            at: CGPoint(x: bounds.maxX - episodes.width,
-                        y: fitsRow ? bounds.maxY - episodes.height : bounds.minY),
-            proposal: ProposedViewSize(episodes)
-        )
-    }
-}
-
 private struct MacShortDramaInteractionArea: NSViewRepresentable {
     let onActivity: () -> Void
     let onClick: () -> Void
@@ -978,7 +940,10 @@ private final class MacShortDramaGroupPickerView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        let darkAqua = NSAppearance(named: .darkAqua)
+        appearance = darkAqua
         setAccessibilityElement(false)
+        popup.appearance = darkAqua
         popup.font = .systemFont(ofSize: 15, weight: .medium)
         popup.controlSize = .regular
         popup.autoenablesItems = false
