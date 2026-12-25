@@ -93,23 +93,105 @@ public enum PlayerChromeLayoutGeometry {
         leadingWidth + additionalLeadingWidth + horizontalSpacing + trailingWidth > availableWidth
     }
 
-    /// Compact visual metrics for the iOS short-drama landscape bottom bar,
-    /// pairing 38pt glass capsules with 44pt minimum accessibility touch targets
-    /// and a 14pt visual gap from the 4pt progress rail without overlapping hit areas.
+    /// Unified 44pt metrics for the iOS short-drama landscape bottom bar,
+    /// maintaining a 14pt visual gap from the 4pt progress rail with zero hit-target overlap.
     public enum ShortDramaLandscapeControlMetrics {
-        public static let visualHeight: CGFloat = 38
+        public static let visualHeight: CGFloat = 44
         public static let minTouchTarget: CGFloat = 44
         public static let visibleTrackHeight: CGFloat = 4
         public static let targetTrackToControlVisualGap: CGFloat = 14
         public static let horizontalControlSpacing: CGFloat = 12
-        public static let episodePillHorizontalPadding: CGFloat = 12
-        public static let ratePillHorizontalPadding: CGFloat = 10
+        public static let episodePillHorizontalPadding: CGFloat = 14
+        public static let ratePillHorizontalPadding: CGFloat = 14
 
         public static var progressBaselineOffset: CGFloat {
             let railBottomInsetInHitBox = (minTouchTarget - visibleTrackHeight) / 2
             let controlTopInsetInHitBox = (minTouchTarget - visualHeight) / 2
             return railBottomInsetInHitBox + controlTopInsetInHitBox - targetTrackToControlVisualGap
         }
+    }
+
+    /// Resolves short-drama landscape chrome insets without disturbing VOD/Live `landscapeInsets`.
+    /// - When horizontal safe insets already clear the display corner arc (`horizontal >= cornerRadius`),
+    ///   top and bottom use compact safe-area margins (`top = max(safeTop + 16, statusBottomEdge + 2)`,
+    ///   `bottom = max(safeBottom, windowBottom, 20)`) instead of the large corner concentric inset.
+    /// - For horizontal media whose pillarbox falls into the seam-straddling zone (`0 < pillarbox <= baseHorizontal + 32`),
+    ///   leading/trailing pull inward to `max(baseHorizontal, round(pillarbox + edgeInset))` so all side controls
+    ///   rest cleanly inside the video frame with zero black-bar straddling.
+    public static func shortDramaLandscapeChromeInsets(
+        viewportSize: CGSize,
+        videoNaturalSize: CGSize?,
+        cornerRadius: CGFloat?,
+        safeTop: CGFloat,
+        safeLeading: CGFloat,
+        safeBottom: CGFloat,
+        safeTrailing: CGFloat,
+        windowTop: CGFloat,
+        windowLeading: CGFloat,
+        windowBottom: CGFloat,
+        windowTrailing: CGFloat,
+        controlSize: CGFloat = 44,
+        edgeInset: CGFloat = 16,
+        statusBottomEdge: CGFloat = 20,
+        minimumBottomInset: CGFloat = 20,
+        seamStraddleMargin: CGFloat = 32
+    ) -> ResolvedEdgeInsets {
+        let concentricEdge: CGFloat? = if let cornerRadius, cornerRadius >= controlSize / 2 {
+            cornerRadius - controlSize / 2
+        } else {
+            nil
+        }
+
+        let safeLeadingInset = max(safeLeading, windowLeading) + edgeInset
+        let safeTrailingInset = max(safeTrailing, windowTrailing) + edgeInset
+        let leadingBase = concentricEdge.map { max($0, safeLeadingInset) } ?? safeLeadingInset
+        let trailingBase = concentricEdge.map { max($0, safeTrailingInset) } ?? safeTrailingInset
+
+        let clearsCornerArc: Bool
+        if let cornerRadius, cornerRadius > 0 {
+            clearsCornerArc = min(leadingBase, trailingBase) >= cornerRadius
+        } else {
+            clearsCornerArc = true
+        }
+
+        let top: CGFloat
+        let bottom: CGFloat
+        if clearsCornerArc || concentricEdge == nil {
+            top = max(max(safeTop, windowTop) + edgeInset, statusBottomEdge + 2)
+            bottom = max(safeBottom, windowBottom, minimumBottomInset)
+        } else if let concentricEdge {
+            top = concentricEdge
+            bottom = max(concentricEdge, safeBottom, windowBottom)
+        } else {
+            top = max(max(safeTop, windowTop) + edgeInset, statusBottomEdge + 2)
+            bottom = max(safeBottom, windowBottom, minimumBottomInset)
+        }
+
+        var effectiveLeading = leadingBase
+        var effectiveTrailing = trailingBase
+
+        if let videoNaturalSize,
+           viewportSize.width > 0, viewportSize.height > 0,
+           videoNaturalSize.width.isFinite, videoNaturalSize.height.isFinite,
+           videoNaturalSize.width > 1, videoNaturalSize.height > 1,
+           videoNaturalSize.width > videoNaturalSize.height {
+            let aspectRatio = videoNaturalSize.width / videoNaturalSize.height
+            let fittedWidth = min(viewportSize.width, viewportSize.height * aspectRatio)
+            let pillarbox = max(0, (viewportSize.width - fittedWidth) / 2)
+            let baseHorizontal = max(leadingBase, trailingBase)
+            if pillarbox > 0, pillarbox <= baseHorizontal + seamStraddleMargin {
+                let insideVideoInset = (pillarbox + edgeInset).rounded()
+                effectiveLeading = max(leadingBase, insideVideoInset)
+                effectiveTrailing = max(trailingBase, insideVideoInset)
+            }
+        }
+
+        return ResolvedEdgeInsets(
+            top: top,
+            leading: effectiveLeading,
+            bottom: bottom,
+            trailing: effectiveTrailing
+        )
     }
 
     /// Formats the compact short-drama landscape episode pill label.

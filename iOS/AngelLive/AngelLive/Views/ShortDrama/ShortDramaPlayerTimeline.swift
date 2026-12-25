@@ -223,10 +223,10 @@ private struct ShortDramaProgressControl: View {
             } else {
                 HStack(spacing: 8) {
                     progressTime(timeline.clock.elapsed)
-                        .offset(y: landscapeBaselineOffset)
+                        .offset(x: -0.5, y: landscapeBaselineOffset)
                     slider
                     progressTime(timeline.clock.duration)
-                        .offset(y: landscapeBaselineOffset)
+                        .offset(x: 1.0, y: landscapeBaselineOffset)
                 }
             }
         }

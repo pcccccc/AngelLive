@@ -179,18 +179,18 @@ struct PlayerChromeLayoutGeometryTests {
         #expect(PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(episodeNumber: -3) == "选集")
     }
 
-    @Test("Short-drama landscape control metrics keep 14pt track-to-control visual gap with 44pt non-overlapping touch targets")
+    @Test("Short-drama landscape control metrics keep 14pt track-to-control visual gap with unified 44pt controls")
     func shortDramaLandscapeControlMetrics() {
         typealias Metrics = PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics
 
-        #expect(Metrics.visualHeight == 38)
+        #expect(Metrics.visualHeight == 44)
         #expect(Metrics.minTouchTarget == 44)
         #expect(Metrics.visibleTrackHeight == 4)
         #expect(Metrics.targetTrackToControlVisualGap == 14)
         #expect(Metrics.horizontalControlSpacing == 12)
-        #expect(Metrics.episodePillHorizontalPadding == 12)
-        #expect(Metrics.ratePillHorizontalPadding == 10)
-        #expect(Metrics.progressBaselineOffset == 9)
+        #expect(Metrics.episodePillHorizontalPadding == 14)
+        #expect(Metrics.ratePillHorizontalPadding == 14)
+        #expect(Metrics.progressBaselineOffset == 6)
 
         let railBottomInProgressBox = Metrics.minTouchTarget / 2 + Metrics.progressBaselineOffset + Metrics.visibleTrackHeight / 2
         let remainingBelowRail = Metrics.minTouchTarget - railBottomInProgressBox
@@ -202,6 +202,86 @@ struct PlayerChromeLayoutGeometryTests {
         let railCenterY = Metrics.minTouchTarget / 2 + Metrics.progressBaselineOffset
         #expect(railCenterY - thumbRadius >= 0)
         #expect(railCenterY + thumbRadius <= Metrics.minTouchTarget)
+    }
+
+    @Test("Short-drama landscape chrome insets free vertical space on Dynamic Island phones and avoid 16:9 pillarbox straddling")
+    func shortDramaLandscapeChromeInsetsResolution() {
+        let proMaxViewport = CGSize(width: 956, height: 440)
+
+        // 16:9 on Pro Max: pillarbox ≈ 86.9pt falls in seam-straddling zone -> pulls inside video to 103pt;
+        // horizontal clears corner arc (78 >= 62) -> compact vertical golden margins (top 22, bottom 21).
+        let proMax16x9 = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
+            viewportSize: proMaxViewport,
+            videoNaturalSize: CGSize(width: 1280, height: 720),
+            cornerRadius: 62,
+            safeTop: 0,
+            safeLeading: 62,
+            safeBottom: 21,
+            safeTrailing: 62,
+            windowTop: 0,
+            windowLeading: 62,
+            windowBottom: 21,
+            windowTrailing: 62
+        )
+        #expect(proMax16x9.top == 22)
+        #expect(proMax16x9.bottom == 21)
+        #expect(proMax16x9.leading == 103)
+        #expect(proMax16x9.trailing == 103)
+
+        // 21:9 full-width media on Pro Max: pillarbox == 0 -> keeps 78pt horizontal and compact vertical.
+        let proMax21x9 = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
+            viewportSize: proMaxViewport,
+            videoNaturalSize: CGSize(width: 2520, height: 1080),
+            cornerRadius: 62,
+            safeTop: 0,
+            safeLeading: 62,
+            safeBottom: 21,
+            safeTrailing: 62,
+            windowTop: 0,
+            windowLeading: 62,
+            windowBottom: 21,
+            windowTrailing: 62
+        )
+        #expect(proMax21x9.top == 22)
+        #expect(proMax21x9.bottom == 21)
+        #expect(proMax21x9.leading == 78)
+        #expect(proMax21x9.trailing == 78)
+
+        // 9:16 vertical media in landscape: pillarbox (~354pt) stays outside seam zone -> keeps 78pt in black bars.
+        let proMax9x16 = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
+            viewportSize: proMaxViewport,
+            videoNaturalSize: CGSize(width: 720, height: 1280),
+            cornerRadius: 62,
+            safeTop: 0,
+            safeLeading: 62,
+            safeBottom: 21,
+            safeTrailing: 62,
+            windowTop: 0,
+            windowLeading: 62,
+            windowBottom: 21,
+            windowTrailing: 62
+        )
+        #expect(proMax9x16.top == 22)
+        #expect(proMax9x16.bottom == 21)
+        #expect(proMax9x16.leading == 78)
+        #expect(proMax9x16.trailing == 78)
+
+        // Rounded display without horizontal safe inset (leadingBase 33 < cornerRadius 55): keeps concentric vertical fallback.
+        let nonIslandRounded = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
+            viewportSize: CGSize(width: 844, height: 390),
+            videoNaturalSize: CGSize(width: 1280, height: 720),
+            cornerRadius: 55,
+            safeTop: 0,
+            safeLeading: 0,
+            safeBottom: 21,
+            safeTrailing: 0,
+            windowTop: 0,
+            windowLeading: 0,
+            windowBottom: 21,
+            windowTrailing: 0
+        )
+        #expect(nonIslandRounded.top == 33)
+        #expect(nonIslandRounded.bottom == 33)
     }
 
     @Test("Short-drama portrait chrome insets align three edges concentrically on rounded displays and fall back cleanly")

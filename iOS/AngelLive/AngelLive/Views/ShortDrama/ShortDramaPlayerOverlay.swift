@@ -177,18 +177,36 @@ extension ShortDramaPlayerView {
 
     func landscapeControls(metrics: ShortDramaPanelMetrics, layout: LandscapePlayerLayout) -> some View {
         GeometryReader { geometry in
+            let resolved = layout.shortDramaChromeInsets(
+                viewportSize: geometry.size,
+                videoNaturalSize: videoNaturalSize
+            )
+            let chromeInsets = resolved.insets
+            let titleWidth = max(
+                0,
+                geometry.size.width / 2
+                    - LandscapePlayerStatus.halfWidthWithClearance
+                    - chromeInsets.leading
+                    - PlayerChrome.controlSize
+                    - 12
+            )
+
             if !isLocked {
-                VStack(spacing: 0) {
-                    regularControls(topControls(metrics: metrics, centersBackSymbol: true))
-                    Spacer(minLength: 0)
+                ZStack {
+                    landscapeScrim
+
                     VStack(spacing: 0) {
-                        progressControl()
-                        regularControls(
-                            landscapeBottomBar(metrics: metrics)
-                        )
+                        regularControls(landscapeTopBar(metrics: metrics, titleWidth: titleWidth))
+                        Spacer(minLength: 0)
+                        VStack(spacing: 0) {
+                            progressControl()
+                            regularControls(
+                                landscapeBottomBar(metrics: metrics)
+                            )
+                        }
                     }
+                    .padding(chromeInsets)
                 }
-                .padding(layout.insets)
             }
 
             if isLocked || (showsControls && controlsAcceptInput) {
@@ -196,12 +214,82 @@ extension ShortDramaPlayerView {
                     isLocked.toggle()
                     showControls()
                 }
-                .position(x: layout.lockInset + PlayerChrome.controlSize / 2, y: geometry.size.height / 2)
+                .position(x: resolved.lockInset + PlayerChrome.controlSize / 2, y: geometry.size.height / 2)
             }
         }
         .overlay(alignment: .top) {
             LandscapePlayerStatus(isVisible: showsControls)
         }
+    }
+
+    private var landscapeScrim: some View {
+        let visible = showsControls || isScrubbing
+        return VStack(spacing: 0) {
+            LinearGradient(
+                colors: [.black.opacity(0.38), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 80)
+
+            Spacer(minLength: 0)
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.48)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 116)
+        }
+        .opacity(visible ? 1 : 0)
+        .animation(
+            PlayerChrome.visibilityAnimation(visible, reduceMotion: reduceMotion),
+            value: visible
+        )
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func landscapeTopBar(metrics: ShortDramaPanelMetrics, titleWidth: CGFloat) -> some View {
+        let title = room.roomTitle.isEmpty ? room.userName : room.roomTitle
+        return HStack(spacing: 12) {
+            PlayerBackButton(centersSymbol: true, label: exitsLandscapeFullscreen ? "退出全屏" : "返回") {
+                if exitsLandscapeFullscreen {
+                    orientation.exitLandscape()
+                } else {
+                    dismiss()
+                }
+            }
+            .playerCircularControl()
+
+            if !title.isEmpty {
+                Text(verbatim: title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .playerMediaText()
+                    .frame(maxWidth: titleWidth, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Button("播放设置", systemImage: "slider.horizontal.3") {
+                    present(.settings, metrics: metrics)
+                }
+            } label: {
+                KubaiLineIcon(.moreHorizontal, progress: 0, size: 21, strokeWidth: 2.2, color: .white)
+                    .accessibilityHidden(true)
+                    .playerCircularControl()
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("播放设置")
+            .accessibilityFocused($accessibilityFocus, equals: .settingsTrigger)
+        }
+        .frame(height: PlayerChrome.controlSize)
     }
 
     private func portraitVerticalVideoScrim(safeTop: CGFloat) -> some View {
@@ -335,22 +423,21 @@ extension ShortDramaPlayerView {
             present(.episodes, metrics: metrics)
         } label: {
             HStack(spacing: 6) {
-                KubaiLineIcon(.list, progress: 0, size: 17.5, strokeWidth: 2.0, color: .white)
+                KubaiLineIcon(.list, progress: 0, size: 19, strokeWidth: 2.1, color: .white)
                     .accessibilityHidden(true)
                 Text(episodeLabel)
-                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.74))
             }
             .foregroundStyle(.white)
             .padding(.horizontal, ControlMetrics.episodePillHorizontalPadding)
-            .frame(height: ControlMetrics.visualHeight)
+            .frame(height: PlayerChrome.controlSize)
             .playerGlass(in: Capsule())
-            .frame(minHeight: ControlMetrics.minTouchTarget, alignment: .leading)
-            .contentShape(Rectangle())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(episodeDockAccessibilityLabel)
@@ -387,23 +474,31 @@ extension ShortDramaPlayerView {
         typealias ControlMetrics = PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics
         let rateText = ShortDramaRateLabel.text(for: playbackRate)
         let nextRateText = ShortDramaRateLabel.text(for: ShortDramaRateLabel.nextCycleRate(after: playbackRate))
+        let isCompactCircularRate = rateText.count <= 2
+        let label = Text(rateText)
+            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .contentTransition(.numericText())
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: playbackRate)
 
         return Button {
             playbackRate = ShortDramaRateLabel.nextCycleRate(after: playbackRate)
         } label: {
-            Text(rateText)
-                .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: playbackRate)
-                .padding(.horizontal, ControlMetrics.ratePillHorizontalPadding)
-                .frame(minWidth: ControlMetrics.visualHeight)
-                .frame(height: ControlMetrics.visualHeight)
-                .playerGlass(in: Capsule())
-                .frame(minWidth: ControlMetrics.minTouchTarget, minHeight: ControlMetrics.minTouchTarget, alignment: .trailing)
-                .contentShape(Rectangle())
+            if isCompactCircularRate {
+                label
+                    .padding(.horizontal, 4)
+                    .playerCircularControl()
+                    .contentShape(Circle())
+            } else {
+                label
+                    .padding(.horizontal, ControlMetrics.ratePillHorizontalPadding)
+                    .frame(minWidth: PlayerChrome.controlSize)
+                    .frame(height: PlayerChrome.controlSize)
+                    .playerGlass(in: Capsule())
+                    .contentShape(Capsule())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("倍速，当前\(rateText)")
