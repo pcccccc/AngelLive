@@ -92,4 +92,30 @@ public enum PlayerChromeLayoutGeometry {
     ) -> Bool {
         leadingWidth + additionalLeadingWidth + horizontalSpacing + trailingWidth > availableWidth
     }
+
+    /// Compact visual metrics for the iOS short-drama landscape bottom bar,
+    /// pairing 38pt glass capsules with 44pt minimum accessibility touch targets
+    /// and a 14pt visual gap from the 4pt progress rail without overlapping hit areas.
+    public enum ShortDramaLandscapeControlMetrics {
+        public static let visualHeight: CGFloat = 38
+        public static let minTouchTarget: CGFloat = 44
+        public static let visibleTrackHeight: CGFloat = 4
+        public static let targetTrackToControlVisualGap: CGFloat = 14
+        public static let horizontalControlSpacing: CGFloat = 12
+        public static let episodePillHorizontalPadding: CGFloat = 12
+        public static let ratePillHorizontalPadding: CGFloat = 10
+
+        public static var progressBaselineOffset: CGFloat {
+            let railBottomInsetInHitBox = (minTouchTarget - visibleTrackHeight) / 2
+            let controlTopInsetInHitBox = (minTouchTarget - visualHeight) / 2
+            return railBottomInsetInHitBox + controlTopInsetInHitBox - targetTrackToControlVisualGap
+        }
+    }
+
+    /// Formats the compact short-drama landscape episode pill label.
+    /// Falls back to "选集" when no valid positive episode number is available.
+    public static func shortDramaLandscapeEpisodeLabel(episodeNumber: Int?) -> String {
+        guard let episodeNumber, episodeNumber > 0 else { return "选集" }
+        return "选集 · 第\(episodeNumber)集"
+    }
 }

@@ -61,7 +61,7 @@ extension ShortDramaPlayerView {
                    panel == nil,
                    !panelTransitioning {
                     Button(action: togglePlayback) {
-                        KubaiLineIcon(.play, progress: 0, size: 26, strokeWidth: 2.2, variant: .fill, color: .white)
+                        KubaiLineIcon(.play, progress: 0, size: 24, strokeWidth: 2.2, variant: .fill, color: .white)
                             .accessibilityHidden(true)
                             .offset(x: 1)
                             .frame(width: 56, height: 56)
@@ -159,7 +159,7 @@ extension ShortDramaPlayerView {
         VStack(spacing: 0) {
             episodeMetadata
                 .padding(.bottom, 12)
-            bottomButtons(metrics: metrics, landscape: false)
+            portraitBottomButtons(metrics: metrics)
         }
         .accessibilityElement(children: .contain)
     }
@@ -170,10 +170,10 @@ extension ShortDramaPlayerView {
                 VStack(spacing: 0) {
                     regularControls(topControls(metrics: metrics, centersBackSymbol: true))
                     Spacer(minLength: 0)
-                    VStack(spacing: LandscapePlayerLayout.progressGap) {
+                    VStack(spacing: 0) {
                         progressControl()
                         regularControls(
-                            bottomButtons(metrics: metrics, landscape: true)
+                            landscapeBottomBar(metrics: metrics)
                         )
                     }
                 }
@@ -193,12 +193,21 @@ extension ShortDramaPlayerView {
         }
     }
 
-    private func bottomButtons(metrics: ShortDramaPanelMetrics, landscape: Bool) -> some View {
+    private func portraitBottomButtons(metrics: ShortDramaPanelMetrics) -> some View {
         HStack(spacing: 8) {
-            episodeDock(metrics: metrics, landscape: landscape)
-                .frame(maxWidth: landscape ? 240 : .infinity)
-            if landscape { Spacer(minLength: 8) }
-            quickRateButton(landscape: landscape)
+            episodeDock(metrics: metrics)
+                .frame(maxWidth: .infinity)
+            quickRateButton()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func landscapeBottomBar(metrics: ShortDramaPanelMetrics) -> some View {
+        typealias ControlMetrics = PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics
+        return HStack(spacing: ControlMetrics.horizontalControlSpacing) {
+            landscapeEpisodeButton(metrics: metrics)
+            Spacer(minLength: ControlMetrics.horizontalControlSpacing)
+            landscapeQuickRateButton()
         }
         .frame(maxWidth: .infinity)
     }
@@ -251,7 +260,7 @@ extension ShortDramaPlayerView {
             }
     }
 
-    private func episodeDock(metrics: ShortDramaPanelMetrics, landscape: Bool) -> some View {
+    private func episodeDock(metrics: ShortDramaPanelMetrics) -> some View {
         let label = HStack(spacing: 8) {
             Label {
                 Text("选集")
@@ -263,7 +272,7 @@ extension ShortDramaPlayerView {
             Spacer()
             Image(systemName: "chevron.down")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(landscape ? 0.74 : 1))
+                .foregroundStyle(.white)
         }
         .foregroundStyle(.white)
         .lineLimit(1)
@@ -275,15 +284,9 @@ extension ShortDramaPlayerView {
         return Button {
             present(.episodes, metrics: metrics)
         } label: {
-            if landscape {
-                label
-                    .playerGlass(in: Capsule())
-                    .contentShape(Capsule())
-            } else {
-                label
-                    .background(Self.portraitDockFill, in: Capsule())
-                    .contentShape(Capsule())
-            }
+            label
+                .background(Self.portraitDockFill, in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(episodeDockAccessibilityLabel)
@@ -291,7 +294,40 @@ extension ShortDramaPlayerView {
         .accessibilityFocused($accessibilityFocus, equals: .episodesTrigger)
     }
 
-    private func quickRateButton(landscape: Bool) -> some View {
+    private func landscapeEpisodeButton(metrics: ShortDramaPanelMetrics) -> some View {
+        typealias ControlMetrics = PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics
+        let episodeLabel = PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(
+            episodeNumber: model.selectedEpisode?.number
+        )
+
+        return Button {
+            present(.episodes, metrics: metrics)
+        } label: {
+            HStack(spacing: 6) {
+                KubaiLineIcon(.list, progress: 0, size: 17.5, strokeWidth: 2.0, color: .white)
+                    .accessibilityHidden(true)
+                Text(episodeLabel)
+                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.74))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, ControlMetrics.episodePillHorizontalPadding)
+            .frame(height: ControlMetrics.visualHeight)
+            .playerGlass(in: Capsule())
+            .frame(minHeight: ControlMetrics.minTouchTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(episodeDockAccessibilityLabel)
+        .accessibilityHint("打开分集列表")
+        .accessibilityFocused($accessibilityFocus, equals: .episodesTrigger)
+    }
+
+    private func quickRateButton() -> some View {
         let rateText = ShortDramaRateLabel.text(for: playbackRate)
         let nextRateText = ShortDramaRateLabel.text(for: ShortDramaRateLabel.nextCycleRate(after: playbackRate))
         let diameter = PlayerChrome.controlSize
@@ -307,16 +343,38 @@ extension ShortDramaPlayerView {
         return Button {
             playbackRate = ShortDramaRateLabel.nextCycleRate(after: playbackRate)
         } label: {
-            if landscape {
-                label
-                    .playerCircularControl()
-                    .contentShape(Circle())
-            } else {
-                label
-                    .frame(width: diameter, height: diameter)
-                    .background(Self.portraitDockFill, in: Circle())
-                    .contentShape(Circle())
-            }
+            label
+                .frame(width: diameter, height: diameter)
+                .background(Self.portraitDockFill, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("倍速，当前\(rateText)")
+        .accessibilityHint("点按切换倍速至\(nextRateText)")
+        .accessibilityFocused($accessibilityFocus, equals: .speedTrigger)
+    }
+
+    private func landscapeQuickRateButton() -> some View {
+        typealias ControlMetrics = PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics
+        let rateText = ShortDramaRateLabel.text(for: playbackRate)
+        let nextRateText = ShortDramaRateLabel.text(for: ShortDramaRateLabel.nextCycleRate(after: playbackRate))
+
+        return Button {
+            playbackRate = ShortDramaRateLabel.nextCycleRate(after: playbackRate)
+        } label: {
+            Text(rateText)
+                .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: playbackRate)
+                .padding(.horizontal, ControlMetrics.ratePillHorizontalPadding)
+                .frame(minWidth: ControlMetrics.visualHeight)
+                .frame(height: ControlMetrics.visualHeight)
+                .playerGlass(in: Capsule())
+                .frame(minWidth: ControlMetrics.minTouchTarget, minHeight: ControlMetrics.minTouchTarget, alignment: .trailing)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("倍速，当前\(rateText)")

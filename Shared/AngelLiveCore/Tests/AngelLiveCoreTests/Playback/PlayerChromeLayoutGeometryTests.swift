@@ -168,4 +168,39 @@ struct PlayerChromeLayoutGeometryTests {
             horizontalSpacing: 12
         ))
     }
+
+    @Test("Short-drama landscape episode pill label formats valid episode numbers and falls back cleanly")
+    func shortDramaLandscapeEpisodeLabelFormatting() {
+        #expect(PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(episodeNumber: 1) == "选集 · 第1集")
+        #expect(PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(episodeNumber: 18) == "选集 · 第18集")
+        #expect(PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(episodeNumber: 128) == "选集 · 第128集")
+        #expect(PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(episodeNumber: nil) == "选集")
+        #expect(PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(episodeNumber: 0) == "选集")
+        #expect(PlayerChromeLayoutGeometry.shortDramaLandscapeEpisodeLabel(episodeNumber: -3) == "选集")
+    }
+
+    @Test("Short-drama landscape control metrics keep 14pt track-to-control visual gap with 44pt non-overlapping touch targets")
+    func shortDramaLandscapeControlMetrics() {
+        typealias Metrics = PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics
+
+        #expect(Metrics.visualHeight == 38)
+        #expect(Metrics.minTouchTarget == 44)
+        #expect(Metrics.visibleTrackHeight == 4)
+        #expect(Metrics.targetTrackToControlVisualGap == 14)
+        #expect(Metrics.horizontalControlSpacing == 12)
+        #expect(Metrics.episodePillHorizontalPadding == 12)
+        #expect(Metrics.ratePillHorizontalPadding == 10)
+        #expect(Metrics.progressBaselineOffset == 9)
+
+        let railBottomInProgressBox = Metrics.minTouchTarget / 2 + Metrics.progressBaselineOffset + Metrics.visibleTrackHeight / 2
+        let remainingBelowRail = Metrics.minTouchTarget - railBottomInProgressBox
+        let topMarginAboveVisualControl = (Metrics.minTouchTarget - Metrics.visualHeight) / 2
+        #expect(remainingBelowRail + topMarginAboveVisualControl == Metrics.targetTrackToControlVisualGap)
+
+        // 16pt scrubbing thumb centered on the offset rail stays completely inside the 44pt progress hit box.
+        let thumbRadius: CGFloat = 8
+        let railCenterY = Metrics.minTouchTarget / 2 + Metrics.progressBaselineOffset
+        #expect(railCenterY - thumbRadius >= 0)
+        #expect(railCenterY + thumbRadius <= Metrics.minTouchTarget)
+    }
 }

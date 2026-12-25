@@ -174,6 +174,9 @@ private struct ShortDramaProgressControl: View {
             ? nil : PlayerChrome.visibilityAnimation(showsProgressControls, reduceMotion: reduceMotion)
 
         let displayedTime = atEnd ? timeline.seekDuration : timeline.scrub.displayTime
+        let landscapeBaselineOffset = landscape
+            ? PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics.progressBaselineOffset
+            : 0
         let slider = ShortDramaProgressSlider(
             value: Binding(get: { displayedTime }, set: { timeline.scrub.updateScrub(to: $0) }),
             range: 0...(timeline.clock.hasDuration ? timeline.seekDuration : 1),
@@ -185,6 +188,7 @@ private struct ShortDramaProgressControl: View {
             },
             onCommit: commitSeek,
             showsCompactTrack: !controlsVisible && !landscape,
+            visualBaselineOffset: landscapeBaselineOffset,
             onCancel: cancelSeek
         )
         .frame(maxWidth: .infinity)
@@ -210,8 +214,10 @@ private struct ShortDramaProgressControl: View {
             } else {
                 HStack(spacing: 8) {
                     progressTime(timeline.clock.elapsed)
+                        .offset(y: landscapeBaselineOffset)
                     slider
                     progressTime(timeline.clock.duration)
+                        .offset(y: landscapeBaselineOffset)
                 }
             }
         }
