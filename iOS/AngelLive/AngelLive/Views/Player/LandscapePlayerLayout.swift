@@ -61,12 +61,17 @@ struct LandscapePlayerLayout {
             bottom: resolved.bottom,
             trailing: resolved.trailing
         )
-        lockInset = direction == .leftToRight ? resolved.leading : resolved.trailing
+        lockInset = PlayerChromeLayoutGeometry.landscapeLockInset(
+            concentricEdge: concentricEdge,
+            safeLeft: left,
+            windowLeft: windowSafe.left,
+            edgeInset: Self.edgeInset
+        )
     }
 
     var bottomControlBand: CGFloat { insets.bottom + PlayerChrome.controlSize }
 
-    private static func coversDisplay(_ window: UIWindow?) -> Bool {
+    static func coversDisplay(_ window: UIWindow?) -> Bool {
         guard let window, let screen = window.windowScene?.screen else { return false }
         let display = screen.coordinateSpace.bounds
         let frame = window.convert(window.bounds, to: screen.coordinateSpace)

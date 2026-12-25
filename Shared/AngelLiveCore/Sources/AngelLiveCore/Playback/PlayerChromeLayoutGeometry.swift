@@ -17,8 +17,9 @@ public enum PlayerChromeLayoutGeometry {
         }
     }
 
-    /// Resolves landscape player chrome insets so concentric corner placement never intrudes
-    /// into horizontal safe areas (such as the Dynamic Island) or bottom home-indicator clearance.
+    /// Resolves landscape player chrome insets so fullscreen rounded displays align all four corner
+    /// controls concentrically with the physical display corners (per `0cbd454e`), while non-concentric
+    /// or windowed layouts fall back to safe-area + edge insets.
     public static func landscapeInsets(
         concentricEdge: CGFloat?,
         safeTop: CGFloat,
@@ -32,22 +33,34 @@ public enum PlayerChromeLayoutGeometry {
         edgeInset: CGFloat,
         statusBottomEdge: CGFloat
     ) -> ResolvedEdgeInsets {
-        let safeLeadingInset = max(safeLeading, windowLeading) + edgeInset
-        let safeTrailingInset = max(safeTrailing, windowTrailing) + edgeInset
         if let concentricEdge {
             return ResolvedEdgeInsets(
                 top: concentricEdge,
-                leading: max(concentricEdge, safeLeadingInset),
+                leading: concentricEdge,
                 bottom: max(concentricEdge, max(safeBottom, windowBottom)),
-                trailing: max(concentricEdge, safeTrailingInset)
+                trailing: concentricEdge
             )
         }
+        let safeLeadingInset = max(safeLeading, windowLeading) + edgeInset
+        let safeTrailingInset = max(safeTrailing, windowTrailing) + edgeInset
         return ResolvedEdgeInsets(
             top: max(max(safeTop, windowTop) + edgeInset, statusBottomEdge),
             leading: safeLeadingInset,
             bottom: max(safeBottom, windowBottom, edgeInset),
             trailing: safeTrailingInset
         )
+    }
+
+    /// Resolves the horizontal inset for the vertically-centered landscape lock button so it
+    /// independently clears the Dynamic Island / left safe area without pulling corner chrome inward.
+    public static func landscapeLockInset(
+        concentricEdge: CGFloat?,
+        safeLeft: CGFloat,
+        windowLeft: CGFloat,
+        edgeInset: CGFloat = 16
+    ) -> CGFloat {
+        let safeLeftInset = max(safeLeft, windowLeft) + edgeInset
+        return concentricEdge.map { max($0, safeLeftInset) } ?? safeLeftInset
     }
 
     /// Vertical live presentation is reserved for compact portrait phone playback.
@@ -91,5 +104,83 @@ public enum PlayerChromeLayoutGeometry {
         horizontalSpacing: CGFloat
     ) -> Bool {
         leadingWidth + additionalLeadingWidth + horizontalSpacing + trailingWidth > availableWidth
+    }
+
+    /// Unified 44pt metrics for the iOS short-drama landscape bottom bar,
+    /// maintaining a 14pt visual gap from the 4pt progress rail with zero hit-target overlap.
+    public enum ShortDramaLandscapeControlMetrics {
+        public static let visualHeight: CGFloat = 44
+        public static let minTouchTarget: CGFloat = 44
+        public static let visibleTrackHeight: CGFloat = 4
+        public static let targetTrackToControlVisualGap: CGFloat = 14
+        public static let horizontalControlSpacing: CGFloat = 12
+        public static let episodePillHorizontalPadding: CGFloat = 14
+        public static let ratePillHorizontalPadding: CGFloat = 14
+
+        public static var progressBaselineOffset: CGFloat {
+            let railBottomInsetInHitBox = (minTouchTarget - visibleTrackHeight) / 2
+            let controlTopInsetInHitBox = (minTouchTarget - visualHeight) / 2
+            return railBottomInsetInHitBox + controlTopInsetInHitBox - targetTrackToControlVisualGap
+        }
+    }
+
+    /// Formats the compact short-drama landscape episode pill label.
+    /// Falls back to "选集" when no valid positive episode number is available.
+    public static func shortDramaLandscapeEpisodeLabel(episodeNumber: Int?) -> String {
+        guard let episodeNumber, episodeNumber > 0 else { return "选集" }
+        return "选集 · 第\(episodeNumber)集"
+    }
+
+    /// Resolved horizontal rail inset and physical bottom inset for portrait short-drama chrome.
+    public struct ShortDramaPortraitChromeInsets: Sendable, Equatable {
+        public let horizontal: CGFloat
+        public let physicalBottom: CGFloat
+
+        public init(horizontal: CGFloat, physicalBottom: CGFloat) {
+            self.horizontal = horizontal
+            self.physicalBottom = physicalBottom
+        }
+    }
+
+    /// Resolves portrait short-drama horizontal rail and physical-bottom insets.
+    /// On fullscreen displays with concentric bottom corners, left, right, and physical bottom
+    /// align concentrically (22pt on Pro Max) without double-stacking bottom safe area.
+    /// Displays without concentric bottom corners (or windowed/iPad layouts) fall back cleanly.
+    public static func shortDramaPortraitChromeInsets(
+        bottomCornerRadius: CGFloat?,
+        controlSize: CGFloat = 44,
+        safeAreaBottom: CGFloat,
+        fallbackHorizontal: CGFloat = 16,
+        maximumConcentricInset: CGFloat = 22,
+        minimumConcentricInset: CGFloat = 8,
+        minimumPhysicalBottom: CGFloat = 20
+    ) -> ShortDramaPortraitChromeInsets {
+        if let bottomCornerRadius, bottomCornerRadius > 0 {
+            let concentric = min(
+                maximumConcentricInset,
+                max(minimumConcentricInset, bottomCornerRadius - controlSize / 2)
+            )
+            return ShortDramaPortraitChromeInsets(
+                horizontal: concentric,
+                physicalBottom: max(concentric, minimumPhysicalBottom)
+            )
+        }
+        return ShortDramaPortraitChromeInsets(
+            horizontal: fallbackHorizontal,
+            physicalBottom: max(safeAreaBottom, minimumPhysicalBottom)
+        )
+    }
+
+    /// Vertical center offset aligning safe-area-hosted stage overlays (center play button and
+    /// seek readout) with the full-viewport playback surface inside the short-drama stage.
+    public static func shortDramaStageCenterOffset(
+        isLandscape: Bool,
+        safeTop: CGFloat,
+        safeBottom: CGFloat
+    ) -> CGFloat {
+        if isLandscape {
+            return (safeBottom - safeTop) / 2
+        }
+        return -safeTop / 2
     }
 }

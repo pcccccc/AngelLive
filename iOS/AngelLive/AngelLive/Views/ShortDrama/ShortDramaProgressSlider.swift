@@ -14,6 +14,7 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
     let onEditingChanged: (Bool) -> Void
     let onCommit: (Double) -> Void
     let showsCompactTrack: Bool
+    let visualBaselineOffset: CGFloat
     let onCancel: () -> Void
 
     init(
@@ -25,6 +26,7 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
         onEditingChanged: @escaping (Bool) -> Void,
         onCommit: @escaping (Double) -> Void,
         showsCompactTrack: Bool,
+        visualBaselineOffset: CGFloat = 0,
         onCancel: @escaping () -> Void = {}
     ) {
         self._value = value
@@ -35,6 +37,7 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
         self.onEditingChanged = onEditingChanged
         self.onCommit = onCommit
         self.showsCompactTrack = showsCompactTrack
+        self.visualBaselineOffset = visualBaselineOffset
         self.onCancel = onCancel
     }
 
@@ -52,7 +55,7 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ShortDramaAccessibleSlider {
         let slider = ShortDramaAccessibleSlider()
-        slider.updateRange(range, showsCompactTrack: showsCompactTrack)
+        slider.updateRange(range, showsCompactTrack: showsCompactTrack, visualBaselineOffset: visualBaselineOffset)
         slider.setProgressValue(value, notify: false)
         slider.accessibilityLabel = accessibilityLabel
         slider.accessibilityValue = accessibilityValue
@@ -77,7 +80,7 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
 
     func updateUIView(_ slider: ShortDramaAccessibleSlider, context: Context) {
         context.coordinator.parent = self
-        slider.updateRange(range, showsCompactTrack: showsCompactTrack)
+        slider.updateRange(range, showsCompactTrack: showsCompactTrack, visualBaselineOffset: visualBaselineOffset)
         slider.accessibilityLabel = accessibilityLabel
         slider.accessibilityValue = accessibilityValue
 
@@ -151,6 +154,7 @@ final class ShortDramaAccessibleSlider: UIControl {
     private var maximumValue = 1.0
     private var value = 0.0
     private var showsCompactTrack = false
+    private var visualBaselineOffset: CGFloat = 0
     private let thumb = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
     private weak var suspendedPresentation: UIViewController?
     private var wasModalInPresentation = false
@@ -163,7 +167,7 @@ final class ShortDramaAccessibleSlider: UIControl {
     private var trackRect: CGRect {
         CGRect(
             x: bounds.minX,
-            y: bounds.midY - trackThickness / 2,
+            y: bounds.midY + visualBaselineOffset - trackThickness / 2,
             width: bounds.width,
             height: trackThickness
         )
@@ -179,12 +183,18 @@ final class ShortDramaAccessibleSlider: UIControl {
         configure()
     }
 
-    func updateRange(_ range: ClosedRange<Double>, showsCompactTrack: Bool) {
+    func updateRange(
+        _ range: ClosedRange<Double>,
+        showsCompactTrack: Bool,
+        visualBaselineOffset: CGFloat = 0
+    ) {
         guard minimumValue != range.lowerBound || maximumValue != range.upperBound
-            || self.showsCompactTrack != showsCompactTrack else { return }
+            || self.showsCompactTrack != showsCompactTrack
+            || self.visualBaselineOffset != visualBaselineOffset else { return }
         minimumValue = range.lowerBound
         maximumValue = range.upperBound
         self.showsCompactTrack = showsCompactTrack
+        self.visualBaselineOffset = visualBaselineOffset
         setNeedsDisplay()
         if isEditing { setNeedsLayout() }
     }
