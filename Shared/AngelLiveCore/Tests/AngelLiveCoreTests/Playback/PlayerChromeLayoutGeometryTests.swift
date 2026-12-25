@@ -203,4 +203,70 @@ struct PlayerChromeLayoutGeometryTests {
         #expect(railCenterY - thumbRadius >= 0)
         #expect(railCenterY + thumbRadius <= Metrics.minTouchTarget)
     }
+
+    @Test("Short-drama portrait chrome insets align three edges concentrically on rounded displays and fall back cleanly")
+    func shortDramaPortraitChromeInsetsResolution() {
+        // Pro Max display: large bottom corner radius resolves to 22pt left/right/physical-bottom (no 34+22 double-stack).
+        let proMax = PlayerChromeLayoutGeometry.shortDramaPortraitChromeInsets(
+            bottomCornerRadius: 62,
+            controlSize: 44,
+            safeAreaBottom: 34,
+            fallbackHorizontal: 16
+        )
+        #expect(proMax.horizontal == 22)
+        #expect(proMax.physicalBottom == 22)
+
+        // Smaller rounded iPhone: horizontal tracks concentric 17pt while physical bottom keeps 20pt Home Indicator clearance.
+        let compactPhone = PlayerChromeLayoutGeometry.shortDramaPortraitChromeInsets(
+            bottomCornerRadius: 39,
+            controlSize: 44,
+            safeAreaBottom: 34,
+            fallbackHorizontal: 16
+        )
+        #expect(compactPhone.horizontal == 17)
+        #expect(compactPhone.physicalBottom == 20)
+
+        // iPad / windowed / square-corner display (nil or 0 radius): falls back to standard inset & safe area.
+        let iPadWindow = PlayerChromeLayoutGeometry.shortDramaPortraitChromeInsets(
+            bottomCornerRadius: nil,
+            controlSize: 44,
+            safeAreaBottom: 20,
+            fallbackHorizontal: 20
+        )
+        #expect(iPadWindow.horizontal == 20)
+        #expect(iPadWindow.physicalBottom == 20)
+
+        let legacyFaceID = PlayerChromeLayoutGeometry.shortDramaPortraitChromeInsets(
+            bottomCornerRadius: 0,
+            controlSize: 44,
+            safeAreaBottom: 34,
+            fallbackHorizontal: 16
+        )
+        #expect(legacyFaceID.horizontal == 16)
+        #expect(legacyFaceID.physicalBottom == 34)
+    }
+
+    @Test("Short-drama stage center offset removes top safe-area drop in portrait and balances both in landscape")
+    func shortDramaStageCenterOffsetCalculation() {
+        // Portrait Pro Max (safeTop 62, safeBottom 34): eliminates the +31pt downward drop.
+        #expect(PlayerChromeLayoutGeometry.shortDramaStageCenterOffset(
+            isLandscape: false,
+            safeTop: 62,
+            safeBottom: 34
+        ) == -31)
+
+        // Landscape Pro Max (safeTop 0, safeBottom 21): shifts +10.5pt to physical center.
+        #expect(PlayerChromeLayoutGeometry.shortDramaStageCenterOffset(
+            isLandscape: true,
+            safeTop: 0,
+            safeBottom: 21
+        ) == 10.5)
+
+        // Windowed display without safe-area insets.
+        #expect(PlayerChromeLayoutGeometry.shortDramaStageCenterOffset(
+            isLandscape: false,
+            safeTop: 0,
+            safeBottom: 0
+        ) == 0)
+    }
 }

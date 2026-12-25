@@ -120,9 +120,13 @@ struct ShortDramaPlayerView: View {
             let landscapeLayout = landscape ? LandscapePlayerLayout(
                 geometry: geometry, window: windowContext?.window, direction: layoutDirection
             ) : nil
-            let dockInset = controlEdgeInset(geometry: geometry)
+            let portraitInsets = portraitChromeInsets(geometry: geometry, window: windowContext?.window)
             let overlayInset = PlayerChrome.inset
-            let videoCenterOffset = landscape ? (geometry.safeAreaInsets.bottom - geometry.safeAreaInsets.top) / 2 : 0
+            let videoCenterOffset = PlayerChromeLayoutGeometry.shortDramaStageCenterOffset(
+                isLandscape: landscape,
+                safeTop: geometry.safeAreaInsets.top,
+                safeBottom: geometry.safeAreaInsets.bottom
+            )
             let swipeRoute: PlayerPagePan.Route? = if allowsPageSwipe {
                 { direction, start, window, back in routeSwipe(direction, start, window, back) }
             } else {
@@ -137,6 +141,7 @@ struct ShortDramaPlayerView: View {
                         videoRegion(
                             size: videoGeometry.size,
                             landscape: landscape,
+                            safeTop: geometry.safeAreaInsets.top,
                             centerOffset: videoCenterOffset
                         )
                     }
@@ -146,21 +151,30 @@ struct ShortDramaPlayerView: View {
                         // The 16 pt gap starts at the visible track, inside that region.
                         let trackToTitle = 16 - (ShortDramaProgressSlider.hitHeight - ShortDramaProgressSlider.visibleTrackHeight) / 2
                         VStack(spacing: trackToTitle) {
-                            progressControl(portraitGeometry: geometry)
+                            progressControl(
+                                portraitGeometry: geometry,
+                                portraitEdgeInset: portraitInsets.horizontal
+                            )
                             regularControls(portraitDock(metrics: panelMetrics))
-                                .padding(.horizontal, dockInset)
+                                .padding(.horizontal, portraitInsets.horizontal)
                         }
-                        .padding(.bottom, dockInset)
+                        .padding(.bottom, portraitInsets.physicalBottom)
                     }
                 }
-                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                .frame(
+                    width: geometry.size.width,
+                    height: landscape ? geometry.size.height : geometry.size.height + geometry.safeAreaInsets.bottom,
+                    alignment: .topLeading
+                )
+                .frame(height: geometry.size.height, alignment: .top)
 
                 if let layout = landscapeLayout {
                     landscapeControls(metrics: panelMetrics, layout: layout)
                         .ignoresSafeArea(.container)
                 } else {
                     regularControls(topControls(metrics: panelMetrics))
-                        .padding([.top, .horizontal], overlayInset)
+                        .padding(.top, overlayInset)
+                        .padding(.horizontal, portraitInsets.horizontal)
                 }
 
                 panelOverlay(metrics: panelMetrics, bottomInset: geometry.safeAreaInsets.bottom)

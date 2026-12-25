@@ -118,4 +118,57 @@ public enum PlayerChromeLayoutGeometry {
         guard let episodeNumber, episodeNumber > 0 else { return "选集" }
         return "选集 · 第\(episodeNumber)集"
     }
+
+    /// Resolved horizontal rail inset and physical bottom inset for portrait short-drama chrome.
+    public struct ShortDramaPortraitChromeInsets: Sendable, Equatable {
+        public let horizontal: CGFloat
+        public let physicalBottom: CGFloat
+
+        public init(horizontal: CGFloat, physicalBottom: CGFloat) {
+            self.horizontal = horizontal
+            self.physicalBottom = physicalBottom
+        }
+    }
+
+    /// Resolves portrait short-drama horizontal rail and physical-bottom insets.
+    /// On fullscreen displays with concentric bottom corners, left, right, and physical bottom
+    /// align concentrically (22pt on Pro Max) without double-stacking bottom safe area.
+    /// Displays without concentric bottom corners (or windowed/iPad layouts) fall back cleanly.
+    public static func shortDramaPortraitChromeInsets(
+        bottomCornerRadius: CGFloat?,
+        controlSize: CGFloat = 44,
+        safeAreaBottom: CGFloat,
+        fallbackHorizontal: CGFloat = 16,
+        maximumConcentricInset: CGFloat = 22,
+        minimumConcentricInset: CGFloat = 8,
+        minimumPhysicalBottom: CGFloat = 20
+    ) -> ShortDramaPortraitChromeInsets {
+        if let bottomCornerRadius, bottomCornerRadius > 0 {
+            let concentric = min(
+                maximumConcentricInset,
+                max(minimumConcentricInset, bottomCornerRadius - controlSize / 2)
+            )
+            return ShortDramaPortraitChromeInsets(
+                horizontal: concentric,
+                physicalBottom: max(concentric, minimumPhysicalBottom)
+            )
+        }
+        return ShortDramaPortraitChromeInsets(
+            horizontal: fallbackHorizontal,
+            physicalBottom: max(safeAreaBottom, minimumPhysicalBottom)
+        )
+    }
+
+    /// Vertical center offset aligning safe-area-hosted stage overlays (center play button and
+    /// seek readout) with the full-viewport playback surface inside the short-drama stage.
+    public static func shortDramaStageCenterOffset(
+        isLandscape: Bool,
+        safeTop: CGFloat,
+        safeBottom: CGFloat
+    ) -> CGFloat {
+        if isLandscape {
+            return (safeBottom - safeTop) / 2
+        }
+        return -safeTop / 2
+    }
 }

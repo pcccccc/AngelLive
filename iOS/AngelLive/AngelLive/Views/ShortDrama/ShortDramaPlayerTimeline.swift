@@ -6,9 +6,12 @@ import KSPlayerUI
 import SwiftUI
 
 extension ShortDramaPlayerView {
-    func progressControl(portraitGeometry: GeometryProxy? = nil) -> some View {
+    func progressControl(
+        portraitGeometry: GeometryProxy? = nil,
+        portraitEdgeInset: CGFloat = PlayerChrome.inset
+    ) -> some View {
         ShortDramaProgressControl(
-            timeline: timeline, portraitGeometry: portraitGeometry,
+            timeline: timeline, portraitGeometry: portraitGeometry, portraitEdgeInset: portraitEdgeInset,
             controlsAvailable: controlsAvailable, controlsVisible: controlsVisible,
             canInteractWithProgress: canInteractWithProgress, isScrubbing: isScrubbing,
             atEnd: model.hasFinished && !isSeeking,
@@ -155,6 +158,7 @@ struct ShortDramaSeekReadout: View {
 private struct ShortDramaProgressControl: View {
     let timeline: OnDemandTimeline
     let portraitGeometry: GeometryProxy?
+    let portraitEdgeInset: CGFloat
     let controlsAvailable: Bool
     let controlsVisible: Bool
     let canInteractWithProgress: Bool
@@ -200,7 +204,12 @@ private struct ShortDramaProgressControl: View {
                     width: geometry.size.width + safeArea.leading + safeArea.trailing,
                     height: ShortDramaProgressSlider.hitHeight
                 )
-                PortraitProgressLayout(size: fullSize, safeArea: safeArea, controlsVisibility: controlsVisible ? 1 : 0) {
+                PortraitProgressLayout(
+                    size: fullSize,
+                    safeArea: safeArea,
+                    edgeInset: portraitEdgeInset,
+                    controlsVisibility: controlsVisible ? 1 : 0
+                ) {
                     progressTime(timeline.clock.elapsed)
                         .opacity(controlsVisible ? 1 : 0)
                     slider
@@ -232,11 +241,13 @@ private struct ShortDramaProgressControl: View {
     }
 
     private struct PortraitProgressLayout: Layout {
-        private static let edgeInset: CGFloat = 16
         private static let labelSpacing: CGFloat = 8
+        private static let leadingOpticalOffset: CGFloat = -0.5
+        private static let trailingOpticalOffset: CGFloat = 1.0
 
         let size: CGSize
         let safeArea: EdgeInsets
+        let edgeInset: CGFloat
         var controlsVisibility: CGFloat
 
         var animatableData: CGFloat {
@@ -249,8 +260,8 @@ private struct ShortDramaProgressControl: View {
         }
 
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            let leading = safeArea.leading + Self.edgeInset
-            let trailing = safeArea.trailing + Self.edgeInset
+            let leading = safeArea.leading + edgeInset
+            let trailing = safeArea.trailing + edgeInset
             let start = subviews[0]
             let end = subviews[2]
             let startWidth = start.sizeThatFits(.unspecified).width
@@ -259,7 +270,12 @@ private struct ShortDramaProgressControl: View {
             let trackEnd = bounds.maxX - (trailing + endWidth + Self.labelSpacing) * controlsVisibility
 
             start.place(
-                at: CGPoint(x: bounds.minX + leading, y: bounds.midY), anchor: .leading, proposal: .unspecified
+                at: CGPoint(
+                    x: bounds.minX + leading + Self.leadingOpticalOffset * controlsVisibility,
+                    y: bounds.midY
+                ),
+                anchor: .leading,
+                proposal: .unspecified
             )
             subviews[1].place(
                 at: CGPoint(x: trackStart, y: bounds.midY),
@@ -267,7 +283,12 @@ private struct ShortDramaProgressControl: View {
                 proposal: ProposedViewSize(width: max(0, trackEnd - trackStart), height: bounds.height)
             )
             end.place(
-                at: CGPoint(x: bounds.maxX - trailing, y: bounds.midY), anchor: .trailing, proposal: .unspecified
+                at: CGPoint(
+                    x: bounds.maxX - trailing + Self.trailingOpticalOffset * controlsVisibility,
+                    y: bounds.midY
+                ),
+                anchor: .trailing,
+                proposal: .unspecified
             )
         }
     }

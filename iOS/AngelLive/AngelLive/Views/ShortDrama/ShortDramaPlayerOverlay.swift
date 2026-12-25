@@ -5,16 +5,27 @@ import SharedAssets
 import SwiftUI
 
 extension ShortDramaPlayerView {
-    private static let portraitDockFill = Color(.sRGB, white: 0.12)
-
     func videoRegion(
         size: CGSize,
         landscape: Bool,
+        safeTop: CGFloat,
         centerOffset: CGFloat
     ) -> some View {
         ZStack {
             GeometryReader { mediaGeometry in
                 playbackSurface(in: mediaGeometry.size, landscape: landscape)
+                    .overlay {
+                        if !landscape, !isHorizontalVideo, videoNaturalSize != nil {
+                            portraitVerticalVideoScrim(safeTop: safeTop)
+                                .opacity(showsControls ? 1 : 0)
+                                .animation(
+                                    PlayerChrome.visibilityAnimation(showsControls, reduceMotion: reduceMotion),
+                                    value: showsControls
+                                )
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .offset(y: playbackSurfaceOffset)
                     .opacity(playbackSurfaceOpacity)
                     .accessibilityHidden(panel != nil || panelTransitioning)
@@ -193,8 +204,28 @@ extension ShortDramaPlayerView {
         }
     }
 
+    private func portraitVerticalVideoScrim(safeTop: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            LinearGradient(
+                colors: [.black.opacity(0.32), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: safeTop + 56)
+
+            Spacer(minLength: 0)
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.54)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 176)
+        }
+    }
+
     private func portraitBottomButtons(metrics: ShortDramaPanelMetrics) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             episodeDock(metrics: metrics)
                 .frame(maxWidth: .infinity)
             quickRateButton()
@@ -272,12 +303,12 @@ extension ShortDramaPlayerView {
             Spacer()
             Image(systemName: "chevron.down")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.white.opacity(0.74))
         }
         .foregroundStyle(.white)
         .lineLimit(1)
         .minimumScaleFactor(0.75)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .frame(height: PlayerChrome.controlSize)
 
@@ -285,7 +316,7 @@ extension ShortDramaPlayerView {
             present(.episodes, metrics: metrics)
         } label: {
             label
-                .background(Self.portraitDockFill, in: Capsule())
+                .playerGlass(in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -330,9 +361,8 @@ extension ShortDramaPlayerView {
     private func quickRateButton() -> some View {
         let rateText = ShortDramaRateLabel.text(for: playbackRate)
         let nextRateText = ShortDramaRateLabel.text(for: ShortDramaRateLabel.nextCycleRate(after: playbackRate))
-        let diameter = PlayerChrome.controlSize
         let label = Text(rateText)
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 13, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white)
             .lineLimit(1)
             .minimumScaleFactor(0.85)
@@ -344,8 +374,7 @@ extension ShortDramaPlayerView {
             playbackRate = ShortDramaRateLabel.nextCycleRate(after: playbackRate)
         } label: {
             label
-                .frame(width: diameter, height: diameter)
-                .background(Self.portraitDockFill, in: Circle())
+                .playerCircularControl()
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -387,8 +416,20 @@ extension ShortDramaPlayerView {
         return "选集，第 \(episode.number) 集，可播 \(model.episodes.count) 集"
     }
 
-    func controlEdgeInset(geometry: GeometryProxy) -> CGFloat {
-        if #available(iOS 27.0, *),
+    func portraitChromeInsets(
+        geometry: GeometryProxy,
+        window: UIWindow?
+    ) -> PlayerChromeLayoutGeometry.ShortDramaPortraitChromeInsets {
+        let isFullscreenPhone: Bool
+        if let window {
+            isFullscreenPhone = window.traitCollection.userInterfaceIdiom == .phone
+                && LandscapePlayerLayout.coversDisplay(window)
+        } else {
+            isFullscreenPhone = UIDevice.current.userInterfaceIdiom == .phone
+        }
+
+        var bottomCornerRadius: CGFloat?
+        if #available(iOS 27.0, *), isFullscreenPhone,
            let corners = geometry.concentricCornerRadii(in: CGRect(
                x: -geometry.safeAreaInsets.leading,
                y: -geometry.safeAreaInsets.top,
@@ -397,12 +438,16 @@ extension ShortDramaPlayerView {
            )) {
             let radius = max(corners.bottomLeading, corners.bottomTrailing)
             if radius > 0 {
-                // Keep the approved compact inset on displays with larger corners.
-                // Exact concentricity there would leave an oversized empty border.
-                return min(22, max(8, radius - PlayerChrome.controlSize / 2))
+                bottomCornerRadius = radius
             }
         }
-        return 22
+
+        return PlayerChromeLayoutGeometry.shortDramaPortraitChromeInsets(
+            bottomCornerRadius: bottomCornerRadius,
+            controlSize: PlayerChrome.controlSize,
+            safeAreaBottom: geometry.safeAreaInsets.bottom,
+            fallbackHorizontal: PlayerChrome.inset
+        )
     }
 }
 #endif
