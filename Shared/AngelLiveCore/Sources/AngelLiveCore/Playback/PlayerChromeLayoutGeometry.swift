@@ -17,8 +17,9 @@ public enum PlayerChromeLayoutGeometry {
         }
     }
 
-    /// Resolves landscape player chrome insets so concentric corner placement never intrudes
-    /// into horizontal safe areas (such as the Dynamic Island) or bottom home-indicator clearance.
+    /// Resolves landscape player chrome insets so fullscreen rounded displays align all four corner
+    /// controls concentrically with the physical display corners (per `0cbd454e`), while non-concentric
+    /// or windowed layouts fall back to safe-area + edge insets.
     public static func landscapeInsets(
         concentricEdge: CGFloat?,
         safeTop: CGFloat,
@@ -32,22 +33,34 @@ public enum PlayerChromeLayoutGeometry {
         edgeInset: CGFloat,
         statusBottomEdge: CGFloat
     ) -> ResolvedEdgeInsets {
-        let safeLeadingInset = max(safeLeading, windowLeading) + edgeInset
-        let safeTrailingInset = max(safeTrailing, windowTrailing) + edgeInset
         if let concentricEdge {
             return ResolvedEdgeInsets(
                 top: concentricEdge,
-                leading: max(concentricEdge, safeLeadingInset),
+                leading: concentricEdge,
                 bottom: max(concentricEdge, max(safeBottom, windowBottom)),
-                trailing: max(concentricEdge, safeTrailingInset)
+                trailing: concentricEdge
             )
         }
+        let safeLeadingInset = max(safeLeading, windowLeading) + edgeInset
+        let safeTrailingInset = max(safeTrailing, windowTrailing) + edgeInset
         return ResolvedEdgeInsets(
             top: max(max(safeTop, windowTop) + edgeInset, statusBottomEdge),
             leading: safeLeadingInset,
             bottom: max(safeBottom, windowBottom, edgeInset),
             trailing: safeTrailingInset
         )
+    }
+
+    /// Resolves the horizontal inset for the vertically-centered landscape lock button so it
+    /// independently clears the Dynamic Island / left safe area without pulling corner chrome inward.
+    public static func landscapeLockInset(
+        concentricEdge: CGFloat?,
+        safeLeft: CGFloat,
+        windowLeft: CGFloat,
+        edgeInset: CGFloat = 16
+    ) -> CGFloat {
+        let safeLeftInset = max(safeLeft, windowLeft) + edgeInset
+        return concentricEdge.map { max($0, safeLeftInset) } ?? safeLeftInset
     }
 
     /// Vertical live presentation is reserved for compact portrait phone playback.
@@ -109,89 +122,6 @@ public enum PlayerChromeLayoutGeometry {
             let controlTopInsetInHitBox = (minTouchTarget - visualHeight) / 2
             return railBottomInsetInHitBox + controlTopInsetInHitBox - targetTrackToControlVisualGap
         }
-    }
-
-    /// Resolves short-drama landscape chrome insets without disturbing VOD/Live `landscapeInsets`.
-    /// - When horizontal safe insets already clear the display corner arc (`horizontal >= cornerRadius`),
-    ///   top and bottom use compact safe-area margins (`top = max(safeTop + 16, statusBottomEdge + 2)`,
-    ///   `bottom = max(safeBottom, windowBottom, 20)`) instead of the large corner concentric inset.
-    /// - For horizontal media whose pillarbox falls into the seam-straddling zone (`0 < pillarbox <= baseHorizontal + 32`),
-    ///   leading/trailing pull inward to `max(baseHorizontal, round(pillarbox + edgeInset))` so all side controls
-    ///   rest cleanly inside the video frame with zero black-bar straddling.
-    public static func shortDramaLandscapeChromeInsets(
-        viewportSize: CGSize,
-        videoNaturalSize: CGSize?,
-        cornerRadius: CGFloat?,
-        safeTop: CGFloat,
-        safeLeading: CGFloat,
-        safeBottom: CGFloat,
-        safeTrailing: CGFloat,
-        windowTop: CGFloat,
-        windowLeading: CGFloat,
-        windowBottom: CGFloat,
-        windowTrailing: CGFloat,
-        controlSize: CGFloat = 44,
-        edgeInset: CGFloat = 16,
-        statusBottomEdge: CGFloat = 20,
-        minimumBottomInset: CGFloat = 20,
-        seamStraddleMargin: CGFloat = 32
-    ) -> ResolvedEdgeInsets {
-        let concentricEdge: CGFloat? = if let cornerRadius, cornerRadius >= controlSize / 2 {
-            cornerRadius - controlSize / 2
-        } else {
-            nil
-        }
-
-        let safeLeadingInset = max(safeLeading, windowLeading) + edgeInset
-        let safeTrailingInset = max(safeTrailing, windowTrailing) + edgeInset
-        let leadingBase = concentricEdge.map { max($0, safeLeadingInset) } ?? safeLeadingInset
-        let trailingBase = concentricEdge.map { max($0, safeTrailingInset) } ?? safeTrailingInset
-
-        let clearsCornerArc: Bool
-        if let cornerRadius, cornerRadius > 0 {
-            clearsCornerArc = min(leadingBase, trailingBase) >= cornerRadius
-        } else {
-            clearsCornerArc = true
-        }
-
-        let top: CGFloat
-        let bottom: CGFloat
-        if clearsCornerArc || concentricEdge == nil {
-            top = max(max(safeTop, windowTop) + edgeInset, statusBottomEdge + 2)
-            bottom = max(safeBottom, windowBottom, minimumBottomInset)
-        } else if let concentricEdge {
-            top = concentricEdge
-            bottom = max(concentricEdge, safeBottom, windowBottom)
-        } else {
-            top = max(max(safeTop, windowTop) + edgeInset, statusBottomEdge + 2)
-            bottom = max(safeBottom, windowBottom, minimumBottomInset)
-        }
-
-        var effectiveLeading = leadingBase
-        var effectiveTrailing = trailingBase
-
-        if let videoNaturalSize,
-           viewportSize.width > 0, viewportSize.height > 0,
-           videoNaturalSize.width.isFinite, videoNaturalSize.height.isFinite,
-           videoNaturalSize.width > 1, videoNaturalSize.height > 1,
-           videoNaturalSize.width > videoNaturalSize.height {
-            let aspectRatio = videoNaturalSize.width / videoNaturalSize.height
-            let fittedWidth = min(viewportSize.width, viewportSize.height * aspectRatio)
-            let pillarbox = max(0, (viewportSize.width - fittedWidth) / 2)
-            let baseHorizontal = max(leadingBase, trailingBase)
-            if pillarbox > 0, pillarbox <= baseHorizontal + seamStraddleMargin {
-                let insideVideoInset = (pillarbox + edgeInset).rounded()
-                effectiveLeading = max(leadingBase, insideVideoInset)
-                effectiveTrailing = max(trailingBase, insideVideoInset)
-            }
-        }
-
-        return ResolvedEdgeInsets(
-            top: top,
-            leading: effectiveLeading,
-            bottom: bottom,
-            trailing: effectiveTrailing
-        )
     }
 
     /// Formats the compact short-drama landscape episode pill label.

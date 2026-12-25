@@ -11,13 +11,6 @@ struct LandscapePlayerLayout {
     let lockInset: CGFloat
     let defersSystemGestures: Bool
     let safeAreaBottom: CGFloat
-    private let cornerRadius: CGFloat?
-    private let safeInsets: EdgeInsets
-    private let windowSafeTop: CGFloat
-    private let windowSafeLeading: CGFloat
-    private let windowSafeBottom: CGFloat
-    private let windowSafeTrailing: CGFloat
-    private let direction: LayoutDirection
 
     init(geometry: GeometryProxy, window: UIWindow?, direction: LayoutDirection) {
         let safe = geometry.safeAreaInsets
@@ -30,17 +23,10 @@ struct LandscapePlayerLayout {
         let isDisplayFullscreen = Self.coversDisplay(window)
         defersSystemGestures = isDisplayFullscreen
         safeAreaBottom = safe.bottom
-        safeInsets = safe
-        self.direction = direction
 
         let windowLeading = direction == .leftToRight ? windowSafe.left : windowSafe.right
         let windowTrailing = direction == .leftToRight ? windowSafe.right : windowSafe.left
-        windowSafeTop = windowSafe.top
-        windowSafeLeading = windowLeading
-        windowSafeBottom = windowSafe.bottom
-        windowSafeTrailing = windowTrailing
         var concentricEdge: CGFloat?
-        var resolvedCornerRadius: CGFloat?
 
         // SDK 27 resolves the system container shape at the full viewport bounds.
         // At zero corner offset the resolved radius is the container radius itself.
@@ -52,11 +38,9 @@ struct LandscapePlayerLayout {
             let largest = max(corners.topLeading, corners.topTrailing,
                               corners.bottomLeading, corners.bottomTrailing)
             if radius >= PlayerChrome.controlSize / 2, largest - radius < 0.5 {
-                resolvedCornerRadius = radius
                 concentricEdge = radius - PlayerChrome.controlSize / 2
             }
         }
-        cornerRadius = resolvedCornerRadius
 
         let resolved = PlayerChromeLayoutGeometry.landscapeInsets(
             concentricEdge: concentricEdge,
@@ -77,37 +61,12 @@ struct LandscapePlayerLayout {
             bottom: resolved.bottom,
             trailing: resolved.trailing
         )
-        lockInset = direction == .leftToRight ? resolved.leading : resolved.trailing
-    }
-
-    func shortDramaChromeInsets(
-        viewportSize: CGSize,
-        videoNaturalSize: CGSize?
-    ) -> (insets: EdgeInsets, lockInset: CGFloat) {
-        let resolved = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
-            viewportSize: viewportSize,
-            videoNaturalSize: videoNaturalSize,
-            cornerRadius: cornerRadius,
-            safeTop: safeInsets.top,
-            safeLeading: safeInsets.leading,
-            safeBottom: safeInsets.bottom,
-            safeTrailing: safeInsets.trailing,
-            windowTop: windowSafeTop,
-            windowLeading: windowSafeLeading,
-            windowBottom: windowSafeBottom,
-            windowTrailing: windowSafeTrailing,
-            controlSize: PlayerChrome.controlSize,
-            edgeInset: Self.edgeInset,
-            statusBottomEdge: LandscapePlayerStatus.bottomEdge
+        lockInset = PlayerChromeLayoutGeometry.landscapeLockInset(
+            concentricEdge: concentricEdge,
+            safeLeft: left,
+            windowLeft: windowSafe.left,
+            edgeInset: Self.edgeInset
         )
-        let edgeInsets = EdgeInsets(
-            top: resolved.top,
-            leading: resolved.leading,
-            bottom: resolved.bottom,
-            trailing: resolved.trailing
-        )
-        let resolvedLockInset = direction == .leftToRight ? resolved.leading : resolved.trailing
-        return (edgeInsets, resolvedLockInset)
     }
 
     var bottomControlBand: CGFloat { insets.bottom + PlayerChrome.controlSize }

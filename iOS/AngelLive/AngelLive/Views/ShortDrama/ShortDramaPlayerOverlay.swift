@@ -177,19 +177,17 @@ extension ShortDramaPlayerView {
 
     func landscapeControls(metrics: ShortDramaPanelMetrics, layout: LandscapePlayerLayout) -> some View {
         GeometryReader { geometry in
-            let resolved = layout.shortDramaChromeInsets(
-                viewportSize: geometry.size,
-                videoNaturalSize: videoNaturalSize
-            )
-            let chromeInsets = resolved.insets
-            let titleWidth = max(
-                0,
-                geometry.size.width / 2
-                    - LandscapePlayerStatus.halfWidthWithClearance
-                    - chromeInsets.leading
-                    - PlayerChrome.controlSize
-                    - 12
-            )
+            let chromeInsets = layout.insets
+            let titleWidth = chromeInsets.top < LandscapePlayerStatus.bottomEdge
+                ? max(
+                    0,
+                    geometry.size.width / 2
+                        - LandscapePlayerStatus.halfWidthWithClearance
+                        - chromeInsets.leading
+                        - PlayerChrome.controlSize
+                        - 12
+                )
+                : geometry.size.width * 0.45
 
             if !isLocked {
                 ZStack {
@@ -214,7 +212,7 @@ extension ShortDramaPlayerView {
                     isLocked.toggle()
                     showControls()
                 }
-                .position(x: resolved.lockInset + PlayerChrome.controlSize / 2, y: geometry.size.height / 2)
+                .position(x: layout.lockInset + PlayerChrome.controlSize / 2, y: geometry.size.height / 2)
             }
         }
         .overlay(alignment: .top) {
@@ -230,7 +228,7 @@ extension ShortDramaPlayerView {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 80)
+            .frame(height: 104)
 
             Spacer(minLength: 0)
 
@@ -239,7 +237,7 @@ extension ShortDramaPlayerView {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 116)
+            .frame(height: 140)
         }
         .opacity(visible ? 1 : 0)
         .animation(

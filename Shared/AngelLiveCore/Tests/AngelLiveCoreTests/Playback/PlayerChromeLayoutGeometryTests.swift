@@ -4,9 +4,39 @@ import Testing
 
 @Suite("PlayerChromeLayoutGeometry")
 struct PlayerChromeLayoutGeometryTests {
-    @Test("Concentric landscape insets preserve Dynamic Island and bottom safe area clearance")
-    func concentricLandscapeInsetsClearDynamicIsland() {
-        let resolved = PlayerChromeLayoutGeometry.landscapeInsets(
+    @Test("Concentric landscape insets align all four corners with the physical screen corner radius while lock clears Dynamic Island independently")
+    func concentricLandscapeInsetsAlignFourCornersAndLockClearsIsland() {
+        // Pro Max display (R = 62pt -> concentricEdge = 40pt): all four corner insets match 40pt,
+        // while the vertically-centered lock button clears the 62pt Dynamic Island safe area at 78pt.
+        let proMax = PlayerChromeLayoutGeometry.landscapeInsets(
+            concentricEdge: 40,
+            safeTop: 0,
+            safeLeading: 62,
+            safeBottom: 21,
+            safeTrailing: 62,
+            windowTop: 0,
+            windowLeading: 62,
+            windowBottom: 21,
+            windowTrailing: 62,
+            edgeInset: 16,
+            statusBottomEdge: 20
+        )
+
+        #expect(proMax.top == 40)
+        #expect(proMax.leading == 40)
+        #expect(proMax.bottom == 40)
+        #expect(proMax.trailing == 40)
+
+        let proMaxLock = PlayerChromeLayoutGeometry.landscapeLockInset(
+            concentricEdge: 40,
+            safeLeft: 62,
+            windowLeft: 62,
+            edgeInset: 16
+        )
+        #expect(proMaxLock == 78)
+
+        // Pro display (R = 55pt -> concentricEdge = 33pt): four corners stay 33pt, lock clears 59pt island at 75pt.
+        let pro = PlayerChromeLayoutGeometry.landscapeInsets(
             concentricEdge: 33,
             safeTop: 0,
             safeLeading: 59,
@@ -19,11 +49,25 @@ struct PlayerChromeLayoutGeometryTests {
             edgeInset: 16,
             statusBottomEdge: 20
         )
+        #expect(pro.top == 33)
+        #expect(pro.leading == 33)
+        #expect(pro.bottom == 33)
+        #expect(pro.trailing == 33)
 
-        #expect(resolved.top == 33)
-        #expect(resolved.leading == 75)
-        #expect(resolved.bottom == 33)
-        #expect(resolved.trailing == 33)
+        #expect(PlayerChromeLayoutGeometry.landscapeLockInset(
+            concentricEdge: 33,
+            safeLeft: 59,
+            windowLeft: 59,
+            edgeInset: 16
+        ) == 75)
+
+        // When left side has no island (safeLeft = 0), lock stays aligned with concentricEdge rather than jutting outward.
+        #expect(PlayerChromeLayoutGeometry.landscapeLockInset(
+            concentricEdge: 33,
+            safeLeft: 0,
+            windowLeft: 0,
+            edgeInset: 16
+        ) == 33)
     }
 
     @Test("Concentric landscape insets preserve larger bottom safe area when concentric edge is smaller")
@@ -43,9 +87,9 @@ struct PlayerChromeLayoutGeometryTests {
         )
 
         #expect(resolved.top == 12)
-        #expect(resolved.leading == 16)
+        #expect(resolved.leading == 12)
         #expect(resolved.bottom == 21)
-        #expect(resolved.trailing == 75)
+        #expect(resolved.trailing == 12)
     }
 
     @Test("Fallback landscape insets respect status bar clearance and window safe areas")
@@ -68,6 +112,12 @@ struct PlayerChromeLayoutGeometryTests {
         #expect(resolved.leading == 75)
         #expect(resolved.bottom == 21)
         #expect(resolved.trailing == 16)
+        #expect(PlayerChromeLayoutGeometry.landscapeLockInset(
+            concentricEdge: nil,
+            safeLeft: 59,
+            windowLeft: 59,
+            edgeInset: 16
+        ) == 75)
     }
 
     @Test("Vertical live presentation is disabled in expanded or landscape fullscreen layouts even when declared portrait")
@@ -202,86 +252,6 @@ struct PlayerChromeLayoutGeometryTests {
         let railCenterY = Metrics.minTouchTarget / 2 + Metrics.progressBaselineOffset
         #expect(railCenterY - thumbRadius >= 0)
         #expect(railCenterY + thumbRadius <= Metrics.minTouchTarget)
-    }
-
-    @Test("Short-drama landscape chrome insets free vertical space on Dynamic Island phones and avoid 16:9 pillarbox straddling")
-    func shortDramaLandscapeChromeInsetsResolution() {
-        let proMaxViewport = CGSize(width: 956, height: 440)
-
-        // 16:9 on Pro Max: pillarbox ≈ 86.9pt falls in seam-straddling zone -> pulls inside video to 103pt;
-        // horizontal clears corner arc (78 >= 62) -> compact vertical golden margins (top 22, bottom 21).
-        let proMax16x9 = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
-            viewportSize: proMaxViewport,
-            videoNaturalSize: CGSize(width: 1280, height: 720),
-            cornerRadius: 62,
-            safeTop: 0,
-            safeLeading: 62,
-            safeBottom: 21,
-            safeTrailing: 62,
-            windowTop: 0,
-            windowLeading: 62,
-            windowBottom: 21,
-            windowTrailing: 62
-        )
-        #expect(proMax16x9.top == 22)
-        #expect(proMax16x9.bottom == 21)
-        #expect(proMax16x9.leading == 103)
-        #expect(proMax16x9.trailing == 103)
-
-        // 21:9 full-width media on Pro Max: pillarbox == 0 -> keeps 78pt horizontal and compact vertical.
-        let proMax21x9 = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
-            viewportSize: proMaxViewport,
-            videoNaturalSize: CGSize(width: 2520, height: 1080),
-            cornerRadius: 62,
-            safeTop: 0,
-            safeLeading: 62,
-            safeBottom: 21,
-            safeTrailing: 62,
-            windowTop: 0,
-            windowLeading: 62,
-            windowBottom: 21,
-            windowTrailing: 62
-        )
-        #expect(proMax21x9.top == 22)
-        #expect(proMax21x9.bottom == 21)
-        #expect(proMax21x9.leading == 78)
-        #expect(proMax21x9.trailing == 78)
-
-        // 9:16 vertical media in landscape: pillarbox (~354pt) stays outside seam zone -> keeps 78pt in black bars.
-        let proMax9x16 = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
-            viewportSize: proMaxViewport,
-            videoNaturalSize: CGSize(width: 720, height: 1280),
-            cornerRadius: 62,
-            safeTop: 0,
-            safeLeading: 62,
-            safeBottom: 21,
-            safeTrailing: 62,
-            windowTop: 0,
-            windowLeading: 62,
-            windowBottom: 21,
-            windowTrailing: 62
-        )
-        #expect(proMax9x16.top == 22)
-        #expect(proMax9x16.bottom == 21)
-        #expect(proMax9x16.leading == 78)
-        #expect(proMax9x16.trailing == 78)
-
-        // Rounded display without horizontal safe inset (leadingBase 33 < cornerRadius 55): keeps concentric vertical fallback.
-        let nonIslandRounded = PlayerChromeLayoutGeometry.shortDramaLandscapeChromeInsets(
-            viewportSize: CGSize(width: 844, height: 390),
-            videoNaturalSize: CGSize(width: 1280, height: 720),
-            cornerRadius: 55,
-            safeTop: 0,
-            safeLeading: 0,
-            safeBottom: 21,
-            safeTrailing: 0,
-            windowTop: 0,
-            windowLeading: 0,
-            windowBottom: 21,
-            windowTrailing: 0
-        )
-        #expect(nonIslandRounded.top == 33)
-        #expect(nonIslandRounded.bottom == 33)
     }
 
     @Test("Short-drama portrait chrome insets align three edges concentrically on rounded displays and fall back cleanly")
