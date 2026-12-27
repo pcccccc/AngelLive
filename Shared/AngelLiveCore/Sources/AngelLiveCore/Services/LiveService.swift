@@ -175,7 +175,14 @@ public enum LiveService {
             userId: room.userId,
             roomId: room.roomId,
             liveWatchedCount: room.liveWatchedCount,
-            identityUpdatedAt: room.identityUpdatedAt
+            identityUpdatedAt: room.identityUpdatedAt,
+            pinnedAt: room.pinnedAt,
+            contentCategory: room.contentCategory,
+            badgeText: room.badgeText,
+            episodeSummary: room.episodeSummary,
+            rating: room.rating,
+            year: room.year,
+            isCompleted: room.isCompleted
         )
     }
 

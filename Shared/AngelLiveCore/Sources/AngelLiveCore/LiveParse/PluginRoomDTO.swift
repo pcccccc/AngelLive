@@ -13,6 +13,12 @@ public struct PluginRoomDTO: Decodable, Equatable, Sendable {
     public let userId: String
     public let roomId: String
     public let liveWatchedCount: String?
+    /// 竖版海报可选扩展字段（老插件不返回时均为 nil）。
+    public let badgeText: String?
+    public let episodeSummary: String?
+    public let rating: String?
+    public let year: String?
+    public let isCompleted: Bool?
 
     public init(
         userName: String,
@@ -22,7 +28,12 @@ public struct PluginRoomDTO: Decodable, Equatable, Sendable {
         liveState: String?,
         userId: String,
         roomId: String,
-        liveWatchedCount: String?
+        liveWatchedCount: String?,
+        badgeText: String? = nil,
+        episodeSummary: String? = nil,
+        rating: String? = nil,
+        year: String? = nil,
+        isCompleted: Bool? = nil
     ) {
         self.userName = userName
         self.roomTitle = roomTitle
@@ -32,6 +43,11 @@ public struct PluginRoomDTO: Decodable, Equatable, Sendable {
         self.userId = userId
         self.roomId = roomId
         self.liveWatchedCount = liveWatchedCount
+        self.badgeText = badgeText
+        self.episodeSummary = episodeSummary
+        self.rating = rating
+        self.year = year
+        self.isCompleted = isCompleted
     }
 
     public init(from decoder: Decoder) throws {
@@ -45,6 +61,11 @@ public struct PluginRoomDTO: Decodable, Equatable, Sendable {
         userId = container.decodeLossyStringIfPresent(forKey: .userId) ?? ""
         roomId = container.decodeLossyStringIfPresent(forKey: .roomId) ?? ""
         liveWatchedCount = container.decodeLossyStringIfPresent(forKey: .liveWatchedCount)
+        badgeText = container.decodeLossyStringIfPresent(forKey: .badgeText)
+        episodeSummary = container.decodeLossyStringIfPresent(forKey: .episodeSummary)
+        rating = container.decodeLossyStringIfPresent(forKey: .rating)
+        year = container.decodeLossyStringIfPresent(forKey: .year)
+        isCompleted = container.decodeLossyBoolIfPresent(forKey: .isCompleted)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -56,6 +77,11 @@ public struct PluginRoomDTO: Decodable, Equatable, Sendable {
         case userId
         case roomId
         case liveWatchedCount
+        case badgeText
+        case episodeSummary
+        case rating
+        case year
+        case isCompleted
     }
 
     public func toLiveModel(liveType: LiveType) -> LiveModel {
@@ -68,7 +94,12 @@ public struct PluginRoomDTO: Decodable, Equatable, Sendable {
             liveState: liveState,
             userId: userId,
             roomId: roomId,
-            liveWatchedCount: liveWatchedCount
+            liveWatchedCount: liveWatchedCount,
+            badgeText: badgeText,
+            episodeSummary: episodeSummary,
+            rating: rating,
+            year: year,
+            isCompleted: isCompleted
         )
     }
 }
@@ -96,6 +127,26 @@ extension KeyedDecodingContainer {
         }
         if let value = try? decode(String.self, forKey: key), let intValue = Int(value) {
             return intValue
+        }
+        return nil
+    }
+
+    func decodeLossyBoolIfPresent(forKey key: Key) -> Bool? {
+        if let value = try? decode(Bool.self, forKey: key) {
+            return value
+        }
+        if let value = try? decode(Int.self, forKey: key) {
+            return value != 0
+        }
+        if let value = try? decode(String.self, forKey: key) {
+            switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes":
+                return true
+            case "false", "0", "no":
+                return false
+            default:
+                return nil
+            }
         }
         return nil
     }
