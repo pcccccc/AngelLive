@@ -41,6 +41,8 @@ public final class AppFavoriteModel {
     public var syncStatus: CloudSyncStatus = .syncing
     public var lastSyncTime: Date?
     public var listVersion: Int = 0
+    /// 插件目录版本（每次 `updateFavoriteRefreshCatalog` 变更时递增），用于驱动收藏分类切换条显隐观察。
+    private var catalogUpdateVersion: UInt = 0
     public private(set) var favoriteForegroundPhase: FavoriteForegroundPhase = .idle
     public private(set) var pluginRefreshPhases: [String: FavoritePluginRefreshPhase] = [:]
     /// 逐房间 freshness 是刷新内部 sidecar，不直接驱动整页 Observation。
@@ -180,6 +182,9 @@ public final class AppFavoriteModel {
     @ObservationIgnored private let localStore: FavoriteLocalStore
     @ObservationIgnored private let syncEngine: FavoriteSyncEngine
     @ObservationIgnored private let injectedRetryCoordinator: PersistentSyncRetryCoordinator?
+    @ObservationIgnored private let contentCategoryResolver: @Sendable (LiveModel) -> FavoriteContentCategory
+    @ObservationIgnored private let installedContentCategoryResolver: @Sendable (LiveType) -> FavoriteContentCategory?
+    @ObservationIgnored private let hasInstalledOnDemandPluginProvider: @Sendable () -> Bool
 
     @MainActor private var favoriteRetryCoordinator: PersistentSyncRetryCoordinator? {
         if let injectedRetryCoordinator { return injectedRetryCoordinator }
@@ -217,7 +222,16 @@ public final class AppFavoriteModel {
         localStore: FavoriteLocalStore,
         syncEngine: FavoriteSyncEngine? = nil,
         retryCoordinator: PersistentSyncRetryCoordinator? = nil,
-        refreshStrategyProvider: @escaping @MainActor () -> RefreshStrategy = { GeneralSettingModel().refreshStrategy }
+        refreshStrategyProvider: @escaping @MainActor () -> RefreshStrategy = { GeneralSettingModel().refreshStrategy },
+        contentCategoryResolver: @escaping @Sendable (LiveModel) -> FavoriteContentCategory = {
+            PlatformHostBehavior.resolvedContentCategory(for: $0)
+        },
+        installedContentCategoryResolver: @escaping @Sendable (LiveType) -> FavoriteContentCategory? = {
+            PlatformHostBehavior.installedPluginContentCategory(for: $0)
+        },
+        hasInstalledOnDemandPluginProvider: @escaping @Sendable () -> Bool = {
+            PlatformHostBehavior.hasInstalledOnDemandPlugin
+        }
     ) {
         self.defaults = defaults
         self.localStore = localStore
@@ -226,7 +240,125 @@ public final class AppFavoriteModel {
         self.refreshSession = refreshSession
         self.refreshNow = refreshNow
         self.refreshStrategyProvider = refreshStrategyProvider
+        self.contentCategoryResolver = contentCategoryResolver
+        self.installedContentCategoryResolver = installedContentCategoryResolver
+        self.hasInstalledOnDemandPluginProvider = hasInstalledOnDemandPluginProvider
         self.syncPreferenceEnabled = Self.storedFavoriteSyncEnabled(in: defaults)
+    }
+
+    // MARK: - 直播与影视/短剧收藏投影
+
+    /// 解析单条收藏的内容归类（优先已安装插件 manifest，未安装时回退持久化 `contentCategory`）。
+    public func contentCategory(for room: LiveModel) -> FavoriteContentCategory {
+        _ = catalogUpdateVersion
+        return contentCategoryResolver(room)
+    }
+
+    /// 仅包含直播（及直链/M3U）收藏，保持当前展示顺序。
+    public var liveRoomList: [LiveModel] {
+        _ = catalogUpdateVersion
+        return roomList.filter { contentCategoryResolver($0) == .live }
+    }
+
+    /// 仅包含长视频/点播与短剧收藏，保持当前收藏顺序。
+    public var onDemandRoomList: [LiveModel] {
+        _ = catalogUpdateVersion
+        return roomList.filter { contentCategoryResolver($0).isOnDemand }
+    }
+
+    /// 按当前全局收藏分组样式组织的直播收藏分组（不含点播/短剧）。
+    public var liveGroupedRoomList: [FavoriteLiveSectionModel] {
+        groupedRoomList
+    }
+
+    /// 按指定分组样式组织直播收藏分组（不含点播/短剧）。
+    public func liveGroupedRoomList(style: AngelLiveFavoriteStyle) -> [FavoriteLiveSectionModel] {
+        liveRoomList.groupedBySections(style: style)
+    }
+
+    /// 是否展示收藏页「直播 ｜ 影视与短剧」分段切换条。
+    /// 纯直播且零点播/短剧插件、无此类收藏时自动隐藏，保护零插件与纯直播体验。
+    public var shouldShowFavoriteCategorySwitch: Bool {
+        _ = catalogUpdateVersion
+        return !onDemandRoomList.isEmpty || hasInstalledOnDemandPluginProvider()
+    }
+
+    /// 影视与短剧收藏页内的可用轻筛选选项：仅当同时存在长视频与短剧收藏时显示细项。
+    public var availableOnDemandFilters: [OnDemandFavoriteFilter] {
+        let items = onDemandRoomList
+        var hasLongVideo = false
+        var hasShortDrama = false
+        for room in items {
+            switch contentCategoryResolver(room) {
+            case .longVideo: hasLongVideo = true
+            case .shortDrama: hasShortDrama = true
+            case .live: break
+            }
+            if hasLongVideo && hasShortDrama {
+                return OnDemandFavoriteFilter.allCases
+            }
+        }
+        return [.all]
+    }
+
+    /// 按筛选类型、搜索词与排序方式查询影视与短剧收藏（零网络请求）。
+    public func onDemandFavorites(
+        filter: OnDemandFavoriteFilter = .all,
+        searchText: String = "",
+        sortOrder: OnDemandFavoriteSortOrder = .recentlyWatched,
+        progressByRoomID: [String: OnDemandFavoriteProgressSummary] = [:]
+    ) -> [LiveModel] {
+        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = onDemandRoomList.filter { room in
+            guard filter.matches(contentCategoryResolver(room)) else { return false }
+            guard !keyword.isEmpty else { return true }
+            return room.roomTitle.lowercased().contains(keyword)
+                || room.userName.lowercased().contains(keyword)
+        }
+
+        switch sortOrder {
+        case .favoriteOrder:
+            return filtered
+        case .recentlyWatched:
+            guard !progressByRoomID.isEmpty else { return filtered }
+            return filtered.enumerated()
+                .sorted { lhs, rhs in
+                    let leftDate = progressByRoomID[lhs.element.id]?.lastWatchedAt
+                    let rightDate = progressByRoomID[rhs.element.id]?.lastWatchedAt
+                    switch (leftDate, rightDate) {
+                    case let (l?, r?) where l != r:
+                        return l > r
+                    case (_?, nil):
+                        return true
+                    case (nil, _?):
+                        return false
+                    default:
+                        return lhs.offset < rhs.offset
+                    }
+                }
+                .map(\.element)
+        }
+    }
+
+    /// 使用本地 `OnDemandProgressLookup` 已缓存快照查询影视与短剧收藏。
+    @MainActor
+    public func onDemandFavorites(
+        filter: OnDemandFavoriteFilter = .all,
+        searchText: String = "",
+        sortOrder: OnDemandFavoriteSortOrder = .recentlyWatched,
+        progressLookup: OnDemandProgressLookup = .shared
+    ) -> [LiveModel] {
+        let progress = progressLookup.cachedLookup(for: onDemandRoomList)
+        return onDemandFavorites(
+            filter: filter,
+            searchText: searchText,
+            sortOrder: sortOrder,
+            progressByRoomID: progress
+        )
+    }
+
+    private func liveMembers(in members: [LiveModel]) -> [LiveModel] {
+        members.filter { contentCategoryResolver($0) == .live }
     }
 
     @MainActor
@@ -242,10 +374,10 @@ public final class AppFavoriteModel {
         return current.timeIntervalSince(lastFavoriteRefreshTime) >= Self.staleIndicatorThreshold
     }
 
-    /// 平衡档且收藏数据陈旧（≥ 5 分钟）时点亮原生刷新按钮微点。
+    /// 平衡档且直播收藏数据陈旧（≥ 5 分钟）时点亮原生刷新按钮微点。
     @MainActor
     public func shouldShowStaleRefreshIndicator(at date: Date? = nil) -> Bool {
-        guard !roomList.isEmpty, !isFavoriteStatusRefreshing else { return false }
+        guard !liveRoomList.isEmpty, !isFavoriteStatusRefreshing else { return false }
         return currentRefreshStrategy.showsStaleRefreshCue && isFavoriteDataStale(at: date)
     }
 
@@ -347,7 +479,7 @@ public final class AppFavoriteModel {
         let style = AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) ?? .liveState
         displayedRooms = sorted
         if membershipChanged { rebuildFavoriteKeys() }
-        groupedRoomList = sorted.groupedBySections(style: style)
+        groupedRoomList = liveMembers(in: sorted).groupedBySections(style: style)
         listVersion &+= 1
     }
 
@@ -439,7 +571,7 @@ public final class AppFavoriteModel {
     func applyMembershipSnapshot(_ members: [LiveModel]) {
         let merged = AppFavoriteModel.mergingMembership(members, preserving: roomList)
         let sorted = Self.sortedForDisplay(merged, prioritizePinnedLive: prioritizesPinnedLive)
-        let hasRenderedSections = !groupedRoomList.isEmpty || sorted.isEmpty
+        let hasRenderedSections = !groupedRoomList.isEmpty || liveMembers(in: sorted).isEmpty
         if hasRenderedSections && Self.roomsHaveIdenticalPresentation(sorted, displayedRooms) {
             return
         }
@@ -458,20 +590,23 @@ public final class AppFavoriteModel {
                 && a.userHeadImg == b.userHeadImg
                 && a.liveState == b.liveState
                 && a.liveWatchedCount == b.liveWatchedCount
+                && a.contentCategory == b.contentCategory
                 && FavoriteSyncEngine.cloudDatesEqual(a.identityUpdatedAt, b.identityUpdatedAt)
                 && FavoriteSyncEngine.cloudDatesEqual(a.pinnedAt, b.pinnedAt)
         }
     }
 
     /// 启动新代际并只等待页面前台预算；事件消费任务继续持有慢请求的增量结果。
+    /// 仅对 `.live` 收藏发起直播状态轮询，长视频与短剧成员完全隔离不发网。
     @MainActor
     func refreshStatesAndApply(
         members: [LiveModel],
         trigger: FavoriteRefreshTrigger
     ) async {
+        let liveTargets = liveMembers(in: members)
         if let starting = favoriteRefreshStartTask {
             let handle = await starting.value
-            if trigger == .automatic, matchesRefreshedInputs(members) {
+            if trigger == .automatic, matchesRefreshedInputs(liveTargets) {
                 await handle?.foregroundCompletion.value
             } else {
                 // Serialize creation before replacing the session; do not wait for
@@ -482,7 +617,7 @@ public final class AppFavoriteModel {
         }
 
         if trigger == .automatic,
-           matchesRefreshedInputs(members),
+           matchesRefreshedInputs(liveTargets),
            let generationID = activeFavoriteRefreshGenerationID,
            let foregroundCompletion = activeFavoriteForegroundCompletion {
             Logger.debug(
@@ -493,7 +628,7 @@ public final class AppFavoriteModel {
             return
         }
 
-        if trigger == .automatic, !needsAutomaticRefresh(members: members) {
+        if trigger == .automatic, !needsAutomaticRefresh(members: liveTargets) {
             return
         }
 
@@ -501,19 +636,19 @@ public final class AppFavoriteModel {
         // does not prevent another caller entering while plugin resolution awaits.
         let catalogRevision = favoriteCatalogRevision
         let expired: [LiveModel]?
-        if trigger == .automatic, !members.isEmpty {
-            let candidates = expiredMembers(in: members)
+        if trigger == .automatic, !liveTargets.isEmpty {
+            let candidates = expiredMembers(in: liveTargets)
             if candidates.isEmpty {
-                // 仅删减成员或全部房间仍在 5 分钟有效期内：同步收敛 refreshedRoomKeys，不发起网络请求。
-                refreshedRoomKeys = Set(members.map { favoriteKey(for: $0) })
+                // 仅删减成员或全部直播房间仍在 5 分钟有效期内：同步收敛 refreshedRoomKeys，不发起网络请求。
+                refreshedRoomKeys = Set(liveTargets.map { favoriteKey(for: $0) })
                 return
             }
             expired = candidates
         } else {
             expired = nil
         }
-        let targetMembers = expired ?? members
-        let isIncremental = expired != nil && targetMembers.count < members.count
+        let targetMembers = expired ?? liveTargets
+        let isIncremental = expired != nil && targetMembers.count < liveTargets.count
         let preserveTimestamp = isIncremental
             && lastFavoriteRefreshTime.map { refreshNow().timeIntervalSince($0) < Self.roomFreshnessTTL } == true
 
@@ -521,6 +656,7 @@ public final class AppFavoriteModel {
             let handle = await startFavoriteRefresh(
                 members: targetMembers,
                 allMembers: members,
+                allLiveMembers: liveTargets,
                 trigger: trigger,
                 catalogRevision: catalogRevision,
                 incremental: isIncremental,
@@ -564,6 +700,7 @@ public final class AppFavoriteModel {
     private func startFavoriteRefresh(
         members: [LiveModel],
         allMembers: [LiveModel]? = nil,
+        allLiveMembers: [LiveModel]? = nil,
         trigger: FavoriteRefreshTrigger,
         catalogRevision: UInt,
         incremental: Bool = false,
@@ -581,7 +718,9 @@ public final class AppFavoriteModel {
             refreshedCatalogRevision = catalogRevision
             lastFavoriteRefreshTime = refreshNow()
             lastRefreshNewlyLiveCount = 0
-            applyRoomList([])
+            if (allMembers ?? []).isEmpty {
+                applyRoomList([])
+            }
             return nil
         }
 
@@ -600,7 +739,7 @@ public final class AppFavoriteModel {
 
         let handle = await refreshSession.start(members: members, trigger: trigger)
         if incremental, let previous = refreshedRoomKeys {
-            let currentSet = Set((allMembers ?? members).map { favoriteKey(for: $0) })
+            let currentSet = Set((allLiveMembers ?? members).map { favoriteKey(for: $0) })
             refreshedRoomKeys = previous.intersection(currentSet).union(handle.roomKeys)
         } else {
             refreshedRoomKeys = Set(handle.roomKeys)
@@ -895,7 +1034,17 @@ public final class AppFavoriteModel {
     public func updateFavoriteRefreshCatalog(_ plugins: [String: SandboxPluginMetadata]) -> Bool {
         let snapshot = Set(plugins.values)
         defer { favoriteCatalogSnapshot = snapshot }
-        guard let previous = favoriteCatalogSnapshot, previous != snapshot else { return false }
+        let isFirstSnapshot = favoriteCatalogSnapshot == nil
+        let changed = favoriteCatalogSnapshot.map { $0 != snapshot } ?? false
+        if isFirstSnapshot || changed {
+            catalogUpdateVersion &+= 1
+            if !displayedRooms.isEmpty {
+                let style = AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) ?? .liveState
+                groupedRoomList = liveRoomList.groupedBySections(style: style)
+                listVersion &+= 1
+            }
+        }
+        guard changed else { return false }
         favoriteCatalogRevision &+= 1
         return true
     }
@@ -930,7 +1079,8 @@ public final class AppFavoriteModel {
     /// - `.manualOnly`: 除本地缓存为空的首次加载外不自动刷新。
     @MainActor
     public func shouldSync(reason: FavoriteAutoRefreshReason = .pageAppear) -> Bool {
-        if hasActiveFavoriteRefresh, matchesRefreshedInputs(roomList) { return false }
+        let liveTargets = liveRoomList
+        if hasActiveFavoriteRefresh, matchesRefreshedInputs(liveTargets) { return false }
         let strategy = currentRefreshStrategy
         switch strategy {
         case .manualOnly:
@@ -941,23 +1091,23 @@ public final class AppFavoriteModel {
         case .balanced:
             switch reason {
             case .coldStart:
-                return lastFavoriteRefreshTime == nil ? needsAutomaticRefresh(members: roomList) : false
+                return lastFavoriteRefreshTime == nil ? needsAutomaticRefresh(members: liveTargets) : false
             case .catalogChanged:
-                return needsAutomaticRefresh(members: roomList)
+                return needsAutomaticRefresh(members: liveTargets)
             case .pageAppear, .foregroundReturn:
                 if lastFavoriteRefreshTime == nil {
-                    return needsAutomaticRefresh(members: roomList)
+                    return needsAutomaticRefresh(members: liveTargets)
                 }
                 if refreshedCatalogRevision != favoriteCatalogRevision {
                     return true
                 }
-                if roomList.isEmpty {
+                if liveTargets.isEmpty {
                     return refreshedRoomKeys?.isEmpty == false
                 }
-                return !neverRefreshedMembers(in: roomList).isEmpty
+                return !neverRefreshedMembers(in: liveTargets).isEmpty
             }
         case .automatic:
-            return needsAutomaticRefresh(members: roomList)
+            return needsAutomaticRefresh(members: liveTargets)
         }
     }
 
@@ -970,7 +1120,7 @@ public final class AppFavoriteModel {
     private func syncWithActor(reason: FavoriteAutoRefreshReason, allowsFollowUp: Bool) async {
         if let task = automaticFavoriteSyncTask {
             await task.value
-            if allowsFollowUp, !matchesRefreshedInputs(roomList), shouldSync(reason: reason) {
+            if allowsFollowUp, !matchesRefreshedInputs(liveRoomList), shouldSync(reason: reason) {
                 await syncWithActor(reason: reason, allowsFollowUp: false)
             }
             return
@@ -1002,6 +1152,7 @@ public final class AppFavoriteModel {
         self.isLoading = roomList.isEmpty
 
         let effectiveMembers = roomList.isEmpty ? local : roomList
+        let effectiveLiveMembers = liveMembers(in: effectiveMembers)
         let strategy = currentRefreshStrategy
         let shouldRefreshStates: Bool = {
             switch strategy {
@@ -1018,7 +1169,7 @@ public final class AppFavoriteModel {
                     if lastFavoriteRefreshTime == nil || refreshedCatalogRevision != favoriteCatalogRevision {
                         return true
                     }
-                    return !neverRefreshedMembers(in: effectiveMembers).isEmpty
+                    return !neverRefreshedMembers(in: effectiveLiveMembers).isEmpty
                 }
             case .automatic:
                 return true
@@ -1050,6 +1201,17 @@ public final class AppFavoriteModel {
     @discardableResult
     public func refreshRoom(_ room: LiveModel) async -> FavoriteRoomRefreshResult {
         let initialKey = favoriteKey(for: room)
+        let target = roomList.first(where: { favoriteKey(for: $0) == initialKey }) ?? room
+        if contentCategoryResolver(target).isOnDemand {
+            return FavoriteRoomRefreshResult(
+                roomKey: initialKey,
+                previousLiveState: target.liveState,
+                updatedRoom: target,
+                didBecomeLive: false,
+                didChangeState: false,
+                succeeded: true
+            )
+        }
         if let existing = inFlightSingleRoomRefreshes[initialKey] {
             return await existing.value
         }
@@ -1117,10 +1279,11 @@ public final class AppFavoriteModel {
         return await task.value
     }
 
-    /// 退出播放页时的单房微刷入口：平衡/自动档仅微刷刚退出房间（若已收藏），仅手动档不发网。
+    /// 退出播放页时的单房微刷入口：平衡/自动档仅微刷刚退出直播房间（若已收藏），点播/短剧与仅手动档不发网。
     @MainActor
     @discardableResult
     public func refreshRoomAfterPlaybackExit(_ room: LiveModel) async -> FavoriteRoomRefreshResult? {
+        guard contentCategoryResolver(room) == .live else { return nil }
         guard currentRefreshStrategy.allowsPlaybackExitRoomRefresh else { return nil }
         guard isFavorited(room: room) || roomList.contains(where: { Self.isSameStreamer($0, room) }) else {
             return nil
@@ -1128,7 +1291,7 @@ public final class AppFavoriteModel {
         return await refreshRoom(room)
     }
 
-    /// 按平台分组局部刷新：仅刷指定插件（或 liveType rawValue）下的收藏房间，返回新开播数量。
+    /// 按平台分组局部刷新：仅刷指定插件（或 liveType rawValue）下的直播收藏房间，返回新开播数量。
     @MainActor
     @discardableResult
     public func refreshPlugin(_ pluginId: String) async -> Int {
@@ -1146,7 +1309,7 @@ public final class AppFavoriteModel {
             }
 
             self.refreshingPluginIds.insert(trimmed)
-            let snapshot = self.roomList
+            let snapshot = self.liveRoomList
             let previousStates = Dictionary(
                 snapshot.map { (self.favoriteKey(for: $0), $0.liveState) },
                 uniquingKeysWith: { first, _ in first }
@@ -1489,8 +1652,12 @@ public final class AppFavoriteModel {
                 skipped.append(room)
                 continue
             }
-            index.insert(room)
-            added.append(room)
+            var stamped = room
+            if stamped.contentCategory == nil {
+                stamped.contentCategory = installedContentCategoryResolver(room.liveType)
+            }
+            index.insert(stamped)
+            added.append(stamped)
             addedKeys.append(key)
         }
         return (added, skipped, addedKeys)
@@ -1616,9 +1783,9 @@ public final class AppFavoriteModel {
 
     @MainActor
     public func refreshView() {
-        // 使用抽取的分组方法，消除重复代码
+        // 使用抽取的分组方法，消除重复代码（仅包含直播收藏，点播/短剧由 onDemandRoomList 承载）。
         let style = AngelLiveFavoriteStyle(rawValue: GeneralSettingModel().globalGeneralSettingFavoriteStyle) ?? .liveState
-        self.groupedRoomList = roomList.groupedBySections(style: style)
+        self.groupedRoomList = liveRoomList.groupedBySections(style: style)
         listVersion &+= 1
     }
 }

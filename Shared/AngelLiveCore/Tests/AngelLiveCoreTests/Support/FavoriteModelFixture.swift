@@ -33,14 +33,26 @@ struct FavoriteModelFixture {
     func makeModel(
         refreshSession: FavoriteRefreshSession = FavoriteRefreshSession(),
         refreshNow: @escaping @MainActor () -> Date = { Date() },
-        refreshStrategyProvider: @escaping @MainActor () -> RefreshStrategy = { .balanced }
+        refreshStrategyProvider: @escaping @MainActor () -> RefreshStrategy = { .balanced },
+        contentCategoryResolver: @escaping @Sendable (LiveModel) -> FavoriteContentCategory = {
+            PlatformHostBehavior.resolvedContentCategory(for: $0)
+        },
+        installedContentCategoryResolver: @escaping @Sendable (LiveType) -> FavoriteContentCategory? = {
+            PlatformHostBehavior.installedPluginContentCategory(for: $0)
+        },
+        hasInstalledOnDemandPluginProvider: @escaping @Sendable () -> Bool = {
+            PlatformHostBehavior.hasInstalledOnDemandPlugin
+        }
     ) -> AppFavoriteModel {
         let model = AppFavoriteModel(
             refreshSession: refreshSession,
             refreshNow: refreshNow,
             defaults: defaults,
             localStore: store,
-            refreshStrategyProvider: refreshStrategyProvider
+            refreshStrategyProvider: refreshStrategyProvider,
+            contentCategoryResolver: contentCategoryResolver,
+            installedContentCategoryResolver: installedContentCategoryResolver,
+            hasInstalledOnDemandPluginProvider: hasInstalledOnDemandPluginProvider
         )
         model.favoriteICloudSyncEnabled = false
         return model

@@ -123,32 +123,47 @@ public struct FavoritePluginIDResolver: Sendable {
         var byLiveType: [String: FavoriteResolvedPlugin] = [:]
         for metadata in installed.values {
             let liveTypes = metadata.liveTypes.isEmpty ? [metadata.pluginId] : metadata.liveTypes
+            let selectedBehavior = (try? LiveParsePlugins.shared.resolveManifest(pluginId: metadata.pluginId).manifest.hostBehavior)
+                ?? metadata.hostBehavior
             let identityKey: FavoriteIdentityKey
-            switch metadata.hostBehavior?.favoriteIdentityKey?
+            switch selectedBehavior?.favoriteIdentityKey?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() {
             case "userid", "user_id": identityKey = .userId
             default: identityKey = .roomId
             }
+            let contentCategory = PlatformHostBehavior.presentationKind(for: selectedBehavior).favoriteCategory
             for liveType in liveTypes where byLiveType[liveType] == nil {
                 byLiveType[liveType] = FavoriteResolvedPlugin(
                     pluginId: metadata.pluginId,
                     displayName: metadata.displayName,
                     identityKey: identityKey,
                     preserveFavoriteRoomInfoOnRefresh:
-                        metadata.hostBehavior?.preserveFavoriteRoomInfoOnRefresh == true
+                        selectedBehavior?.preserveFavoriteRoomInfoOnRefresh == true,
+                    contentCategory: contentCategory
                 )
             }
         }
         return rooms.map { room in
             if DirectStreamPlatformIdentity.isDirectStream(room.liveType) {
-                return FavoriteResolvedPlugin(pluginId: room.liveType.rawValue, displayName: DirectStreamPlatformIdentity.displayName)
+                return FavoriteResolvedPlugin(
+                    pluginId: room.liveType.rawValue,
+                    displayName: DirectStreamPlatformIdentity.displayName,
+                    contentCategory: .live
+                )
             }
             if let playlist = PlaylistInstanceStore.shared.instance(for: room.liveType) {
-                return FavoriteResolvedPlugin(pluginId: room.liveType.rawValue, displayName: playlist.name)
+                return FavoriteResolvedPlugin(
+                    pluginId: room.liveType.rawValue,
+                    displayName: playlist.name,
+                    contentCategory: .live
+                )
             }
             return byLiveType[room.liveType.rawValue]
-                ?? FavoriteResolvedPlugin(pluginId: "unknown:\(room.liveType.rawValue)")
+                ?? FavoriteResolvedPlugin(
+                    pluginId: "unknown:\(room.liveType.rawValue)",
+                    contentCategory: room.contentCategory ?? .live
+                )
         }
     })
 }
@@ -266,8 +281,10 @@ public actor FavoriteRefreshSession {
         cancelActiveGeneration()
 
         let resolutions = await pluginResolver.resolve(members)
-        let workItems = zip(members.enumerated(), resolutions).map { pair, resolution in
+        let workItems: [WorkItem] = zip(members.enumerated(), resolutions).compactMap { pair, resolution in
             let (index, room) = pair
+            let category = resolution.contentCategory ?? PlatformHostBehavior.resolvedContentCategory(for: room)
+            guard category == .live else { return nil }
             return WorkItem(
                 room: room,
                 oldKey: AppFavoriteModel.favoriteUniqueKey(
@@ -285,13 +302,13 @@ public actor FavoriteRefreshSession {
         let pathRevision = await pathObserver.currentRevision()
         let pathChanged = lastPathRevision.map { $0 != pathRevision } ?? false
         lastPathRevision = pathRevision
-        if trigger == .manual || trigger == .pathRecovery || pathChanged {
+        if !workItems.isEmpty, trigger == .manual || trigger == .pathRecovery || pathChanged {
             await failureCacheInvalidator.invalidate()
         }
 
         let generationID = UUID()
         let startedAt = await timing.now()
-        let bufferSize = max(16, members.count * 4 + 8)
+        let bufferSize = max(16, workItems.count * 4 + 8)
         let (events, eventContinuation) = AsyncStream.makeStream(
             of: FavoriteRefreshEvent.self,
             bufferingPolicy: .bufferingNewest(bufferSize)
@@ -330,7 +347,7 @@ public actor FavoriteRefreshSession {
         eventContinuation.onTermination = { [weak self] _ in
             Task { await self?.consumerTerminated(generationID: generationID) }
         }
-        eventContinuation.yield(.started(generationID: generationID, total: members.count))
+        eventContinuation.yield(.started(generationID: generationID, total: workItems.count))
 
         let sessionTiming = timing
         let foregroundBudget = policy.foregroundBudget
@@ -379,6 +396,10 @@ public actor FavoriteRefreshSession {
         let resolution = await pluginResolver.resolve([room]).first
             ?? FavoriteResolvedPlugin(pluginId: "unknown:\(room.liveType.rawValue)")
         let oldKey = AppFavoriteModel.favoriteUniqueKey(for: room, identityKey: resolution.identityKey)
+        let category = resolution.contentCategory ?? PlatformHostBehavior.resolvedContentCategory(for: room)
+        guard category == .live else {
+            return (oldKey, resolution.pluginId, resolution.identityKey, .success(room))
+        }
         if await pathObserver.currentStatus() == .unsatisfied {
             let failure = FavoriteRefreshFailure(
                 kind: .deviceOffline,
@@ -433,6 +454,8 @@ public actor FavoriteRefreshSession {
         let matched: [(room: LiveModel, resolution: FavoriteResolvedPlugin, priorityTier: Int, originalIndex: Int)] =
             zip(members.enumerated(), resolutions).compactMap { pair, resolution in
                 let (index, room) = pair
+                let category = resolution.contentCategory ?? PlatformHostBehavior.resolvedContentCategory(for: room)
+                guard category == .live else { return nil }
                 guard resolution.pluginId == targetPluginId || room.liveType.rawValue == targetPluginId else {
                     return nil
                 }
@@ -518,6 +541,22 @@ public actor FavoriteRefreshSession {
 
     private func run(generationID: UUID, workItems: [WorkItem], trigger: FavoriteRefreshTrigger) async {
         guard isCurrent(generationID) else { return }
+        if workItems.isEmpty {
+            let duration = await elapsed(generationID: generationID)
+            let summary = FavoriteRefreshSummary(
+                generationID: generationID,
+                total: 0,
+                succeeded: 0,
+                failed: 0,
+                skipped: 0,
+                timeToFirstPatch: nil,
+                foregroundDuration: duration,
+                fullDuration: duration,
+                plugins: []
+            )
+            await complete(generationID: generationID, summary: summary)
+            return
+        }
         let pathStatus = await pathObserver.currentStatus()
         guard isCurrent(generationID) else { return }
 

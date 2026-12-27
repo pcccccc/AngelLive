@@ -93,6 +93,7 @@ extension AppFavoriteModel {
         guard isNewer || member != nil else { return current }
         let latest = isNewer ? incoming : current
         let identity = member ?? latest
+        let resolvedCategory = identity.contentCategory ?? current.contentCategory ?? incoming.contentCategory
         return LiveModel(
             userName: identity.userName,
             roomTitle: identity.roomTitle,
@@ -104,7 +105,13 @@ extension AppFavoriteModel {
             roomId: identity.roomId,
             liveWatchedCount: current.liveWatchedCount,
             identityUpdatedAt: latest.identityUpdatedAt,
-            pinnedAt: latest.pinnedAt
+            pinnedAt: latest.pinnedAt,
+            contentCategory: resolvedCategory,
+            badgeText: identity.badgeText ?? current.badgeText,
+            episodeSummary: identity.episodeSummary ?? current.episodeSummary,
+            rating: identity.rating ?? current.rating,
+            year: identity.year ?? current.year,
+            isCompleted: identity.isCompleted ?? current.isCompleted
         )
     }
 
@@ -231,7 +238,13 @@ extension AppFavoriteModel {
                 roomId: roomId,
                 liveWatchedCount: incoming.liveWatchedCount,
                 identityUpdatedAt: old.identityUpdatedAt,
-                pinnedAt: old.pinnedAt
+                pinnedAt: old.pinnedAt,
+                contentCategory: old.contentCategory ?? incoming.contentCategory,
+                badgeText: incoming.badgeText ?? old.badgeText,
+                episodeSummary: incoming.episodeSummary ?? old.episodeSummary,
+                rating: incoming.rating ?? old.rating,
+                year: incoming.year ?? old.year,
+                isCompleted: incoming.isCompleted ?? old.isCompleted
             )
         }
 

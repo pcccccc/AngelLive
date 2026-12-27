@@ -144,6 +144,9 @@ public actor FavoriteStateModel {
             for (index, liveModel) in favorites.enumerated() {
                 group.addTask {
                     let platformName = LiveParseTools.getLivePlatformName(liveModel.liveType)
+                    if PlatformHostBehavior.resolvedContentCategory(for: liveModel).isOnDemand {
+                        return (index, liveModel, liveModel.userName, platformName, "跳过点播", liveModel.liveType, 0)
+                    }
                     favoriteSyncLog("[\(index + 1)/\(favorites.count)] 开始查询 \(platformName) - \(liveModel.userName) (roomId=\(liveModel.roomId), userId=\(liveModel.userId))")
                     let taskStart = CFAbsoluteTimeGetCurrent()
                     do {

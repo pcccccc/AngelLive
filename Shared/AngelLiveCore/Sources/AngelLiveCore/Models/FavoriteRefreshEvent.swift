@@ -82,12 +82,15 @@ public struct FavoriteResolvedPlugin: Sendable, Equatable {
     public let displayName: String
     public let identityKey: FavoriteIdentityKey
     public let preserveFavoriteRoomInfoOnRefresh: Bool
+    /// 插件显式解析出的内容归类；为 nil 时由刷新会话按 `PlatformHostBehavior.resolvedContentCategory(for:)` 兜底。
+    public let contentCategory: FavoriteContentCategory?
 
     public init(
         pluginId: String,
         displayName: String? = nil,
         identityKey: FavoriteIdentityKey = .roomId,
-        preserveFavoriteRoomInfoOnRefresh: Bool = false
+        preserveFavoriteRoomInfoOnRefresh: Bool = false,
+        contentCategory: FavoriteContentCategory? = nil
     ) {
         let normalizedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.pluginId = pluginId
@@ -98,6 +101,7 @@ public struct FavoriteResolvedPlugin: Sendable, Equatable {
         }
         self.identityKey = identityKey
         self.preserveFavoriteRoomInfoOnRefresh = preserveFavoriteRoomInfoOnRefresh
+        self.contentCategory = contentCategory
     }
 }
 
