@@ -75,6 +75,14 @@ public extension View {
 }
 
 #if !os(tvOS)
+public enum FavoritePosterHeaderMetrics {
+    public static let filterHeight: CGFloat = 34
+    public static let hitHeight: CGFloat = 44
+    private static let hitInset = (hitHeight - filterHeight) / 2
+    public static let segmentSpacing: CGFloat = 12 - hitInset
+    public static let gridTopInset: CGFloat = 15 - hitInset
+}
+
 public struct FavoriteCategoryControls: View {
     @Bindable private var page: FavoritePageState
     private let favorites: AppFavoriteModel
@@ -86,7 +94,7 @@ public struct FavoriteCategoryControls: View {
 
     public var body: some View {
         if favorites.shouldShowFavoriteCategorySwitch {
-            VStack(spacing: 8) {
+            VStack(spacing: segmentSpacing) {
                 Picker("收藏类型", selection: $page.segment) {
                     ForEach(FavoriteContentSegment.allCases) { segment in
                         Text(segment.displayTitle).tag(segment)
@@ -109,8 +117,21 @@ public struct FavoriteCategoryControls: View {
                 }
             }
             .padding(.horizontal)
+            #if os(iOS)
+            // 大标题本身已留出下沿空白，二级筛选的触控区也包含上下各 5pt。
+            .padding(.bottom, page.segment == .onDemand ? 0 : 8)
+            #else
             .padding(.vertical, 8)
+            #endif
         }
+    }
+
+    private var segmentSpacing: CGFloat {
+        #if os(iOS)
+        FavoritePosterHeaderMetrics.segmentSpacing
+        #else
+        8
+        #endif
     }
 
     @ViewBuilder private var filters: some View {
@@ -119,12 +140,28 @@ public struct FavoriteCategoryControls: View {
             HStack(spacing: 6) {
                 ForEach(options) { option in
                     let selected = page.filter == option
+                    #if os(iOS)
+                    Button { page.filter = option } label: {
+                        let tint = selected ? Color.accentColor : Color.secondary
+                        Text(option.displayTitle)
+                            .fontWeight(selected ? .semibold : .regular)
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: FavoritePosterHeaderMetrics.filterHeight)
+                            .background(tint.opacity(0.16), in: Capsule())
+                            .frame(minWidth: 44, minHeight: FavoritePosterHeaderMetrics.hitHeight)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    #else
                     Button(option.displayTitle) { page.filter = option }
                         .fontWeight(selected ? .semibold : .regular)
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                         .tint(selected ? Color.accentColor : Color.secondary)
                         .accessibilityAddTraits(selected ? .isSelected : [])
+                    #endif
                 }
             }
             .fixedSize()
@@ -141,6 +178,10 @@ public struct FavoriteCategoryControls: View {
         } label: {
             Label(page.sortOrder.displayTitle, systemImage: "arrow.up.arrow.down")
                 .labelStyle(.titleAndIcon)
+                #if os(iOS)
+                .frame(minHeight: FavoritePosterHeaderMetrics.hitHeight)
+                .contentShape(.rect)
+                #endif
         }
         .fixedSize()
     }

@@ -245,11 +245,16 @@ public struct OnDemandListProfile: Equatable, Hashable, Sendable {
         progressSummary: OnDemandFavoriteProgressSummary? = nil,
         platformDisplayName: String? = nil,
         includesPlatformName: Bool = false,
-        displayedBadge: String? = nil
+        displayedBadge: String? = nil,
+        compact: Bool = false
     ) -> String? {
         var parts: [String] = []
+        let source = includesPlatformName ? Self.normalizedText(platformDisplayName) : nil
         if let progressText = Self.normalizedText(progressSummary?.displayText) {
+            if compact { return progressText }
             parts.append(progressText)
+        } else if compact, let source {
+            return source
         } else {
             if isLongVideo, let year = Self.normalizedText(room.year) {
                 parts.append(year)
@@ -267,8 +272,7 @@ public struct OnDemandListProfile: Equatable, Hashable, Sendable {
             }
         }
 
-        if includesPlatformName,
-           let sourceName = Self.normalizedText(platformDisplayName),
+        if let sourceName = source,
            !parts.contains(where: { Self.duplicates($0, sourceName) }) {
             parts.append(sourceName)
         }

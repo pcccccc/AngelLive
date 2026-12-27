@@ -16,6 +16,7 @@ struct PosterGridMetricsTests {
             let grid = PosterGridMetrics(containerWidth: width, isPad: pad, isLandscape: landscape,
                                          density: density, isAccessibilityCategory: false)
             #expect(grid.columns == base + offset)
+            #expect((16...18).contains(grid.lineSpacing))
             let count = CGFloat(grid.columns)
             let total = grid.itemWidth * count + grid.interitemSpacing * (count - 1) + 2 * grid.horizontalPadding
             #expect(abs(total - width) < 0.001)
@@ -30,6 +31,67 @@ struct PosterGridMetricsTests {
         #expect(PlatformGridDensity.comfortable.macPosterCardWidths == 180...230)
         #expect(PlatformGridDensity.standard.macPosterCardWidths == 144...184)
         #expect(PlatformGridDensity.compact.macPosterCardWidths == 116...150)
+        for density in [PlatformGridDensity.comfortable, .standard, .compact] {
+            #expect((20...22).contains(density.macPosterSpacing.vertical))
+        }
+    }
+
+    @Test("搜索与历史沿用手机密度，舒展两列与默认三列使用不同边距")
+    func portraitPhoneColumns() {
+        func metrics(_ density: PlatformGridDensity, accessible: Bool = false) -> PosterGridMetrics {
+            PosterGridMetrics(containerWidth: 440, isPad: false, isLandscape: false, density: density,
+                              isAccessibilityCategory: accessible)
+        }
+        let standard = metrics(PlatformAppearanceSnapshot().liveRoomDensity(for: .phone))
+        #expect(standard.columns == 3 && standard.itemWidth == 128)
+        #expect(standard.horizontalPadding == 16 && standard.interitemSpacing == 12)
+        let wide = metrics(.comfortable)
+        #expect(wide.columns == 2 && wide.itemWidth == 193)
+        #expect(wide.horizontalPadding == 20 && wide.interitemSpacing == 14)
+        #expect(metrics(.compact).columns == 4)
+        #expect(metrics(.standard, accessible: true).columns == 2)
+        #expect(metrics(.compact, accessible: true).columns == 2)
+    }
+
+    @Test("文字组按两行标题测高，单行标题的副文紧跟标题")
+    func metadataBlock() {
+        let card = PosterCardMetrics.standard
+        #expect(card.metadataSpacing == 3 && card.infoSpacing == 8)
+        #expect(card.metadataHeight(titleLineHeight: 17.2, subtitleLineHeight: 14.3) == 54)
+        #expect(card.minimumWidthForSourceSuffix == 160)
+        let tv = PosterCardMetrics.television
+        #expect(tv.metadataSpacing == 5 && tv.infoSpacing == 18)
+        #expect(tv.metadataHeight(titleLineHeight: 31, subtitleLineHeight: 28) == 95)
+        #expect(tv.minimumWidthForSourceSuffix == nil)
+        #expect(TVPosterLayout.posterRowSpacing == 56)
+    }
+
+    @Test("角标与续播轨在圆角内，微小进度有最小可见长度且不超过底轨")
+    func posterOverlays() {
+        let card = PosterCardMetrics.standard
+        #expect(card.scrimHeight == 44 && card.horizontalInset == 8 && card.bottomInset == 6)
+        #expect(card.trackHeight == 3 && card.badgeToTrackSpacing == 6)
+        let tv = PosterCardMetrics.television
+        #expect(tv.scrimHeight == 76 && tv.horizontalInset == 14 && tv.bottomInset == 12)
+        #expect(tv.trackHeight == 5 && tv.badgeToTrackSpacing == 10)
+        for metrics in [card, tv] {
+            #expect(metrics.watchedWidth(fraction: 0.001, trackWidth: 100) == (metrics == card ? 6 : 10))
+            #expect(metrics.watchedWidth(fraction: 0.001, trackWidth: 4) == 4)
+            #expect(metrics.watchedWidth(fraction: 0.5, trackWidth: 100) == 50)
+            #expect(metrics.watchedWidth(fraction: 1, trackWidth: 100) == 100)
+            for value in [Double.nan, .infinity, -1, 0, 1.01] {
+                #expect(metrics.watchedWidth(fraction: value, trackWidth: 100) == 0)
+            }
+        }
+    }
+
+    @Test("收藏筛选按视觉边缘计算间距，热区至少 44pt")
+    func favoriteHeader() {
+        typealias Header = FavoritePosterHeaderMetrics
+        let outset = (Header.hitHeight - Header.filterHeight) / 2
+        #expect(Header.hitHeight >= 44)
+        #expect(Header.segmentSpacing + outset == 12)
+        #expect(Header.gridTopInset + outset == 15)
     }
 
     @Test func focusedTelevisionPosterFits() {

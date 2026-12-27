@@ -18,23 +18,23 @@ public struct PosterGridMetrics: Equatable, Sendable {
         case .compact: 2
         }
         compact = density == .compact && !isAccessibilityCategory
+        lineSpacing = compact ? 16 : 18
         if isPad && containerWidth >= 1100 {
             columns = 5 + step
-            (horizontalPadding, interitemSpacing, lineSpacing) = (24, 16, 24)
+            (horizontalPadding, interitemSpacing) = (24, 16)
         } else if isPad && containerWidth >= 720 {
             columns = 4 + step
-            (horizontalPadding, interitemSpacing, lineSpacing) = (20, 16, 22)
+            (horizontalPadding, interitemSpacing) = (20, 16)
         } else if isPad || isLandscape {
             columns = 3 + step
-            (horizontalPadding, interitemSpacing, lineSpacing) = (20, 12, 18)
+            (horizontalPadding, interitemSpacing) = (20, 12)
         } else {
             columns = isAccessibilityCategory ? 2 : 2 + step
-            let spacing: (CGFloat, CGFloat, CGFloat) = switch density {
-            case .comfortable: (20, 14, 20)
-            case .standard: (16, 12, 18)
-            case .compact: (14, 8, 14)
+            (horizontalPadding, interitemSpacing) = switch density {
+            case .comfortable: (20, 14)
+            case .standard: (16, 12)
+            case .compact: (14, 8)
             }
-            (horizontalPadding, interitemSpacing, lineSpacing) = spacing
         }
         let gaps = interitemSpacing * CGFloat(columns - 1)
         itemWidth = max(0, containerWidth - 2 * horizontalPadding - gaps) / CGFloat(columns)
@@ -58,10 +58,33 @@ public extension PlatformGridDensity {
 
     var macPosterSpacing: (horizontal: CGFloat, vertical: CGFloat) {
         switch self {
-        case .comfortable: (18, 24)
+        case .comfortable: (18, 22)
         case .standard: (16, 22)
-        case .compact: (12, 18)
+        case .compact: (12, 20)
         }
+    }
+}
+
+/// 封面、文字组和宿主测高共用。电视卡固定六列，副标题始终使用短版。
+public enum PosterCardMetrics: Sendable {
+    case standard, television
+
+    public var infoSpacing: CGFloat { self == .television ? TVPosterLayout.posterInfoSpacing : 8 }
+    public var metadataSpacing: CGFloat { self == .television ? 5 : 3 }
+    public var minimumWidthForSourceSuffix: CGFloat? { self == .television ? nil : 160 }
+    public var scrimHeight: CGFloat { self == .television ? 76 : 44 }
+    public var horizontalInset: CGFloat { self == .television ? 14 : 8 }
+    public var bottomInset: CGFloat { self == .television ? 12 : 6 }
+    public var trackHeight: CGFloat { self == .television ? 5 : 3 }
+    public var badgeToTrackSpacing: CGFloat { self == .television ? 10 : 6 }
+
+    public func metadataHeight(titleLineHeight: CGFloat, subtitleLineHeight: CGFloat) -> CGFloat {
+        2 * ceil(titleLineHeight) + metadataSpacing + ceil(subtitleLineHeight)
+    }
+
+    public func watchedWidth(fraction: Double, trackWidth: CGFloat) -> CGFloat {
+        guard fraction.isFinite, fraction > 0, fraction <= 1, trackWidth > 0 else { return 0 }
+        return min(trackWidth, max(self == .television ? 10 : 6, trackWidth * fraction))
     }
 }
 

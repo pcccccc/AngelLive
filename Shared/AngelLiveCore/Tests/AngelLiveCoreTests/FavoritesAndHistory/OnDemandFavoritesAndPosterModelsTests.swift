@@ -155,6 +155,13 @@ struct OnDemandContentClassificationTests {
             displayText: "看到第 8 集 · 02:14"
         )
         #expect(vodProfile.subtitleText(for: vodRoom, progressSummary: progress, platformDisplayName: "示例源", includesPlatformName: true) == "看到第 8 集 · 02:14 · 示例源")
+        #expect(vodProfile.subtitleText(for: vodRoom, progressSummary: progress, platformDisplayName: "示例源",
+                                        includesPlatformName: true, compact: true) == "看到第 8 集 · 02:14")
+        #expect(vodProfile.subtitleText(for: vodRoom, platformDisplayName: "示例源",
+                                        includesPlatformName: true, compact: true) == "示例源")
+        #expect(vodProfile.subtitleText(for: vodRoom, platformDisplayName: "示例源", compact: true) == "2026")
+        #expect(dramaProfile.subtitleText(for: dramaRoom, platformDisplayName: "示例源", includesPlatformName: true,
+                                          displayedBadge: "全80集", compact: true) == "示例源")
     }
 }
 

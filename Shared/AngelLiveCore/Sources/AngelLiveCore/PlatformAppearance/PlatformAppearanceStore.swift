@@ -10,7 +10,15 @@ public extension Notification.Name {
 public final class PlatformAppearanceStore {
     public enum ChangeSource: String, Sendable { case local, sync }
 
-    public static let shared = PlatformAppearanceStore(directory: defaultDirectory, useHostDefaults: true)
+    public static let shared: PlatformAppearanceStore = {
+        #if DEBUG
+        // 每次海报演示从标准密度开始，避免读写用户的外观与分栏设置。
+        if let configuration = UITestLaunchConfiguration.process, configuration.posterPage != nil {
+            return PlatformAppearanceStore(directory: configuration.directory.appendingPathComponent("Appearance"))
+        }
+        #endif
+        return PlatformAppearanceStore(directory: defaultDirectory, useHostDefaults: true)
+    }()
     nonisolated static let changeSourceKey = "source"
     nonisolated static var defaultDirectory: URL {
         #if os(tvOS)

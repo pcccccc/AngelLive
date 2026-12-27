@@ -209,6 +209,7 @@ struct FavoriteMainView: View {
                         .font(TVTypography.cardTitle)
                         .fontWeight(page.segment == segment ? .semibold : .regular)
                 }
+                .buttonStyle(TVPillButtonStyle.choice(selected: page.segment == segment))
                 .focused($focus, equals: .favoriteKind(segment))
                 .accessibilityAddTraits(page.segment == segment ? .isSelected : [])
                 .accessibilityIdentifier("favorites.kind.\(segment.id)")
@@ -225,13 +226,13 @@ struct FavoriteMainView: View {
                             .font(TVTypography.cardTitle)
                             .fontWeight(page.filter == option ? .semibold : .regular)
                     }
+                    .buttonStyle(TVPillButtonStyle.choice(selected: page.filter == option))
                     .focused($focus, equals: .favoriteFilter(option))
                     .accessibilityAddTraits(page.filter == option ? .isSelected : [])
                     .accessibilityIdentifier("favorites.filter.\(option.id)")
                 }
             }
         }
-        .buttonBorderShape(.capsule)
         .focusSection()
         .onMoveCommand { direction in
             guard direction == .down, let firstIndex else { return }

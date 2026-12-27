@@ -11,10 +11,13 @@ struct PosterCardView: View {
     var showsSource = false
     var progress: OnDemandFavoriteProgressSummary?
     var loadsProgress = true
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
         OnDemandPoster(room: room, progress: progress, showsSource: showsSource, loadsProgress: loadsProgress,
-                       radius: compact ? 10 : 12, infoSpacing: compact ? 6 : 8,
+                       radius: compact ? 10 : 12,
+                       twoLineMetadataBlockHeight: PosterGridMetrics.metadataHeight(compact: compact, traits: traits),
                        titleFont: (compact ? Font.caption : .subheadline).weight(.semibold),
                        subtitleFont: compact ? .caption2 : .caption) { artwork in
             artwork.background {
@@ -66,12 +69,16 @@ extension PosterGridMetrics {
         .safeShimmering()
     }
 
-    func itemSize(compatibleWith traits: UITraitCollection) -> CGSize {
-        guard itemWidth > 0 else { return .zero }
+    static func metadataHeight(compact: Bool, traits: UITraitCollection) -> CGFloat {
         let title = UIFont.preferredFont(forTextStyle: compact ? .caption1 : .subheadline, compatibleWith: traits)
         let subtitle = UIFont.preferredFont(forTextStyle: compact ? .caption2 : .caption1, compatibleWith: traits)
-        let captions = 2 * ceil(title.lineHeight) + 2 + ceil(subtitle.lineHeight)
+        return PosterCardMetrics.standard.metadataHeight(titleLineHeight: title.lineHeight, subtitleLineHeight: subtitle.lineHeight)
+    }
+
+    func itemSize(compatibleWith traits: UITraitCollection) -> CGSize {
+        guard itemWidth > 0 else { return .zero }
+        let captions = Self.metadataHeight(compact: compact, traits: traits)
         return CGSize(width: itemWidth, height: ceil(itemWidth / OnDemandListProfile.posterAspectRatio
-                                                    + (compact ? 6 : 8) + captions))
+                                                    + PosterCardMetrics.standard.infoSpacing + captions))
     }
 }

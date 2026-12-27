@@ -286,7 +286,8 @@ class FavoriteListViewController: UIViewController {
             if !usesGrid { section.orthogonalScrollingBehavior = .continuous }
             section.interGroupSpacing = usesGrid ? metrics.lineSpacing : metrics.interitemSpacing
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: self.usesPosters ? 20 : FavoriteSectionLayout.topInset, leading: metrics.horizontalPadding,
+                top: self.usesPosters ? FavoritePosterHeaderMetrics.gridTopInset : FavoriteSectionLayout.topInset,
+                leading: metrics.horizontalPadding,
                 bottom: FavoriteSectionLayout.bottomInset, trailing: metrics.horizontalPadding
             )
             if self.usesPosters { return section }
@@ -889,8 +890,12 @@ struct FavoriteSkeletonView: View {
     let traits: UITraitCollection
 
     var body: some View {
-        if metrics.poster != nil {
-            metrics.skeletonGrid(compatibleWith: traits)
+        if let poster = metrics.poster {
+            ScrollView {
+                poster.skeletonRows.padding(.top, FavoritePosterHeaderMetrics.gridTopInset)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("正在加载")
         } else {
             ScrollView {
                 VStack(spacing: FavoriteSectionLayout.bottomInset) {

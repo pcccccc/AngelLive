@@ -3,6 +3,14 @@ import AngelLiveDependencies
 import SharedAssets
 import SwiftUI
 
+@MainActor private let posterMetadataHeight: CGFloat = {
+    let layout = NSLayoutManager()
+    return PosterCardMetrics.standard.metadataHeight(
+        titleLineHeight: layout.defaultLineHeight(for: .preferredFont(forTextStyle: .subheadline)),
+        subtitleLineHeight: layout.defaultLineHeight(for: .preferredFont(forTextStyle: .caption1))
+    )
+}()
+
 struct MacPosterCard: View {
     let room: LiveModel
     var showsSource = false
@@ -15,7 +23,8 @@ struct MacPosterCard: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        OnDemandPoster(room: room, progress: progress, showsSource: showsSource, loadsProgress: loadsProgress) { $0 }
+        OnDemandPoster(room: room, progress: progress, showsSource: showsSource, loadsProgress: loadsProgress,
+                       twoLineMetadataBlockHeight: posterMetadataHeight) { $0 }
             .accessibilityElement(children: .combine)
             .contextMenu {
                 let saved = favorites.isFavorited(room: room)
@@ -59,7 +68,7 @@ struct MacPosterCard: View {
 
 struct MacPosterSkeleton: View {
     var body: some View {
-        OnDemandPoster(room: nil) { $0 }
+        OnDemandPoster(room: nil, twoLineMetadataBlockHeight: posterMetadataHeight) { $0 }
     }
 }
 

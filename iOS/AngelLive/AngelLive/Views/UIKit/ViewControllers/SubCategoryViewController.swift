@@ -57,8 +57,8 @@ class SubCategoryViewController: UIViewController {
     // 管理按钮
     private lazy var manageButton: UIButton = {
         let button = UIButton(type: .system)
-        let image = KubaiMenuTemplateImages.shared.uiImage(.layoutGrid, size: 17, canvasSide: 22,
-                                                               strokeWidth: 2.0, variant: .fill)
+        let image = UIImage(systemName: "slider.horizontal.3",
+                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
         button.accessibilityLabel = "分类管理"
         button.setImage(image, for: .normal)
         button.tintColor = UIColor(AppConstants.Colors.accent)
@@ -66,6 +66,10 @@ class SubCategoryViewController: UIViewController {
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
     }()
+
+    private lazy var categoryTrailing = subCategorySegmentedView.trailingAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.trailingAnchor
+    )
 
     // MARK: - Initialization
 
@@ -120,7 +124,7 @@ class SubCategoryViewController: UIViewController {
             // 子分类 SegmentedView
             subCategorySegmentedView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             subCategorySegmentedView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            subCategorySegmentedView.trailingAnchor.constraint(equalTo: manageButton.leadingAnchor, constant: -8),
+            categoryTrailing,
             subCategorySegmentedView.heightAnchor.constraint(equalToConstant: 50),
 
             // 管理按钮
@@ -152,6 +156,9 @@ class SubCategoryViewController: UIViewController {
         }
 
         let titles = subCategories.map { $0.title }
+        // 管理页可跨一级分类跳转。只有整个目录没有其他选项时才收起。
+        manageButton.isHidden = viewModel.categories.count <= 1 && subCategories.count <= 1
+        categoryTrailing.constant = manageButton.isHidden ? 0 : -(16 + 44 + 8)
         subCategoryDataSource.titles = titles
         subCategoryDataSource.isItemSpacingAverageEnabled = false
 

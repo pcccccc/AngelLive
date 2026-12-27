@@ -3,6 +3,28 @@ import Foundation
 
 /// Pure layout and presentation rules shared by iOS and macOS player chrome.
 public enum PlayerChromeLayoutGeometry {
+    public struct ShortDramaPanelMetrics: Equatable, Sendable {
+        public static let contentInset: CGFloat = 20
+        public static let drawerVerticalInset: CGFloat = 18
+        public let isLandscape: Bool
+        public let drawerWidth: CGFloat
+        public let trailingClearance: CGFloat
+
+        public init(containerSize: CGSize, safeLeading: CGFloat, safeTrailing: CGFloat) {
+            isLandscape = containerSize.width > containerSize.height
+            trailingClearance = max(safeTrailing, 20)
+            let fullWidth = containerSize.width + safeLeading + safeTrailing
+            let preferred = min(380, max(360, 0.38 * fullWidth))
+            drawerWidth = min(preferred, max(0, fullWidth - safeLeading - trailingClearance - 20))
+        }
+
+        public static func episodeColumns(width: CGFloat, inDrawer: Bool, accessibility: Bool) -> Int {
+            let interior = max(44, width - 2 * contentInset)
+            let count = accessibility ? 3 : (inDrawer ? 4 : 5)
+            return min(count, Int((interior + 8) / (44 + 8)))
+        }
+    }
+
     public struct ResolvedEdgeInsets: Sendable, Equatable {
         public let top: CGFloat
         public let leading: CGFloat

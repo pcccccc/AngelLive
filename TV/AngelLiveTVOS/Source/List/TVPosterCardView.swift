@@ -16,6 +16,11 @@ extension View {
 }
 
 extension TVPosterLayout {
+    static let metadataHeight = PosterCardMetrics.television.metadataHeight(
+        titleLineHeight: UIFont.systemFont(ofSize: TVTypography.cardTitleSize, weight: .semibold).lineHeight,
+        subtitleLineHeight: UIFont.systemFont(ofSize: TVTypography.cardMetaSize, weight: .medium).lineHeight
+    )
+
     static func columns(width: CGFloat) -> [GridItem] {
         Array(repeating: GridItem(.fixed(width), spacing: posterCardSpacing, alignment: .topLeading),
               count: posterGridColumns)
@@ -35,7 +40,8 @@ struct TVPosterCardView<Cover: View>: View {
 
     var body: some View {
         OnDemandPoster(room: room, progress: progress, showsSource: showsSource, loadsProgress: loadsProgress,
-                       radius: TVLayout.roomCoverRadius, infoSpacing: TVPosterLayout.posterInfoSpacing,
+                       radius: TVLayout.roomCoverRadius, metrics: .television,
+                       twoLineMetadataBlockHeight: TVPosterLayout.metadataHeight,
                        titleFont: TVTypography.cardTitle, subtitleFont: TVTypography.cardMeta,
                        focusOffset: isFocused && !reduceMotion ? TVPosterLayout.posterFocusOffset : 0,
                        cover: cover)

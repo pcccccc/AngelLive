@@ -1,186 +1,56 @@
+import AngelLiveCore
 import SwiftUI
 
-enum ShortDramaPanelDetent: Equatable {
-    case closed
-    case medium
-    case large
+typealias ShortDramaPanelMetrics = PlayerChromeLayoutGeometry.ShortDramaPanelMetrics
 
-    func height(using metrics: ShortDramaPanelMetrics) -> CGFloat {
-        switch self {
-        case .closed: 0
-        case .medium: metrics.mediumHeight
-        case .large: metrics.largeHeight
-        }
-    }
-}
-
-struct ShortDramaPanelMetrics: Equatable {
-    let containerSize: CGSize
-    let panelWidth: CGFloat
-    let mediumHeight: CGFloat
-    let largeHeight: CGFloat
-    var hasDistinctDetents: Bool { largeHeight - mediumHeight >= 1 }
-
-    init(
-        containerSize: CGSize,
-        isRegularWidth: Bool
-    ) {
-        self.containerSize = containerSize
-        panelWidth = isRegularWidth ? min(560, containerSize.width) : containerSize.width
-
-        largeHeight = max(0, containerSize.height - 12)
-        mediumHeight = min(max(420, containerSize.height * 0.52), largeHeight)
-    }
-}
-
+/// 旋转仅切换容器。选集状态、播放意图和关闭后的恢复由播放器统一持有。
 struct ShortDramaDetentPanel<Content: View>: View {
+    let metrics: ShortDramaPanelMetrics
     let isPresented: Bool
-    let isInteractive: Bool
-    let visibleHeight: CGFloat
-    let presentationOpacity: Double
-    let width: CGFloat
-    let bottomInset: CGFloat
-    let dimOpacity: Double
     let onDismiss: () -> Void
-    let onToggleDetent: () -> Void
-    let onDragChanged: (DragGesture.Value) -> Void
-    let onDragEnded: (DragGesture.Value) -> Void
-    let onDragCancelled: () -> Void
-    let content: Content
-
-    private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            topLeadingRadius: 28,
-            bottomLeadingRadius: 0,
-            bottomTrailingRadius: 0,
-            topTrailingRadius: 28,
-            style: .continuous
-        )
-    }
-
-    init(
-        isPresented: Bool,
-        isInteractive: Bool,
-        visibleHeight: CGFloat,
-        presentationOpacity: Double,
-        width: CGFloat,
-        bottomInset: CGFloat,
-        dimOpacity: Double,
-        onDismiss: @escaping () -> Void,
-        onToggleDetent: @escaping () -> Void,
-        onDragChanged: @escaping (DragGesture.Value) -> Void,
-        onDragEnded: @escaping (DragGesture.Value) -> Void,
-        onDragCancelled: @escaping () -> Void,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.isPresented = isPresented
-        self.isInteractive = isInteractive
-        self.visibleHeight = visibleHeight
-        self.presentationOpacity = presentationOpacity
-        self.bottomInset = bottomInset
-        self.width = width
-        self.dimOpacity = dimOpacity
-        self.onDismiss = onDismiss
-        self.onToggleDetent = onToggleDetent
-        self.onDragChanged = onDragChanged
-        self.onDragEnded = onDragEnded
-        self.onDragCancelled = onDragCancelled
-        self.content = content()
-    }
+    let onSheetDismissed: () -> Void
+    @ViewBuilder let content: (_ availableWidth: CGFloat) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var detent = PresentationDetent.medium
+    @State private var showsSheet = false
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(isPresented ? dimOpacity : 0)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    guard isPresented else { return }
-                    onDismiss()
-                }
-                .allowsHitTesting(isPresented && visibleHeight > 0)
-                .accessibilityHidden(true)
-
-            ZStack(alignment: .top) {
-                content
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 20)
-
-                Capsule()
-                    .fill(.white.opacity(0.34))
-                    .frame(width: 36, height: 4)
-                    .padding(.top, 6)
-                    .frame(width: 44, height: 44, alignment: .top)
-                    .contentShape(Rectangle())
-                    .shortDramaPanelDragRegion(
-                        onChanged: onDragChanged,
-                        onEnded: onDragEnded,
-                        onCancelled: onDragCancelled
-                    )
+        ZStack(alignment: .trailing) {
+            if metrics.isLandscape && isPresented {
+                Color.clear
+                    .contentShape(.rect)
+                    .onTapGesture(perform: onDismiss)
                     .accessibilityHidden(true)
+
+                content(metrics.drawerWidth)
+                    .playerDrawerSurface()
+                    .frame(width: metrics.drawerWidth)
+                    .modifier(RoomSwitcherDrawerSwipe(
+                        width: metrics.drawerWidth, trailingClearance: metrics.trailingClearance, onDismiss: onDismiss
+                    ))
+                    .padding(.vertical, ShortDramaPanelMetrics.drawerVerticalInset)
+                    .padding(.trailing, metrics.trailingClearance)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
-            .frame(width: width, height: max(0, visibleHeight), alignment: .top)
-            .padding(.bottom, visibleHeight > 0 ? bottomInset : 0)
-            .contentShape(shape)
-            .background {
-                Color.clear.playerDrawerGlass(in: shape, interactive: false)
-            }
-            .environment(\.colorScheme, .dark)
-            .clipShape(shape)
-            .opacity(presentationOpacity)
-            .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(isPresented ? .isModal : [])
-            .accessibilityAction(.escape) {
-                guard isPresented else { return }
-                onDismiss()
-            }
-            .accessibilityAction(named: Text("展开或收起面板")) {
-                guard isPresented else { return }
-                onToggleDetent()
-            }
-            .onKeyPress(.escape) {
-                guard isPresented else { return .ignored }
-                onDismiss()
-                return .handled
-            }
-            .accessibilityHidden(!isPresented || !isInteractive)
-            .allowsHitTesting(isPresented && isInteractive && visibleHeight > 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-}
-
-struct ShortDramaPanelDragRegion: ViewModifier {
-    let onChanged: (DragGesture.Value) -> Void
-    let onEnded: (DragGesture.Value) -> Void
-    let onCancelled: () -> Void
-    @GestureState private var isDragging = false
-
-    func body(content: Content) -> some View {
-        content
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .updating($isDragging) { _, state, _ in state = true }
-                    .onChanged(onChanged)
-                    .onEnded(onEnded)
-            )
-            .onChange(of: isDragging) { wasDragging, isDragging in
-                guard wasDragging, !isDragging else { return }
-                Task { @MainActor in
-                    await Task.yield()
-                    guard !self.isDragging else { return }
-                    onCancelled()
-                }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: isPresented && !metrics.isLandscape, initial: true) { _, show in
+            if show { detent = typeSize.isAccessibilitySize ? .large : .medium }
+            showsSheet = show
+        }
+        .sheet(isPresented: $showsSheet, onDismiss: onSheetDismissed) {
+            GeometryReader { sheet in
+                let width = min(sheet.size.width, 560)
+                content(width)
+                    .frame(width: width)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 20)
             }
-    }
-}
-
-extension View {
-    func shortDramaPanelDragRegion(
-        onChanged: @escaping (DragGesture.Value) -> Void,
-        onEnded: @escaping (DragGesture.Value) -> Void,
-        onCancelled: @escaping () -> Void = {}
-    ) -> some View {
-        modifier(ShortDramaPanelDragRegion(onChanged: onChanged, onEnded: onEnded, onCancelled: onCancelled))
+            .playerSheetSurface()
+            .presentationDetents([.medium, .large], selection: $detent)
+            .presentationCompactAdaptation(.none)
+            .preferredColorScheme(.dark)
+        }
     }
 }

@@ -100,6 +100,10 @@ struct RoomContentPresentationTests {
     #if DEBUG
     @Test("Demo arguments are explicit and cannot be combined with an existing history run")
     func launchIsolation() throws {
+        #expect(try UITestLaunchConfiguration.current(arguments: ["App"]) == nil)
+        #expect(PosterDemoPage.allCases.map(\.rawValue) == [
+            "list", "dramaList", "detail", "player", "favorite", "home", "singleHome", "search", "vodSearch", "history"
+        ])
         for page in PosterDemoPage.allCases {
             let arguments = ["App", "-AngelLivePosterDemo", page.rawValue]
             let config = try #require(try UITestLaunchConfiguration.current(arguments: arguments))
