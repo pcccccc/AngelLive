@@ -151,6 +151,14 @@ struct SearchView: View {
             if !loaded.kinds.contains(searchKind), let replacement = loaded.kinds.first {
                 searchKind = replacement
             }
+            #if DEBUG
+            if PosterDemoPage.current != nil, !searchRequest.hasSearched {
+                kindChangeBehavior = .preserveSearch
+                searchKind = .keyword
+                viewModel.searchText = "演示"
+                performSearch()
+            }
+            #endif
             inspectPasteboardForShareLink()
         }
         .onChange(of: searchKind) { oldKind, newKind in
@@ -223,6 +231,7 @@ struct SearchView: View {
                         searchResultsGrid(geometry: geometry)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(.easeInOut, value: searchRequest.isLoading)
                 .animation(.easeInOut, value: searchRequest.rooms.count)
             }
@@ -323,7 +332,7 @@ struct SearchView: View {
                 title: isShareSearch ? "解析分享链接或口令" : "搜索内容",
                 message: searchEmptyMessage,
                 symbolName: isShareSearch ? "link" : "magnifyingglass.circle",
-                tint: .secondary
+                tint: .secondary, layout: .compact(minHeight: 0)
             )
         } else {
             ScrollView {
@@ -415,7 +424,7 @@ struct SearchView: View {
             title: isShareSearch ? "未找到直播间" : "暂无搜索结果",
             message: searchNoResultsMessage,
             symbolName: "magnifyingglass",
-            tint: .secondary
+            tint: .secondary, layout: .compact(minHeight: 0)
         )
     }
 
@@ -426,6 +435,7 @@ struct SearchView: View {
     }
 
     private func searchResultsGrid(geometry: GeometryProxy) -> some View {
+        let sections = RoomSearchSection.sections(for: searchRequest.rooms)
         let horizontalSpacing: CGFloat = 15
         let verticalSpacing: CGFloat = 24
         let horizontalPadding: CGFloat = 20
@@ -449,21 +459,36 @@ struct SearchView: View {
             }
 
             ScrollView {
-                LazyVGrid(
-                    columns: [
-                        GridItem(.adaptive(minimum: 180, maximum: 260), spacing: horizontalSpacing)
-                    ],
-                    spacing: verticalSpacing
-                ) {
-                    ForEach(searchRequest.rooms, id: \.id) { room in
-                        LiveRoomCardButton(room: room) {
-                            LiveRoomCard(room: room, showsCoverBadge: true)
+                ForEach(sections) { section in
+                    VStack(alignment: .leading, spacing: 14) {
+                        if sections.count > 1 {
+                            Text(section.id.displayTitle).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                         }
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        if section.usesPosters {
+                            MacPosterGrid(padded: false) {
+                                ForEach(section.items) { item in
+                                    LiveRoomCardButton(room: item.room) {
+                                        MacPosterCard(room: item.room, showsSource: platform == nil)
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: horizontalSpacing)],
+                                spacing: verticalSpacing
+                            ) {
+                                ForEach(section.items) { item in
+                                    LiveRoomCardButton(room: item.room) {
+                                        LiveRoomCard(room: item.room, showsCoverBadge: true)
+                                    }
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                            }
+                        }
                     }
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, 16)
                 }
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, 16)
 
                 if !searchRequest.rooms.isEmpty && searchRequest.hasMore {
                     if searchRequest.isLoading {
@@ -482,8 +507,15 @@ struct SearchView: View {
     @ViewBuilder
     private func searchSkeletonGrid() -> some View {
         ScrollView {
-            LiveRoomSkeletonGrid(count: 12)
+            if let platform, PlatformHostBehavior.isOnDemand(platform.liveType) {
+                MacPosterGrid(padded: false) {
+                    ForEach(0..<12, id: \.self) { _ in MacPosterSkeleton() }
+                }
+                .padding(.horizontal, 20)
                 .padding(.vertical, 16)
+            } else {
+                LiveRoomSkeletonGrid(count: 12).padding(.vertical, 16)
+            }
         }
         .shimmering()
     }
@@ -535,6 +567,9 @@ struct SearchView: View {
     }
 
     private func inspectPasteboardForShareLink() {
+        #if DEBUG
+        if PosterDemoPage.current != nil { return }
+        #endif
         guard searchKinds.contains(.share) else {
             clipboardSuggestion = nil
             return

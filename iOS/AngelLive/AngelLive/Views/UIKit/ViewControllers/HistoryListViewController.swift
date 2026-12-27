@@ -21,12 +21,13 @@ final class HistoryListViewController: UIViewController {
     private let namespace: Namespace.ID
     private weak var favoriteModel: AppFavoriteModel?
     private let progressStore: ShortDramaProgressStore
+    private let vodStore: VodProgressStore
     private let dataSource = JXSegmentedTitleDataSource()
     private let segmentedView = JXSegmentedView()
     private lazy var listContainer = JXSegmentedListContainerView(dataSource: self)
     private var pages: [Int: HistoryContentListViewController] = [:]
     private var typeAccessibilityElements: [UIAccessibilityElement] = []
-    var onSelectionChanged: ((Int) -> Void)?
+    var onSelectionChanged: ((HistoryContentKind) -> Void)?
     var onOpenShortDrama: ((LiveModel) -> Void)?
     var toastPresenter: ((ToastValue) -> Void)? {
         didSet { pages.values.forEach { $0.toastPresenter = toastPresenter } }
@@ -34,6 +35,7 @@ final class HistoryListViewController: UIViewController {
 
     init(historyModel: HistoryModel, navigationState: LiveRoomNavigationState,
          namespace: Namespace.ID, progressStore: ShortDramaProgressStore = .shared,
+         vodStore: VodProgressStore = .shared,
          liveRooms: [LiveModel],
          favoriteModel: AppFavoriteModel? = nil) {
         self.historyModel = historyModel
@@ -41,6 +43,7 @@ final class HistoryListViewController: UIViewController {
         self.navigationState = navigationState
         self.namespace = namespace
         self.progressStore = progressStore
+        self.vodStore = vodStore
         self.favoriteModel = favoriteModel
         super.init(nibName: nil, bundle: nil)
     }
@@ -51,13 +54,13 @@ final class HistoryListViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIColor(AppConstants.Colors.primaryBackground)
         MainCategoryStyle.configure(segmentedView, dataSource: dataSource)
-        dataSource.titles = ["直播", "短剧"]
+        dataSource.titles = HistoryContentKind.allCases.map(\.rawValue)
         // JX owns visual selection separately from UICollectionView's tap-selected cells.
         // Expose semantic controls on the strip so stale native cell selection cannot leak.
         segmentedView.collectionView.accessibilityElementsHidden = true
         typeAccessibilityElements = dataSource.titles.enumerated().map { index, title in
             let element = UIAccessibilityElement(accessibilityContainer: segmentedView)
-            element.accessibilityIdentifier = index == 0 ? "history.type.live" : "history.type.drama"
+            element.accessibilityIdentifier = "history.type.\(HistoryContentKind.allCases[index].identifier)"
             element.accessibilityLabel = title
             element.accessibilityActivateBlock = { [weak self] in
                 guard let self else { return false }
@@ -109,8 +112,10 @@ final class HistoryListViewController: UIViewController {
         pages[0]?.updateLiveRooms(rooms)
     }
 
-    func reloadShortDrama() {
-        pages[1]?.reloadShortDrama()
+    func reloadPosters(_ kind: HistoryContentKind) {
+        if let index = HistoryContentKind.allCases.firstIndex(of: kind) {
+            pages[index]?.reloadPosters()
+        }
     }
 }
 
@@ -118,19 +123,19 @@ extension HistoryListViewController: JXSegmentedViewDelegate {
     func segmentedView(_ segmentedView: JXSegmentedView, didSelectedItemAt index: Int) {
         updateTypeAccessibility()
         pages.values.forEach { $0.cancelPendingNavigation() }
-        onSelectionChanged?(index)
+        onSelectionChanged?(HistoryContentKind.allCases[index])
     }
 }
 
 extension HistoryListViewController: JXSegmentedListContainerViewDataSource {
-    func numberOfLists(in listContainerView: JXSegmentedListContainerView) -> Int { 2 }
+    func numberOfLists(in listContainerView: JXSegmentedListContainerView) -> Int { HistoryContentKind.allCases.count }
 
     func listContainerView(_ listContainerView: JXSegmentedListContainerView,
                            initListAt index: Int) -> JXSegmentedListContainerViewListDelegate {
         let page = HistoryContentListViewController(
             historyModel: historyModel, navigationState: navigationState,
-            namespace: namespace, favoriteModel: favoriteModel, isShortDrama: index == 1,
-            progressStore: progressStore, liveRooms: liveRooms
+            namespace: namespace, favoriteModel: favoriteModel, kind: HistoryContentKind.allCases[index],
+            progressStore: progressStore, vodStore: vodStore, liveRooms: liveRooms
         )
         page.toastPresenter = toastPresenter
         page.onOpenShortDrama = { [weak self] room in self?.onOpenShortDrama?(room) }
@@ -144,20 +149,21 @@ final class HistoryContentListViewController: UIViewController {
     // MARK: - Properties
 
     private var historyModel: HistoryModel
-    private let isShortDrama: Bool
+    private let kind: HistoryContentKind
     private let progressStore: ShortDramaProgressStore
+    private let vodStore: VodProgressStore
     private var liveCheckTask: Task<Void, Never>?
     private var liveCheckToken = UUID()
     var onOpenShortDrama: ((LiveModel) -> Void)?
 
     private var liveRooms: [LiveModel]
 
-    private var historyEntries: [ShortDramaHistoryEntry]
-    private var itemCount: Int { isShortDrama ? historyEntries.count : liveRooms.count }
+    private var historyEntries: [PosterHistoryItem] = []
+    private var itemCount: Int { kind == .live ? liveRooms.count : historyEntries.count }
     private let navigationState: LiveRoomNavigationState
     private let namespace: Namespace.ID
     private weak var favoriteModel: AppFavoriteModel?
-    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView)
+    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView, usesPosters: kind != .live)
 
     /// 由 SwiftUI wrapper 注入,用来弹 swiftui-toasts 的 toast。
     var toastPresenter: ((ToastValue) -> Void)?
@@ -174,7 +180,7 @@ final class HistoryContentListViewController: UIViewController {
         cv.delaysContentTouches = false
         cv.panGestureRecognizer.delaysTouchesBegan = false
         cv.alwaysBounceVertical = true
-        cv.accessibilityIdentifier = isShortDrama ? "history.list.drama" : "history.list.live"
+        cv.accessibilityIdentifier = "history.list.\(kind.identifier)"
         return cv
     }()
 
@@ -182,12 +188,13 @@ final class HistoryContentListViewController: UIViewController {
 
     // MARK: - Initialization
 
-    init(historyModel: HistoryModel, navigationState: LiveRoomNavigationState, namespace: Namespace.ID, favoriteModel: AppFavoriteModel? = nil, isShortDrama: Bool, progressStore: ShortDramaProgressStore = .shared, liveRooms: [LiveModel]) {
+    init(historyModel: HistoryModel, navigationState: LiveRoomNavigationState, namespace: Namespace.ID, favoriteModel: AppFavoriteModel? = nil, kind: HistoryContentKind,
+         progressStore: ShortDramaProgressStore, vodStore: VodProgressStore, liveRooms: [LiveModel]) {
         self.historyModel = historyModel
         self.liveRooms = liveRooms
-        self.isShortDrama = isShortDrama
+        self.kind = kind
         self.progressStore = progressStore
-        self.historyEntries = isShortDrama ? progressStore.historyEntries : []
+        self.vodStore = vodStore
         self.navigationState = navigationState
         self.namespace = namespace
         self.favoriteModel = favoriteModel
@@ -204,7 +211,7 @@ final class HistoryContentListViewController: UIViewController {
         super.viewDidLoad()
         setupUI()
         gridLayout.observeChanges(in: view)
-        updateViewState()
+        reloadPosters()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -262,8 +269,13 @@ final class HistoryContentListViewController: UIViewController {
         updateViewState()
     }
 
-    func reloadShortDrama() {
-        historyEntries = progressStore.historyEntries
+    func reloadPosters() {
+        guard isViewLoaded else { return }
+        switch kind {
+        case .live: break
+        case .shortDrama: historyEntries = progressStore.historyEntries.map(PosterHistoryItem.drama)
+        case .vod: historyEntries = vodStore.historyEntries.map(PosterHistoryItem.vod)
+        }
         updateViewState()
     }
 
@@ -293,14 +305,14 @@ final class HistoryContentListViewController: UIViewController {
             AppEmptyStateView(
                 icon: .history, tone: .neutral, surface: .page,
                 title: "暂无观看记录",
-                message: isShortDrama ? "开始观看短剧后，最近播放的剧集和进度会显示在这里。" : "开始观看直播后，最近打开的内容会显示在这里。"
+                message: kind.emptyMessage
             )
         )
 
         let hostingController = UIHostingController(rootView: AnyView(emptyView.arcLoadingStyle().appWindowContext()))
         hostingController.view.backgroundColor = UIColor(AppConstants.Colors.primaryBackground)
         hostingController.view.translatesAutoresizingMaskIntoConstraints = false
-        hostingController.view.accessibilityIdentifier = isShortDrama ? "history.empty.drama" : "history.empty.live"
+        hostingController.view.accessibilityIdentifier = "history.empty.\(kind.identifier)"
 
         addChild(hostingController)
         view.addSubview(hostingController.view)
@@ -340,12 +352,11 @@ extension HistoryContentListViewController: UICollectionViewDataSource {
 
         guard indexPath.item < itemCount, let favoriteModel else { return cell }
         let cardWidth = gridLayout.metrics.itemWidth
-        if isShortDrama {
+        if let metrics = gridLayout.metrics.poster {
             let entry = historyEntries[indexPath.item]
-            cell.accessibilityIdentifier = "history.item.drama.\(entry.key.pluginID).\(entry.key.roomID)"
-            cell.configure(with: entry.historyDisplayRoom, favoriteModel: favoriteModel,
-                           navigationState: navigationState, namespace: namespace,
-                           subtitle: entry.historySubtitle, cardWidth: cardWidth)
+            cell.accessibilityIdentifier = "history.item.\(entry.identifier)"
+            cell.configurePoster(entry.displayRoom, metrics: metrics, namespace: namespace,
+                                 showsSource: true, progress: entry.progress)
         } else {
             let room = liveRooms[indexPath.item]
             cell.accessibilityIdentifier = "history.item.live.\(room.liveType.rawValue).\(room.roomId)"
@@ -367,16 +378,17 @@ extension HistoryContentListViewController: UICollectionViewDataSource {
 extension HistoryContentListViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         defer { collectionView.deselectItem(at: indexPath, animated: true) }
-        if isShortDrama {
+        if kind != .live {
             guard indexPath.item < historyEntries.count else { return }
             let entry = historyEntries[indexPath.item]
-            guard let room = entry.room else {
-                let alert = UIAlertController(title: "暂时无法播放", message: "此短剧的插件尚未安装或不可用。安装对应插件后可继续观看，观看进度仍会保留。", preferredStyle: .alert)
+            guard let room = entry.playbackRoom else {
+                let alert = UIAlertController(title: "暂时无法播放", message: "此作品的来源尚未安装或不可用。安装对应插件后可继续观看，观看进度仍会保留。", preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "好的", style: .default))
                 present(alert, animated: true)
                 return
             }
-            onOpenShortDrama?(room)
+            if kind == .shortDrama { onOpenShortDrama?(room) }
+            else { navigationState.navigate(to: room) }
             return
         }
         let watchList = liveRooms
@@ -423,14 +435,14 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
         let menu = RoomOriginalLinkMenu(displayScale: collectionView.traitCollection.displayScale)
-        if isShortDrama {
+        if kind != .live {
             guard indexPath.item < historyEntries.count else { return nil }
             let entry = historyEntries[indexPath.item]
-            return menu.configuration(for: entry.room, toastPresenter: toastPresenter) { [weak self] in
+            return menu.configuration(for: entry.playbackRoom, toastPresenter: toastPresenter) { [weak self] in
                 [UIAction(title: "删除记录", image: menu.actionImage(.trash), attributes: .destructive) { _ in
                     guard let self else { return }
                     do {
-                        try self.progressStore.removeHistory(for: entry.key)
+                        try entry.remove(drama: self.progressStore, vod: self.vodStore)
                     } catch {
                         self.toastPresenter?(menu.toast(.circleAlert, message: "删除记录失败，请重试"))
                     }
@@ -512,21 +524,4 @@ extension HistoryContentListViewController: JXSegmentedListContainerViewListDele
     func listView() -> UIView { view }
     func listWillAppear() { view.setNeedsLayout() }
     func listWillDisappear() { cancelPendingNavigation() }
-}
-
-
-private extension ShortDramaHistoryEntry {
-    var historyDisplayRoom: LiveModel {
-        room ?? LiveModel(userName: "", roomTitle: title, roomCover: coverURL ?? "", userHeadImg: "",
-                          liveType: .placeholder, liveState: nil, userId: "", roomId: key.roomID,
-                          liveWatchedCount: nil)
-    }
-
-    var historySubtitle: String {
-        let episode = episodeNumber.map { "第 \($0) 集" } ?? episodeTitle ?? "最近观看"
-        if completed { return "\(episode) · 已看完" }
-        let minutes = String(format: "%.0f", floor(position / 60))
-        let seconds = String(format: "%02.0f", floor(position.truncatingRemainder(dividingBy: 60)))
-        return "\(episode) · \(minutes):\(seconds)"
-    }
 }

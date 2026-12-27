@@ -7,28 +7,39 @@ struct MacPosterCard: View {
     let room: LiveModel
     var showsSource = false
     var progress: OnDemandFavoriteProgressSummary?
+    var loadsProgress = true
+    var allowsFavoriteActions = true
+    var onRemoveFromHistory: (() -> Void)?
     @Environment(AppFavoriteModel.self) private var favorites
     @Environment(ToastManager.self) private var toast
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        OnDemandPoster(room: room, progress: progress, showsSource: showsSource) { $0 }
+        OnDemandPoster(room: room, progress: progress, showsSource: showsSource, loadsProgress: loadsProgress) { $0 }
             .accessibilityElement(children: .combine)
             .contextMenu {
                 let saved = favorites.isFavorited(room: room)
-                if !saved {
+                if allowsFavoriteActions && !saved {
                     Button { updateFavorite(false) } label: {
                         Label("收藏", kubaiMenuIcon: .heart, variant: .fill, displayScale: displayScale)
                     }
                 }
-                Button { MacRoomOriginalLink.copy(for: room, toastManager: toast) } label: {
-                    Label("复制原链接", kubaiMenuIcon: .copy, displayScale: displayScale)
+                if room.liveType != .placeholder {
+                    Button { MacRoomOriginalLink.copy(for: room, toastManager: toast) } label: {
+                        Label("复制原链接", kubaiMenuIcon: .copy, displayScale: displayScale)
+                    }
+                    .disabled(!PlatformHostBehavior.canResolveOriginalRoomURL(for: room))
                 }
-                .disabled(!PlatformHostBehavior.canResolveOriginalRoomURL(for: room))
-                if saved {
+                if allowsFavoriteActions && saved {
                     Button(role: .destructive) { updateFavorite(true) } label: {
                         Label("取消收藏", kubaiMenuIcon: .heart, displayScale: displayScale)
                     }
+                }
+                if let onRemoveFromHistory {
+                    Button(role: .destructive, action: onRemoveFromHistory) {
+                        Label("删除历史记录", kubaiMenuIcon: .trash, displayScale: displayScale)
+                    }
+                    .accessibilityIdentifier("history.remove")
                 }
             }
     }
@@ -53,6 +64,7 @@ struct MacPosterSkeleton: View {
 }
 
 struct MacPosterGrid<Content: View>: View {
+    var padded = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -62,6 +74,6 @@ struct MacPosterGrid<Content: View>: View {
         let column = GridItem(.adaptive(minimum: widths.lowerBound, maximum: widths.upperBound),
                               spacing: spacing.horizontal, alignment: .topLeading)
         LazyVGrid(columns: [column], spacing: spacing.vertical, content: content)
-            .padding(spacing.horizontal)
+            .padding(padded ? spacing.horizontal : 0)
     }
 }

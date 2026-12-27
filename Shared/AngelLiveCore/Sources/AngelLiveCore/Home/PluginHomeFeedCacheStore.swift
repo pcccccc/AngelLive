@@ -8,7 +8,14 @@
 import Foundation
 
 public actor PluginHomeFeedCacheStore {
-    public static let shared = PluginHomeFeedCacheStore()
+    public static let shared: PluginHomeFeedCacheStore = {
+        #if DEBUG
+        if let root = UITestLaunchConfiguration.process?.directory {
+            return PluginHomeFeedCacheStore(fileURL: root.appendingPathComponent("home.json"))
+        }
+        #endif
+        return PluginHomeFeedCacheStore()
+    }()
 
     private struct LegacySnapshot: Codable, Sendable {
         let schemaVersion: Int

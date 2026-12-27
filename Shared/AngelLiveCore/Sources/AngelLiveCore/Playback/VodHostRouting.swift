@@ -37,6 +37,10 @@ public enum VodHostRouting {
 
     public static func model(for room: LiveModel) -> VodPlaybackModel {
         #if DEBUG
+        if PosterDemoPage.current != nil, room.liveType == PosterDemoSource.vod.type {
+            let work: VodDemoWork = room.roomId == "work-1" ? .movie : .series
+            return work.makeModel(progressStore: .shared, roomOverride: room) { try await VodDemoMedia.shared.prepare() }
+        }
         if let work = VodDemoWork.matching(room), let sandbox = try? VodDemoSandbox.current.get() {
             return work.makeModel(progressStore: sandbox.progress)
         }

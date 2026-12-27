@@ -244,7 +244,9 @@ struct VodLongVideoTests {
         let long = try Fixture().room
         let drama = LiveModel(userName: "", roomTitle: "Fixture", roomCover: "", userHeadImg: "",
                               liveType: "source-a", liveState: nil, userId: "", roomId: "drama", liveWatchedCount: nil)
-        let rooms = [long, drama]
+        let live = LiveModel(userName: "", roomTitle: "Live", roomCover: "", userHeadImg: "",
+                             liveType: "source-b", liveState: nil, userId: "", roomId: "live", liveWatchedCount: nil)
+        let rooms = [long, drama, live]
         let classification = ShortDramaHistoryClassification.make(for: rooms, platforms: {
             ["fixture.longvideo": .init(pluginId: "fixture.longvideo", liveTypes: ["fixture.longvideo"]),
              "source-a": .init(pluginId: "source-a", liveTypes: ["source-a"])]
@@ -253,7 +255,10 @@ struct VodLongVideoTests {
                 hostBehavior: .init(contentKind: id == "source-a" ? "shortDrama" : "longVideo",
                                     episodeSelection: "qualityList", orientation: "portrait"))
         })
-        #expect(store.liveHistory(from: rooms, classification: classification) == [long])
+        // The VOD shelf now has its own progress store. Neither poster kind belongs on the live shelf.
+        #expect(!store.isShortDramaHistory(long, classification: classification))
+        #expect(store.isShortDramaHistory(drama, classification: classification))
+        #expect(store.liveHistory(from: rooms, classification: classification) == [live])
     }
 
     @Test func initialSelectionIgnoresLockedHistoryAndResumesDeferredEpisodes() async throws {

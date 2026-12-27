@@ -148,7 +148,14 @@ class AppState {
     init(historyTestContext context: UITestHistoryContext) {
         favoriteViewModel = context.favorite
         historyViewModel = context.history
-        pluginAvailability = PluginAvailabilityService()
+        pluginAvailability = context.pluginAvailability
+        switch PosterDemoPage.current {
+        case .favorite: selection = 0
+        case .list, .dramaList, .vodSearch: selection = 1
+        case .search: selection = 2
+        case .history: selection = 3
+        default: break
+        }
     }
 #endif
 

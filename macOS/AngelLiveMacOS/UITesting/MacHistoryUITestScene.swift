@@ -1,6 +1,7 @@
 #if DEBUG
 import SwiftUI
 import AngelLiveCore
+import AngelLiveDependencies
 
 /// Resolves the isolated scenario before any production scene or delegate services are created.
 @MainActor
@@ -21,16 +22,47 @@ struct MacHistoryUITestRoot: View {
     let context: UITestHistoryContext
     @State private var toast = ToastManager()
     @State private var player = FullscreenPlayerManager()
+    @State private var search = SearchViewModel()
+    @State private var showsFavorites = false
 
     var body: some View {
-        NavigationStack {
-            MacHistoryView(progressStore: context.progress)
+        Group {
+            if PosterDemoPage.current != nil {
+                PosterDemoRoot(context: context) { page in
+                    if let room = player.currentRoom, player.showFullscreenPlayer {
+                        MacRoomPlaybackDestination(room: room, presentation: .embedded(close: player.closeFullscreenPlayer))
+                    } else {
+                        NavigationStack {
+                            switch page {
+                            case .home, .singleHome:
+                                MacHomeView(isSelected: true, window: nil) { showsFavorites = true }
+                                    .navigationDestination(isPresented: $showsFavorites) { FavoriteView() }
+                            case .list, .dramaList:
+                                PlatformDetailView().environment(PlatformDetailViewModel(platform: page.platform))
+                            case .detail, .player:
+                                MacRoomPlaybackDestination(room: page.room, presentation: .embedded(close: {}))
+                            case .favorite: FavoriteView()
+                            case .history: history
+                            case .search, .vodSearch: SearchView(platform: page == .vodSearch ? page.platform : nil)
+                            }
+                        }
+                    }
+                }
+                .environment(search)
+                .environment(StreamBookmarkService.shared)
+            } else {
+                NavigationStack { history }
+            }
         }
         .environment(context.history)
         .environment(context.favorite)
         .environment(toast)
         .environment(player)
         .frame(minWidth: 800, minHeight: 450)
+    }
+
+    private var history: some View {
+        MacHistoryView(progressStore: context.progress, vodStore: context.vodProgress)
     }
 }
 

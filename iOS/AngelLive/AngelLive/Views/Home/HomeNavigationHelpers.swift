@@ -176,6 +176,7 @@ struct HomeCardButtonStyle: ButtonStyle {
 typealias HomeCategoryRoute = PluginHomeCategoryRoute
 
 struct HomeCategoryView: View {
+    private var posterEnvironment = PosterGridEnvironment()
     let route: HomeCategoryRoute
     let namespace: Namespace.ID
     @State private var navigationState = LiveRoomNavigationState()
@@ -220,6 +221,7 @@ struct HomeCategoryView: View {
     }
 
     private func roomList(containerWidth: CGFloat) -> some View {
+        let poster = route.presentation.kind.usesPosterPresentation ? posterEnvironment.metrics(in: containerWidth) : nil
         let availableWidth = max(1, containerWidth - AppConstants.Spacing.xl * 2)
         let columnCount = max(1, Int((availableWidth + AppConstants.Spacing.lg) / (154 + AppConstants.Spacing.lg)))
         let totalSpacing = AppConstants.Spacing.lg * CGFloat(columnCount - 1)
@@ -228,23 +230,27 @@ struct HomeCategoryView: View {
         return ScrollView {
             LazyVGrid(
                 // 列数和卡片共用同一份容器尺寸，避免网格与卡片各自计算列宽后互相溢出。
-                columns: Array(
+                columns: poster?.gridItems ?? Array(
                     repeating: GridItem(.fixed(cardWidth), spacing: AppConstants.Spacing.lg, alignment: .top),
                     count: columnCount
                 ),
-                spacing: AppConstants.Spacing.xl
+                spacing: poster?.lineSpacing ?? AppConstants.Spacing.xl
             ) {
+                if let poster, model.isLoading && model.rooms.isEmpty {
+                    ForEach(0..<(poster.columns * 2), id: \.self) { _ in
+                        PosterCardSkeleton(compact: poster.compact).safeShimmering()
+                    }
+                }
                 ForEach(model.rooms) { room in
                     Button {
                         navigationState.navigate(to: room, category: .init(pages: model))
                     } label: {
-                        LiveRoomCard(
-                            room: room,
-                            width: cardWidth,
-                            liveCheckMode: .none,
-                            disableTapGesture: true
-                        )
-                        .environment(\.roomTransitionNamespace, namespace)
+                        if let poster {
+                            PosterCardView(room: room, compact: poster.compact, namespace: namespace)
+                        } else {
+                            LiveRoomCard(room: room, width: cardWidth, liveCheckMode: .none, disableTapGesture: true)
+                                .environment(\.roomTransitionNamespace, namespace)
+                        }
                     }
                     .buttonStyle(HomeCardButtonStyle())
                     .liveRoomCardContextMenu(for: room)
@@ -253,19 +259,20 @@ struct HomeCategoryView: View {
                     }
                 }
             }
-            .padding(AppConstants.Spacing.xl)
+            .padding(.horizontal, poster?.horizontalPadding ?? AppConstants.Spacing.xl)
+            .padding(.vertical, AppConstants.Spacing.xl)
             .background {
                 AngelHaloRefreshIndicator(bridge: pullRefreshBridge)
                     .frame(width: 0, height: 0)
             }
 
-            if model.isLoading {
+            if model.isLoading && (poster == nil || !model.rooms.isEmpty) {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(AppConstants.Spacing.xl)
-            } else if model.rooms.isEmpty {
+            } else if model.rooms.isEmpty && !model.isLoading {
                 AppEmptyStateView(
-                    icon: .tv, tone: .neutral, surface: .page, title: String(localized: "暂无直播间"),
+                    icon: .tv, tone: .neutral, surface: .page, title: route.presentation.emptyTitle,
                     message: model.errorMessage ?? String(localized: "当前分类暂时没有可显示的内容。")
                 )
                 .padding(.vertical, 60)

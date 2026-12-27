@@ -331,7 +331,7 @@ struct AngelLiveMacOSApp: App {
         #if DEBUG
         // UI tests open this native WindowGroup explicitly with File > New Window.
         // Suppress automatic presentation so each launch owns exactly one window.
-        .defaultLaunchBehavior(isUITesting ? .suppressed : (isVodDemo ? .presented : .automatic))
+        .defaultLaunchBehavior(PosterDemoPage.current != nil ? .presented : (isUITesting ? .suppressed : (isVodDemo ? .presented : .automatic)))
         .restorationBehavior(isUITesting || isVodDemo ? .disabled : .automatic)
         #endif
 
@@ -349,6 +349,19 @@ struct AngelLiveMacOSApp: App {
         #endif
 
         WindowGroup(for: LiveModel.self) { $room in
+            #if DEBUG
+            if PosterDemoPage.current != nil, let context = MacUITestBootstrap.context, let room = room {
+                MacRoomPlaybackDestination(room: room, presentation: .playerWindow)
+                    .toolbarVisibility(.hidden, for: .windowToolbar)
+                    .environment(context.pluginAvailability)
+                    .environment(context.favorite)
+                    .environment(context.history)
+                    .environment(ToastManager())
+                    .environment(StreamBookmarkService.shared)
+                    .background(PlayerWindowChromeView(hidesWindowButtons: true, allowsBackgroundDrag: false))
+                    .background(WindowTabbingPolicyView())
+            }
+            #endif
             if !isUITesting, !isVodDemo, let room = room {
                 MacRoomPlaybackDestination(room: room, presentation: .playerWindow)
                     .toolbarVisibility(.hidden, for: .windowToolbar)

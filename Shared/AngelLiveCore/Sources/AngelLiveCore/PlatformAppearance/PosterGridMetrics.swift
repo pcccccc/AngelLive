@@ -7,6 +7,7 @@ public struct PosterGridMetrics: Equatable, Sendable {
     public let interitemSpacing: CGFloat
     public let lineSpacing: CGFloat
     public let itemWidth: CGFloat
+    public let railWidth: CGFloat
     public let compact: Bool
 
     public init(containerWidth: CGFloat, isPad: Bool, isLandscape: Bool,
@@ -37,6 +38,12 @@ public struct PosterGridMetrics: Equatable, Sendable {
         }
         let gaps = interitemSpacing * CGFloat(columns - 1)
         itemWidth = max(0, containerWidth - 2 * horizontalPadding - gaps) / CGFloat(columns)
+        let bounds: ClosedRange<CGFloat> = switch density {
+        case .comfortable: 156...216
+        case .standard: 132...184
+        case .compact: 112...156
+        }
+        railWidth = min(bounds.upperBound, max(bounds.lowerBound, itemWidth))
     }
 }
 

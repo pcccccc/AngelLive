@@ -7,9 +7,19 @@ public struct UITestLaunchConfiguration: Sendable {
 
     public let runID: UUID
     public let resetsState: Bool
+    var posterPage: PosterDemoPage?
+    private static let posterRunID = UUID()
 
     public static func current(arguments: [String] = ProcessInfo.processInfo.arguments) throws -> Self? {
         let reservedArguments: Set<String> = ["--ui-testing", "--ui-test-run-id", "--ui-test-reset"]
+        if let index = arguments.firstIndex(of: "-AngelLivePosterDemo") {
+            guard arguments.indices.contains(index + 1),
+                  let page = PosterDemoPage(rawValue: arguments[index + 1]),
+                  arguments.filter({ $0 == "-AngelLivePosterDemo" }).count == 1,
+                  !arguments.contains(where: { $0.hasPrefix("--ui-test") || $0 == "-AngelLiveVodDemo" })
+            else { throw ConfigurationError.invalidArguments }
+            return Self(runID: posterRunID, resetsState: true, posterPage: page)
+        }
         guard !arguments.contains(where: { $0.hasPrefix("--ui-test") && !reservedArguments.contains($0) }) else {
             throw ConfigurationError.invalidArguments
         }
@@ -47,6 +57,8 @@ public struct UITestLaunchConfiguration: Sendable {
 public struct UITestHistoryContext {
     public let history: HistoryModel
     public let progress: ShortDramaProgressStore
+    public let vodProgress: VodProgressStore
+    public let pluginAvailability: PluginAvailabilityService
     public let favorite: AppFavoriteModel
     public let directory: URL
 
@@ -71,14 +83,30 @@ public struct UITestHistoryContext {
             throw UITestLaunchConfiguration.ConfigurationError.missingState
         }
 
+        let demo = configuration.posterPage != nil
+        if demo {
+            guard UITestLaunchConfiguration.process?.runID == configuration.runID else {
+                throw UITestLaunchConfiguration.ConfigurationError.invalidArguments
+            }
+            try PosterDemoSource.install(in: LiveParsePlugins.shared.storage,
+                                         sources: configuration.posterPage == .singleHome ? [.vod] : PosterDemoSource.allCases)
+            LiveParseJSPlatformManager.reloadPlatformRegistry()
+            PlatformCapability.invalidateCache()
+        }
         let history = HistoryModel(defaults: defaults)
         // No plugin resolution is needed to classify these explicit history fixtures.
-        let progress = ShortDramaProgressStore(
+        let progress = demo ? ShortDramaProgressStore.shared : ShortDramaProgressStore(
             directory: directory.appendingPathComponent("ShortDramaProgress", isDirectory: true),
             write: { data, url in try data.write(to: url, options: .atomic) },
             resolveHistoryPlugin: { _ in nil }
         )
-        if configuration.resetsState {
+        let vod = demo ? VodProgressStore.shared : VodProgressStore(
+            directory: directory.appendingPathComponent("VodProgress", isDirectory: true),
+            write: { data, url in try data.write(to: url, options: .atomic) }
+        )
+        if let page = configuration.posterPage {
+            try PosterDemoSource.seed(page: page, history: history, drama: progress, vod: vod)
+        } else if configuration.resetsState {
             for suffix in ["b", "a"] {
                 history.addHistory(room: room(id: "live-\(suffix)", title: "测试直播 \(suffix.uppercased())", type: "fixture.live"))
             }
@@ -95,12 +123,17 @@ public struct UITestHistoryContext {
                                                  completed: false, updatedAt: date),
                                            episodeID: episodeID, for: key, historyMetadata: metadata)
                 try progress.flush(for: key)
+                try PosterDemoSource.seedVod(room: room(id: "work-\(suffix)", title: "测试点播 \(suffix.uppercased())",
+                                                        type: "fixture.vod"), index: index, store: vod)
             }
+        }
+        if configuration.resetsState {
             defaults.set(false, forKey: "AppFavoriteModel.favoriteICloudSyncEnabled")
             defaults.synchronize()
             try Data("1".utf8).write(to: marker, options: .atomic)
         }
         progress.loadHistory()
+        vod.loadHistory()
         // Construction stores callbacks but starts no requests or synchronization.
         let refresh = FavoriteRefreshSession(
             operation: FavoriteRefreshOperation { _, _, _ in throw CancellationError() },
@@ -113,7 +146,9 @@ public struct UITestHistoryContext {
             defaults: defaults,
             localStore: FavoriteLocalStore(directory: configuration.favoritesDirectory)
         )
-        return Self(history: history, progress: progress, favorite: favorite, directory: directory)
+        let availability = PluginAvailabilityService(initialInstalledPluginIds: demo ? Array(SandboxPluginCatalog.installedPluginMap().keys) : [])
+        return Self(history: history, progress: progress, vodProgress: vod, pluginAvailability: availability,
+                    favorite: favorite, directory: directory)
     }
 
     private static func room(id: String, title: String, type: LiveType) -> LiveModel {

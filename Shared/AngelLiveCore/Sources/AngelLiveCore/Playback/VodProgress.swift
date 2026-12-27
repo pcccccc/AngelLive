@@ -124,7 +124,15 @@ extension VodProgressSnapshot: PlaybackProgressRecord {
 @MainActor
 @Observable
 public final class VodProgressStore {
-    public static let shared = VodProgressStore()
+    public static let shared: VodProgressStore = {
+        #if DEBUG
+        if let root = UITestLaunchConfiguration.process?.directory {
+            return VodProgressStore(directory: root.appendingPathComponent("VodProgress", isDirectory: true),
+                                    write: { try $0.write(to: $1, options: .atomic) })
+        }
+        #endif
+        return VodProgressStore()
+    }()
     public enum StorageError: Error { case invalidSnapshot }
 
     private let storage: PlaybackProgressStorage<VodProgressSnapshot>

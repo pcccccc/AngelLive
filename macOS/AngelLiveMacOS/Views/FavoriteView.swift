@@ -169,7 +169,8 @@ struct FavoriteView: View {
                     MacPosterGrid {
                         ForEach(rooms) { room in
                             LiveRoomCardButton(room: room) {
-                                MacPosterCard(room: room, showsSource: true, progress: page.progressByRoomID[room.id])
+                                MacPosterCard(room: room, showsSource: true, progress: page.progressByRoomID[room.id],
+                                              loadsProgress: false)
                             }
                         }
                     }

@@ -82,7 +82,8 @@ struct LiveCardView: View {
             Group {
                 if usesPoster {
                     TVPosterCardView(room: room, width: cardWidth, isFocused: isFocused,
-                                     showsSource: liveViewModel.roomListType == .favorite, progress: posterProgress) { artwork in
+                                     showsSource: isMixedPlatformList, progress: posterProgress,
+                                     loadsProgress: liveViewModel.roomListType != .favorite) { artwork in
                         coverSection(currentLiveModel: room, poster: artwork)
                             .accessibilityLabel(room.roomTitle)
                             .accessibilityValue(posterProgress?.displayText ?? "")
@@ -627,11 +628,12 @@ struct LiveCardView: View {
         liveViewModel.selectedRoomListIndex = index
         guard historyDeletion == nil else { return }
         if liveViewModel.roomListType == .search {
-            if index >= liveViewModel.roomList.count - 4 {
+            let columns = usesPoster ? TVPosterLayout.posterGridColumns : TVLayout.gridColumns
+            if index >= liveViewModel.roomList.count - columns {
                 liveViewModel.searchRequest.loadMore()
             }
         } else if liveViewModel.roomListType == .live, liveViewModel.usesCategoryRoomCache,
-                  index >= liveViewModel.roomList.count - 4 {
+                  index >= liveViewModel.roomList.count - (usesPoster ? TVPosterLayout.posterGridColumns : TVLayout.gridColumns) {
             liveViewModel.loadMoreDisplayedRooms()
         }
     }

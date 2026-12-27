@@ -12,6 +12,7 @@ public struct OnDemandPoster<Cover: View>: View {
     private let room: LiveModel?
     private let progress: OnDemandFavoriteProgressSummary?
     private let showsSource: Bool
+    private let loadsProgress: Bool
     private let radius: CGFloat
     private let infoSpacing: CGFloat
     private let titleFont: Font
@@ -21,7 +22,7 @@ public struct OnDemandPoster<Cover: View>: View {
     @State private var localProgress: OnDemandFavoriteProgressSummary?
 
     public init(room: LiveModel?, progress: OnDemandFavoriteProgressSummary? = nil,
-                showsSource: Bool = false,
+                showsSource: Bool = false, loadsProgress: Bool = true,
                 radius: CGFloat = 12, infoSpacing: CGFloat = 8,
                 titleFont: Font = .subheadline.weight(.semibold), subtitleFont: Font = .caption,
                 focusOffset: CGFloat = 0,
@@ -29,6 +30,7 @@ public struct OnDemandPoster<Cover: View>: View {
         self.room = room
         self.progress = progress
         self.showsSource = showsSource
+        self.loadsProgress = loadsProgress
         self.radius = radius
         self.infoSpacing = infoSpacing
         self.titleFont = titleFont
@@ -38,15 +40,15 @@ public struct OnDemandPoster<Cover: View>: View {
     }
 
     public var body: some View {
-        let summary = showsSource ? progress : localProgress
+        let summary = progress ?? (loadsProgress ? localProgress : nil)
         let profile = room.map { OnDemandListProfile.profile(forCategory: PlatformHostBehavior.resolvedContentCategory(for: $0)) }
         let badge = room.flatMap { profile?.badgeText(for: $0) }
-        let request = showsSource ? nil : room.map {
+        let request = !loadsProgress || progress != nil ? nil : room.map {
             PosterProgressRequest(id: $0.id, revision: OnDemandProgressLookup.shared.presentationRevision)
         }
         let subtitle = room.flatMap {
             profile?.subtitleText(for: $0, progressSummary: summary,
-                                  platformDisplayName: LiveParseTools.getLivePlatformName($0.liveType),
+                                  platformDisplayName: $0.liveType == .placeholder ? nil : LiveParseTools.getLivePlatformName($0.liveType),
                                   includesPlatformName: showsSource, displayedBadge: badge)
         }
         VStack(alignment: .leading, spacing: infoSpacing) {
@@ -70,8 +72,8 @@ public struct OnDemandPoster<Cover: View>: View {
         }
         .accessibilityHidden(room == nil)
         .task(id: request) {
-            // 收藏由整页批量加载，平台列表仅查询可见卡片。
-            guard let room, !showsSource else { return }
+            // 收藏由整页批量加载，列表、首页与混合搜索只查询可见卡片。
+            guard let room, request != nil else { return }
             let value = await OnDemandProgressLookup.shared.summaryAsync(for: room)
             guard !Task.isCancelled else { return }
             localProgress = value

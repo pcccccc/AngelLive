@@ -55,6 +55,7 @@ struct HomePluginRoomSection: View {
     let cardWidth: CGFloat
     let safeAreaInsets: EdgeInsets
     let gridColumnCount: Int?
+    let posterMetrics: PosterGridMetrics
     let namespace: Namespace.ID
     let onSelect: (LiveModel, [LiveModel], String?) -> Void
 
@@ -98,6 +99,7 @@ struct HomePluginRoomSection: View {
             cardWidth: cardWidth,
             safeAreaInsets: safeAreaInsets,
             gridColumnCount: gridColumnCount,
+            posterMetrics: entry.usesPosters ? posterMetrics : nil,
             trailing: {
                 if let route {
                     NavigationLink(value: route) {
@@ -121,6 +123,7 @@ private struct HomeRoomSection<Trailing: View>: View {
     let cardWidth: CGFloat
     let safeAreaInsets: EdgeInsets
     let gridColumnCount: Int?
+    let posterMetrics: PosterGridMetrics?
     let emptyMessage: String?
     let emptySystemImage: String
     let trailing: Trailing
@@ -134,6 +137,7 @@ private struct HomeRoomSection<Trailing: View>: View {
         cardWidth: CGFloat,
         safeAreaInsets: EdgeInsets,
         gridColumnCount: Int? = nil,
+        posterMetrics: PosterGridMetrics? = nil,
         emptyMessage: String? = nil,
         emptySystemImage: String = "rectangle.stack",
         @ViewBuilder trailing: () -> Trailing,
@@ -143,9 +147,10 @@ private struct HomeRoomSection<Trailing: View>: View {
         self.title = title
         self.subtitle = subtitle
         self.items = items
-        self.cardWidth = cardWidth
+        self.posterMetrics = posterMetrics
+        self.cardWidth = posterMetrics.map { gridColumnCount == nil ? $0.railWidth : $0.itemWidth } ?? cardWidth
         self.safeAreaInsets = safeAreaInsets
-        self.gridColumnCount = gridColumnCount
+        self.gridColumnCount = gridColumnCount.map { posterMetrics?.columns ?? $0 }
         self.emptyMessage = emptyMessage
         self.emptySystemImage = emptySystemImage
         self.trailing = trailing()
@@ -163,18 +168,18 @@ private struct HomeRoomSection<Trailing: View>: View {
                 HomeEmptyRail(message: emptyMessage, systemImage: emptySystemImage)
             } else if let gridColumnCount {
                 LazyVGrid(
-                    columns: Array(
+                    columns: posterMetrics?.gridItems ?? Array(
                         repeating: GridItem(.fixed(cardWidth), spacing: AppConstants.Spacing.md, alignment: .top),
                         count: gridColumnCount
                     ),
                     alignment: .leading,
-                    spacing: AppConstants.Spacing.xl
+                    spacing: posterMetrics?.lineSpacing ?? AppConstants.Spacing.xl
                 ) {
                     ForEach(items) { item in
                         roomButton(for: item)
                     }
                 }
-                .padding(.horizontal, AppConstants.Spacing.xl)
+                .padding(.horizontal, posterMetrics?.horizontalPadding ?? AppConstants.Spacing.xl)
             } else {
                 roomScroll
             }
@@ -210,13 +215,15 @@ private struct HomeRoomSection<Trailing: View>: View {
     }
 
     private func roomButton(for item: HomeRoomPresentation) -> some View {
-        HomeRoomCardButton(item: item, cardWidth: cardWidth, namespace: namespace, onSelect: onSelect)
+        HomeRoomCardButton(item: item, cardWidth: cardWidth, posterMetrics: posterMetrics,
+                           namespace: namespace, onSelect: onSelect)
     }
 }
 
 private struct HomeRoomCardButton: View {
     let item: HomeRoomPresentation
     let cardWidth: CGFloat
+    let posterMetrics: PosterGridMetrics?
     let namespace: Namespace.ID
     let onSelect: (HomeRoomPresentation) -> Void
 
@@ -224,16 +231,22 @@ private struct HomeRoomCardButton: View {
         Button {
             onSelect(item)
         } label: {
-            LiveRoomCard(
-                room: item.room,
-                width: cardWidth,
-                liveCheckMode: .none,
-                presentation: .home,
-                recommendationReason: item.reason,
-                disableTapGesture: true,
-                transitionSourceID: item.transitionSourceID
-            )
-            .environment(\.roomTransitionNamespace, namespace)
+            if let posterMetrics {
+                PosterCardView(room: item.room, compact: posterMetrics.compact, namespace: namespace,
+                               transitionSourceID: item.transitionSourceID)
+                    .frame(width: cardWidth)
+            } else {
+                LiveRoomCard(
+                    room: item.room,
+                    width: cardWidth,
+                    liveCheckMode: .none,
+                    presentation: .home,
+                    recommendationReason: item.reason,
+                    disableTapGesture: true,
+                    transitionSourceID: item.transitionSourceID
+                )
+                .environment(\.roomTransitionNamespace, namespace)
+            }
         }
         .buttonStyle(HomeCardButtonStyle())
         .liveRoomCardContextMenu(for: item.room)
@@ -329,11 +342,20 @@ struct HomeRoomSectionsLoading: View {
     let featuredCardWidth: CGFloat
     let compactCardWidth: CGFloat
     let safeAreaInsets: EdgeInsets
+    let posterMetrics: PosterGridMetrics
+    let showsSingleSource: Bool
+    let posterSources: [Bool]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 30) {
-            HomeRoomSectionLoading(cardWidth: featuredCardWidth, safeAreaInsets: safeAreaInsets)
-            HomeRoomSectionLoading(cardWidth: compactCardWidth, safeAreaInsets: safeAreaInsets)
+            ForEach(0..<(showsSingleSource && posterSources.first == true ? 1 : 2), id: \.self) { index in
+                HomeRoomSectionLoading(
+                    cardWidth: index == 0 ? featuredCardWidth : compactCardWidth,
+                    safeAreaInsets: safeAreaInsets,
+                    posters: posterSources.indices.contains(index) && posterSources[index] ? posterMetrics : nil,
+                    isGrid: showsSingleSource
+                )
+            }
         }
         .accessibilityHidden(true)
     }
@@ -342,6 +364,8 @@ struct HomeRoomSectionsLoading: View {
 private struct HomeRoomSectionLoading: View {
     let cardWidth: CGFloat
     let safeAreaInsets: EdgeInsets
+    let posters: PosterGridMetrics?
+    let isGrid: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
@@ -356,22 +380,34 @@ private struct HomeRoomSectionLoading: View {
             .padding(.horizontal, AppConstants.Spacing.xl)
             .safeShimmering()
 
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: AppConstants.Spacing.md) {
-                    ForEach(0..<3, id: \.self) { _ in
+            if let posters, isGrid {
+                posters.skeletonRows
+            } else {
+                skeletonRail
+            }
+        }
+    }
+
+    private var skeletonRail: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: AppConstants.Spacing.md) {
+                ForEach(0..<(posters?.columns ?? 2) + 1, id: \.self) { _ in
+                    if let posters {
+                        PosterCardSkeleton(compact: posters.compact).frame(width: posters.railWidth).safeShimmering()
+                    } else {
                         LiveRoomCardSkeleton(width: cardWidth)
                     }
                 }
-                .padding(.leading, AppConstants.Spacing.xl + safeAreaInsets.leading)
-                .padding(.trailing, AppConstants.Spacing.xl + safeAreaInsets.trailing)
             }
-            .contentMargins(0, for: .scrollContent)
-            .scrollDisabled(true)
-            .scrollIndicators(.hidden)
-            .clipped()
-            .padding(.leading, -safeAreaInsets.leading)
-            .padding(.trailing, -safeAreaInsets.trailing)
+            .padding(.leading, AppConstants.Spacing.xl + safeAreaInsets.leading)
+            .padding(.trailing, AppConstants.Spacing.xl + safeAreaInsets.trailing)
         }
+        .contentMargins(0, for: .scrollContent)
+        .scrollDisabled(true)
+        .scrollIndicators(.hidden)
+        .clipped()
+        .padding(.leading, -safeAreaInsets.leading)
+        .padding(.trailing, -safeAreaInsets.trailing)
     }
 }
 

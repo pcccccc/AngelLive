@@ -36,11 +36,13 @@ struct MacHistoryView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var progressStore: ShortDramaProgressStore
     @State private var showClearAlert = false
-    @State private var selectedType = 0
+    @State private var selectedType: HistoryContentKind = .live
+    private let vodStore: VodProgressStore
     @State private var liveRooms: [LiveModel] = []
     @State private var classification: ShortDramaHistoryClassification?
 
-    init(progressStore: ShortDramaProgressStore = .shared, catalogRevision: UInt = 0) {
+    init(progressStore: ShortDramaProgressStore = .shared, vodStore: VodProgressStore = .shared, catalogRevision: UInt = 0) {
+        self.vodStore = vodStore
         _progressStore = State(initialValue: progressStore)
         self.catalogRevision = catalogRevision
     }
@@ -49,8 +51,13 @@ struct MacHistoryView: View {
         guard let classification else { return }
         liveRooms = progressStore.liveHistory(from: historyModel.watchList, classification: classification)
     }
-    private var isEmpty: Bool { selectedType == 0 ? liveRooms.isEmpty : progressStore.historyEntries.isEmpty }
-    private var selectedTitle: String { selectedType == 0 ? "直播" : "短剧" }
+    private var isEmpty: Bool {
+        switch selectedType {
+        case .live: liveRooms.isEmpty
+        case .shortDrama: progressStore.historyEntries.isEmpty
+        case .vod: vodStore.historyEntries.isEmpty
+        }
+    }
 
     var body: some View {
         let request = MacHistoryLoadRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
@@ -60,13 +67,15 @@ struct MacHistoryView: View {
                 if isEmpty {
                     ErrorView.empty(
                         title: "暂无历史记录",
-                        message: selectedType == 0 ? "开始播放直播间后，会自动记录在这里。" : "开始观看短剧后，最近播放的剧集和进度会显示在这里。",
+                        message: selectedType.emptyMessage,
                         symbolName: "clock.arrow.circlepath",
-                        tint: .secondary
+                        tint: .secondary,
+                        layout: .compact(minHeight: 0)
                     )
-                    .accessibilityIdentifier(selectedType == 0 ? "history.empty.live" : "history.empty.drama")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("history.empty.\(selectedType.identifier)")
                 } else {
-                    ScrollView { historyGridView }
+                    ScrollView { historyGridView }.id(selectedType)
                 }
             }
         }
@@ -82,13 +91,19 @@ struct MacHistoryView: View {
                 }
             }
         }
-        .alert("清空\(selectedTitle)历史", isPresented: $showClearAlert) {
+        .alert("清空\(selectedType.rawValue)历史", isPresented: $showClearAlert) {
             Button("取消", role: .cancel) {}
                 .accessibilityIdentifier("history.clear.cancel")
             Button("清空", role: .destructive, action: clearCurrentHistory)
                 .accessibilityIdentifier("history.clear.confirm")
         } message: {
-            Text(selectedType == 0 ? "确定要清空直播观看记录吗？" : "确定要清空短剧观看记录吗？续播进度仍会保留。")
+            Text(selectedType.clearMessage)
+        }
+        .task(id: selectedType) {
+            if selectedType == .vod { await vodStore.loadHistoryAsync() }
+        }
+        .onChange(of: vodStore.historyWarning) { _, warning in
+            if let warning { toastManager.show(icon: "exclamationmark.triangle", message: warning) }
         }
         .task(id: request) {
             guard !Task.isCancelled else { return }
@@ -109,11 +124,11 @@ struct MacHistoryView: View {
 
     private var historyTypeNavigator: some View {
         HStack(spacing: 16) {
-            ForEach(0..<2) { index in
-                let isSelected = selectedType == index
-                Button { selectedType = index } label: {
+            ForEach(HistoryContentKind.allCases) { kind in
+                let isSelected = selectedType == kind
+                Button { selectedType = kind } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(index == 0 ? "直播" : "短剧")
+                        Text(kind.rawValue)
                             .font(.body)
                             .fontWeight(isSelected ? .semibold : .regular)
                             .foregroundStyle(isSelected ? Color.primary : Color.secondary)
@@ -129,8 +144,8 @@ struct MacHistoryView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier(index == 0 ? "history.type.live" : "history.type.drama")
-                .accessibilityLabel(index == 0 ? "直播历史记录" : "短剧历史记录")
+                .accessibilityIdentifier("history.type.\(kind.identifier)")
+                .accessibilityLabel("\(kind.rawValue)历史记录")
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
             Spacer(minLength: 0)
@@ -140,33 +155,44 @@ struct MacHistoryView: View {
     }
 
     private func clearCurrentHistory() {
-        if selectedType == 0 {
-            historyModel.removeHistories(ids: Set(liveRooms.map(\.id)))
-        } else {
-            do { try progressStore.clearHistory() }
-            catch { toastManager.show(icon: "xmark.circle", message: "清空短剧历史失败，请重试") }
+        do {
+            switch selectedType {
+            case .live: historyModel.removeHistories(ids: Set(liveRooms.map(\.id)))
+            case .shortDrama: try progressStore.clearHistory()
+            case .vod: try vodStore.clearHistory()
+            }
+        } catch {
+            toastManager.show(icon: "xmark.circle", message: "清空\(selectedType.rawValue)历史失败，请重试")
         }
     }
 
-    private func removeShortDrama(_ entry: ShortDramaHistoryEntry) {
-        do { try progressStore.removeHistory(for: entry.key) }
-        catch { toastManager.show(icon: "xmark.circle", message: "删除记录失败，请重试") }
-    }
-
-    private func openShortDrama(_ entry: ShortDramaHistoryEntry) {
-        guard let room = entry.room else {
-            toastManager.show(icon: "exclamationmark.triangle", message: "此短剧的来源暂不可用，观看进度仍会保留。")
-            return
+    private func poster(_ item: PosterHistoryItem) -> some View {
+        let displayRoom = item.displayRoom
+        return Button {
+            guard let room = item.playbackRoom else {
+                toastManager.show(icon: "exclamationmark.triangle", message: "此作品的来源暂不可用，观看进度仍会保留。")
+                return
+            }
+            fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
+        } label: {
+            MacPosterCard(room: displayRoom, showsSource: true, progress: item.progress,
+                          allowsFavoriteActions: displayRoom.liveType != .placeholder) {
+                do { try item.remove(drama: progressStore, vod: vodStore) }
+                catch { toastManager.show(icon: "xmark.circle", message: "删除记录失败，请重试") }
+            }
         }
-        fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
+        .accessibilityIdentifier("history.\(item.identifier)")
+        .buttonStyle(MacRoomCardButtonStyle())
+        .macRoomCardHoverEffect()
     }
 
+    @ViewBuilder
     private var historyGridView: some View {
         let density = PlatformAppearanceStore.shared.liveRoomDensity(for: .mac)
         let cardWidths = density.macLiveRoomCardWidths
         let column = GridItem(.adaptive(minimum: cardWidths.lowerBound, maximum: cardWidths.upperBound), spacing: 15)
-        return LazyVGrid(columns: [column], spacing: 24) {
-            if selectedType == 0 {
+        if selectedType == .live {
+            LazyVGrid(columns: [column], spacing: 24) {
                 ForEach(liveRooms, id: \.id) { room in
                     HistoryRoomCardButton(room: room) {
                         LiveRoomCard(
@@ -178,39 +204,18 @@ struct MacHistoryView: View {
                     }
                     .accessibilityIdentifier("history.live.\(room.liveType.rawValue).\(room.roomId)")
                 }
-            } else {
-                ForEach(progressStore.historyEntries) { entry in
-                    Button { openShortDrama(entry) } label: {
-                        LiveRoomCard(room: entry.historyDisplayRoom,
-                                     maximumCardWidth: cardWidths.upperBound,
-                                     onRemoveFromHistory: { removeShortDrama(entry) },
-                                     subtitle: entry.historySubtitle,
-                                     allowsFavoriteActions: entry.room != nil)
-                    }
-                    .accessibilityIdentifier("history.drama.\(entry.key.pluginID).\(entry.key.roomID)")
-                    .buttonStyle(MacRoomCardButtonStyle())
-                    .macRoomCardHoverEffect()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+        } else {
+            MacPosterGrid {
+                if selectedType == .shortDrama {
+                    ForEach(progressStore.historyEntries) { poster(.drama($0)) }
+                } else {
+                    ForEach(vodStore.historyEntries) { poster(.vod($0)) }
                 }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-    }
-}
-
-private extension ShortDramaHistoryEntry {
-    var historyDisplayRoom: LiveModel {
-        room ?? LiveModel(userName: "", roomTitle: title, roomCover: coverURL ?? "", userHeadImg: "",
-                          liveType: .placeholder, liveState: nil, userId: "", roomId: key.roomID,
-                          liveWatchedCount: nil)
-    }
-
-    var historySubtitle: String {
-        let episode = episodeNumber.map { "第 \($0) 集" } ?? episodeTitle ?? "最近观看"
-        if completed { return "\(episode) · 已看完" }
-        let minutes = String(format: "%.0f", floor(position / 60))
-        let seconds = String(format: "%02.0f", floor(position.truncatingRemainder(dividingBy: 60)))
-        return "\(episode) · \(minutes):\(seconds)"
     }
 }
 

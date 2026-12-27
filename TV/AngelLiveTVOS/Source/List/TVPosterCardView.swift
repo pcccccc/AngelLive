@@ -29,11 +29,12 @@ struct TVPosterCardView<Cover: View>: View {
     var isFocused = false
     var showsSource = false
     var progress: OnDemandFavoriteProgressSummary?
+    var loadsProgress = true
     @ViewBuilder let cover: (OnDemandPosterArtwork) -> Cover
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        OnDemandPoster(room: room, progress: progress, showsSource: showsSource,
+        OnDemandPoster(room: room, progress: progress, showsSource: showsSource, loadsProgress: loadsProgress,
                        radius: TVLayout.roomCoverRadius, infoSpacing: TVPosterLayout.posterInfoSpacing,
                        titleFont: TVTypography.cardTitle, subtitleFont: TVTypography.cardMeta,
                        focusOffset: isFocused && !reduceMotion ? TVPosterLayout.posterFocusOffset : 0,

@@ -23,7 +23,14 @@ public struct SearchHistoryEntry: Codable, Equatable, Hashable, Identifiable, Se
 @MainActor
 @Observable
 public final class SearchHistoryStore {
-    public static let shared = SearchHistoryStore()
+    public static let shared: SearchHistoryStore = {
+        #if DEBUG
+        if let configuration = UITestLaunchConfiguration.process {
+            return SearchHistoryStore(defaults: configuration.defaults)
+        }
+        #endif
+        return SearchHistoryStore()
+    }()
     public static let defaultMaxCount = 20
     public static let defaultStorageKey = "AngelLive.SearchHistory.v1"
 
