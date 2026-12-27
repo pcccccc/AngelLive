@@ -3,12 +3,15 @@ import SharedAssets
 import SwiftUI
 
 struct PlatformView: View {
+    var isSelected: Bool = false
     let open: (Platformdescription) -> Void
 
     @Environment(PlatformViewModel.self) private var platforms
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(PluginSourceManager.self) private var sourceManager: PluginSourceManager?
+    @Environment(StreamBookmarkService.self) private var bookmarkService: StreamBookmarkService?
     @Environment(\.applicationCapabilities) private var capabilities
+    @State private var refreshCoordinator = ManualRefreshCoordinator()
     @State private var showingAddSource = false
     @State private var showingPluginManagement = false
     @State private var addedSourceURLs: [String] = []
@@ -52,6 +55,10 @@ struct PlatformView: View {
                 }
             }
             .padding(.vertical, 20)
+        }
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .refreshable {
+            await performManualRefresh()
         }
         .overlay {
             if needsSource {
@@ -124,6 +131,37 @@ struct PlatformView: View {
                 MacPlatformAppearanceCardSheet(platform: selectedCard, gridWidth: gridWidth)
             }
         }
+        .modifier(
+            MacPageRefreshRegistration(
+                isSelected: isSelected && library == nil,
+                action: MacPageRefreshAction(id: ObjectIdentifier(refreshCoordinator), perform: triggerManualRefresh)
+            )
+        )
+    }
+
+    private func triggerManualRefresh() {
+        guard library == nil else { return }
+        refreshCoordinator.trigger {
+            await executeCatalogRefresh()
+        }
+    }
+
+    @MainActor
+    private func performManualRefresh() async {
+        guard library == nil else { return }
+        await refreshCoordinator.refresh {
+            await executeCatalogRefresh()
+        }
+    }
+
+    @MainActor
+    private func executeCatalogRefresh() async {
+        await pluginAvailability.refresh()
+        if let bookmarkService {
+            await bookmarkService.syncFromCloud()
+        }
+        _ = await PlaylistSyncService.shared.sync()
+        _ = await PlatformAppearanceSyncService.shared.sync()
     }
 
     private func cardAppearance(

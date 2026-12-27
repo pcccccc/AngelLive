@@ -61,6 +61,8 @@ class PlatformDetailViewModel {
     var isLoadingRooms: Bool { roomModels[cacheKey]?.isLoading ?? false }
     var isLoadingMoreRooms: Bool { roomModels[cacheKey]?.isLoadingMore ?? false }
     var roomListPhase: RoomListDisplayPhase { roomModels[cacheKey]?.phase ?? .skeleton }
+    let refreshCoordinator = ManualRefreshCoordinator()
+    var isManualRefreshing: Bool { refreshCoordinator.isRefreshing }
 
     // 错误状态
     var categoryError: Error?
@@ -156,6 +158,42 @@ class PlatformDetailViewModel {
             Logger.warning("刷新分类列表失败: \(error)", category: .network)
             categoryError = error
         }
+    }
+
+    // MARK: - 手动刷新（工具栏 / ⌘R / 原生下拉刷新共享去重管线）
+
+    @MainActor
+    func triggerCurrentCategoryRefresh() {
+        refreshCoordinator.trigger { [weak self] in
+            await self?.executeCurrentCategoryRefresh()
+        }
+    }
+
+    @MainActor
+    func refreshCurrentCategory() async {
+        await refreshCoordinator.refresh { [weak self] in
+            await self?.executeCurrentCategoryRefresh()
+        }
+    }
+
+    @MainActor
+    func triggerCategoriesAndRoomsRefresh() {
+        refreshCoordinator.trigger { [weak self] in
+            await self?.refreshAll()
+        }
+    }
+
+    @MainActor
+    private func executeCurrentCategoryRefresh() async {
+        let key = cacheKey
+        if let model = roomModels[key],
+           model.isLoading,
+           !model.isLoadingMore,
+           let existingTask = roomTasks[key] {
+            await existingTask.value
+            return
+        }
+        await loadRoomList(refresh: true, force: true)
     }
 
     // MARK: - 获取房间列表

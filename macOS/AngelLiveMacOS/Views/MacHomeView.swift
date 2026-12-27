@@ -60,8 +60,13 @@ struct MacHomeView: View {
     @Environment(\.openWindow) private var openWindow
 
     @State private var model = PluginHomeFeedModel()
+    @State private var refreshCoordinator = ManualRefreshCoordinator()
     @State private var credentialRevision = 0
     @State private var windowIsKeyAndVisible = false
+
+    private var isManualRefreshing: Bool {
+        refreshCoordinator.isRefreshing || model.isRefreshing
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -107,7 +112,7 @@ struct MacHomeView: View {
                     if !model.failedPluginNames.isEmpty {
                         MacHomeFailureCard(
                             pluginNames: model.failedPluginNames,
-                            isRefreshing: model.isRefreshing,
+                            isRefreshing: isManualRefreshing,
                             retry: refreshHome
                         )
                     }
@@ -116,6 +121,10 @@ struct MacHomeView: View {
                 .padding(.vertical, 24)
                 .padding(.bottom, 40)
                 .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .refreshable {
+                await performManualRefresh()
             }
             .background(AppConstants.Colors.primaryBackground)
         }
@@ -127,7 +136,7 @@ struct MacHomeView: View {
                 }
                 .accessibilityLabel("刷新首页")
                 .help("刷新首页")
-                .disabled(model.isRefreshing)
+                .disabled(isManualRefreshing)
             }
         }
         .navigationDestination(for: PluginHomeCategoryRoute.self) { route in
@@ -231,35 +240,38 @@ struct MacHomeView: View {
     }
 
     private func refreshHome() {
-        Task {
-            let installedPluginIds = pluginAvailability.installedPluginIds
-            let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
-            guard !Task.isCancelled else { return }
-            await model.refresh(
-                installedPluginIds: installedPluginIds,
-                availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
-                context: context,
-                force: true,
-                scopedToSelectedPlugin: true
-            )
+        refreshCoordinator.trigger {
+            await executeHomeFeedRefresh(includeFavorites: false)
         }
     }
 
     private func refreshAll() {
-        Task {
-            let installedPluginIds = pluginAvailability.installedPluginIds
-            let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
-            guard !Task.isCancelled else { return }
-            await model.refresh(
-                installedPluginIds: installedPluginIds,
-                availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
-                context: context,
-                force: true,
-                scopedToSelectedPlugin: true
-            )
-            if model.selectedPluginId == nil {
-                await favoriteModel.pullToRefresh()
-            }
+        refreshCoordinator.trigger {
+            await executeHomeFeedRefresh(includeFavorites: true)
+        }
+    }
+
+    @MainActor
+    private func performManualRefresh() async {
+        await refreshCoordinator.refresh {
+            await executeHomeFeedRefresh(includeFavorites: true)
+        }
+    }
+
+    @MainActor
+    private func executeHomeFeedRefresh(includeFavorites: Bool) async {
+        let installedPluginIds = pluginAvailability.installedPluginIds
+        let context = await PluginHomeFeedRefreshContext.current(for: installedPluginIds)
+        guard !Task.isCancelled else { return }
+        await model.refresh(
+            installedPluginIds: installedPluginIds,
+            availabilityConfirmed: pluginAvailability.hasCheckedAvailability,
+            context: context,
+            force: true,
+            scopedToSelectedPlugin: true
+        )
+        if includeFavorites, model.selectedPluginId == nil {
+            await favoriteModel.pullToRefresh()
         }
     }
 }
@@ -1129,12 +1141,17 @@ private struct MacHomeAllRoomsView: View {
 private struct MacHomeCategoryView: View {
     let route: PluginHomeCategoryRoute
     @State private var model: PluginHomeCategoryModel
+    @State private var refreshCoordinator = ManualRefreshCoordinator()
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(\.openWindow) private var openWindow
 
     init(route: PluginHomeCategoryRoute) {
         self.route = route
         _model = State(initialValue: PluginHomeCategoryModel(route: route))
+    }
+
+    private var isManualRefreshing: Bool {
+        refreshCoordinator.isRefreshing || model.isLoading
     }
 
     var body: some View {
@@ -1150,7 +1167,7 @@ private struct MacHomeCategoryView: View {
                     title: "加载失败",
                     message: error,
                     showRetry: true,
-                    onRetry: { Task { await model.load(refresh: true) } }
+                    onRetry: triggerManualRefresh
                 )
             } else if model.rooms.isEmpty {
                 ErrorView.empty(
@@ -1182,36 +1199,49 @@ private struct MacHomeCategoryView: View {
                     }
                     .padding(24)
 
-                    if model.isLoading {
+                    if model.isLoading && !refreshCoordinator.isRefreshing {
                         ProgressView()
                             .padding(.bottom, 24)
                     }
+                }
+                .scrollBounceBehavior(.always, axes: .vertical)
+                .refreshable {
+                    await performManualRefresh()
                 }
             }
         }
         .navigationTitle(route.title)
         .toolbar {
             ToolbarItem {
-                Button {
-                    Task { await model.load(refresh: true) }
-                } label: {
+                Button(action: triggerManualRefresh) {
                     Image(systemName: "arrow.trianglehead.2.counterclockwise")
                 }
                 .accessibilityLabel("刷新")
                 .help("刷新 (⌘R)")
-                .disabled(model.isLoading)
+                .disabled(isManualRefreshing)
             }
         }
         .focusedSceneValue(
             \.macPageRefreshAction,
-            MacPageRefreshAction(id: ObjectIdentifier(model)) {
-                Task { await model.load(refresh: true) }
-            }
+            MacPageRefreshAction(id: ObjectIdentifier(model), perform: triggerManualRefresh)
         )
         .task {
             if model.rooms.isEmpty {
                 await model.load(refresh: true)
             }
+        }
+    }
+
+    private func triggerManualRefresh() {
+        refreshCoordinator.trigger {
+            await model.load(refresh: true)
+        }
+    }
+
+    @MainActor
+    private func performManualRefresh() async {
+        await refreshCoordinator.refresh {
+            await model.load(refresh: true)
         }
     }
 }

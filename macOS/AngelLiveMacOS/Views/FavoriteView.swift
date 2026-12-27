@@ -17,6 +17,7 @@ struct FavoriteView: View {
     @State private var isSearching = false
     @State private var contentWidth: CGFloat = 900
     @State private var clockTick = Date()
+    @State private var refreshCoordinator = ManualRefreshCoordinator()
 
     init(isSelected: Bool = true) {
         self.isSelected = isSelected
@@ -62,6 +63,10 @@ struct FavoriteView: View {
                 favoriteContentView()
             }
         }
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .refreshable {
+            await performManualRefresh()
+        }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
@@ -82,7 +87,12 @@ struct FavoriteView: View {
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 MacLiveRoomDensityMenu()
-                FavoriteRefreshButton(viewModel: viewModel, referenceDate: clockTick)
+                FavoriteRefreshButton(
+                    viewModel: viewModel,
+                    referenceDate: clockTick,
+                    isManualRefreshing: refreshCoordinator.isRefreshing,
+                    onRefresh: triggerManualRefresh
+                )
             }
 
             if #available(macOS 26.0, *) {
@@ -129,9 +139,7 @@ struct FavoriteView: View {
         .modifier(
             MacPageRefreshRegistration(
                 isSelected: isSelected,
-                action: MacPageRefreshAction(id: ObjectIdentifier(viewModel)) {
-                    Task { await viewModel.pullToRefresh() }
-                }
+                action: MacPageRefreshAction(id: ObjectIdentifier(viewModel), perform: triggerManualRefresh)
             )
         )
         .task {
@@ -184,15 +192,32 @@ struct FavoriteView: View {
     }
 
     private func startFavoriteSync(force: Bool) {
+        if force {
+            triggerManualRefresh()
+            return
+        }
         Task(priority: .background) {
-            await loadFavorites(force: force)
+            await loadFavorites(force: false)
+        }
+    }
+
+    private func triggerManualRefresh() {
+        refreshCoordinator.trigger {
+            await viewModel.pullToRefresh()
+        }
+    }
+
+    @MainActor
+    private func performManualRefresh() async {
+        await refreshCoordinator.refresh {
+            await viewModel.pullToRefresh()
         }
     }
 
     @MainActor
     private func loadFavorites(force: Bool = false) async {
         if force {
-            await viewModel.pullToRefresh()
+            await performManualRefresh()
         } else if viewModel.shouldSync(reason: .pageAppear) {
             await viewModel.syncWithActor(reason: .pageAppear)
         }
@@ -466,15 +491,20 @@ private enum FavoriteGridElement: Identifiable {
 private struct FavoriteRefreshButton: View {
     let viewModel: AppFavoriteModel
     let referenceDate: Date
-    @State private var isRefreshing = false
-    @State private var rotationAngle: Double = 0
+    let isManualRefreshing: Bool
+    let onRefresh: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isActiveRefreshing: Bool {
+        isManualRefreshing || viewModel.isFavoriteStatusRefreshing
+    }
 
     private var showsStaleDot: Bool {
-        !isRefreshing && viewModel.shouldShowStaleRefreshIndicator(at: referenceDate)
+        !isActiveRefreshing && viewModel.shouldShowStaleRefreshIndicator(at: referenceDate)
     }
 
     private var tooltipText: String {
-        if isRefreshing || viewModel.isFavoriteStatusRefreshing {
+        if isActiveRefreshing {
             return "正在刷新收藏…"
         }
         if showsStaleDot, let relative = viewModel.relativeLastRefreshText(at: referenceDate) {
@@ -484,12 +514,18 @@ private struct FavoriteRefreshButton: View {
     }
 
     var body: some View {
-        Button(action: refreshContent) {
+        Button(action: onRefresh) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "arrow.trianglehead.2.counterclockwise")
                     .font(.body)
                     .frame(width: 16, height: 16)
-                    .rotationEffect(.degrees(rotationAngle))
+                    .rotationEffect(.degrees(isManualRefreshing && !reduceMotion ? 360 : 0))
+                    .animation(
+                        isManualRefreshing && !reduceMotion
+                            ? .linear(duration: 1).repeatForever(autoreverses: false)
+                            : .default,
+                        value: isManualRefreshing
+                    )
 
                 if showsStaleDot {
                     Circle()
@@ -500,27 +536,11 @@ private struct FavoriteRefreshButton: View {
                 }
             }
         }
-        .disabled(isRefreshing || viewModel.isLoading || viewModel.isFavoriteStatusRefreshing)
+        .disabled(isActiveRefreshing || viewModel.isLoading)
         .buttonStyle(.plain)
         .frame(width: 36, height: 36)
         .help(tooltipText)
         .accessibilityLabel("刷新收藏")
-    }
-
-    private func refreshContent() {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-
-        Task {
-            withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
-                rotationAngle = 360
-            }
-            await viewModel.pullToRefresh()
-            withAnimation {
-                rotationAngle = 0
-            }
-            isRefreshing = false
-        }
     }
 }
 

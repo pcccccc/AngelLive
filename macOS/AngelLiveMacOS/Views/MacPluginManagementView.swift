@@ -23,7 +23,7 @@ struct MacPluginManagementView: View {
     @State private var consentHostID = UUID()
     @State private var consentOrigin: MacPluginConsentOrigin?
     @State private var operationTask: Task<Void, Never>?
-    @State private var refreshTask: Task<Void, Never>?
+    @State private var refreshCoordinator = ManualRefreshCoordinator()
     @State private var lastChecked: Date?
     @State private var preparationError: String?
     @State private var pendingPreparationIDs: [String] = []
@@ -96,7 +96,7 @@ struct MacPluginManagementView: View {
         let canOperate = self.canOperate
         let retryUpdateIDs = self.retryUpdateIDs
         let sourceFailures = manager.sourceURLs.filter { manager.health(for: $0).isFailed }
-        let isChecking = manager.isFetchingIndex || manager.isCheckingUpdates
+        let isChecking = manager.isFetchingIndex || manager.isCheckingUpdates || refreshCoordinator.isRefreshing
         let hasTaskFailures = preparationError != nil || manager.errorMessage != nil ||
             !manager.updateBatch.failedPluginIds.isEmpty || !manager.installBatch.failedPluginIds.isEmpty
         let state = PluginManagementSummaryState.resolve(
@@ -130,6 +130,7 @@ struct MacPluginManagementView: View {
                     recentSuccessIDs: recentSuccessIDs,
                     clearSearch: { searchText = "" }, addSource: { showAddSource = true },
                     retrySources: check,
+                    refreshSources: performManualCheck,
                     action: perform, uninstall: { stageUninstall($0, order: visibleIDs) },
                     login: { loginPluginID = $0 }
                 )
@@ -180,7 +181,7 @@ struct MacPluginManagementView: View {
         .interactiveDismissDisabled(consent.isPresenting)
         .focusedSceneValue(\.pluginManagementActions, MacPluginManagementActions(
             canUpdate: canOperate && !updates.isEmpty,
-            canCheck: canOperate && !manager.sourceURLs.isEmpty,
+            canCheck: canOperate && !manager.sourceURLs.isEmpty && !isChecking,
             canAddSource: canOperate, canShowSources: !consent.isPresenting,
             canSearch: !consent.isPresenting,
             canUninstall: canOperate && selectedItem?.installed == true,
@@ -245,7 +246,7 @@ struct MacPluginManagementView: View {
             }
             consent.presentationDidDisappear(consentHostID)
             operationTask?.cancel()
-            refreshTask?.cancel()
+            refreshCoordinator.cancel()
         }
     }
 
@@ -350,14 +351,28 @@ struct MacPluginManagementView: View {
     }
 
     private func check() {
-        guard canOperate else { return }
+        guard canOperate, !manager.sourceURLs.isEmpty else { return }
+        refreshCoordinator.trigger {
+            await executeManualCheck()
+        }
+    }
+
+    @MainActor
+    private func performManualCheck() async {
+        guard canOperate, !manager.sourceURLs.isEmpty else { return }
+        await refreshCoordinator.refresh {
+            await executeManualCheck()
+        }
+    }
+
+    @MainActor
+    private func executeManualCheck() async {
         manager.errorMessage = nil
         preparationError = nil
         pendingPreparationIDs = []
         manager.updateBatch.clearResult()
         manager.installBatch.clearResult()
-        refreshTask?.cancel()
-        refreshTask = Task { await reloadCatalog(force: true); refreshTask = nil }
+        await reloadCatalog(force: true)
     }
 
     private func reloadCatalog(force: Bool = false) async {

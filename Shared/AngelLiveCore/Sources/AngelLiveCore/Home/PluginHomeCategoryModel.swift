@@ -31,30 +31,14 @@ public final class PluginHomeCategoryModel {
     public let route: PluginHomeCategoryRoute
 
     @ObservationIgnored private var page = 1
+    @ObservationIgnored private var activeRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private let fetchRooms: @MainActor (PluginHomeCategoryRoute, Int) async throws -> [LiveModel]
 
-    public init(route: PluginHomeCategoryRoute) {
-        self.route = route
-    }
-
-    public func load(refresh: Bool) async {
-        guard !isLoading else { return }
-        if refresh {
-            page = 1
-            hasMore = true
-            errorMessage = nil
-        } else if !hasMore {
-            return
-        }
-
-        guard let platform = LiveParseJSPlatformManager.platform(forPluginId: route.pluginId) else {
-            errorMessage = "对应内容源已不可用。"
-            return
-        }
-
-        isLoading = true
-        defer { isLoading = false }
-
-        do {
+    public convenience init(route: PluginHomeCategoryRoute) {
+        self.init(route: route) { route, page in
+            guard let platform = LiveParseJSPlatformManager.platform(forPluginId: route.pluginId) else {
+                throw PluginHomeCategoryUnavailableError()
+            }
             let context: [String: Any] = [
                 "category": [
                     "id": route.categoryID,
@@ -64,13 +48,62 @@ public final class PluginHomeCategoryModel {
                     "biz": route.biz ?? ""
                 ]
             ]
-            let fetched = try await LiveParseJSPlatformManager.getRoomList(
+            return try await LiveParseJSPlatformManager.getRoomList(
                 platform: platform,
                 id: route.categoryID,
                 parentId: route.parentID,
                 page: page,
                 context: context
             )
+        }
+    }
+
+    init(
+        route: PluginHomeCategoryRoute,
+        fetchRooms: @escaping @MainActor (PluginHomeCategoryRoute, Int) async throws -> [LiveModel]
+    ) {
+        self.route = route
+        self.fetchRooms = fetchRooms
+    }
+
+    isolated deinit {
+        activeRefreshTask?.cancel()
+    }
+
+    public func load(refresh: Bool) async {
+        if refresh {
+            if let activeRefreshTask {
+                await activeRefreshTask.value
+                return
+            }
+            guard !isLoading else { return }
+            let task = Task { @MainActor [weak self] in
+                defer { self?.activeRefreshTask = nil }
+                await self?.performLoad(refresh: true)
+            }
+            activeRefreshTask = task
+            await task.value
+            return
+        }
+        guard !isLoading, activeRefreshTask == nil else { return }
+        await performLoad(refresh: false)
+    }
+
+    private func performLoad(refresh: Bool) async {
+        guard !isLoading else { return }
+        if refresh {
+            page = 1
+            hasMore = true
+            errorMessage = nil
+        } else if !hasMore {
+            return
+        }
+
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let fetched = try await fetchRooms(route, page)
             try Task.checkCancellation()
             hasMore = !fetched.isEmpty
             if refresh {
@@ -81,6 +114,8 @@ public final class PluginHomeCategoryModel {
             errorMessage = nil
         } catch is CancellationError {
             return
+        } catch is PluginHomeCategoryUnavailableError {
+            errorMessage = "对应内容源已不可用。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -95,3 +130,5 @@ public final class PluginHomeCategoryModel {
         }
     }
 }
+
+private struct PluginHomeCategoryUnavailableError: Error {}

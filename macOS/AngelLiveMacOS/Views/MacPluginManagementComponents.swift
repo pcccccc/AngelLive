@@ -307,6 +307,7 @@ struct MacPluginSidebar: View {
     let clearSearch: () -> Void
     let addSource: () -> Void
     let retrySources: () -> Void
+    let refreshSources: () async -> Void
     let action: (MacManagedPlugin, UUID?) -> Void
     let uninstall: (String) -> Void
     let login: (String) -> Void
@@ -385,6 +386,10 @@ struct MacPluginSidebar: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .refreshable {
+            await refreshSources()
+        }
         .background(.background.secondary)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.3), value: installed.map(\.id))
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.3), value: discovered.map(\.id))
