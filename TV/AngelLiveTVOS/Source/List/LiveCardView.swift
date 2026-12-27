@@ -29,6 +29,8 @@ struct LiveCardView: View {
     var contentRevision: Int = 0
     var cardWidth: CGFloat = TVLayout.gridCardWidth
     var coverHeight: CGFloat = TVLayout.roomCoverHeight(for: TVLayout.gridCardWidth)
+    var usesPoster = false
+    var posterProgress: OnDemandFavoriteProgressSummary?
     var showsPinAction = false
     var homeSelection: (@MainActor () -> Void)? = nil
     var onCoverPresentationChange: (@MainActor (Bool) -> Void)? = nil
@@ -77,12 +79,23 @@ struct LiveCardView: View {
 
     var body: some View {
         if let room = displayedRoom {
-            VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
-                coverSection(currentLiveModel: room)
-                streamerInfoSection(currentLiveModel: room)
+            Group {
+                if usesPoster {
+                    TVPosterCardView(room: room, width: cardWidth, isFocused: isFocused,
+                                     showsSource: liveViewModel.roomListType == .favorite, progress: posterProgress) { artwork in
+                        coverSection(currentLiveModel: room, poster: artwork)
+                            .accessibilityLabel(room.roomTitle)
+                            .accessibilityValue(posterProgress?.displayText ?? "")
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
+                        coverSection(currentLiveModel: room)
+                        streamerInfoSection(currentLiveModel: room)
+                    }
+                    .frame(width: cardWidth)
+                    .frame(minHeight: coverHeight + TVLayout.roomInfoHeight, alignment: .top)
+                }
             }
-            .frame(width: cardWidth)
-            .frame(minHeight: coverHeight + TVLayout.roomInfoHeight, alignment: .top)
             .onChange(of: room) { cancelPlaybackCheck() }
             .onChange(of: room.userId) { cancelPlaybackCheck() }
             .onChange(of: scenePhase) { _, phase in
@@ -130,15 +143,20 @@ struct LiveCardView: View {
 
     // MARK: - 封面区域
     @ViewBuilder
-    private func coverSection(currentLiveModel: LiveModel) -> some View {
+    private func coverSection(currentLiveModel: LiveModel, poster: OnDemandPosterArtwork? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: TVLayout.roomCoverRadius, style: .continuous)
         Button {
             enterDetailRoom(currentLiveModel)
         } label: {
-            coverArtwork(for: currentLiveModel)
-                .overlay(alignment: .top) {
-                    coverBadges(for: currentLiveModel)
+            Group {
+                if let poster {
+                    poster
+                        .frame(width: cardWidth, height: cardWidth / OnDemandListProfile.posterAspectRatio)
+                } else {
+                    coverArtwork(for: currentLiveModel)
+                        .overlay(alignment: .top) { coverBadges(for: currentLiveModel) }
                 }
+            }
                 .overlay {
                     if isCheckingPlayback {
                         ProgressView()
@@ -175,6 +193,7 @@ struct LiveCardView: View {
         .fullScreenCover(isPresented: $isLive, onDismiss: {
             onCoverPresentationChange?(false)
             restoreOnDemandCardFocus()
+            guard !usesPoster else { return }
             let exitedRoom = liveViewModel.roomInfoViewModel?.currentRoom ?? currentLiveModel
             Task { @MainActor in
                 await appViewModel.favoriteViewModel.refreshRoomAfterPlaybackExit(exitedRoom)
@@ -437,7 +456,8 @@ struct LiveCardView: View {
         if historySelection != nil {
             originalLinkQRCodeButton(for: historyOriginalRoom ?? room)
         } else {
-            if liveViewModel.roomListType != .history && room.liveType != .placeholder {
+            if !usesPoster, !PlatformHostBehavior.isOnDemand(room.liveType),
+               liveViewModel.roomListType != .history, room.liveType != .placeholder {
                 Button {
                     Task { @MainActor in
                         let result = await appViewModel.favoriteViewModel.refreshRoom(room)
@@ -630,6 +650,10 @@ struct LiveCardView: View {
             return
         }
 
+        if usesPoster {
+            presentToast(false, title: "当前来源不可用，请检查来源配置")
+            return
+        }
         if PlatformHostBehavior.isPlayableRoom(room, includesOnDemand: true) {
             proceedToPlayer()
             return
@@ -763,7 +787,7 @@ private struct CardFavoriteMenuButton<OriginalLinkButton: View>: View {
                         try await favorites.removeFavoriteRoom(room: room)
                     } else {
                         var favorite = room
-                        if !TVVodRoute.matches(room: room, appViewModel: appViewModel),
+                        if !PlatformHostBehavior.isOnDemand(room.liveType),
                            room.liveState?.isEmpty != false {
                             favorite.liveState = try await ApiManager.getCurrentRoomLiveState(
                                 roomId: room.roomId, userId: room.userId, liveType: room.liveType

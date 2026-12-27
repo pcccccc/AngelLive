@@ -8,7 +8,9 @@ import SharedAssets
 import SwiftUI
 
 struct MacVodWorkDetailView: View {
+    let room: LiveModel
     let model: VodPlaybackModel
+    @Environment(AppFavoriteModel.self) private var favorites
     let isSupported: Bool
     let presentation: MacPlaybackPresentation
     let onClose: @MainActor () -> Void
@@ -112,7 +114,7 @@ struct MacVodWorkDetailView: View {
                             pluginId: detail.pluginID
                         )
                     } actions: {
-                        HStack(spacing: 10) {
+                        let actions = Group {
                             if let episode = model.preferredEpisode {
                                 Button { play(episode) } label: {
                                     actionLabel(detail.playTitle(for: episode, snapshot: model.progressSnapshot, formatTime: macPlayerTime),
@@ -129,7 +131,21 @@ struct MacVodWorkDetailView: View {
                                                      title: "暂无可播放内容")
                                     .fixedSize(horizontal: false, vertical: true)
                             }
+                            OnDemandFavoriteButton(room: room, favorites: favorites) { title, symbol in
+                                actionLabel(title, symbol: symbol)
+                                    .font(Self.actionFont).foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                    .frame(height: Self.actionHeight)
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .macPlayerGlass(in: Capsule())
+                            .overlay { Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75).allowsHitTesting(false) }
                             if sources.count > 1 { sourcePicker }
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) { actions }.fixedSize(horizontal: true, vertical: false)
+                            VStack(alignment: .leading, spacing: 10) { actions }
                         }
                     }
                     if let warning = model.progressWarning {
@@ -166,7 +182,6 @@ struct MacVodWorkDetailView: View {
         .menuStyle(.button)
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
-        .fixedSize()
         .frame(height: Self.actionHeight)
         .macPlayerGlass(in: Capsule())
         .overlay { Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75).allowsHitTesting(false) }

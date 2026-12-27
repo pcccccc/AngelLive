@@ -34,6 +34,10 @@ extension ShortDramaPlayerView {
                         onEnded: { finishPanelDetentDrag($0, metrics: metrics) },
                         onCancelled: { cancelActivePanelDetentDrag(using: metrics) }
                     )
+                if selectedPanel == .episodes {
+                    PlayerWorkFavoriteButton(room: room)
+                        .labelStyle(.titleAndIcon)
+                }
                 Button(action: dismissPanel) {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .bold))

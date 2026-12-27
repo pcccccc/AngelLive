@@ -77,7 +77,10 @@ class RoomListViewController: UIViewController {
     private var displayedErrorSignature: String?
     private var isLoadingMore = false
     private var isLoadingMoreStaticRooms = false
-    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView)
+    private lazy var profile = OnDemandListProfile.profile(for: viewModel.map {
+        PlatformHostBehavior.presentationKind(for: $0.platform.liveType)
+    } ?? .live)
+    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView, usesPosters: profile.kind.usesPosterPresentation)
 
     // MARK: - Initialization
 
@@ -153,6 +156,9 @@ class RoomListViewController: UIViewController {
         view.setNeedsLayout()
         if !usesStaticRooms {
             haloDecoration.isActiveOnScreen = true
+            if profile.kind.usesPosterPresentation {
+                collectionView.reconfigureItems(at: collectionView.indexPathsForVisibleItems)
+            }
             collectionView.preferCategoryNavigationGestures(in: navigationController)
         }
     }
@@ -466,9 +472,9 @@ class RoomListViewController: UIViewController {
     private func platformEmptyContent(isRetrying: Bool) -> some View {
         let direct = viewModel.map { DirectStreamPlatformIdentity.isDirectStream($0.platform.liveType) } ?? false
         return AppEmptyStateView(
-            icon: direct ? .link : .tv, tone: .neutral, surface: .page,
-            title: direct ? "暂无直链" : "暂无直播",
-            message: direct ? "添加直链后，即可在这里播放。" : "换个分类看看，或稍后再试"
+            icon: direct ? .link : (profile.kind.isOnDemand ? .film : .tv), tone: .neutral, surface: .page,
+            title: direct ? "暂无直链" : profile.emptyTitle,
+            message: direct ? "添加直链后，即可在这里播放。" : profile.emptyMessage
         ) {
             Button {
                 guard !isRetrying else { return }
@@ -645,7 +651,9 @@ extension RoomListViewController: UICollectionViewDataSource {
         let room = currentRooms[indexPath.item]
         guard let favoriteModel else { return cell }
         let cardWidth = gridLayout.metrics.itemWidth
-        if let navigationState, let namespace {
+        if let poster = gridLayout.metrics.poster {
+            cell.configurePoster(room, metrics: poster, namespace: namespace)
+        } else if let navigationState, let namespace {
             cell.configure(with: room, favoriteModel: favoriteModel, navigationState: navigationState,
                            namespace: namespace, liveCheckMode: .none, cardWidth: cardWidth)
         } else {
@@ -752,14 +760,17 @@ final class LiveRoomGridLayout {
     private var appliedMetrics: LiveRoomGridMetrics?
     private var appliedCategory: UIContentSizeCategory?
 
-    init(collectionView: UICollectionView) {
+    var usesPosters: Bool
+
+    init(collectionView: UICollectionView, usesPosters: Bool = false) {
         self.collectionView = collectionView
+        self.usesPosters = usesPosters
     }
 
     var metrics: LiveRoomGridMetrics {
         let insets = collectionView.adjustedContentInset
         let width = max(0, collectionView.bounds.width - insets.left - insets.right)
-        return LiveRoomGridMetrics(containerWidth: width, traitCollection: collectionView.traitCollection)
+        return LiveRoomGridMetrics(containerWidth: width, traitCollection: collectionView.traitCollection, usesPosters: usesPosters)
     }
 
     func observeChanges(in view: UIView) {
@@ -768,7 +779,7 @@ final class LiveRoomGridLayout {
         for name in [Notification.Name.platformAppearanceDidChange, UIContentSizeCategory.didChangeNotification] {
             center.addObserver(self, selector: #selector(requestLayout(_:)), name: name, object: nil)
         }
-        collectionView.registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self]) {
+        collectionView.registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self, UITraitPreferredContentSizeCategory.self]) {
             [weak view] (_: UICollectionView, _: UITraitCollection) in
             view?.setNeedsLayout()
         }
@@ -810,6 +821,7 @@ final class LiveRoomGridLayout {
 
 extension LiveRoomGridMetrics {
     func itemSize(compatibleWith traits: UITraitCollection, width: CGFloat? = nil) -> CGSize {
+        if let poster { return poster.itemSize(compatibleWith: traits) }
         let width = width ?? itemWidth
         guard width > 0 else { return .zero }
         return CGSize(width: width, height: AppConstants.AspectRatio.cardHeight(width: width, traitCollection: traits))
@@ -817,6 +829,7 @@ extension LiveRoomGridMetrics {
 
     func skeletonGrid(compatibleWith traits: UITraitCollection) -> RoomListSkeletonGrid {
         RoomListSkeletonGrid(
+            posterCompact: poster?.compact,
             cardSize: itemSize(compatibleWith: traits),
             columns: columns,
             horizontalSpacing: interitemSpacing,

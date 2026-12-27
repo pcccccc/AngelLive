@@ -13,6 +13,7 @@ internal import AVFoundation
 /// Desktop controls follow the existing player; episode resolution is shared with the other hosts.
 struct MacShortDramaPlayerView: View {
     let room: LiveModel
+    @Environment(AppFavoriteModel.self) private var favorites
     let onClose: (@MainActor () -> Void)?
     let onExitFullscreen: (@MainActor () -> Bool)?
     @Environment(\.macPlayerWindowAspectController) private var windowAspectController
@@ -304,7 +305,12 @@ struct MacShortDramaPlayerView: View {
             Spacer(minLength: 0)
             MacPlayerGlassGroup {
                 if let playerLayer { MacPlayerSubtitlesMenu(layer: playerLayer) }
-                settingsMenu
+                if width >= 480 {
+                    OnDemandFavoriteButton(room: room, favorites: favorites) { title, symbol in
+                        macPlayerIcon(symbol).help(title)
+                    }
+                }
+                settingsMenu(includesFavorite: width < 480)
                 Button {
                     guard let playerWindow else { return }
                     isPinned.toggle()
@@ -319,9 +325,14 @@ struct MacShortDramaPlayerView: View {
         .frame(height: MacPlayerChrome.controlSize)
     }
 
-    private var settingsMenu: some View {
+    private func settingsMenu(includesFavorite: Bool) -> some View {
         Menu {
             Section("常用") {
+                if includesFavorite {
+                    OnDemandFavoriteButton(room: room, favorites: favorites) { title, symbol in
+                        Label(title, systemImage: symbol)
+                    }
+                }
                 MacPlayerSleepTimerMenu(deadline: $closeDeadline)
             }
             if airPlayPlayer != nil {

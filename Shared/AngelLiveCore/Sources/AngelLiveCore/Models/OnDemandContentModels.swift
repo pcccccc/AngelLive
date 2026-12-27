@@ -258,6 +258,7 @@ public struct OnDemandListProfile: Equatable, Hashable, Sendable {
             }
             if let userName = Self.normalizedText(room.userName),
                !Self.duplicates(userName, room.roomTitle),
+               !Self.duplicates(userName, platformDisplayName ?? ""),
                !parts.contains(where: { Self.duplicates($0, userName) }) {
                 parts.append(userName)
             }

@@ -132,6 +132,7 @@ struct OnDemandContentClassificationTests {
         )
         #expect(dramaProfile.badgeText(for: dramaRoom) == "全80集")
         #expect(dramaProfile.subtitleText(for: dramaRoom) == "全80集 · 都市 · 反转")
+        #expect(dramaProfile.subtitleText(for: dramaRoom, platformDisplayName: "都市 · 反转") == "全80集")
 
         let vodRoom = makeRoom(
             liveType: LiveType(rawValue: "source-vod")!,
