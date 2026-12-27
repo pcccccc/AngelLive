@@ -234,15 +234,15 @@ struct ContentView: View {
                 Task { await flushPendingWrites() }
             }
             guard hasLoadedTopShelfFavorites, newPhase == .inactive || newPhase == .background else { return }
-            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.liveRoomList)
         }
         .onChange(of: appViewModel.favoriteViewModel.listVersion) { _, _ in
             guard hasLoadedTopShelfFavorites else { return }
-            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.liveRoomList)
         }
         .onChange(of: streamTitles) { _, _ in
             guard hasLoadedTopShelfFavorites else { return }
-            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+            TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.liveRoomList)
         }
         .onChange(of: appViewModel.selection) { _, selection in
             appViewModel.rememberTab(selection)
@@ -277,7 +277,7 @@ struct ContentView: View {
                 TopShelfManager.publish(favorites: cachedFavorites)
             }
         } else {
-            TopShelfManager.publish(favorites: favorites.roomList)
+            TopShelfManager.publish(favorites: favorites.liveRoomList)
         }
 
         let cooldownElapsed = lastTopShelfSyncAt.map {
@@ -290,7 +290,7 @@ struct ContentView: View {
             lastTopShelfSyncAt = Date()
         }
         hasLoadedTopShelfFavorites = true
-        TopShelfManager.publish(favorites: favorites.roomList)
+        TopShelfManager.publish(favorites: favorites.liveRoomList)
     }
 
     private var appTabView: some View {

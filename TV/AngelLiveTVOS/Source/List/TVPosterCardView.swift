@@ -2,6 +2,19 @@ import AngelLiveCore
 import AngelLiveDependencies
 import SwiftUI
 
+extension View {
+    /// 允许首行焦点占用标题下方的间距和两侧安全区，同时挡住向上滚过标题的卡片。
+    @ViewBuilder
+    func tvCardScrollBounds(belowHeader: Bool, topSpacing: CGFloat = 0) -> some View {
+        if belowHeader {
+            padding(.top, topSpacing)
+                .mask { Rectangle().padding(.horizontal, -TVLayout.horizontalSafeArea) }
+        } else {
+            self
+        }
+    }
+}
+
 extension TVPosterLayout {
     static func columns(width: CGFloat) -> [GridItem] {
         Array(repeating: GridItem(.fixed(width), spacing: posterCardSpacing, alignment: .topLeading),

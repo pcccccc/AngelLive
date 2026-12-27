@@ -2,6 +2,11 @@ import AngelLiveCore
 import Kingfisher
 import SwiftUI
 
+private struct PosterProgressRequest: Equatable {
+    let id: String
+    let revision: UInt
+}
+
 /// 网格、骨架和电视焦点卡片共享同一封面与文字行框。宿主只负责封面交互。
 public struct OnDemandPoster<Cover: View>: View {
     private let room: LiveModel?
@@ -36,10 +41,13 @@ public struct OnDemandPoster<Cover: View>: View {
         let summary = showsSource ? progress : localProgress
         let profile = room.map { OnDemandListProfile.profile(forCategory: PlatformHostBehavior.resolvedContentCategory(for: $0)) }
         let badge = room.flatMap { profile?.badgeText(for: $0) }
+        let request = showsSource ? nil : room.map {
+            PosterProgressRequest(id: $0.id, revision: OnDemandProgressLookup.shared.presentationRevision)
+        }
         let subtitle = room.flatMap {
             profile?.subtitleText(for: $0, progressSummary: summary,
                                   platformDisplayName: LiveParseTools.getLivePlatformName($0.liveType),
-                                  includesPlatformName: showsSource)
+                                  includesPlatformName: showsSource, displayedBadge: badge)
         }
         VStack(alignment: .leading, spacing: infoSpacing) {
             cover(OnDemandPosterArtwork(room: room, radius: radius, badge: badge, fraction: summary?.fractionWatched))
@@ -61,10 +69,9 @@ public struct OnDemandPoster<Cover: View>: View {
             .offset(y: focusOffset)
         }
         .accessibilityHidden(room == nil)
-        .task(id: room?.id) {
+        .task(id: request) {
             // 收藏由整页批量加载，平台列表仅查询可见卡片。
             guard let room, !showsSource else { return }
-            localProgress = nil
             let value = await OnDemandProgressLookup.shared.summaryAsync(for: room)
             guard !Task.isCancelled else { return }
             localProgress = value

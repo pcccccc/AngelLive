@@ -579,6 +579,17 @@ struct LiveCardView: View {
     }
 
     private func restoreCardFocus() {
+        if usesPoster, showsPinAction, let externalFocusState {
+            let rooms = liveViewModel.roomList
+            if let currentLiveModel, let target = rooms.firstIndex(of: currentLiveModel) {
+                externalFocusState.wrappedValue = .mainContent(target)
+            } else if !rooms.isEmpty {
+                externalFocusState.wrappedValue = .mainContent(min(index, rooms.count - 1))
+            } else {
+                externalFocusState.wrappedValue = .favoriteKind(.onDemand)
+            }
+            return
+        }
         if let externalFocusState {
             externalFocusState.wrappedValue = focusValue
         } else {
@@ -592,12 +603,12 @@ struct LiveCardView: View {
 
     private func selectBoundFavorite(_ room: LiveModel) {
         let favorites = appViewModel.favoriteViewModel
-        guard showsPinAction else {
+        guard showsPinAction, !usesPoster else {
             liveViewModel.currentRoom = room
             liveViewModel.selectedRoomListIndex = favorites.indexOfFavorite(room, in: liveViewModel.roomList) ?? index
             return
         }
-        let rooms = favorites.roomList
+        let rooms = favorites.liveRoomList
         if !rooms.isTriviallyIdentical(to: liveViewModel.roomList) {
             liveViewModel.roomList = rooms
         }
@@ -685,7 +696,7 @@ struct LiveCardView: View {
                     liveViewModel.searchRequest.updateRoomLiveState(id: room.id, state: state.rawValue)
                 } else {
                     if showsPinAction {
-                        liveViewModel.roomList = appViewModel.favoriteViewModel.roomList
+                        liveViewModel.roomList = appViewModel.favoriteViewModel.liveRoomList
                         liveViewModel.selectedRoomListIndex = target.index
                     }
                     liveViewModel.roomList[target.index] = updatedRoom
@@ -722,7 +733,7 @@ struct LiveCardView: View {
         guard coverIsFocused, appViewModel.selection == tab, !liveViewModel.isSidebarExpanded,
               liveViewModel.displayedCategoryModel === category,
               liveViewModel.currentRoom?.userId == room.userId else { return nil }
-        let rooms = showsPinAction ? appViewModel.favoriteViewModel.roomList : liveViewModel.roomList
+        let rooms = showsPinAction ? appViewModel.favoriteViewModel.liveRoomList : liveViewModel.roomList
         let targetIndex: Int? = showsPinAction
             ? appViewModel.favoriteViewModel.indexOfFavorite(room, in: rooms, preferredIndex: index)
             : liveViewModel.selectedRoomListIndex
@@ -796,7 +807,7 @@ private struct CardFavoriteMenuButton<OriginalLinkButton: View>: View {
                         try await favorites.addFavorite(room: favorite)
                     }
                     presentToast(true, isFavorite ? "取消收藏成功" : "收藏成功")
-                    TopShelfManager.publish(favorites: favorites.roomList)
+                    TopShelfManager.publish(favorites: favorites.liveRoomList)
                 } catch {
                     presentToast(false, FavoriteService.formatErrorCode(error: error))
                 }

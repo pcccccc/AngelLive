@@ -133,6 +133,7 @@ struct OnDemandContentClassificationTests {
         #expect(dramaProfile.badgeText(for: dramaRoom) == "全80集")
         #expect(dramaProfile.subtitleText(for: dramaRoom) == "全80集 · 都市 · 反转")
         #expect(dramaProfile.subtitleText(for: dramaRoom, platformDisplayName: "都市 · 反转") == "全80集")
+        #expect(dramaProfile.subtitleText(for: dramaRoom, displayedBadge: "全80集") == "都市 · 反转")
 
         let vodRoom = makeRoom(
             liveType: LiveType(rawValue: "source-vod")!,
@@ -514,6 +515,13 @@ struct FavoriteRefreshIsolationTests {
         #expect(model.groupedRoomList.flatMap(\.roomList).map(\.roomId) == ["l-1"])
         #expect(model.liveGroupedRoomList.flatMap(\.roomList).map(\.roomId) == ["l-1"])
         #expect(model.availableOnDemandFilters == [.all, .longVideo, .shortDrama])
+        #expect(model.availableOnDemandFilters.map(\.displayTitle) == ["全部", "影视", "短剧"])
+        let page = FavoritePageState()
+        page.segment = .onDemand
+        page.filter = .longVideo
+        await page.refresh(model)
+        #expect(await harness.callCount("l-1") == 0)
+        #expect(page.posters(in: model).map(\.roomId) == ["v-1"])
 
         // Even after uninstalling plugins, existing on-demand favorites keep the switch visible.
         hasOnDemandPlugin.withLock { $0 = false }
@@ -550,6 +558,15 @@ struct FavoriteRefreshIsolationTests {
         #expect(model.onDemandRoomList.count == 2)
         #expect(await harness.callCount("d-1") == 0)
         #expect(await harness.callCount("v-1") == 0)
+
+        try await model.removeFavoriteRoom(room: vodRoom)
+        page.normalize(using: model)
+        #expect(page.segment == .onDemand)
+        #expect(page.filter == .all)
+        #expect(page.posters(in: model).map(\.roomId) == ["d-1"])
+        try await model.removeFavoriteRoom(room: dramaRoom)
+        page.normalize(using: model)
+        #expect(page.segment == .live)
     }
 }
 
@@ -643,6 +660,16 @@ struct OnDemandProgressLookupTests {
         )
 
         let rooms = [vodMovie, dramaUnwatched, vodSeries, dramaInProgress]
+        let revision = lookup.presentationRevision
+        try vodStore.flushIfNeeded(for: seriesKey)
+        try dramaStore.flushIfNeeded(for: dramaKey)
+        #expect(lookup.presentationRevision == revision)
+        try vodStore.flush(for: seriesKey)
+        #expect(lookup.presentationRevision == revision + 1)
+        try dramaStore.flush(for: dramaKey)
+        #expect(lookup.presentationRevision == revision + 2)
+        try await vodStore.flushPendingWrites()
+        try await dramaStore.flushPendingWrites()
         let summaries = await lookup.lookup(for: rooms)
 
         let seriesSummary = try #require(summaries[vodSeries.id])
@@ -709,6 +736,19 @@ struct OnDemandProgressLookupTests {
             progressByRoomID: summaries
         )
         #expect(searched.map(\.roomId) == ["work-series"])
+
+        let page = FavoritePageState(lookup: lookup)
+        page.segment = .onDemand
+        await page.reloadProgress(model)
+        #expect(page.posters(in: model).map(\.id) == byRecent.map(\.id))
+        #expect(page.posters(in: model, searchText: "星海").map(\.roomId) == ["work-series"])
+        var pinned = dramaUnwatched
+        pinned.pinnedAt = t3
+        model.roomList = rooms.map { $0.id == pinned.id ? pinned : $0 }
+        #expect(page.posters(in: model, prioritizePinned: true).map(\.roomId) ==
+                ["drama-2", "drama-1", "work-series", "work-movie"])
+        page.sortOrder = .favoriteOrder
+        #expect(page.posters(in: model).map(\.id) == rooms.map(\.id))
     }
 }
 

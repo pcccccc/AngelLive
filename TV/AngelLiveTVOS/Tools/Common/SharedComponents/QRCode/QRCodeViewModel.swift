@@ -266,7 +266,7 @@ final class QRCodeViewModel: SyncManagerDelegate {
         }
 
         if added + removed > 0, appViewModel.pluginAvailability.hasAvailablePlugins {
-            TopShelfManager.publish(favorites: favorite.roomList)
+            TopShelfManager.publish(favorites: favorite.liveRoomList)
         }
         if canContinue(), !favorite.roomList.isEmpty, !incoming.isEmpty || removed > 0 {
             currentTaskState = .syncFavorite

@@ -329,7 +329,7 @@ private extension TVHomeView {
     }
 
     var favoriteRail: TVHomeRailData? {
-        let rooms = Array(appViewModel.favoriteViewModel.roomList.prefix(10))
+        let rooms = Array(appViewModel.favoriteViewModel.liveRoomList.prefix(10))
         guard !rooms.isEmpty else { return nil }
         return TVHomeRailData(
             id: "favorites",

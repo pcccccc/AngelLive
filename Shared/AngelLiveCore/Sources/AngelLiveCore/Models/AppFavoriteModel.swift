@@ -1430,6 +1430,14 @@ public final class AppFavoriteModel {
     }
 
     @MainActor
+    public func syncOnDemandFavorites() async {
+        guard favoriteICloudSyncEnabled else { return }
+        // 与直播共用成员对账任务。点播刷新无需探测任何直播状态。
+        if cloudMembershipTask == nil { beginCloudMembershipSync(force: true) }
+        await cloudMembershipTask?.value
+    }
+
+    @MainActor
     private func performManualFavoriteRefresh() async {
         let local = await localStore.load()
         let members = roomList.isEmpty ? local : roomList

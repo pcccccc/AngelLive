@@ -24,7 +24,7 @@ struct HomeFavoriteSection: View {
     let onSelect: (LiveModel) -> Void
 
     var body: some View {
-        let rooms = favoriteModel.roomList.prefix(10)
+        let rooms = favoriteModel.liveRoomList.prefix(10)
         if !rooms.isEmpty {
             HomeRoomSection(
                 title: "我的收藏",

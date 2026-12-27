@@ -514,7 +514,7 @@ struct LiveDetailPlayerView: View {
     ) -> LiveModel? {
         RoomSwitchCandidates.adjacentRoom(
             direction, for: selectedRoomSource, currentRoom: room,
-            favorites: favoriteModel.roomList,
+            favorites: favoriteModel.liveRoomList,
             history: selectedRoomSource == .history
                 ? RoomSwitcherListContent.historyRooms(historyModel.watchList, preserving: switcherHistoryRooms) : [],
             category: category.rooms,

@@ -17,7 +17,8 @@ enum TopShelfManager {
 
     /// Capture the order on the main actor. During a write only the latest list waits.
     static func publish(favorites: [LiveModel]) {
-        pending = favorites
+        // 冷启动可能直接传入本地快照，尚未经过 AppFavoriteModel 的分段投影。
+        pending = favorites.filter { PlatformHostBehavior.resolvedContentCategory(for: $0) == .live }
         guard !isPublishing else { return }
         isPublishing = true
         Task(priority: .utility) {

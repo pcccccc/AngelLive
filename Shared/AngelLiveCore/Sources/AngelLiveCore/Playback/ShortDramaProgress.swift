@@ -137,6 +137,7 @@ public final class ShortDramaProgressStore {
     public enum StorageError: Error { case invalidSnapshot }
     public var historyEntries: [ShortDramaHistoryEntry] { storage.historyEntries }
     public var historyRevision: UInt { storage.historyRevision }
+    private(set) var explicitFlushRevision: UInt = 0
     /// The snapshot used by the most recently completed history refresh.
     public private(set) var latestHistoryClassification = ShortDramaHistoryClassification(pluginIDs: [:])
     public var historyWarning: String? {
@@ -337,6 +338,7 @@ public final class ShortDramaProgressStore {
 
     public func flush(for key: ShortDramaProgressKey) throws {
         try storage.flush(key, now: .now)
+        explicitFlushRevision &+= 1
     }
 
     public func flushIfNeeded(for key: ShortDramaProgressKey, now: Date = .now) throws {

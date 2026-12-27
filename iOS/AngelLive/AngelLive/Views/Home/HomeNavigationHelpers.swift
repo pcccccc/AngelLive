@@ -138,7 +138,7 @@ struct HomeAfterFavoritesPadding: ViewModifier {
     let whenEmpty: CGFloat
 
     func body(content: Content) -> some View {
-        content.padding(.top, favoriteModel.favoriteKeys.isEmpty ? whenEmpty : 0)
+        content.padding(.top, favoriteModel.liveRoomList.isEmpty ? whenEmpty : 0)
     }
 }
 

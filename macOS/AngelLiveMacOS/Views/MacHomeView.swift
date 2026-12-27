@@ -71,11 +71,11 @@ struct MacHomeView: View {
                 LazyVStack(alignment: .leading, spacing: 36) {
                     hero(contentWidth: contentWidth)
 
-                    if !favoriteModel.roomList.isEmpty {
+                    if !favoriteModel.liveRoomList.isEmpty {
                         MacHomeRoomRail(
                             title: "我的收藏",
                             subtitle: favoriteModel.isFavoriteStatusRefreshing ? "状态更新中" : nil,
-                            rooms: Array(favoriteModel.roomList.prefix(10)),
+                            rooms: Array(favoriteModel.liveRoomList.prefix(10)),
                             trailingTitle: "全部",
                             trailingAction: onShowFavorites,
                             openMode: .favorite
@@ -94,7 +94,7 @@ struct MacHomeView: View {
                     if model.hasLoaded,
                        model.bannerEntries.isEmpty,
                        model.sectionEntries.isEmpty,
-                       favoriteModel.roomList.isEmpty {
+                       favoriteModel.liveRoomList.isEmpty {
                         ErrorView.empty(
                             title: "暂无首页推荐",
                             message: "已安装的内容源暂未返回推荐内容，请稍后刷新。",

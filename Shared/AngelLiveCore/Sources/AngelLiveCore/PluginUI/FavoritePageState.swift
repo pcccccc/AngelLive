@@ -1,0 +1,148 @@
+import Observation
+import SwiftUI
+
+/// 每个收藏页独立持有筛选状态。成员与直播刷新仍由 AppFavoriteModel 管理。
+@MainActor @Observable
+public final class FavoritePageState {
+    public var segment: FavoriteContentSegment = .live
+    public var filter: OnDemandFavoriteFilter = .all
+    public var sortOrder: OnDemandFavoriteSortOrder = .recentlyWatched
+    public private(set) var progressByRoomID: [String: OnDemandFavoriteProgressSummary] = [:]
+    @ObservationIgnored private var requestID = 0
+    private let lookup: OnDemandProgressLookup
+    fileprivate var progressRevision: UInt { lookup.presentationRevision }
+
+    public init(lookup: OnDemandProgressLookup = .shared) {
+        self.lookup = lookup
+    }
+
+    public func normalize(using favorites: AppFavoriteModel) {
+        if !favorites.shouldShowFavoriteCategorySwitch { segment = .live }
+        if !favorites.availableOnDemandFilters.contains(filter) { filter = .all }
+    }
+
+    public func posters(in favorites: AppFavoriteModel, searchText: String = "", prioritizePinned: Bool = false) -> [LiveModel] {
+        let rooms = favorites.onDemandFavorites(filter: filter, searchText: searchText,
+                                                 sortOrder: sortOrder, progressByRoomID: progressByRoomID)
+        guard prioritizePinned else { return rooms }
+        // 稳定排序保留未置顶作品的最近观看或收藏顺序。
+        return rooms.sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
+    }
+
+    public func reloadProgress(_ favorites: AppFavoriteModel) async {
+        guard segment == .onDemand else { return }
+        requestID &+= 1
+        let requested = requestID
+        let summaries = await lookup.lookup(for: favorites.onDemandRoomList)
+        guard !Task.isCancelled, requestID == requested, segment == .onDemand else { return }
+        if progressByRoomID != summaries { progressByRoomID = summaries }
+    }
+
+    public func refresh(_ favorites: AppFavoriteModel) async {
+        if segment == .live {
+            await favorites.pullToRefresh()
+        } else {
+            await favorites.syncOnDemandFavorites()
+            await reloadProgress(favorites)
+        }
+    }
+}
+
+private struct FavoriteProgressRequest: Equatable {
+    let ids: [String]
+    let revision: UInt
+}
+
+public extension View {
+    /// 作品成员或观看进度变化时批量读取快照，不跟随直播轮询重读磁盘。
+    func favoritePageUpdates(_ page: FavoritePageState, favorites: AppFavoriteModel,
+                             isActive: Bool = true) -> some View {
+        let request = isActive && page.segment == .onDemand
+            ? FavoriteProgressRequest(ids: favorites.onDemandRoomList.map(\.id), revision: page.progressRevision)
+            : nil
+        return self
+            .onChange(of: favorites.shouldShowFavoriteCategorySwitch, initial: true) { _, _ in
+                page.normalize(using: favorites)
+            }
+            .onChange(of: favorites.availableOnDemandFilters) { _, _ in
+                page.normalize(using: favorites)
+            }
+            .task(id: request) {
+                guard request != nil else { return }
+                await page.reloadProgress(favorites)
+            }
+    }
+}
+
+#if !os(tvOS)
+public struct FavoriteCategoryControls: View {
+    @Bindable private var page: FavoritePageState
+    private let favorites: AppFavoriteModel
+
+    public init(page: FavoritePageState, favorites: AppFavoriteModel) {
+        self.page = page
+        self.favorites = favorites
+    }
+
+    public var body: some View {
+        if favorites.shouldShowFavoriteCategorySwitch {
+            VStack(spacing: 8) {
+                Picker("收藏类型", selection: $page.segment) {
+                    ForEach(FavoriteContentSegment.allCases) { segment in
+                        Text(segment.displayTitle).tag(segment)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if page.segment == .onDemand, !favorites.onDemandRoomList.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            filters
+                            Spacer(minLength: 0)
+                            sortMenu
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            ScrollView(.horizontal) { filters }.scrollIndicators(.hidden)
+                            sortMenu
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder private var filters: some View {
+        let options = favorites.availableOnDemandFilters
+        if options.count > 1 {
+            HStack(spacing: 6) {
+                ForEach(options) { option in
+                    let selected = page.filter == option
+                    Button(option.displayTitle) { page.filter = option }
+                        .fontWeight(selected ? .semibold : .regular)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .tint(selected ? Color.accentColor : Color.secondary)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .fixedSize()
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("排序", selection: $page.sortOrder) {
+                ForEach(OnDemandFavoriteSortOrder.allCases) { order in
+                    Text(order.displayTitle).tag(order)
+                }
+            }
+        } label: {
+            Label(page.sortOrder.displayTitle, systemImage: "arrow.up.arrow.down")
+                .labelStyle(.titleAndIcon)
+        }
+        .fixedSize()
+    }
+}
+#endif

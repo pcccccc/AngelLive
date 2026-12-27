@@ -119,7 +119,7 @@ struct RoomPlayerView: View {
                             .accessibilityHidden(true)
                         MacRoomSwitcherPanel(
                             currentRoom: viewModel.currentRoom,
-                            favorites: favoriteModel.roomList,
+                            favorites: favoriteModel.liveRoomList,
                             history: historyModel.watchList,
                             category: categoryRooms,
                             switchingRoom: switchingRoom,

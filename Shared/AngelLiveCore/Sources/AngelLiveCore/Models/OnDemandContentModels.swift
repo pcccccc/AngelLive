@@ -103,7 +103,7 @@ public enum OnDemandFavoriteFilter: String, CaseIterable, Identifiable, Codable,
     public var displayTitle: String {
         switch self {
         case .all: "全部"
-        case .longVideo: "长视频"
+        case .longVideo: "影视"
         case .shortDrama: "短剧"
         }
     }
@@ -244,7 +244,8 @@ public struct OnDemandListProfile: Equatable, Hashable, Sendable {
         for room: LiveModel,
         progressSummary: OnDemandFavoriteProgressSummary? = nil,
         platformDisplayName: String? = nil,
-        includesPlatformName: Bool = false
+        includesPlatformName: Bool = false,
+        displayedBadge: String? = nil
     ) -> String? {
         var parts: [String] = []
         if let progressText = Self.normalizedText(progressSummary?.displayText) {
@@ -253,11 +254,13 @@ public struct OnDemandListProfile: Equatable, Hashable, Sendable {
             if isLongVideo, let year = Self.normalizedText(room.year) {
                 parts.append(year)
             }
-            if isShortDrama, let episodeSummary = Self.normalizedText(room.episodeSummary) {
+            if isShortDrama, let episodeSummary = Self.normalizedText(room.episodeSummary),
+               !Self.duplicates(episodeSummary, displayedBadge ?? "") {
                 parts.append(episodeSummary)
             }
             if let userName = Self.normalizedText(room.userName),
                !Self.duplicates(userName, room.roomTitle),
+               !Self.duplicates(userName, displayedBadge ?? ""),
                !Self.duplicates(userName, platformDisplayName ?? ""),
                !parts.contains(where: { Self.duplicates($0, userName) }) {
                 parts.append(userName)

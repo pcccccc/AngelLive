@@ -47,6 +47,11 @@ public struct OnDemandProgressLookup {
 
     public static let shared = OnDemandProgressLookup()
 
+    /// 换集、暂停和退出播放时刷新仍在屏幕上的海报。周期采样和定时写盘不触发列表重排。
+    public var presentationRevision: UInt {
+        vodStore.explicitFlushRevision &+ shortDramaStore.explicitFlushRevision
+    }
+
     public init(
         vodStore: VodProgressStore = .shared,
         shortDramaStore: ShortDramaProgressStore = .shared,

@@ -30,7 +30,10 @@ class FavoriteListViewController: UIViewController {
 
     // MARK: - Properties
 
-    private var viewModel: AppFavoriteModel
+    private let viewModel: AppFavoriteModel
+    private let page: FavoritePageState
+    private let usesPosters: Bool
+    private var posterProgress: [String: OnDemandFavoriteProgressSummary] = [:]
     private var filteredSections: [FavoriteLiveSectionModel] = []
     private var searchText: String = ""
     private enum StateView: Equatable {
@@ -77,13 +80,15 @@ class FavoriteListViewController: UIViewController {
     private var skeletonHostingController: UIHostingController<FavoriteSkeletonView>?
     private var errorHostingController: UIHostingController<AnyView>?
     private var emptyHostingController: UIHostingController<AnyView>?
-    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView)
+    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView, usesPosters: usesPosters)
     private weak var navigationScrollOwner: UIViewController?
 
     // MARK: - Initialization
 
-    init(viewModel: AppFavoriteModel, navigationState: LiveRoomNavigationState, namespace: Namespace.ID) {
+    init(viewModel: AppFavoriteModel, page: FavoritePageState, navigationState: LiveRoomNavigationState, namespace: Namespace.ID) {
         self.viewModel = viewModel
+        self.page = page
+        self.usesPosters = page.segment == .onDemand
         self.navigationState = navigationState
         self.namespace = namespace
         super.init(nibName: nil, bundle: nil)
@@ -117,8 +122,10 @@ class FavoriteListViewController: UIViewController {
             owner.setContentScrollView(collectionView, for: .top)
             navigationScrollOwner = owner
         }
-        startHeaderClockTimer()
-        refreshVisibleSectionHeaders()
+        if !usesPosters {
+            startHeaderClockTimer()
+            refreshVisibleSectionHeaders()
+        }
         haloDecoration.isActiveOnScreen = true
     }
 
@@ -234,7 +241,7 @@ class FavoriteListViewController: UIViewController {
                     onRefreshAll: { [weak self] in
                         guard let self else { return }
                         Task { @MainActor in
-                            await self.viewModel.pullToRefresh()
+                            await self.page.refresh(self.viewModel)
                             self.refreshVisibleSectionHeaders()
                         }
                     }
@@ -254,19 +261,20 @@ class FavoriteListViewController: UIViewController {
     private func createCompositionalLayout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
             guard let self else { return nil }
-            let isLive = self.isLiveSection(at: sectionIndex)
+            let usesGrid = self.usesPosters || self.isLiveSection(at: sectionIndex)
             let metrics = LiveRoomGridMetrics(
                 containerWidth: environment.container.effectiveContentSize.width,
-                traitCollection: environment.traitCollection
+                traitCollection: environment.traitCollection,
+                usesPosters: self.usesPosters
             )
-            let width = metrics.favoriteItemWidth(compatibleWith: environment.traitCollection, horizontalRail: !isLive)
+            let width = metrics.favoriteItemWidth(compatibleWith: environment.traitCollection, horizontalRail: !usesGrid)
             let size = metrics.itemSize(compatibleWith: environment.traitCollection, width: width)
             guard size.width > 0 else { return nil }
 
             let itemSize = NSCollectionLayoutSize(widthDimension: .absolute(size.width), heightDimension: .absolute(size.height))
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let group: NSCollectionLayoutGroup
-            if isLive {
+            if usesGrid {
                 let rowSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(size.height))
                 group = .horizontal(layoutSize: rowSize, repeatingSubitem: item, count: metrics.columns)
                 group.interItemSpacing = .fixed(metrics.interitemSpacing)
@@ -275,12 +283,13 @@ class FavoriteListViewController: UIViewController {
             }
 
             let section = NSCollectionLayoutSection(group: group)
-            if !isLive { section.orthogonalScrollingBehavior = .continuous }
-            section.interGroupSpacing = isLive ? metrics.lineSpacing : metrics.interitemSpacing
+            if !usesGrid { section.orthogonalScrollingBehavior = .continuous }
+            section.interGroupSpacing = usesGrid ? metrics.lineSpacing : metrics.interitemSpacing
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: FavoriteSectionLayout.topInset, leading: metrics.horizontalPadding,
+                top: self.usesPosters ? 20 : FavoriteSectionLayout.topInset, leading: metrics.horizontalPadding,
                 bottom: FavoriteSectionLayout.bottomInset, trailing: metrics.horizontalPadding
             )
+            if self.usesPosters { return section }
             let headerSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1),
                 heightDimension: .absolute(FavoriteSectionLayout.headerHeight)
@@ -303,8 +312,26 @@ class FavoriteListViewController: UIViewController {
         updateFilteredSections()
     }
 
+    func updatePosters(searchText: String) {
+        self.searchText = searchText
+        let rooms = page.posters(in: viewModel, searchText: searchText)
+        let previous = filteredSections.first?.roomList ?? []
+        if !previous.matchesRoomListContent(rooms) || posterProgress != page.progressByRoomID {
+            var section = FavoriteLiveSectionModel()
+            section.roomList = rooms
+            filteredSections = rooms.isEmpty ? [] : [section]
+            posterProgress = page.progressByRoomID
+            collectionView.reloadData()
+        }
+        updateStateViewsOnly()
+    }
+
     private func updateFilteredSections() {
-        let sections = viewModel.groupedRoomList.map { section in
+        if usesPosters {
+            updatePosters(searchText: searchText)
+            return
+        }
+        let sections = viewModel.liveGroupedRoomList.map { section in
             var current = section
             current.roomList = section.roomList.refreshingDirectStreamTitles()
             return current
@@ -425,22 +452,24 @@ class FavoriteListViewController: UIViewController {
         let emptyView = AnyView(
             AppEmptyStateView(
                 icon: .heart, tone: .accent, surface: .page,
-                title: "暂无收藏",
-                message: "在其他页面添加喜欢的直播间后，会显示在这里。"
+                title: usesPosters ? "暂无影视与短剧收藏" : "暂无收藏",
+                message: usesPosters ? "收藏喜欢的影片或短剧后，会显示在这里。" : "在其他页面添加喜欢的直播间后，会显示在这里。"
             )
         )
         showStateView(emptyView, storeIn: &emptyHostingController)
+        emptyHostingController?.view.isUserInteractionEnabled = false
     }
 
     private func showSearchEmptyView() {
         let emptyView = AnyView(
             AppEmptyStateView(
-                icon: .user, tone: .neutral, surface: .page,
-                title: "未找到相关主播",
-                message: "换个关键词试试，或者直接搜索房间号和分享链接。"
+                icon: usesPosters ? .heart : .user, tone: .neutral, surface: .page,
+                title: usesPosters ? "未找到相关作品" : "未找到相关主播",
+                message: usesPosters ? "换个片名或剧名试试。" : "换个关键词试试，或者直接搜索房间号和分享链接。"
             )
         )
         showStateView(emptyView, storeIn: &emptyHostingController)
+        emptyHostingController?.view.isUserInteractionEnabled = false
     }
 
     private func showStateView(_ view: AnyView, storeIn controller: inout UIHostingController<AnyView>?) {
@@ -479,7 +508,7 @@ class FavoriteListViewController: UIViewController {
                     guard let self else { return }
                     self.haloDecoration.notifyRefreshFinished(
                         outcome: outcome,
-                        hasNewlyLiveRooms: self.viewModel.hasNewlyLiveRoomsFromLastRefresh
+                        hasNewlyLiveRooms: !self.usesPosters && self.viewModel.hasNewlyLiveRoomsFromLastRefresh
                     )
                 },
                 operation: { [weak self] in
@@ -535,6 +564,12 @@ extension FavoriteListViewController: UICollectionViewDataSource {
             return cell
         }
         let room = rooms[indexPath.item]
+        if let poster = gridLayout.metrics.poster {
+            cell.configurePoster(room, metrics: poster, namespace: namespace,
+                                 showsSource: true, progress: posterProgress[room.id])
+            cell.attachHostingController(to: self)
+            return cell
+        }
         let cardWidth = gridLayout.metrics.favoriteItemWidth(
             compatibleWith: collectionView.traitCollection,
             horizontalRail: !isLiveSection(at: indexPath.section)
@@ -573,6 +608,15 @@ extension FavoriteListViewController: UICollectionViewDelegate {
         let rooms = sections[indexPath.section].roomList
         guard indexPath.item < rooms.count else { return }
         let room = rooms[indexPath.item]
+        if usesPosters {
+            guard PlatformHostBehavior.isOnDemand(room.liveType) else {
+                let menu = RoomOriginalLinkMenu(displayScale: collectionView.traitCollection.displayScale)
+                toastPresenter?(menu.toast(.circleAlert, message: "当前来源不可用，请检查来源配置"))
+                return
+            }
+            navigationState.navigate(to: room)
+            return
+        }
         // mode = .local:用本地 liveState 判断
         // liveState 为 nil 或非 close 视为在播
         let isLive: Bool = {
@@ -635,6 +679,7 @@ extension FavoriteListViewController: UICollectionViewDelegate {
                     }
                 }
             }
+            if self?.usesPosters == true { return [unfavorite] }
             return menu.addingDirectStreamActions(to: [refreshStatus, unfavorite], for: room, presenter: self, toast: self?.toastPresenter)
         }
     }
@@ -844,15 +889,19 @@ struct FavoriteSkeletonView: View {
     let traits: UITraitCollection
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: FavoriteSectionLayout.bottomInset) {
-                skeletonSection(horizontalRail: false)
-                skeletonSection(horizontalRail: true)
+        if metrics.poster != nil {
+            metrics.skeletonGrid(compatibleWith: traits)
+        } else {
+            ScrollView {
+                VStack(spacing: FavoriteSectionLayout.bottomInset) {
+                    skeletonSection(horizontalRail: false)
+                    skeletonSection(horizontalRail: true)
+                }
             }
+            .safeShimmering()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("正在加载")
         }
-        .safeShimmering()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在加载")
     }
 
     @ViewBuilder

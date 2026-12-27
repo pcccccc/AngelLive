@@ -130,6 +130,7 @@ public final class VodProgressStore {
     private let storage: PlaybackProgressStorage<VodProgressSnapshot>
     public var historyEntries: [VodHistoryEntry] { storage.historyEntries }
     public var historyRevision: UInt { storage.historyRevision }
+    private(set) var explicitFlushRevision: UInt = 0
     public var historyWarning: String? {
         if !storage.writeFailures.isEmpty { return "部分影视历史暂时无法保存" }
         return storage.historyReadFailed ? "部分影视历史暂时无法读取" : nil
@@ -190,6 +191,7 @@ public final class VodProgressStore {
 
     public func flush(for key: VodProgressKey) throws {
         try storage.flush(key, now: .now)
+        explicitFlushRevision &+= 1
     }
 
     public func flushIfNeeded(for key: VodProgressKey, now: Date = .now) throws {

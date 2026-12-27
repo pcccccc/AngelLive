@@ -50,10 +50,17 @@ struct FavoriteMainView: View {
     @State private var refreshCycle = 0
     @State private var clockTick = Date()
     // 卡片是全屏页的呈现者，播放中取消收藏或刷新分组时保留原卡片，关闭后再展示最新列表。
-    @State private var coveredRooms: [LiveModel]?
+    @State private var coveredList: (segment: FavoriteContentSegment, rooms: [LiveModel])?
+    @State private var page = FavoritePageState()
+    @FocusState private var focus: FocusableField?
+
+    private var coveredRooms: [LiveModel]? { coveredList?.rooms }
+    private var usesPosters: Bool { (coveredList?.segment ?? page.segment) == .onDemand }
 
     private var favorites: AppFavoriteModel { appViewModel.favoriteViewModel }
-    private var displayedRooms: [LiveModel] { streamTitles.applying(to: favorites.roomList) }
+    private var displayedRooms: [LiveModel] {
+        usesPosters ? page.posters(in: favorites, prioritizePinned: true) : streamTitles.applying(to: favorites.liveRoomList)
+    }
 
     private var groupsByPlatform: Bool {
         AngelLiveFavoriteStyle(
@@ -91,21 +98,31 @@ struct FavoriteMainView: View {
     }
 
     var body: some View {
-        let sections = favoriteSections
+        let sections = usesPosters ? [] : favoriteSections
+        let posters = usesPosters ? (coveredRooms ?? displayedRooms) : []
+        let showsSwitcher = favorites.shouldShowFavoriteCategorySwitch || (coveredRooms != nil && usesPosters)
         GeometryReader { geometry in
             let available = geometry.size.width - 2 * TVLayout.horizontalSafeArea
             let width = TVLayout.roomCardWidth(in: available)
             VStack(alignment: .leading, spacing: 0) {
-                if sections.isEmpty {
-                    emptyFavorites
-                } else {
-                    favoriteList(sections, width: width)
+                if showsSwitcher {
+                    typeSwitcher(firstIndex: usesPosters ? posters.indices.first : sections.first?.items.first?.index)
                 }
+                Group {
+                    if !posters.isEmpty {
+                        posterList(posters, width: TVPosterLayout.cardWidth(in: available))
+                    } else if sections.isEmpty {
+                        emptyFavorites
+                    } else {
+                        favoriteList(sections, width: width)
+                    }
+                }
+                .tvCardScrollBounds(belowHeader: showsSwitcher, topSpacing: 36)
             }
             .overlay(alignment: .top) {
                 // 远离列表顶部时也提供按键反馈。短请求沿用现有圆环的最短显示时间。
                 TVFavoriteRefreshIndicator(
-                    isRefreshing: isManualRefreshRunning || favorites.isFavoriteStatusRefreshing,
+                    isRefreshing: isManualRefreshRunning || (!usesPosters && favorites.isFavoriteStatusRefreshing),
                     refreshCycle: refreshCycle
                 )
             }
@@ -115,11 +132,23 @@ struct FavoriteMainView: View {
         .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
         .background { TVCanvasBackground() }
         .tvRoomCardFeedback(liveViewModel)
+        .favoritePageUpdates(page, favorites: favorites)
+        .onChange(of: displayedRooms.map(\.id)) { oldIDs, newIDs in
+            guard coveredRooms == nil else { return }
+            liveViewModel.roomList = displayedRooms
+            // 海报续播或置顶引起重排时，焦点跟随原作品。
+            if usesPosters, case .mainContent(let index) = focus,
+               oldIDs.indices.contains(index), let target = newIDs.firstIndex(of: oldIDs[index]) {
+                focus = .mainContent(target)
+            }
+        }
         .onChange(of: favorites.listVersion) { _, _ in
+            guard coveredRooms == nil else { return }
             // 慢请求在前台预算结束后仍会回写，播放列表也要跟随这些增量结果。
             liveViewModel.roomList = displayedRooms
         }
         .onChange(of: streamTitles) { _, _ in
+            guard !usesPosters, coveredRooms == nil else { return }
             titleRevision &+= 1
             liveViewModel.roomList = displayedRooms
         }
@@ -154,8 +183,8 @@ struct FavoriteMainView: View {
                 getViewStateAndFavoriteList(reason: .pageAppear)
             }
         }
-        .task(id: isVisible) {
-            guard isVisible else { return }
+        .task(id: isVisible && !usesPosters) {
+            guard isVisible, !usesPosters else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 guard !Task.isCancelled else { break }
@@ -168,12 +197,95 @@ struct FavoriteMainView: View {
         }
     }
 
+    private func typeSwitcher(firstIndex: Int?) -> some View {
+        HStack(spacing: 30) {
+            ForEach(FavoriteContentSegment.allCases) { segment in
+                Button {
+                    page.segment = segment
+                    liveViewModel.currentRoom = nil
+                    focus = .favoriteKind(segment)
+                } label: {
+                    Label(segment.displayTitle, systemImage: segment == .live ? "tv" : "film")
+                        .font(TVTypography.cardTitle)
+                        .fontWeight(page.segment == segment ? .semibold : .regular)
+                }
+                .focused($focus, equals: .favoriteKind(segment))
+                .accessibilityAddTraits(page.segment == segment ? .isSelected : [])
+                .accessibilityIdentifier("favorites.kind.\(segment.id)")
+            }
+            Spacer(minLength: 0)
+            if usesPosters, favorites.availableOnDemandFilters.count > 1 {
+                ForEach(favorites.availableOnDemandFilters) { option in
+                    Button {
+                        page.filter = option
+                        liveViewModel.currentRoom = nil
+                        focus = .favoriteFilter(option)
+                    } label: {
+                        Text(option.displayTitle)
+                            .font(TVTypography.cardTitle)
+                            .fontWeight(page.filter == option ? .semibold : .regular)
+                    }
+                    .focused($focus, equals: .favoriteFilter(option))
+                    .accessibilityAddTraits(page.filter == option ? .isSelected : [])
+                    .accessibilityIdentifier("favorites.filter.\(option.id)")
+                }
+            }
+        }
+        .buttonBorderShape(.capsule)
+        .focusSection()
+        .onMoveCommand { direction in
+            guard direction == .down, let firstIndex else { return }
+            focus = .mainContent(firstIndex)
+        }
+    }
+
+    private func posterList(_ rooms: [LiveModel], width: CGFloat) -> some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                syncStatusBar(cardWidth: width)
+                LazyVGrid(columns: TVPosterLayout.columns(width: width),
+                          alignment: .leading, spacing: TVPosterLayout.posterRowSpacing) {
+                    ForEach(Array(rooms.enumerated()), id: \.element.id) { index, room in
+                        LiveCardView(
+                            index: index,
+                            externalFocusState: $focus,
+                            currentLiveModel: room,
+                            contentRevision: favorites.listVersion,
+                            cardWidth: width,
+                            coverHeight: width / OnDemandListProfile.posterAspectRatio,
+                            usesPoster: true,
+                            posterProgress: page.progressByRoomID[room.id],
+                            showsPinAction: true,
+                            onCoverPresentationChange: coverChanged
+                        )
+                        .accessibilityElement(children: .combine)
+                        .accessibilityActions {
+                            FavoritePinButton(favorites: favorites, room: room)
+                        }
+                    }
+                }
+                .focusSection()
+            }
+            .padding(.bottom, TVLayout.verticalSafeArea)
+        }
+        .scrollClipDisabled()
+    }
+
+    private func coverChanged(_ presented: Bool) {
+        if presented {
+            coveredList = (page.segment, displayedRooms)
+        } else {
+            coveredList = nil
+            liveViewModel.roomList = displayedRooms
+        }
+    }
+
     private func favoriteList(_ sections: [FavoriteSection], width: CGFloat) -> some View {
         let spacing = TVLayout.gridCardSpacing
         let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: TVLayout.gridColumns)
         return ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
-                if !favorites.roomList.isEmpty {
+                if !favorites.liveRoomList.isEmpty {
                     syncStatusBar(cardWidth: width)
                 }
                 LazyVStack(alignment: .leading, spacing: spacing) {
@@ -231,14 +343,13 @@ struct FavoriteMainView: View {
         return ForEach(section.items) { item in
             LiveCardView(
                 index: item.index,
+                externalFocusState: $focus,
                 currentLiveModel: item.room,
                 contentRevision: favorites.listVersion &+ titleRevision,
                 cardWidth: width,
                 coverHeight: coverHeight,
                 showsPinAction: true,
-                onCoverPresentationChange: { presented in
-                    coveredRooms = presented ? displayedRooms : nil
-                },
+                onCoverPresentationChange: coverChanged,
                 showsPlatformBadge: !groupsByPlatform
             )
             .frame(width: width)
@@ -260,7 +371,7 @@ struct FavoriteMainView: View {
             return favorites.roomList.isEmpty ? "收藏同步失败" : "收藏同步失败，仍可浏览本机收藏"
         }
         if favorites.isLoading { return "正在读取收藏…" }
-        if favorites.isFavoriteStatusRefreshing { return "正在刷新直播状态…" }
+        if !usesPosters, favorites.isFavoriteStatusRefreshing { return "正在刷新直播状态…" }
         if favorites.favoriteICloudSyncEnabled && favorites.isCloudSyncing { return "正在同步收藏…" }
         return nil
     }
@@ -298,7 +409,7 @@ struct FavoriteMainView: View {
     private var emptyFavorites: some View {
         let hasError = favorites.shouldShowBlockingCloudError
         let hasSource = appViewModel.capabilities.hasAnyPlayableSource
-        let guidance = hasSource ? "观看时添加收藏，就能在这里快速找到喜欢的内容。" : "前往「平台」添加直播流链接、M3U 播放列表或订阅源。"
+        let guidance = usesPosters ? "收藏喜欢的影片或短剧后，会显示在这里。" : hasSource ? "观看时添加收藏，就能在这里快速找到喜欢的内容。" : "前往「平台」添加直播流链接、M3U 播放列表或订阅源。"
         let message = hasError ? cloudErrorExplanation : (syncMessage ?? guidance)
         return AppEmptyStateView(
             icon: hasError ? .cloud : .star,
@@ -355,9 +466,11 @@ struct FavoriteMainView: View {
         }
         Task { @MainActor in
             if manual {
-                await favorites.pullToRefresh()
+                await page.refresh(favorites)
                 isManualRefreshRunning = false
                 clockTick = Date()
+            } else if usesPosters {
+                await page.reloadProgress(favorites)
             } else {
                 await favorites.syncWithActor(reason: reason)
                 clockTick = Date()
@@ -379,7 +492,8 @@ struct FavoritePinButton: View {
                 await favorites.setFavoritePinned(!pinned, for: room)
             }
         } label: {
-            Label(pinned ? "取消置顶" : "置顶主播", systemImage: pinned ? "pin.slash" : "pin")
+            let title = PlatformHostBehavior.resolvedContentCategory(for: room).isOnDemand ? "置顶" : "置顶主播"
+            Label(pinned ? "取消置顶" : title, systemImage: pinned ? "pin.slash" : "pin")
         }
     }
 }

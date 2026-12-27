@@ -14,6 +14,8 @@ enum FocusableField: Hashable {
     case historyClear
     case historyKind(TVHistoryKind)
     case historyContent(String)
+    case favoriteKind(FavoriteContentSegment)
+    case favoriteFilter(OnDemandFavoriteFilter)
     case leftFavorite(Int, Int)
     case platformInfo
     case platformSearch
@@ -517,6 +519,7 @@ struct ListMainView: View {
                             .padding(.bottom, TVLayout.verticalSafeArea)
                     }
                     .scrollClipDisabled(posters)
+                    .tvCardScrollBounds(belowHeader: posters)
                     .id(liveViewModel.displayedCategoryModel.map(ObjectIdentifier.init))
                     .focusSection()
                 }
