@@ -175,8 +175,10 @@ struct FavoriteView: View {
             title: "暂无收藏",
             message: "在“全部配置”中打开来源，收藏喜欢的内容后，就能在这里找到。",
             symbolName: "star",
-            tint: .secondary
+            tint: .secondary,
+            showsBackground: false
         )
+        .containerRelativeFrame([.horizontal, .vertical])
     }
 
     @ViewBuilder
@@ -185,10 +187,12 @@ struct FavoriteView: View {
             title: "收藏同步不可用",
             message: viewModel.cloudKitStateString,
             showRetry: true,
+            showsBackground: false,
             onRetry: {
                 startFavoriteSync(force: true)
             }
         )
+        .containerRelativeFrame([.horizontal, .vertical])
     }
 
     private func startFavoriteSync(force: Bool) {
@@ -264,8 +268,10 @@ struct FavoriteView: View {
                 title: "未找到相关主播",
                 message: "试试其他关键词，或者清空搜索看看全部收藏内容。",
                 symbolName: "magnifyingglass",
-                tint: .secondary
+                tint: .secondary,
+                showsBackground: false
             )
+            .containerRelativeFrame([.horizontal, .vertical])
         } else {
             let layout = gridLayout
             let elements = layout.elements(for: displayList)

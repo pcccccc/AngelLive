@@ -335,7 +335,8 @@ struct SearchView: View {
                 title: isShareSearch ? "解析分享链接或口令" : "搜索内容",
                 message: searchEmptyMessage,
                 symbolName: isShareSearch ? "link" : "magnifyingglass.circle",
-                tint: .secondary
+                tint: .secondary,
+                showsBackground: false
             )
         } else {
             ScrollView {
@@ -427,7 +428,8 @@ struct SearchView: View {
             title: isShareSearch ? "未找到直播间" : "暂无搜索结果",
             message: searchNoResultsMessage,
             symbolName: "magnifyingglass",
-            tint: .secondary
+            tint: .secondary,
+            showsBackground: false
         )
     }
 
@@ -515,6 +517,7 @@ struct SearchView: View {
             curlCommand: error.liveParseCurl,
             showRetry: true,
             showLoginButton: error.showsLoginAction,
+            showsBackground: false,
             onRetry: { performSearch() },
             onLogin: error.showsLoginAction ? {
                 authenticationRecoveryRequest = AuthenticationRecoveryRequest(

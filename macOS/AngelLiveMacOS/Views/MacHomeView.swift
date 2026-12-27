@@ -104,9 +104,14 @@ struct MacHomeView: View {
                             title: "暂无首页推荐",
                             message: "已安装的内容源暂未返回推荐内容，请稍后刷新。",
                             symbolName: "rectangle.stack",
-                            tint: .secondary
+                            tint: .secondary,
+                            showsBackground: false
                         )
-                        .frame(minHeight: 320)
+                        .frame(
+                            minHeight: model.failedPluginNames.isEmpty
+                                ? max(320, geometry.size.height - 88)
+                                : 320
+                        )
                     }
 
                     if !model.failedPluginNames.isEmpty {
