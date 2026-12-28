@@ -85,12 +85,14 @@ struct PosterGridMetricsTests {
         }
     }
 
-    @Test("收藏筛选按视觉边缘计算间距，热区至少 44pt")
+    @Test("收藏分类标题和标识顺序稳定，短底线与二级筛选按视觉边缘留白")
     func favoriteHeader() {
+        #expect(FavoriteContentSegment.allCases.map(\.id) == ["live", "onDemand"])
+        #expect(FavoriteContentSegment.allCases.map(\.displayTitle) == ["直播", "影视与短剧"])
         typealias Header = FavoritePosterHeaderMetrics
         let outset = (Header.hitHeight - Header.filterHeight) / 2
-        #expect(Header.hitHeight >= 44)
-        #expect(Header.segmentSpacing + outset == 12)
+        #expect(Header.hitHeight == 44)
+        #expect(Header.segmentSpacing + outset == 10)
         #expect(Header.gridTopInset + outset == 15)
     }
 

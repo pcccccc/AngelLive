@@ -56,7 +56,15 @@ struct FavoriteView: View {
     /// 收藏列表主体(UIKit 集合视图包装 + 安全区域/大标题处理),iOS 17/18/26 共用。
     private var favoriteList: some View {
         VStack(spacing: 0) {
-            FavoriteCategoryControls(page: page, favorites: viewModel)
+            if viewModel.shouldShowFavoriteCategorySwitch {
+                VStack(spacing: FavoritePosterHeaderMetrics.segmentSpacing) {
+                    FavoriteCategorySwitcher(page: page)
+                        .frame(height: FavoritePosterHeaderMetrics.hitHeight)
+                    FavoriteOnDemandControls(page: page, favorites: viewModel)
+                        .padding(.horizontal, AppConstants.Spacing.lg)
+                }
+                .padding(.bottom, page.segment == .onDemand ? 0 : AppConstants.Spacing.sm)
+            }
             FavoriteListViewControllerWrapper(
                 page: page,
                 searchText: searchText,

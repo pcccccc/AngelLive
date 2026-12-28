@@ -79,10 +79,12 @@ public enum FavoritePosterHeaderMetrics {
     public static let filterHeight: CGFloat = 34
     public static let hitHeight: CGFloat = 44
     private static let hitInset = (hitHeight - filterHeight) / 2
-    public static let segmentSpacing: CGFloat = 12 - hitInset
+    // 一级分类条底边到胶囊 10pt，短底线还内缩 2pt。
+    public static let segmentSpacing: CGFloat = 10 - hitInset
     public static let gridTopInset: CGFloat = 15 - hitInset
 }
 
+#if os(macOS)
 public struct FavoriteCategoryControls: View {
     @Bindable private var page: FavoritePageState
     private let favorites: AppFavoriteModel
@@ -94,7 +96,7 @@ public struct FavoriteCategoryControls: View {
 
     public var body: some View {
         if favorites.shouldShowFavoriteCategorySwitch {
-            VStack(spacing: segmentSpacing) {
+            VStack(spacing: 8) {
                 Picker("收藏类型", selection: $page.segment) {
                     ForEach(FavoriteContentSegment.allCases) { segment in
                         Text(segment.displayTitle).tag(segment)
@@ -102,36 +104,39 @@ public struct FavoriteCategoryControls: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                if page.segment == .onDemand, !favorites.onDemandRoomList.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            filters
-                            Spacer(minLength: 0)
-                            sortMenu
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            ScrollView(.horizontal) { filters }.scrollIndicators(.hidden)
-                            sortMenu
-                        }
-                    }
-                }
+                FavoriteOnDemandControls(page: page, favorites: favorites)
             }
             .padding(.horizontal)
-            #if os(iOS)
-            // 大标题本身已留出下沿空白，二级筛选的触控区也包含上下各 5pt。
-            .padding(.bottom, page.segment == .onDemand ? 0 : 8)
-            #else
             .padding(.vertical, 8)
-            #endif
         }
     }
+}
+#endif
 
-    private var segmentSpacing: CGFloat {
-        #if os(iOS)
-        FavoritePosterHeaderMetrics.segmentSpacing
-        #else
-        8
-        #endif
+/// 一级切换由各端提供，影视筛选和排序共用同一份页面状态。
+public struct FavoriteOnDemandControls: View {
+    @Bindable private var page: FavoritePageState
+    private let favorites: AppFavoriteModel
+
+    public init(page: FavoritePageState, favorites: AppFavoriteModel) {
+        self.page = page
+        self.favorites = favorites
+    }
+
+    public var body: some View {
+        if page.segment == .onDemand, !favorites.onDemandRoomList.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    filters
+                    Spacer(minLength: 0)
+                    sortMenu
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    ScrollView(.horizontal) { filters }.scrollIndicators(.hidden)
+                    sortMenu
+                }
+            }
+        }
     }
 
     @ViewBuilder private var filters: some View {
