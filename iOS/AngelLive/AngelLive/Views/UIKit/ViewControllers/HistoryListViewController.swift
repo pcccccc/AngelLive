@@ -179,6 +179,7 @@ final class HistoryContentListViewController: UIViewController {
 
     private lazy var collectionView: UICollectionView = {
         let cv = UICollectionView(frame: .zero, collectionViewLayout: RoomListFlowLayout())
+        cv.contentInsetAdjustmentBehavior = .automatic
         AppNavigationStyle.configure(cv)
         cv.backgroundColor = .clear
         cv.delegate = self

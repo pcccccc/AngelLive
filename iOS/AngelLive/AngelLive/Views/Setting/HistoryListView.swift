@@ -139,6 +139,7 @@ struct HistoryListView: View {
         )
         // JX caches children by index. Rebuild only when the tab identities change.
         .id(capabilities)
+        .ignoresSafeArea(.container, edges: .bottom)
         .onChange(of: capabilities, initial: true) { _, next in
             showClearAlert = false
             selectedType = next.historySelection(selectedType)

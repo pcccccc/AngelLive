@@ -67,7 +67,6 @@ struct FavoriteView: View {
                 }
                 // 大标题下方已预留原生页边距，扣除分栏文字上方的半行留白。
                 .padding(.top, -(MainCategoryStyle.height - CategoryBarMetrics.titleSize) / 2)
-                .padding(.bottom, page.segment == .onDemand ? 0 : FavoritePosterHeaderMetrics.liveHeaderInset)
             }
             FavoriteListViewControllerWrapper(
                 page: page,

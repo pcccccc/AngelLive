@@ -62,6 +62,42 @@ public enum CategoryBarMetrics {
     public static let indicatorHeight: CGFloat = 3.5
     public static let indicatorOffset: CGFloat = 2
     public static let gridTopInset: CGFloat = 14 - indicatorOffset
+    /// 滚到末尾时，安全区以外额外保留的内容间距。
+    public static let gridBottomInset: CGFloat = 20
+
+    public static func showsIndicator(itemCount: Int) -> Bool { itemCount > 1 }
+}
+
+/// iOS 直播网格、横滑卡片和骨架共用。首页的多行标题由 SwiftUI 自然测高。
+public enum LiveRoomCardMetrics {
+    public static let infoSpacing: CGFloat = 8
+    public static let metadataSpacing: CGFloat = 2
+    public static let avatarSize: CGFloat = 32
+    public static let titleSize: CGFloat = 14
+
+    public static func height(coverHeight: CGFloat, titleLineHeight: CGFloat,
+                              subtitleLineHeight: CGFloat, compact: Bool) -> CGFloat {
+        let textHeight = ceil(titleLineHeight) + metadataSpacing + ceil(subtitleLineHeight)
+        return ceil(coverHeight + infoSpacing + max(compact ? 0 : avatarSize, textHeight))
+    }
+}
+
+/// iOS 搜索页按可见边缘计距，平台菜单的点击区域同时提供上下留白。
+public enum SearchResultMetrics {
+    public static let platformHitHeight: CGFloat = 44
+    public static let posterRadius: CGFloat = 14
+    public static let liveRowSpacing: CGFloat = 16
+    public static let sectionSpacing: CGFloat = 26
+
+    public static func contentTopInset(belowPlatform: Bool, labelSize: CGFloat) -> CGFloat {
+        let labelInset = belowPlatform ? max(0, (platformHitHeight - labelSize) / 2) : 0
+        return max(0, 14 - labelInset)
+    }
+
+    public static func platformTopInset(belowPicker: Bool, labelSize: CGFloat) -> CGFloat {
+        // 系统搜索框下沿已带约 10pt 留白。插入类型选择器时从选择器底部重新计距。
+        contentTopInset(belowPlatform: true, labelSize: labelSize) - (belowPicker ? 0 : 10)
+    }
 }
 
 public extension PlatformGridDensity {

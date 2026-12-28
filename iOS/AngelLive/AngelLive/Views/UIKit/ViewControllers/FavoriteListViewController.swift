@@ -13,7 +13,7 @@ import AngelLiveDependencies
 
 private enum FavoriteSectionLayout {
     static let headerHeight = FavoritePosterHeaderMetrics.liveHeaderHeight
-    // 44pt 分组头已在 20pt 正文下保留 12pt。
+    // 标题与卡片之间的留白已计入分组头。
     static let topInset: CGFloat = 0
     static let bottomInset: CGFloat = 24
 }
@@ -211,7 +211,6 @@ class FavoriteListViewController: UIViewController {
         let section = filteredSections[sectionIndex]
         let isFirstSection = sectionIndex == 0
         let relativeText = isFirstSection ? viewModel.relativeLastRefreshText() : nil
-        let isStale = isFirstSection && viewModel.isFavoriteDataStale()
         if groupsByPlatform {
             let pluginId = pluginIdentifier(for: section)
             let isRefreshingPlugin = viewModel.refreshingPluginIds.contains(pluginId)
@@ -220,7 +219,6 @@ class FavoriteListViewController: UIViewController {
                 count: section.roomList.count,
                 trailingMode: .platformRefresh(
                     relativeText: relativeText,
-                    isStale: isStale,
                     isRefreshing: isRefreshingPlugin,
                     onRefreshPlatform: { [weak self] in
                         guard let self else { return }
@@ -237,7 +235,7 @@ class FavoriteListViewController: UIViewController {
                 count: section.roomList.count,
                 trailingMode: .relativeTime(
                     text: relativeText,
-                    isStale: isStale,
+                    isStale: viewModel.isFavoriteDataStale(),
                     isRefreshing: viewModel.isFavoriteStatusRefreshing,
                     onRefreshAll: { [weak self] in
                         guard let self else { return }
@@ -412,7 +410,8 @@ class FavoriteListViewController: UIViewController {
     }
 
     private func showSkeletonView() {
-        let skeletonView = FavoriteSkeletonView(metrics: gridLayout.metrics, traits: collectionView.traitCollection)
+        let skeletonView = FavoriteSkeletonView(metrics: gridLayout.metrics, traits: collectionView.traitCollection,
+                                               groupsByPlatform: groupsByPlatform)
         if let skeletonHostingController {
             skeletonHostingController.rootView = skeletonView
             return
@@ -691,42 +690,33 @@ extension FavoriteListViewController: UICollectionViewDelegate {
 
 class FavoriteSectionHeaderView: UICollectionReusableView {
     static let reuseIdentifier = "FavoriteSectionHeaderView"
+    private typealias Metrics = FavoritePosterHeaderMetrics
 
     enum TrailingMode {
         case none
         case relativeTime(text: String, isStale: Bool, isRefreshing: Bool, onRefreshAll: () -> Void)
-        case platformRefresh(relativeText: String?, isStale: Bool, isRefreshing: Bool, onRefreshPlatform: () -> Void)
+        case platformRefresh(relativeText: String?, isRefreshing: Bool, onRefreshPlatform: () -> Void)
     }
 
-    private let indicatorView: UIView = {
+    private let statusDot: UIView = {
         let view = UIView()
-        view.layer.cornerRadius = 2
+        view.layer.cornerRadius = Metrics.liveDotDiameter / 2
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
     }()
 
     private let titleLabel: UILabel = {
         let label = UILabel()
-        label.font = .systemFont(ofSize: 20, weight: .bold)
+        label.font = .systemFont(ofSize: Metrics.liveTitleSize, weight: .semibold)
         label.textColor = .label
-        label.translatesAutoresizingMaskIntoConstraints = false
+        label.accessibilityTraits.insert(.header)
         return label
-    }()
-
-    private let countContainerView: UIView = {
-        let view = UIView()
-        view.backgroundColor = UIColor.systemGray5
-        view.layer.cornerRadius = 10
-        view.layer.masksToBounds = true
-        view.translatesAutoresizingMaskIntoConstraints = false
-        return view
     }()
 
     private let countLabel: UILabel = {
         let label = UILabel()
-        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        label.font = .monospacedDigitSystemFont(ofSize: Metrics.liveCountSize, weight: .medium)
         label.textColor = .secondaryLabel
-        label.textAlignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
         return label
     }()
@@ -735,28 +725,30 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
         let stack = UIStackView()
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 8
+        stack.spacing = Metrics.liveSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         return stack
     }()
 
     private let relativeTimeLabel: UILabel = {
         let label = UILabel()
-        label.font = .systemFont(ofSize: 13, weight: .regular)
-        label.textColor = .secondaryLabel
+        label.font = .systemFont(ofSize: Metrics.liveTimeSize, weight: .regular)
+        label.textColor = .tertiaryLabel
         label.isHidden = true
         return label
     }()
 
     private lazy var trailingActionButton: UIButton = {
         var configuration = UIButton.Configuration.plain()
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 0)
+        configuration.baseForegroundColor = .tertiaryLabel
+        configuration.contentInsets = .zero
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
-            outgoing.font = .systemFont(ofSize: 13, weight: .medium)
+            outgoing.font = .systemFont(ofSize: Metrics.liveTimeSize, weight: .regular)
             return outgoing
         }
         let button = UIButton(configuration: configuration)
+        button.contentHorizontalAlignment = .trailing
         button.isHidden = true
         button.addTarget(self, action: #selector(handleTrailingAction), for: .touchUpInside)
         return button
@@ -789,37 +781,36 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
     }
 
     private func setupUI() {
-        addSubview(indicatorView)
-        addSubview(titleLabel)
-        addSubview(countContainerView)
-        countContainerView.addSubview(countLabel)
+        let titleStack = UIStackView(arrangedSubviews: [statusDot, titleLabel])
+        titleStack.alignment = .center
+        titleStack.spacing = Metrics.liveSpacing
+        titleStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleStack)
+        addSubview(countLabel)
         addSubview(trailingStack)
         trailingStack.addArrangedSubview(relativeTimeLabel)
         trailingStack.addArrangedSubview(trailingActionButton)
         trailingStack.addArrangedSubview(trailingSpinner)
 
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        trailingStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // UIStackView 会给隐藏的子视图添加零宽约束。
+        let dotWidth = statusDot.widthAnchor.constraint(equalToConstant: Metrics.liveDotDiameter)
+        let buttonWidth = trailingActionButton.widthAnchor.constraint(greaterThanOrEqualToConstant: Metrics.hitHeight)
+        dotWidth.priority = .defaultHigh
+        buttonWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            indicatorView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            indicatorView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            indicatorView.widthAnchor.constraint(equalToConstant: 4),
-            indicatorView.heightAnchor.constraint(equalToConstant: 18),
-
-            titleLabel.leadingAnchor.constraint(equalTo: indicatorView.trailingAnchor, constant: 8),
-            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            countContainerView.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
-            countContainerView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            countContainerView.heightAnchor.constraint(equalToConstant: 20),
-            countContainerView.widthAnchor.constraint(greaterThanOrEqualToConstant: 28),
-
-            countLabel.leadingAnchor.constraint(equalTo: countContainerView.leadingAnchor, constant: 8),
-            countLabel.trailingAnchor.constraint(equalTo: countContainerView.trailingAnchor, constant: -8),
-            countLabel.centerYAnchor.constraint(equalTo: countContainerView.centerYAnchor),
-
-            trailingStack.leadingAnchor.constraint(greaterThanOrEqualTo: countContainerView.trailingAnchor, constant: 8),
+            dotWidth,
+            statusDot.heightAnchor.constraint(equalToConstant: Metrics.liveDotDiameter),
+            titleStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            titleStack.topAnchor.constraint(equalTo: topAnchor, constant: Metrics.liveHeaderTop),
+            titleStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Metrics.liveHeaderBottom),
+            countLabel.leadingAnchor.constraint(equalTo: titleStack.trailingAnchor, constant: Metrics.liveSpacing),
+            countLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+            buttonWidth,
+            trailingActionButton.heightAnchor.constraint(equalToConstant: Metrics.hitHeight),
+            trailingStack.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: Metrics.liveSpacing),
             trailingStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             trailingStack.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
@@ -833,9 +824,7 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
         titleLabel.text = title
         countLabel.text = "\(count)"
 
-        // 颜色指示器：正在直播为绿色，其他为灰色
-        let isLive = title == "正在直播"
-        indicatorView.backgroundColor = isLive ? .systemGreen : .systemGray
+        statusDot.backgroundColor = title == "正在直播" ? .systemGreen : .tertiaryLabel
 
         trailingAction = nil
         relativeTimeLabel.isHidden = true
@@ -844,29 +833,27 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
 
         switch trailingMode {
         case .none:
-            break
+            statusDot.isHidden = false
         case let .relativeTime(text, isStale, isRefreshing, onRefreshAll):
+            statusDot.isHidden = false
             if isRefreshing {
                 relativeTimeLabel.text = "刷新中"
-                relativeTimeLabel.textColor = .secondaryLabel
                 relativeTimeLabel.isHidden = false
             } else if isStale {
                 trailingAction = onRefreshAll
                 var configuration = trailingActionButton.configuration ?? .plain()
                 configuration.title = "\(text) ↻"
-                configuration.baseForegroundColor = UIColor(AppConstants.Colors.accent)
                 trailingActionButton.configuration = configuration
                 trailingActionButton.accessibilityLabel = "上次刷新 \(text)，轻点刷新收藏"
                 trailingActionButton.isHidden = false
             } else {
                 relativeTimeLabel.text = text
-                relativeTimeLabel.textColor = .secondaryLabel
                 relativeTimeLabel.isHidden = false
             }
-        case let .platformRefresh(relativeText, isStale, isRefreshing, onRefreshPlatform):
+        case let .platformRefresh(relativeText, isRefreshing, onRefreshPlatform):
+            statusDot.isHidden = true
             if let relativeText {
                 relativeTimeLabel.text = relativeText
-                relativeTimeLabel.textColor = isStale ? UIColor(AppConstants.Colors.accent) : .secondaryLabel
                 relativeTimeLabel.isHidden = false
             }
             if isRefreshing {
@@ -875,7 +862,6 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
                 trailingAction = onRefreshPlatform
                 var configuration = trailingActionButton.configuration ?? .plain()
                 configuration.title = "刷新本平台"
-                configuration.baseForegroundColor = UIColor(AppConstants.Colors.accent)
                 trailingActionButton.configuration = configuration
                 trailingActionButton.accessibilityLabel = "刷新\(title)"
                 trailingActionButton.isHidden = false
@@ -889,6 +875,7 @@ class FavoriteSectionHeaderView: UICollectionReusableView {
 struct FavoriteSkeletonView: View {
     let metrics: LiveRoomGridMetrics
     let traits: UITraitCollection
+    let groupsByPlatform: Bool
 
     var body: some View {
         if let poster = metrics.poster {
@@ -900,7 +887,7 @@ struct FavoriteSkeletonView: View {
         } else {
             ScrollView {
                 VStack(spacing: FavoriteSectionLayout.bottomInset) {
-                    skeletonSection(horizontalRail: false)
+                    skeletonSection(horizontalRail: groupsByPlatform)
                     skeletonSection(horizontalRail: true)
                 }
             }
@@ -916,17 +903,22 @@ struct FavoriteSkeletonView: View {
         let size = metrics.itemSize(compatibleWith: traits, width: width)
         if size.width > 0 {
             VStack(alignment: .leading, spacing: FavoriteSectionLayout.topInset) {
-                HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.gray.opacity(0.3))
-                        .frame(width: 4, height: 18)
+                HStack(spacing: FavoritePosterHeaderMetrics.liveSpacing) {
+                    if !groupsByPlatform {
+                        Circle()
+                            .fill(Color.gray.opacity(0.3))
+                            .frame(width: FavoritePosterHeaderMetrics.liveDotDiameter,
+                                   height: FavoritePosterHeaderMetrics.liveDotDiameter)
+                    }
                     RoundedRectangle(cornerRadius: 4)
                         .fill(Color.gray.opacity(0.3))
-                        .frame(width: 80, height: 20)
-                    Capsule()
+                        .frame(width: 60, height: FavoritePosterHeaderMetrics.liveTitleSize)
+                    RoundedRectangle(cornerRadius: 2)
                         .fill(Color.gray.opacity(0.2))
-                        .frame(width: 28, height: 20)
+                        .frame(width: 10, height: FavoritePosterHeaderMetrics.liveCountSize)
                 }
+                .padding(.top, FavoritePosterHeaderMetrics.liveHeaderTop)
+                .padding(.bottom, FavoritePosterHeaderMetrics.liveHeaderBottom)
                 .frame(height: FavoriteSectionLayout.headerHeight)
                 .padding(.horizontal, metrics.horizontalPadding)
 

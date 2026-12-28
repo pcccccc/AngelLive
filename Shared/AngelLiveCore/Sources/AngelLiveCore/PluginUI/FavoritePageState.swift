@@ -81,9 +81,18 @@ public enum FavoritePosterHeaderMetrics {
     private static let hitInset = (hitHeight - filterHeight) / 2
     public static let segmentSpacing = CategoryBarMetrics.gridTopInset - hitInset
     public static let gridTopInset: CGFloat = 14 - hitInset
-    public static let liveHeaderHeight: CGFloat = 44
-    // 分组头居中的 20pt 标题和计数胶囊各自上下已留 12pt。
-    public static let liveHeaderInset: CGFloat = 16 - CategoryBarMetrics.indicatorOffset - (liveHeaderHeight - 20) / 2
+    public static let sortIconSize: CGFloat = 12
+    public static let sortSpacing: CGFloat = 4
+    public static let sortTitleSize: CGFloat = 14
+    public static let liveDotDiameter: CGFloat = 6
+    public static let liveSpacing: CGFloat = 6
+    public static let liveTitleSize: CGFloat = 15
+    public static let liveCountSize: CGFloat = 14
+    public static let liveTimeSize: CGFloat = 13
+    // 分组头自身包含上下留白，右侧刷新按钮使用整行高度。
+    public static let liveHeaderHeight = hitHeight
+    public static let liveHeaderTop: CGFloat = 16 - CategoryBarMetrics.indicatorOffset
+    public static let liveHeaderBottom: CGFloat = 12
 }
 
 #if os(macOS)
@@ -136,6 +145,9 @@ public struct FavoriteOnDemandControls: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ScrollView(.horizontal) { filters }.scrollIndicators(.hidden)
                     sortMenu
+                        #if os(iOS)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        #endif
                 }
             }
         }
@@ -183,13 +195,21 @@ public struct FavoriteOnDemandControls: View {
                 }
             }
         } label: {
+            #if os(iOS)
+            HStack(spacing: FavoritePosterHeaderMetrics.sortSpacing) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: FavoritePosterHeaderMetrics.sortIconSize, weight: .semibold))
+                    .accessibilityHidden(true)
+                Text(page.sortOrder.displayTitle)
+                    .font(.system(size: FavoritePosterHeaderMetrics.sortTitleSize, weight: .medium))
+            }
+            .foregroundStyle(Color.accentColor)
+            .frame(minHeight: FavoritePosterHeaderMetrics.hitHeight, alignment: .trailing)
+            .contentShape(.rect)
+            #else
             Label(page.sortOrder.displayTitle, systemImage: "arrow.up.arrow.down")
                 .labelStyle(.titleAndIcon)
-                #if os(iOS)
-                .foregroundStyle(.tint)
-                .frame(minHeight: FavoritePosterHeaderMetrics.hitHeight)
-                .contentShape(.rect)
-                #endif
+            #endif
         }
         #if os(iOS)
         .buttonStyle(.plain)

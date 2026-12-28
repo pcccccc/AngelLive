@@ -92,6 +92,12 @@ struct LiveRoomDensityToolbarMenu: View {
 }
 
 extension AppConstants.AspectRatio {
+    static func cardTitleFont(compact: Bool, dynamicTypeSize: DynamicTypeSize) -> Font {
+        if compact { return .caption.weight(.semibold) }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return Font(cardTitleFont(compatibleWith: traits))
+    }
+
     static func cardHeight(width: CGFloat, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
         return cardHeight(width: width, traitCollection: traits)
@@ -112,6 +118,15 @@ struct LiveRoomCard: View {
     enum Presentation {
         case standard
         case home
+
+        func usesCompactLayout(width: CGFloat) -> Bool {
+            self == .standard && width < AppConstants.AspectRatio.compactCardWidthThreshold
+        }
+
+        func titleFont(compact: Bool, dynamicTypeSize: DynamicTypeSize) -> Font {
+            if self == .home { return .subheadline.bold() }
+            return AppConstants.AspectRatio.cardTitleFont(compact: compact, dynamicTypeSize: dynamicTypeSize)
+        }
     }
 
     let room: LiveModel
@@ -158,8 +173,7 @@ struct LiveRoomCard: View {
     }
 
     private var isCompactLayout: Bool {
-        presentation == .standard
-            && (referenceWidth ?? width ?? 200) < AppConstants.AspectRatio.compactCardWidthThreshold
+        presentation.usesCompactLayout(width: referenceWidth ?? width ?? 200)
     }
 
     private var cardShape: RoundedRectangle {
@@ -327,23 +341,20 @@ struct LiveRoomCard: View {
 
     @ViewBuilder
     private var cardContent: some View {
+        let content = VStack(alignment: .leading, spacing: LiveRoomCardMetrics.infoSpacing) {
+            cardCover
+            roomInfo
+        }
         if presentation == .home {
-            VStack {
-                cardCover
-                roomInfo
-            }
-            .frame(width: width, alignment: .topLeading)
+            content.frame(width: width, alignment: .topLeading)
         } else {
-            VStack(alignment: .leading, spacing: isCompactLayout ? 6 : 8) {
-                cardCover
-                roomInfo
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .frame(
-                width: width,
-                height: width.map { AppConstants.AspectRatio.cardHeight(width: $0, dynamicTypeSize: dynamicTypeSize) },
-                alignment: .topLeading
-            )
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(
+                    width: width,
+                    height: width.map { AppConstants.AspectRatio.cardHeight(width: $0, dynamicTypeSize: dynamicTypeSize) },
+                    alignment: .topLeading
+                )
         }
     }
 
@@ -376,14 +387,14 @@ struct LiveRoomCard: View {
     }
 
     private var roomInfo: some View {
-        HStack(alignment: presentation == .home ? .top : .center, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             if !isCompactLayout {
                 avatarView
-                    .frame(width: 32, height: 32)
+                    .frame(width: LiveRoomCardMetrics.avatarSize, height: LiveRoomCardMetrics.avatarSize)
                     .clipShape(Circle())
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: LiveRoomCardMetrics.metadataSpacing) {
                 Group {
                     if room.isDirectStreamRoom {
                         Text(verbatim: room.roomTitle.orDash)
@@ -391,7 +402,7 @@ struct LiveRoomCard: View {
                         TranslatedRoomTitle(room.roomTitle.orDash)
                     }
                 }
-                .font(isCompactLayout ? .caption.weight(.semibold) : .subheadline.bold())
+                .font(presentation.titleFont(compact: isCompactLayout, dynamicTypeSize: dynamicTypeSize))
                 .foregroundStyle(AppConstants.Colors.primaryText)
                 .lineLimit(presentation == .home ? 2 : 1)
                 .fixedSize(horizontal: false, vertical: presentation == .home)

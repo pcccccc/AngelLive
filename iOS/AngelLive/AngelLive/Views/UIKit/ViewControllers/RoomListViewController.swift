@@ -38,6 +38,7 @@ class RoomListViewController: UIViewController {
 
     private lazy var collectionView: UICollectionView = {
         let cv = UICollectionView(frame: .zero, collectionViewLayout: RoomListFlowLayout())
+        cv.contentInsetAdjustmentBehavior = .automatic
         AppNavigationStyle.configure(cv)
         cv.backgroundColor = usesStaticRooms ? .clear : UIColor(AppConstants.Colors.primaryBackground)
         cv.delegate = self
@@ -811,7 +812,8 @@ final class LiveRoomGridLayout {
             flow.minimumInteritemSpacing = current.interitemSpacing
             flow.minimumLineSpacing = current.lineSpacing
             flow.sectionInset = UIEdgeInsets(top: usesPosters ? CategoryBarMetrics.gridTopInset : 20,
-                                            left: current.horizontalPadding, bottom: 20, right: current.horizontalPadding)
+                                            left: current.horizontalPadding, bottom: CategoryBarMetrics.gridBottomInset,
+                                            right: current.horizontalPadding)
         }
         guard current.itemWidth > 0 else { return false }
         layout.invalidateLayout()
