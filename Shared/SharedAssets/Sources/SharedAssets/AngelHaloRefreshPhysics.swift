@@ -458,6 +458,27 @@ public struct AngelHaloPalette: Equatable, Sendable {
     }
 }
 
+/// 只累计越过真实顶边后手指在窗口坐标系里的下移量。布局变化或松手会切断上一次的基准。
+public struct AngelHaloPullGesture: Sendable {
+    private var anchor: (translation: Double, exposure: Double, inset: Double, size: CGSize)?
+
+    public init() {}
+
+    public mutating func distance(tracking: Bool, translation: Double, exposure: Double,
+                                  topInset: Double, size: CGSize) -> Double {
+        guard tracking else {
+            anchor = nil
+            return 0
+        }
+        guard let anchor, anchor.inset == topInset, anchor.size == size, exposure > 0 else {
+            anchor = (translation, max(0, exposure), topInset, size)
+            return 0
+        }
+        // 已在回弹中的槽位不能借用触摸前的距离，滚回顶部以前的手势位移也不计入。
+        return max(0, min(exposure - anchor.exposure, translation - anchor.translation))
+    }
+}
+
 /// 3D Angel Halo v5 纯 Swift 确定性物理与状态机：
 /// - 方案 A「微星织环（Silk Orbit Weave）」0→1 连续真零渐显；
 /// - 115pt/圈 1:1 跟手转星（拉距单调正转、回推优雅倒转，`.pulling`/`.armed` 零自主公转）；
@@ -652,6 +673,11 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         dt rawDT: Double = 1.0 / 60.0,
         reduceMotion: Bool
     ) -> [AngelHaloHapticEvent] {
+        // 已经开始的刷新继续跟随原生槽位。普通回弹和布局变化不能创建或维持下拉。
+        if !isDragging && (phase == .idle || phase == .pulling || phase == .armed) {
+            if phase != .idle { resetToIdle() }
+            return []
+        }
         let clampedDistance = max(0, distance.isFinite ? distance : 0)
         let previousDistance = pullDistance
         let dt = min(max(rawDT.isFinite ? rawDT : (1.0 / 60.0), 0.002), 0.1)

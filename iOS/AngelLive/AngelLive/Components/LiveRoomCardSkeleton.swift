@@ -29,7 +29,7 @@ struct LiveRoomCardSkeleton: View {
                 .fill(Color.gray.opacity(0.3))
                 .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
                 .clipShape(RoundedRectangle(
-                    cornerRadius: isCompactLayout ? 10 : AppConstants.CornerRadius.lg,
+                    cornerRadius: AppConstants.CornerRadius.md,
                     style: .continuous
                 ))
 

@@ -10,6 +10,53 @@ struct RoomContentPresentationTests {
                   liveWatchedCount: nil, contentCategory: category)
     }
 
+    @Test("直播卡片只清理完整的主播名尾缀，保留已有分区和原始标题")
+    func liveCardTitle() {
+        func text(_ title: String, subtitle: String = "小满", live: Bool = true,
+                  source: String? = "城市") -> LiveRoomCardText {
+            LiveRoomCardText(title: title, host: "小满", subtitle: subtitle, isLive: live, sourceName: source)
+        }
+        for raw in [" 小满 正在直播\n", "小满正在直播"] {
+            #expect(text(raw).title == "小满")
+            #expect(text(raw).subtitle == "城市")
+            #expect(text(raw, subtitle: "旅行").subtitle == "旅行")
+            #expect(text(raw, source: nil).subtitle == "")
+            #expect(text(raw, source: "小满").subtitle == "")
+            #expect(text(raw, live: false).title == raw)
+        }
+        #expect(text("小满").subtitle == "城市")
+        #expect(text("小满 正在直播 旅行").title == "小满 正在直播 旅行")
+        #expect(text("小满  正在直播").title == "小满  正在直播")
+        #expect(text("旅途").subtitle == "小满")
+    }
+
+    @Test("收藏分段与分组切换保留成员标识，平台重名或重复收藏不会冲突")
+    func favoriteListSections() {
+        var a = room("source-a", "same")
+        a.liveState = LiveState.live.rawValue
+        var b = room("source-b", "same")
+        b.liveState = LiveState.close.rawValue
+        func content(_ rooms: [LiveModel], segment: FavoriteContentSegment = .live,
+                     byPlatform: Bool = false) -> FavoriteListContent {
+            var groups = rooms.groupedByLiveState()
+            if byPlatform {
+                for index in groups.indices { groups[index].title = "同名来源" }
+            }
+            return FavoriteListContent(groups: groups, segment: segment, byPlatform: byPlatform, key: \.id)
+        }
+        let byStatus = content([a, b])
+        let bySource = content([a, b], byPlatform: true)
+        #expect(bySource.sections == [.platform("source-a"), .platform("source-b")])
+        #expect(Set(byStatus.rooms.keys) == Set(bySource.rooms.keys))
+        b.liveState = LiveState.live.rawValue
+        let active = content([b, a])
+        #expect(active.sections == [.status(LiveState.live.rawValue)])
+        #expect(Set(byStatus.rooms.keys) == Set(active.rooms.keys))
+        #expect(content([a, a]).rooms.count == 2)
+        #expect(content([a], segment: .onDemand).sections == [.posters])
+        #expect(content([], segment: .onDemand).items[.placeholder] == [.placeholder])
+    }
+
     @Test("Mixed results retain source identities, original focus indices and stable order within each section")
     func mixedSearch() {
         let rooms = [room("source-a", "same", .live), room("source-b", "same", .shortDrama),
@@ -104,7 +151,8 @@ struct RoomContentPresentationTests {
     func launchIsolation() throws {
         #expect(try UITestLaunchConfiguration.current(arguments: ["App"]) == nil)
         #expect(PosterDemoPage.allCases.map(\.rawValue) == [
-            "list", "dramaList", "detail", "player", "favorite", "home", "singleHome", "search", "vodSearch", "history"
+            "list", "dramaList", "detail", "player", "favorite", "home", "singleHome", "search", "vodSearch", "history",
+            "favorite-pushed"
         ])
         for page in PosterDemoPage.allCases {
             let arguments = ["App", "-AngelLivePosterDemo", page.rawValue]
@@ -119,6 +167,16 @@ struct RoomContentPresentationTests {
             }
         }
         #expect(PosterDemoPage.localArtwork(for: URL(string: "https://posters.example.invalid/series.jpg")!) == nil)
+    }
+
+    @Test("推入收藏演示有 37 个独立在播成员和两个占位标题")
+    func pushedFavoriteFixture() {
+        let rooms = PosterDemoSource.pushedFavorites
+        #expect(rooms.count == 37)
+        #expect(Set(rooms.map(\.id)).count == 37)
+        #expect(rooms.allSatisfy { $0.liveState == LiveState.live.rawValue })
+        #expect(rooms.filter { $0.roomTitle == "\($0.userName) 正在直播" }.count == 2)
+        #expect(rooms.allSatisfy { !($0.userHeadImg.isEmpty || $0.roomCover.isEmpty) })
     }
 
     @Test("The offline fixtures support real plugin calls for category, home, mixed search and drama playback")

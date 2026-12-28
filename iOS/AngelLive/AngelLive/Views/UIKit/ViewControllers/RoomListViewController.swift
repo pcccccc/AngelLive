@@ -762,8 +762,10 @@ final class LiveRoomGridLayout {
     private var appliedCategory: UIContentSizeCategory?
 
     var usesPosters: Bool
+    private let reloadsDataOnChange: Bool
 
-    init(collectionView: UICollectionView, usesPosters: Bool = false) {
+    init(collectionView: UICollectionView, usesPosters: Bool = false, reloadsDataOnChange: Bool = true) {
+        self.reloadsDataOnChange = reloadsDataOnChange
         self.collectionView = collectionView
         self.usesPosters = usesPosters
     }
@@ -817,7 +819,7 @@ final class LiveRoomGridLayout {
         }
         guard current.itemWidth > 0 else { return false }
         layout.invalidateLayout()
-        collectionView.reloadData()
+        if reloadsDataOnChange { collectionView.reloadData() }
         return true
     }
 }

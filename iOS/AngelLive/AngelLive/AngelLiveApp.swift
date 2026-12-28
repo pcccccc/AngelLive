@@ -80,6 +80,7 @@ struct AngelLiveApp: App {
 #if DEBUG
 private struct HistoryInspectionRoot: View {
     let context: UITestHistoryContext
+    @State private var favoritePath = [FavoriteContentSegment.live]
     @State private var search = SearchViewModel()
     @State private var player = PlayerCoordinatorManager()
 
@@ -90,6 +91,16 @@ private struct HistoryInspectionRoot: View {
                     switch page {
                     case .home, .singleHome: HomeView()
                     case .favorite: FavoriteView()
+                    case .favoritePushed:
+                        NavigationStack(path: $favoritePath) {
+                            NavigationLink("我的收藏", value: FavoriteContentSegment.live)
+                                .navigationTitle("首页")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .navigationDestination(for: FavoriteContentSegment.self) { _ in
+                                    FavoriteView(embeddedInNavigationStack: true)
+                                        .toolbar(.visible, for: .navigationBar)
+                                }
+                        }
                     case .detail: VodWorkDetailView(room: page.room, presentsOverSource: false)
                     case .player: ShortDramaPlayerView(room: page.room, presentsOverSource: false)
                     case .list, .dramaList:

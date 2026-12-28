@@ -4,6 +4,45 @@ import Testing
 
 @Suite("Angel Halo v5 fluid polish physics, curves, and pacing")
 struct AngelHaloPhysicsTests {
+    @Test("非拖拽回弹、搜索栏和导航栏变化不会启动下拉或粒子动画")
+    func passiveOverscroll() {
+        var state = AngelHaloPhysicsState()
+        for distance in [0.0, 48, 60, 78, 110, 4, 0] {
+            #expect(state.updatePull(distance: distance, isDragging: false, reduceMotion: false).isEmpty)
+            #expect(state.phase == .idle)
+            #expect(state.normalizedProgress == 0)
+            #expect(state.overallAlpha(reduceMotion: false) == 0)
+            #expect(!state.needsActiveDisplayLink)
+        }
+        _ = state.updatePull(distance: 48, isDragging: true, reduceMotion: false)
+        #expect(state.phase == .pulling)
+        _ = state.updatePull(distance: 96, isDragging: false, reduceMotion: false)
+        #expect(state.phase == .idle)
+        #expect(!state.needsActiveDisplayLink)
+    }
+
+    @Test("只累计手指越过顶边后的位移，切换窗口尺寸、导航栏和手势都要重建基准")
+    func pullGestureOrigin() {
+        var gate = AngelHaloPullGesture()
+        func distance(_ finger: Double, _ slot: Double, inset: Double = 96, height: Double = 800,
+                      tracking: Bool = true) -> Double {
+            gate.distance(tracking: tracking, translation: finger, exposure: slot, topInset: inset,
+                          size: CGSize(width: 400, height: height))
+        }
+        #expect(distance(0, 0) == 0)
+        #expect(distance(260, 0) == 0)
+        #expect(distance(260, 60) == 0)
+        #expect(distance(260, 60, inset: 156) == 0)
+        #expect(distance(264, 64, inset: 156) == 4)
+        #expect(distance(264, 110, inset: 156, height: 740) == 0)
+        #expect(distance(300, 130, tracking: false) == 0)
+        #expect(distance(0, 44) == 0)
+        #expect(distance(-10, 50) == 0)
+        #expect(distance(0, 0) == 0)
+        #expect(distance(140, 80) == 80)
+        #expect(distance(0, 78, tracking: false) == 0)
+    }
+
 
     @Test("Scheme A Silk Orbit Weave 0->1 continuous reveal with zero jump, 78pt ignite, 70pt hysteresis, and overpull tension")
     func schemeAContinuousPullAndTension() {

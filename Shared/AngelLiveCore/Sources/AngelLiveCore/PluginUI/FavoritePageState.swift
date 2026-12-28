@@ -12,12 +12,20 @@ public final class FavoritePageState {
     private let lookup: OnDemandProgressLookup
     fileprivate var progressRevision: UInt { lookup.presentationRevision }
 
-    public init(lookup: OnDemandProgressLookup = .shared) {
+    private let installedSourcesOnly: Bool
+
+    public init(lookup: OnDemandProgressLookup = .shared, installedSourcesOnly: Bool = false) {
         self.lookup = lookup
+        self.installedSourcesOnly = installedSourcesOnly
+    }
+
+    /// iOS 分段随当前可用来源变化。其他宿主仍允许从此入口管理已卸载来源的本地收藏。
+    public func categoryTitle(in favorites: AppFavoriteModel) -> String? {
+        installedSourcesOnly ? favorites.installedOnDemandCapabilities.title : favorites.onDemandFavoriteTitle
     }
 
     public func normalize(using favorites: AppFavoriteModel) {
-        if !favorites.shouldShowFavoriteCategorySwitch { segment = .live }
+        if categoryTitle(in: favorites) == nil { segment = .live }
         if !favorites.availableOnDemandFilters.contains(filter) { filter = .all }
     }
 
@@ -61,7 +69,7 @@ public extension View {
             ? FavoriteProgressRequest(ids: favorites.onDemandRoomList.map(\.id), revision: page.progressRevision)
             : nil
         return self
-            .onChange(of: favorites.shouldShowFavoriteCategorySwitch, initial: true) { _, _ in
+            .onChange(of: page.categoryTitle(in: favorites), initial: true) { _, _ in
                 page.normalize(using: favorites)
             }
             .onChange(of: favorites.availableOnDemandFilters) { _, _ in

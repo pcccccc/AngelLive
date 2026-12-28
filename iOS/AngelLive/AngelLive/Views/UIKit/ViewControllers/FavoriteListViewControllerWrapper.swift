@@ -43,10 +43,13 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
         // 当应用在后台时跳过 UI 更新，避免 iOS 18 的 DiffableDataSource 崩溃
         guard scenePhase == .active else { return }
 
-        if page.segment == .onDemand {
-            uiViewController.updatePosters(searchText: searchText)
-            return
-        }
+        // 目录和分段一起观察，避免从作品返回直播时沿用旧版本戳。
+        let categoryTitle = page.categoryTitle(in: viewModel)
+        let segment = page.segment
+        let coordinator = context.coordinator
+        let headerChanged = coordinator.categoryTitle != categoryTitle || coordinator.segment != segment
+        coordinator.categoryTitle = categoryTitle
+        coordinator.segment = segment
 
         let currentSignature = ViewStateSignature(
             isLoading: viewModel.isLoading,
@@ -59,34 +62,26 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
             lastFavoriteRefreshTime: viewModel.lastFavoriteRefreshTime,
             refreshingPluginIds: viewModel.refreshingPluginIds
         )
-        let currentListVersion = viewModel.listVersion
-        let searchChanged = searchText != context.coordinator.lastSearchText
-        let streamTitles = viewModel.roomList.contains(where: \.isDirectStreamRoom)
+        let streamTitles = segment == .live && viewModel.roomList.contains(where: \.isDirectStreamRoom)
             ? StreamBookmarkService.shared.roomTitlesByID : [:]
-        let streamTitlesChanged = context.coordinator.streamTitles != streamTitles
-        context.coordinator.streamTitles = streamTitles
+        let version = viewModel.listVersion
+        let stateChanged = currentSignature != coordinator.lastSignature
+        let posterOptions = segment == .onDemand ? PosterOptions(
+            filter: page.filter, order: page.sortOrder, progress: page.progressByRoomID
+        ) : nil
+        let dataChanged = headerChanged || posterOptions != coordinator.posterOptions || version != coordinator.lastListVersion
+            || coordinator.lastSearchText != searchText || coordinator.streamTitles != streamTitles
+        coordinator.lastSearchText = searchText
+        coordinator.lastSignature = currentSignature
+        coordinator.lastListVersion = version
+        coordinator.streamTitles = streamTitles
 
-        if searchChanged {
-            uiViewController.updateSearchText(searchText)
-            context.coordinator.lastSearchText = searchText
-            context.coordinator.lastListVersion = currentListVersion
-            context.coordinator.lastSignature = currentSignature
-            return
-        }
-
-        let dataChanged = context.coordinator.lastListVersion != currentListVersion || streamTitlesChanged
-        let stateChanged = context.coordinator.lastSignature != currentSignature
-
+        coordinator.posterOptions = posterOptions
         if dataChanged {
-            // 数据变了 → 重刷 collection
-            uiViewController.reloadData()
-            context.coordinator.lastListVersion = currentListVersion
-            context.coordinator.lastSignature = currentSignature
+            uiViewController.updateContent(searchText: searchText)
         } else if stateChanged {
-            // 仅状态变了（syncStatus/isLoading/error/刷新时间/局部刷新）→ 轻量更新状态视图与可见分组头，不动 collection
             uiViewController.updateStateViewsOnly()
             uiViewController.refreshVisibleSectionHeaders()
-            context.coordinator.lastSignature = currentSignature
         }
     }
 }
@@ -117,7 +112,16 @@ func syncStatusID(_ status: CloudSyncStatus) -> Int {
 }
 
 extension FavoriteListViewControllerWrapper {
+    struct PosterOptions: Equatable {
+        let filter: OnDemandFavoriteFilter
+        let order: OnDemandFavoriteSortOrder
+        let progress: [String: OnDemandFavoriteProgressSummary]
+    }
+
     @MainActor final class Coordinator {
+        var posterOptions: PosterOptions?
+        var categoryTitle: String?
+        var segment: FavoriteContentSegment?
         var lastSearchText: String = ""
         var lastListVersion: Int = -1
         var streamTitles: [String: String] = [:]

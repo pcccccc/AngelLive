@@ -15,7 +15,7 @@ struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
     @Environment(\.displayScale) private var displayScale
     let embeddedInNavigationStack: Bool
-    @State private var page = FavoritePageState()
+    @State private var page = FavoritePageState(installedSourcesOnly: true)
     @State private var searchText = ""
     @State private var showsCloudSyncDetails = false
     /// 共享导航状态 - 在 PiP 背景/前台切换时保持稳定
@@ -29,7 +29,6 @@ struct FavoriteView: View {
 
     var body: some View {
         playerPresentation
-            .searchable(text: $searchText, prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
             .favoritePageUpdates(page, favorites: viewModel)
             .task {
                 await loadIfNeeded()
@@ -53,44 +52,25 @@ struct FavoriteView: View {
         }
     }
 
-    /// 收藏列表主体(UIKit 集合视图包装 + 安全区域/大标题处理),iOS 17/18/26 共用。
-    private func favoriteContent(pageMargin: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            if let title = viewModel.onDemandFavoriteTitle {
-                VStack(spacing: FavoritePosterHeaderMetrics.segmentSpacing) {
-                    FavoriteCategorySwitcher(page: page, onDemandTitle: title)
-                        .frame(height: MainCategoryStyle.height)
-                    if page.segment == .onDemand {
-                        FavoriteOnDemandControls(page: page, favorites: viewModel)
-                            .padding(.horizontal, pageMargin)
-                    }
-                }
-                // 大标题下方已预留原生页边距，扣除分栏文字上方的半行留白。
-                .padding(.top, -(MainCategoryStyle.height - CategoryBarMetrics.titleSize) / 2)
-            }
-            FavoriteListViewControllerWrapper(
-                page: page,
-                searchText: searchText,
-                navigationState: navigationState,
-                namespace: roomTransitionNamespace
-            )
-            .id(page.segment)
-            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 0) }
-            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 0) }
-            .ignoresSafeArea(.container, edges: viewModel.shouldShowFavoriteCategorySwitch ? .bottom : [.top, .bottom])
-        }
-    }
-
     private var favoriteList: some View {
-        GeometryReader { geometry in
-            favoriteContent(pageMargin: PosterGridMetrics.pageMargin(for: geometry.size.width))
-        }
-        // 严格保留原生大标题结构与折叠行为，不加自定义副标题与横幅。
+        FavoriteListViewControllerWrapper(
+            page: page,
+            searchText: searchText,
+            navigationState: navigationState,
+            namespace: roomTransitionNamespace
+        )
+        .ignoresSafeArea(.container, edges: .vertical)
+        .searchable(text: $searchText, placement: searchPlacement,
+                    prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
+        .favoriteNavigationBar()
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
+            if #available(iOS 26.0, *) {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            }
+            if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showsCloudSyncDetails = true
                     } label: {
@@ -100,18 +80,9 @@ struct FavoriteView: View {
                     .accessibilityLabel("云同步暂不可用")
                     .accessibilityHint("本地收藏仍可使用，查看同步说明")
                 }
-                if page.segment == .live {
-                    FavoriteRefreshToolbarButton(viewModel: viewModel)
-                } else {
-                    Button {
-                        Task { await page.refresh(viewModel) }
-                    } label: {
-                        KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
-                    }
-                    .disabled(viewModel.isCloudSyncing || viewModel.isLoading)
-                    .accessibilityLabel("同步收藏并刷新观看进度")
-                    .accessibilityIdentifier("favorite.toolbar.refresh")
-                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                FavoriteRefreshToolbarButton(viewModel: viewModel, page: page)
                 LiveRoomDensityToolbarMenu()
             }
         }
@@ -142,6 +113,11 @@ struct FavoriteView: View {
         }
     }
 
+    private var searchPlacement: SearchFieldPlacement {
+        if #available(iOS 26.0, *) { return .automatic }
+        return .navigationBarDrawer(displayMode: .always)
+    }
+
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route, entryRoomSource: .favorite)
@@ -157,38 +133,48 @@ struct FavoriteView: View {
     }
 }
 
-/// 收藏页导航栏原生刷新按钮：与密度菜单同属 topBarTrailing 组，iOS 26 自动融合进同一 Liquid Glass 胶囊。
-/// 平衡档且数据陈旧（≥ 5 分钟）时仅在图标右上角点亮 6pt 主强调色微点，点击立即手动刷新。
+private extension View {
+    @ViewBuilder func favoriteNavigationBar() -> some View {
+        if #available(iOS 27.0, *) {
+            toolbarMinimizationBehavior(.never, for: .navigationBar)
+        } else {
+            self
+        }
+    }
+}
+
+/// 工具组的按钮和标签始终保留，刷新只改变旋转、可用性和状态点。
 private struct FavoriteRefreshToolbarButton: View {
     let viewModel: AppFavoriteModel
+    let page: FavoritePageState
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let showsStaleDot = viewModel.shouldShowStaleRefreshIndicator(at: context.date)
-            Button {
-                Task { await viewModel.pullToRefresh() }
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
-                    if showsStaleDot {
+        let isLive = page.segment == .live
+        let refreshing = isLive ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing
+        let spinning = refreshing && !reduceMotion
+        Button {
+            Task { await page.refresh(viewModel) }
+        } label: {
+            KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .animation(spinning ? .linear(duration: 1).repeatForever(autoreverses: false) : nil, value: spinning)
+                .overlay(alignment: .topTrailing) {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
                         Circle()
                             .fill(AppConstants.Colors.accent)
                             .frame(width: 6, height: 6)
                             .offset(x: 2, y: -2)
+                            .opacity(isLive && viewModel.shouldShowStaleRefreshIndicator(at: context.date) ? 1 : 0)
                             .accessibilityHidden(true)
                     }
                 }
-            }
-            .disabled(viewModel.isFavoriteStatusRefreshing || viewModel.isLoading)
-            .accessibilityLabel("刷新收藏")
-            .accessibilityValue(
-                viewModel.isFavoriteStatusRefreshing
-                    ? "正在刷新"
-                    : (showsStaleDot ? "数据已超过 5 分钟，轻点刷新" : (viewModel.relativeLastRefreshText(at: context.date) ?? ""))
-            )
-            .accessibilityIdentifier("favorite.toolbar.refresh")
         }
+        .disabled(refreshing || viewModel.isLoading)
+        .accessibilityLabel(isLive ? "刷新收藏" : "同步收藏并刷新观看进度")
+        .accessibilityValue(refreshing ? "正在刷新" : (isLive ? viewModel.relativeLastRefreshText() ?? "" : ""))
+        .accessibilityIdentifier("favorite.toolbar.refresh")
     }
 }
 
