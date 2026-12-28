@@ -21,7 +21,7 @@ public struct TopShelfSnapshot: Codable, Equatable, Sendable {
     public init(favorites: [LiveModel]) {
         var seenIdentifiers = Set<String>()
         items = favorites
-            .filter { $0.liveState == LiveState.live.rawValue }
+            .filter { $0.liveState == LiveState.live.rawValue && PlatformHostBehavior.resolvedContentCategory(for: $0) == .live }
             .compactMap { room in
                 let identifier = "\(Self.encodedPathSegment(room.liveType.rawValue))/\(Self.encodedPathSegment(room.roomId))"
                 guard seenIdentifiers.insert(identifier).inserted else { return nil }
@@ -107,7 +107,8 @@ private extension TopShelfSnapshotStore {
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Caches", isDirectory: true)
             .appendingPathComponent("TopShelf", isDirectory: true)
-            .appendingPathComponent("favorites-v1.json", isDirectory: false)
+            // 旧快照不含内容类型，无法安全区分曾被标为在播的点播作品。
+            .appendingPathComponent("favorites-v2.json", isDirectory: false)
     }
 
     var encoder: JSONEncoder {

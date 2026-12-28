@@ -18,10 +18,46 @@ enum ShortDramaPanel: String, Identifiable, Equatable {
     var id: String { rawValue }
 }
 
+private extension View {
+    func panelControl(in shape: some InsettableShape, displayScale: CGFloat) -> some View {
+        frame(height: 34)
+            .playerDrawerGlass(in: shape, interactive: true)
+            .overlay {
+                shape.strokeBorder(.white.opacity(0.14), lineWidth: 1 / displayScale)
+                    .allowsHitTesting(false)
+            }
+            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+            .contentShape(.rect)
+    }
+}
+
+private struct ShortDramaFavoriteButton: View {
+    let room: LiveModel
+    @Environment(AppFavoriteModel.self) private var favorites
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        OnDemandFavoriteButton(room: room, favorites: favorites) { title, symbol in
+            Label {
+                Text(verbatim: title).foregroundStyle(.white)
+            } icon: {
+                Image(systemName: symbol)
+                    .foregroundStyle(favorites.isFavorited(room: room) ? PlayerDetailChrome.accent : .white)
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 14)
+            .panelControl(in: Capsule(), displayScale: displayScale)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 extension ShortDramaPlayerView {
-    @ViewBuilder
-    private func panelContent(metrics: ShortDramaPanelMetrics) -> some View {
-        if let selectedPanel = panel {
+    private func panelContent(_ selectedPanel: ShortDramaPanel, width: CGFloat, inDrawer: Bool) -> some View {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(selectedPanel == .episodes ? "选集" : "播放设置")
                     .font(.headline)
@@ -29,241 +65,115 @@ extension ShortDramaPlayerView {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($accessibilityFocus, equals: selectedPanel == .episodes ? .episodesTitle : .settingsTitle)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .shortDramaPanelDragRegion(
-                        onChanged: { updatePanelDetentDrag($0, metrics: metrics) },
-                        onEnded: { finishPanelDetentDrag($0, metrics: metrics) },
-                        onCancelled: { cancelActivePanelDetentDrag(using: metrics) }
-                    )
+                if selectedPanel == .episodes {
+                    ShortDramaFavoriteButton(room: room)
+                }
                 Button(action: dismissPanel) {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .playerDrawerGlass(in: Circle(), interactive: true)
-                        .frame(width: PlayerChrome.controlSize, height: PlayerChrome.controlSize)
-                        .contentShape(.rect)
+                        .frame(width: 34)
+                        .panelControl(in: Circle(), displayScale: displayScale)
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("关闭")
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, ShortDramaPanelMetrics.contentInset)
             .padding(.bottom, 12)
             switch selectedPanel {
             case .episodes:
                 ShortDramaEpisodesPanelContent(
-                    room: room,
-                    model: model,
-                    onSelect: chooseEpisode,
-                    onHeaderDragChanged: { updatePanelDetentDrag($0, metrics: metrics) },
-                    onHeaderDragEnded: { finishPanelDetentDrag($0, metrics: metrics) },
-                    onHeaderDragCancelled: { cancelActivePanelDetentDrag(using: metrics) },
-                    availableWidth: metrics.panelWidth,
-                    presentationSettled: !panelTransitioning,
-                    animateCurrentEpisode: resumeAfterPanel
-                        && !model.hasFinished
-                        && scenePhase == .active
-                        && !reduceMotion
+                    room: room, model: model, onSelect: chooseEpisode,
+                    availableWidth: width, inDrawer: inDrawer,
+                    animateCurrentEpisode: resumeAfterPanel && !model.hasFinished && scenePhase == .active && !reduceMotion
                 )
-                .padding(.bottom, 24)
             case .settings:
                 ShortDramaSettingsPanelContent(
                     playbackRate: $playbackRate,
                     autoplay: Binding(get: { model.autoplay }, set: { model.autoplay = $0 }),
-                    availableWidth: metrics.panelWidth
+                    availableWidth: width
                 )
-                .padding(.bottom, 24)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, dismissPanel)
+        .allowsHitTesting(!panelTransitioning)
     }
 
-    func panelOverlay(metrics: ShortDramaPanelMetrics, bottomInset: CGFloat) -> some View {
-        let dimOpacity = panel == nil ? 0 : 0.28 * panelPresentationOpacity
-
-        return ShortDramaDetentPanel(
-            isPresented: panel != nil,
-            isInteractive: !panelTransitioning,
-            visibleHeight: panelVisibleHeight,
-            presentationOpacity: panelPresentationOpacity,
-            width: metrics.panelWidth,
-            bottomInset: bottomInset,
-            dimOpacity: dimOpacity,
-            onDismiss: dismissPanel,
-            onToggleDetent: { togglePanelDetent(using: metrics) },
-            onDragChanged: { updatePanelDetentDrag($0, metrics: metrics) },
-            onDragEnded: { finishPanelDetentDrag($0, metrics: metrics) },
-            onDragCancelled: { cancelActivePanelDetentDrag(using: metrics) }
-        ) {
-            VStack(spacing: 0) { panelContent(metrics: metrics) }
-        }
-    }
-
-    private func updatePanelDetentDrag(_ value: DragGesture.Value, metrics: ShortDramaPanelMetrics) {
-        guard panel != nil,
-              !panelTransitioning,
-              !isLeavingPage else { return }
-
-        if panelDragStartHeight == nil {
-            guard abs(value.translation.height) > abs(value.translation.width) * 1.3 else { return }
-            panelDragStartHeight = panelVisibleHeight
-            panelDragStartDetent = panelTargetDetent
-        }
-        guard let startHeight = panelDragStartHeight,
-              let startDetent = panelDragStartDetent else { return }
-        let minimumHeight = startDetent == .large && metrics.hasDistinctDetents ? metrics.mediumHeight : 0
-        let maximumHeight = metrics.largeHeight
-        withTransaction(Transaction(animation: nil)) {
-            panelVisibleHeight = min(maximumHeight, max(minimumHeight, startHeight - value.translation.height))
-        }
-    }
-
-    private func finishPanelDetentDrag(_ value: DragGesture.Value, metrics: ShortDramaPanelMetrics) {
-        guard let startingDetent = panelDragStartDetent,
-              panel != nil,
-              !panelTransitioning,
-              !isLeavingPage else {
-            panelDragStartHeight = nil
-            panelDragStartDetent = nil
-            return
-        }
-
-        panelDragStartHeight = nil
-        panelDragStartDetent = nil
-        let translation = value.translation.height
-        let downwardFling = translation >= 24 && value.velocity.height >= 650
-        let upwardFling = translation <= -24 && value.velocity.height <= -650
-        let detentThreshold = min(100, max(1, (metrics.largeHeight - metrics.mediumHeight) * 0.35))
-
-        switch startingDetent {
-        case .medium:
-            if metrics.hasDistinctDetents && (translation <= -detentThreshold || upwardFling) {
-                settlePanel(at: .large, metrics: metrics)
-            } else if translation >= 80 || downwardFling {
-                dismissPanel()
-            } else {
-                settlePanel(at: .medium, metrics: metrics)
+    func panelOverlay(metrics: ShortDramaPanelMetrics) -> some View {
+        ShortDramaDetentPanel(
+            metrics: metrics, isPresented: panel != nil && !panelTransitioning,
+            onDismiss: dismissPanel, onSheetDismissed: {
+                // 旋转时系统收起 sheet，但横屏抽屉仍持有同一次选集。
+                guard let panel, panelTransitioning || latestPanelMetrics?.isLandscape == false else { return }
+                finishDismissal(of: panel)
             }
-        case .large:
-            if metrics.hasDistinctDetents && (translation >= detentThreshold || downwardFling) {
-                settlePanel(at: .medium, metrics: metrics)
-            } else if !metrics.hasDistinctDetents && (translation >= 80 || downwardFling) {
-                dismissPanel()
-            } else {
-                settlePanel(at: metrics.hasDistinctDetents ? .large : .medium, metrics: metrics)
-            }
-        case .closed:
-            panelVisibleHeight = 0
-        }
-    }
-
-    func cancelPanelDetentDrag(using metrics: ShortDramaPanelMetrics) {
-        panelDragStartHeight = nil
-        panelDragStartDetent = nil
-        guard panel != nil, panelTargetDetent != .closed else { return }
-        withTransaction(Transaction(animation: nil)) {
-            panelVisibleHeight = panelTargetDetent.height(using: metrics)
-        }
-    }
-
-    private func cancelActivePanelDetentDrag(using metrics: ShortDramaPanelMetrics) {
-        guard let startingDetent = panelDragStartDetent,
-              panel != nil,
-              !panelTransitioning,
-              !isLeavingPage else { return }
-        panelDragStartHeight = nil
-        panelDragStartDetent = nil
-        settlePanel(at: startingDetent, metrics: metrics)
-    }
-
-    private func togglePanelDetent(using metrics: ShortDramaPanelMetrics) {
-        guard !panelTransitioning, metrics.hasDistinctDetents else { return }
-        settlePanel(at: panelTargetDetent == .large ? .medium : .large, metrics: metrics)
-    }
-
-    private func settlePanel(at detent: ShortDramaPanelDetent, metrics: ShortDramaPanelMetrics) {
-        guard panel != nil else { return }
-        panelTransitioning = true
-        panelTargetDetent = detent
-        panelAnimationToken = UUID()
-        let token = panelAnimationToken
-        withAnimation(panelDetentAnimation, completionCriteria: .logicallyComplete) {
-            panelVisibleHeight = detent.height(using: metrics)
-        } completion: {
-            guard panelAnimationToken == token, !isLeavingPage else { return }
-            panelTransitioning = false
+        ) { width in
+            if let panel { panelContent(panel, width: width, inDrawer: metrics.isLandscape) }
         }
     }
 
     func present(_ selectedPanel: ShortDramaPanel, metrics: ShortDramaPanelMetrics) {
-        guard panel == nil,
-              !isSeeking,
-              !panelTransitioning,
-              !episodeSwipeHoldActive,
-              !episodeSwipeTransitioning else { return }
+        guard panel == nil, !isSeeking, !panelTransitioning,
+              !episodeSwipeHoldActive, !episodeSwipeTransitioning else { return }
         panelAnimationToken = UUID()
-        panelDragStartHeight = nil
-        panelDragStartDetent = nil
         panelTransitioning = true
         resumeAfterPanel = playerController.wantsPlayback && scenePhase == .active
         panelPlaybackID = model.playback?.id
-        playerController.pause()
         let token = panelAnimationToken
         Task { @MainActor in
             await model.setEpisodesPresented(true)
             guard !isLeavingPage, panelAnimationToken == token else { return }
-            let currentMetrics = latestPanelMetrics ?? metrics
-            panel = selectedPanel
-            panelTargetDetent = dynamicTypeSize.isAccessibilitySize && currentMetrics.hasDistinctDetents ? .large : .medium
-            if reduceMotion {
-                withTransaction(Transaction(animation: nil)) {
-                    panelVisibleHeight = panelTargetDetent.height(using: currentMetrics)
-                }
-            }
-            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28), completionCriteria: .logicallyComplete) {
-                if !reduceMotion {
-                    panelVisibleHeight = panelTargetDetent.height(using: currentMetrics)
-                }
-                panelPresentationOpacity = 1
-            } completion: {
-                guard panelAnimationToken == token, !isLeavingPage else { return }
+            let landscape = (latestPanelMetrics ?? metrics).isLandscape
+            withAnimation(landscape ? drawerAnimation : nil) {
+                panel = selectedPanel
                 panelTransitioning = false
             }
+            updatePanelPlayback(landscape: landscape)
         }
     }
 
+    func updatePanelPlayback(landscape: Bool) {
+        guard landscape, panel == .episodes, resumeAfterPanel, scenePhase == .active,
+              !model.hasFinished, panelPlaybackID == model.playback?.id else {
+            playerController.pause()
+            return
+        }
+        if !playerController.wantsPlayback { playerController.play() }
+    }
+
+    private var drawerAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28)
+    }
+
     private func dismissPanel() {
-        guard let closingPanel = panel, !panelTransitioning else { return }
+        guard let closing = panel, !panelTransitioning else { return }
+        if latestPanelMetrics?.isLandscape == true {
+            withAnimation(drawerAnimation, completionCriteria: .logicallyComplete) {
+                panelTransitioning = true
+            } completion: {
+                finishDismissal(of: closing)
+            }
+        } else {
+            // 原生 sheet 通过 onDismiss 统一处理下拉、关闭按钮和选集。
+            panelTransitioning = true
+        }
+    }
+
+    private func finishDismissal(of closing: ShortDramaPanel) {
+        guard !isLeavingPage, panel == closing else { return }
         panelTransitioning = true
-        panelTargetDetent = .closed
-        panelDragStartHeight = nil
-        panelDragStartDetent = nil
-        panelAnimationToken = UUID()
-        let token = panelAnimationToken
-        let animation = reduceMotion ? Animation.easeOut(duration: 0.15) : .smooth(duration: 0.28)
-        withAnimation(animation, completionCriteria: .logicallyComplete) {
-            panelPresentationOpacity = 0
-            if !reduceMotion {
-                panelVisibleHeight = 0
-            }
-        } completion: {
-            guard panelAnimationToken == token, !isLeavingPage else { return }
-            withTransaction(Transaction(animation: nil)) {
-                panelVisibleHeight = 0
-                panel = nil
-            }
-            Task { @MainActor in
-                await handlePanelDismissal(closedPanel: closingPanel)
-            }
+        panel = nil
+        Task { @MainActor in
+            await handlePanelDismissal(closedPanel: closing)
         }
     }
 
     private func handlePanelDismissal(closedPanel: ShortDramaPanel) async {
         guard !isLeavingPage else { return }
         await model.setEpisodesPresented(false)
-        panelVisibleHeight = 0
-        panelTargetDetent = .closed
-        panelDragStartHeight = nil
-        panelDragStartDetent = nil
         panelTransitioning = false
         showControls()
         guard !isLeavingPage else { return }
@@ -294,7 +204,7 @@ extension ShortDramaPlayerView {
         let shouldResume = canResumeSameEpisode || canResumeFollowingEpisode
         if shouldResume {
             if scenePhase == .active {
-                playerController.play()
+                if !playerController.wantsPlayback { playerController.play() }
                 wasPlayingBeforeBackground = false
             } else {
                 wasPlayingBeforeBackground = true
@@ -313,6 +223,7 @@ extension ShortDramaPlayerView {
     }
 
     private func chooseEpisode(_ id: String) {
+        guard panel == .episodes, !panelTransitioning else { return }
         let isSameActiveEpisode = id == model.selectedEpisodeID
             && (model.playback != nil || model.isLoading)
             && !model.hasFinished
@@ -328,10 +239,6 @@ extension ShortDramaPlayerView {
         Task { @MainActor in
             await model.selectEpisode(id: id)
         }
-    }
-
-    private var panelDetentAnimation: Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.28)
     }
 }
 #endif

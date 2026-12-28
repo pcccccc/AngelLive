@@ -87,9 +87,18 @@ private final class BookmarkJournal {
 @MainActor
 public final class StreamBookmarkService: Observable {
     nonisolated private static let cacheKey = "AngelLive.StreamBookmarks.Cache"
-    nonisolated public static let shared = StreamBookmarkService(journal: BookmarkJournal(
-        cache: UserDefaults.standard.object(forKey: cacheKey), cloud: CloudKitStreamBookmarkStore()
-    ))
+    nonisolated public static let shared: StreamBookmarkService = {
+        #if DEBUG
+        if let configuration = UITestLaunchConfiguration.process {
+            return StreamBookmarkService(journal: BookmarkJournal(
+                cache: configuration.defaults.object(forKey: cacheKey), cloud: CloudKitStreamBookmarkStore()
+            ))
+        }
+        #endif
+        return StreamBookmarkService(journal: BookmarkJournal(
+            cache: UserDefaults.standard.object(forKey: cacheKey), cloud: CloudKitStreamBookmarkStore()
+        ))
+    }()
     nonisolated private let journal: BookmarkJournal
     private var injectedDefaults: UserDefaults?
     private let now: @Sendable () -> Date
@@ -169,7 +178,12 @@ public final class StreamBookmarkService: Observable {
             bookmarks: currentBookmarksSnapshot(), owner: journal.owner,
             pending: journal.pending, legacyNames: journal.legacyNames
         )
-        (injectedDefaults ?? .standard).set(try JSONEncoder().encode(snapshot), forKey: Self.cacheKey)
+        #if DEBUG
+        let defaults = injectedDefaults ?? UITestLaunchConfiguration.process?.defaults ?? .standard
+        #else
+        let defaults = injectedDefaults ?? UserDefaults.standard
+        #endif
+        defaults.set(try JSONEncoder().encode(snapshot), forKey: Self.cacheKey)
     }
 
     public func add(title: String, url: String) async {

@@ -207,8 +207,37 @@ struct SimpleLiveTVOSApp: App {
             TVVodDemoRootView(appViewModel: appViewModel, sandbox: vodDemoSandbox)
                 .environment(\.tvBackNavigation, true)
         } else if let historyTestContext {
-            TVHistoryListView(appViewModel: appViewModel, progressStore: historyTestContext.progress)
-                .environment(\.tvBackNavigation, true)
+            Group {
+                if PosterDemoPage.current != nil {
+                    PosterDemoRoot(context: historyTestContext) { page in
+                        Group {
+                            let source = page.platform
+                            let platform = Platformdescription(title: source.title, pluginId: source.pluginId,
+                                                               bigPic: "", smallPic: "", descripiton: "", liveType: source.liveType)
+                            switch page {
+                            case .list, .dramaList: ListMainView(platform: platform, appViewModel: appViewModel)
+                            case .home, .singleHome: TVHomeView(appViewModel: appViewModel, enhancesArtwork: true)
+                            case .detail: TVVodContainerView(room: page.room, settings: appViewModel.generalSettingsViewModel) {}
+                            case .player: TVShortDramaPlayerView(room: page.room) {}
+                            case .favorite:
+                                FavoriteMainView(streamTitles: .init(bookmarks: []))
+                                    .environment(LiveViewModel(roomListType: .favorite, liveType: .placeholder,
+                                                               appViewModel: appViewModel, shouldLoadData: false))
+                            case .search, .vodSearch:
+                                SearchRoomView(platform: page == .vodSearch ? platform : nil)
+                                    .environment(LiveViewModel(roomListType: .search,
+                                                               liveType: page == .vodSearch ? page.platform.liveType : .placeholder,
+                                                               appViewModel: appViewModel, shouldLoadData: false))
+                            case .history: historyPage(historyTestContext)
+                            }
+                        }
+                        .environment(appViewModel)
+                    }
+                } else {
+                    historyPage(historyTestContext)
+                }
+            }
+            .environment(\.tvBackNavigation, true)
         } else {
             productionRoot
         }
@@ -216,6 +245,12 @@ struct SimpleLiveTVOSApp: App {
         productionRoot
 #endif
     }
+
+    #if DEBUG
+    private func historyPage(_ context: UITestHistoryContext) -> some View {
+        TVHistoryListView(appViewModel: appViewModel, progressStore: context.progress, vodStore: context.vodProgress)
+    }
+    #endif
 
     private var productionRoot: some View {
         ContentView(appViewModel: appViewModel)

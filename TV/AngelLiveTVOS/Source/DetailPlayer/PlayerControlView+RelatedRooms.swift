@@ -129,7 +129,7 @@ extension PlayerControlView {
         if !history.isEmpty { await store.loadHistoryAsync(classification: classification) }
         guard !Task.isCancelled else { return [] }
         let liveHistory = store.liveHistory(from: history, classification: classification)
-        let favorites = await Self.favoriteCandidates(current: current, rooms: appViewModel.favoriteViewModel.roomList)
+        let favorites = await Self.favoriteCandidates(current: current, rooms: appViewModel.favoriteViewModel.liveRoomList)
         let recent = RoomSwitchCandidates.rooms(
             for: .history, currentRoom: current, favorites: [], history: liveHistory, category: []
         )
@@ -153,7 +153,7 @@ extension PlayerControlView {
 
     /// 顶部面板是否显示「收藏」Tab。本地优先(Core 模型):有本地收藏就显示,不依赖 iCloud 是否就绪。
     var showsFavoriteTopTab: Bool {
-        !appViewModel.favoriteViewModel.roomList.isEmpty
+        !appViewModel.favoriteViewModel.liveRoomList.isEmpty
     }
 
     func preferredTopSectionIndex() -> Int {
@@ -222,7 +222,7 @@ extension PlayerControlView {
                 } else {
                     try await appViewModel.favoriteViewModel.removeFavoriteRoom(room: room)
                 }
-                TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.roomList)
+                TopShelfManager.publish(favorites: appViewModel.favoriteViewModel.liveRoomList)
                 guard isCurrentRoom() else { return }
                 roomInfoViewModel.currentRoomIsLiked = isAdding
                 roomInfoViewModel.showToast(true, title: isAdding ? "收藏成功" : "取消收藏成功")

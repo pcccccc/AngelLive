@@ -49,6 +49,7 @@ class ContentProvider: TVTopShelfContentProvider {
             // 1. 从 CloudKit 读取收藏列表
             Logger.debug("[TopShelf] Fetching favorites from CloudKit...", category: .app)
             let favorites = try await FavoriteService.searchRecord()
+                .filter { PlatformHostBehavior.resolvedContentCategory(for: $0) == .live }
             Logger.debug("[TopShelf] Found \(favorites.count) favorites", category: .app)
 
             guard !favorites.isEmpty else {
@@ -78,7 +79,8 @@ class ContentProvider: TVTopShelfContentProvider {
             await fetchSingleLiveStatus(favorite: favorite)
         }
         return results.compactMap { streamer in
-            guard let streamer, streamer.liveState == LiveState.live.rawValue else { return nil }
+            guard let streamer, streamer.liveState == LiveState.live.rawValue,
+                  PlatformHostBehavior.resolvedContentCategory(for: streamer) == .live else { return nil }
             return streamer
         }
     }

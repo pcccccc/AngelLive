@@ -29,7 +29,10 @@ struct LiveRoomCardButton<Content: View>: View {
 
     var body: some View {
         Button {
-            if isLive || MacRoomPlaybackRouting.isOnDemand(room) {
+            if PlatformHostBehavior.resolvedContentCategory(for: room).isOnDemand,
+               !MacRoomPlaybackRouting.isOnDemand(room) {
+                toastManager.show(icon: "exclamationmark.triangle", message: "当前来源不可用，请检查来源配置")
+            } else if isLive || MacRoomPlaybackRouting.isOnDemand(room) {
                 fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
             } else {
                 toastManager.show(icon: "tv.slash", message: "主播已下播")

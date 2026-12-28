@@ -104,7 +104,7 @@ struct TVHomeRoomRail: View {
             .padding(.horizontal, TVLayout.horizontalSafeArea)
 
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: TVLayout.gridCardSpacing) {
+                LazyHStack(alignment: .top, spacing: rail.usesPosters ? TVPosterLayout.posterCardSpacing : TVLayout.gridCardSpacing) {
                     ForEach(rail.items) { item in
                         let card = TVHomePlaybackCoordinator.Card.rail(rail.id, item.id)
                         LiveCardView(
@@ -112,7 +112,8 @@ struct TVHomeRoomRail: View {
                             currentLiveModel: item.room,
                             onToast: playback.show,
                             cardWidth: cardWidth,
-                            coverHeight: TVLayout.roomCoverHeight(for: cardWidth),
+                            coverHeight: rail.usesPosters ? cardWidth / OnDemandListProfile.posterAspectRatio : TVLayout.roomCoverHeight(for: cardWidth),
+                            usesPoster: rail.usesPosters,
                             homeSelection: {
                                 playback.open(room: item.room, rooms: rail.rooms, mode: rail.playbackMode, card: card)
                             },
@@ -124,7 +125,7 @@ struct TVHomeRoomRail: View {
                         .environment(liveViewModel)
                         .environment(appViewModel)
                         .frame(width: cardWidth)
-                        .frame(minHeight: TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
+                        .frame(minHeight: rail.usesPosters ? nil : TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalSafeArea)
@@ -181,6 +182,7 @@ struct TVHomeRailData: Identifiable {
     var rooms: [LiveModel] { items.map(\.room) }
     let route: PluginHomeCategoryRoute?
     let playbackMode: TVHomePlaybackMode
+    var usesPosters = false
 }
 
 extension Array where Element == LiveModel {

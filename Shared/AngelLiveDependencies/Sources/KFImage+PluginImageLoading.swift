@@ -48,6 +48,11 @@ public enum PluginImageLoading {
         policy: ResolvedPluginImageLoadingPolicy?
     ) -> Source? {
         guard let url else { return nil }
+        #if DEBUG
+        if let file = PosterDemoPage.localArtwork(for: url) {
+            return .provider(LocalFileImageDataProvider(fileURL: file))
+        }
+        #endif
         let resolvedKey = cacheKey(for: url, baseCacheKey: baseCacheKey, policy: policy)
         return .network(KF.ImageResource(downloadURL: url, cacheKey: resolvedKey))
     }

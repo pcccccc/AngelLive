@@ -446,7 +446,16 @@ struct ShortDramaPlaybackDependencies {
             return platform
         },
         loadArguments: { platform, room in
-            try await LiveParseJSPlatformManager.getPlayArgs(
+            #if DEBUG
+            if PosterDemoPage.current != nil, platform.pluginId == PosterDemoSource.drama.rawValue {
+                let media = try await VodDemoMedia.shared.prepare()
+                return try await LiveParseJSPlatformManager.getPlayArgs(
+                    platform: platform, roomId: room.roomId, userId: room.userId,
+                    context: ["sampleURL": media.directory.appendingPathComponent("sample.mp4").absoluteString]
+                )
+            }
+            #endif
+            return try await LiveParseJSPlatformManager.getPlayArgs(
                 platform: platform, roomId: room.roomId, userId: room.userId
             )
         },

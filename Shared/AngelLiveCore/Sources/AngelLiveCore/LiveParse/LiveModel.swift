@@ -29,8 +29,35 @@ public struct LiveModel: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var identityUpdatedAt: Date?
     /// 置顶时间，取消置顶及旧版收藏为 nil。取消操作仍更新 identityUpdatedAt。
     public var pinnedAt: Date? = nil
+    /// 持久化内容归类，用于在插件未安装或已卸载时区分直播与影视/短剧收藏。
+    /// 不参与 `==`/`hash`；旧本地 JSON、旧备份或旧版 CloudKit 记录缺省解码为 nil。
+    public var contentCategory: FavoriteContentCategory? = nil
+    /// 竖版海报可选展示元数据（非破坏性扩展；不参与 `==`/`hash` 与 CloudKit 同步）。
+    public var badgeText: String? = nil
+    public var episodeSummary: String? = nil
+    public var rating: String? = nil
+    public var year: String? = nil
+    public var isCompleted: Bool? = nil
 
-    public init(userName: String, roomTitle: String, roomCover: String, userHeadImg: String, liveType: LiveType, liveState: String?, userId: String, roomId: String, liveWatchedCount: String?, identityUpdatedAt: Date? = nil, pinnedAt: Date? = nil) {
+    public init(
+        userName: String,
+        roomTitle: String,
+        roomCover: String,
+        userHeadImg: String,
+        liveType: LiveType,
+        liveState: String?,
+        userId: String,
+        roomId: String,
+        liveWatchedCount: String?,
+        identityUpdatedAt: Date? = nil,
+        pinnedAt: Date? = nil,
+        contentCategory: FavoriteContentCategory? = nil,
+        badgeText: String? = nil,
+        episodeSummary: String? = nil,
+        rating: String? = nil,
+        year: String? = nil,
+        isCompleted: Bool? = nil
+    ) {
         self.userName = userName
         self.roomTitle = roomTitle
         self.roomCover = roomCover
@@ -42,6 +69,54 @@ public struct LiveModel: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.liveWatchedCount = liveWatchedCount
         self.identityUpdatedAt = identityUpdatedAt
         self.pinnedAt = pinnedAt
+        self.contentCategory = contentCategory
+        self.badgeText = badgeText
+        self.episodeSummary = episodeSummary
+        self.rating = rating
+        self.year = year
+        self.isCompleted = isCompleted
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case userName
+        case roomTitle
+        case roomCover
+        case userHeadImg
+        case liveType
+        case liveState
+        case userId
+        case roomId
+        case liveWatchedCount
+        case identityUpdatedAt
+        case pinnedAt
+        case contentCategory
+        case badgeText
+        case episodeSummary
+        case rating
+        case year
+        case isCompleted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        userName = try container.decode(String.self, forKey: .userName)
+        roomTitle = try container.decode(String.self, forKey: .roomTitle)
+        roomCover = try container.decode(String.self, forKey: .roomCover)
+        userHeadImg = try container.decode(String.self, forKey: .userHeadImg)
+        liveType = try container.decode(LiveType.self, forKey: .liveType)
+        liveState = try container.decodeIfPresent(String.self, forKey: .liveState)
+        userId = try container.decode(String.self, forKey: .userId)
+        roomId = try container.decode(String.self, forKey: .roomId)
+        liveWatchedCount = try container.decodeIfPresent(String.self, forKey: .liveWatchedCount)
+        identityUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .identityUpdatedAt)
+        pinnedAt = try container.decodeIfPresent(Date.self, forKey: .pinnedAt)
+        contentCategory = (try? container.decodeIfPresent(String.self, forKey: .contentCategory))
+            .flatMap(FavoriteContentCategory.init(storageValue:))
+        badgeText = try? container.decodeIfPresent(String.self, forKey: .badgeText)
+        episodeSummary = try? container.decodeIfPresent(String.self, forKey: .episodeSummary)
+        rating = try? container.decodeIfPresent(String.self, forKey: .rating)
+        year = try? container.decodeIfPresent(String.self, forKey: .year)
+        isCompleted = try? container.decodeIfPresent(Bool.self, forKey: .isCompleted)
     }
 
     public var description: String {

@@ -39,7 +39,7 @@ struct MacVodContainerView: View {
                 )
             } else {
                 MacVodWorkDetailView(
-                    model: model, isSupported: VodHostRouting.isVod(room), presentation: presentation,
+                    room: room, model: model, isSupported: VodHostRouting.isVod(room), presentation: presentation,
                     onClose: onClose, onRetry: { reloadRevision += 1 },
                     onPlay: { activeLaunch = Launch(episode: $0, sourceID: $1) }
                 )

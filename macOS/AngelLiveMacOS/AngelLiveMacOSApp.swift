@@ -139,11 +139,69 @@ private struct MacUpdateButton: View {
 @MainActor
 private enum AngelLiveMacOSAppLauncher {
     static func main() {
+        if PosterDemoPage.current != nil {
+            MacPosterDemoApp.main()
+            return
+        }
         if PlatformAppearanceDemo.isEnabled {
             AppearanceDemoApp.main()
             return
         }
         AngelLiveMacOSApp.main()
+    }
+}
+
+/// 演示独占一个有标识的主窗，避免复用常规应用和历史 UI 测试的窗口恢复策略。
+private struct MacPosterDemoApp: App {
+    private static let mainWindowID = "poster-demo"
+    @NSApplicationDelegateAdaptor(LaunchDelegate.self) private var delegate
+    @Environment(\.openWindow) private var openWindow
+
+    final class LaunchDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+        @Published private(set) var launched = false
+
+        func applicationDidFinishLaunching(_ notification: Notification) {
+            launched = true
+        }
+
+        func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    }
+
+    var body: some Scene {
+        Window("AngelLive", id: Self.mainWindowID) {
+            if let context = MacUITestBootstrap.context {
+                MacHistoryUITestRoot(context: context)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .defaultSize(width: 1024, height: 960)
+        .defaultLaunchBehavior(.presented)
+        .restorationBehavior(.disabled)
+        .onChange(of: delegate.launched, initial: true) {
+            guard delegate.launched else { return }
+            // Window 按 ID 唯一，已自动创建时 openWindow 只将已有主窗带到前台。
+            openWindow(id: Self.mainWindowID)
+            NSApp.activate()
+        }
+
+        WindowGroup(for: LiveModel.self) { $room in
+            if let context = MacUITestBootstrap.context, let room {
+                MacRoomPlaybackDestination(room: room, presentation: .playerWindow)
+                    .toolbarVisibility(.hidden, for: .windowToolbar)
+                    .environment(context.pluginAvailability)
+                    .environment(context.favorite)
+                    .environment(context.history)
+                    .environment(ToastManager())
+                    .environment(StreamBookmarkService.shared)
+                    .background(PlayerWindowChromeView(hidesWindowButtons: true, allowsBackgroundDrag: false))
+                    .background(WindowTabbingPolicyView())
+            }
+        }
+        .defaultSize(width: 1280, height: 720)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commands { MacPlayerCommands() }
     }
 }
 

@@ -132,6 +132,12 @@ struct SearchRoomView: View {
                 appViewModel.remoteInputService.refreshNetworkAddressIfNeeded()
                 if !showsRemoteInput { lastRemoteInputID = appViewModel.remoteInputService.lastEvent?.id }
                 isVisible = true
+                #if DEBUG
+                if PosterDemoPage.current != nil, !request.hasSearched {
+                    updateSearchText("演示")
+                    liveViewModel.submitSearch(input: "演示", kind: .keyword, pluginID: platform?.pluginId)
+                }
+                #endif
             }
             .onDisappear {
                 isVisible = false
@@ -265,7 +271,7 @@ struct SearchRoomView: View {
                         .padding(.horizontal, margin)
                         .padding(.bottom, TVLayout.verticalSafeArea)
                 } else {
-                    resultGrid(cardWidth: width, margin: margin)
+                    resultGrid(cardWidth: width, posterWidth: TVPosterLayout.cardWidth(in: available), margin: margin)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -596,33 +602,46 @@ struct SearchRoomView: View {
         submitSearch()
     }
 
-    private func resultGrid(cardWidth: CGFloat, margin: CGFloat) -> some View {
+    private func resultGrid(cardWidth: CGFloat, posterWidth: CGFloat, margin: CGFloat) -> some View {
+        let sections = RoomSearchSection.sections(for: request.rooms)
         let spacing = TVLayout.gridCardSpacing
         let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
-        let coverHeight = TVLayout.roomCoverHeight(for: cardWidth)
-        let cardHeight = TVLayout.roomCardHeight(for: cardWidth)
         return ScrollView {
-            Group {
-                if request.isLoading && request.rooms.isEmpty {
-                    TVRoomSkeletonGrid(
-                        columns: columns, spacing: spacing, cardWidth: cardWidth,
-                        coverHeight: coverHeight, cardHeight: cardHeight
-                    )
+            VStack(alignment: .leading, spacing: TVPosterLayout.posterRowSpacing) {
+                if request.isLoading && sections.isEmpty {
+                    if let platform, PlatformHostBehavior.isOnDemand(platform.liveType) {
+                        TVPosterSkeleton(width: posterWidth)
+                    } else {
+                        TVRoomSkeletonGrid(
+                            columns: columns, spacing: spacing, cardWidth: cardWidth,
+                            coverHeight: TVLayout.roomCoverHeight(for: cardWidth),
+                            cardHeight: TVLayout.roomCardHeight(for: cardWidth)
+                        )
+                    }
                 } else {
-                    LazyVGrid(columns: columns, alignment: .center, spacing: spacing) {
-                        ForEach(request.rooms.tvIndexedRooms, id: \.element.id) { index, room in
-                            LiveCardView(
-                                index: index, currentLiveModel: room,
-                                cardWidth: cardWidth, coverHeight: coverHeight,
-                                onCoverPresentationChange: { isShowingRoomCover = $0 }
-                            )
-                            .frame(minHeight: cardHeight, alignment: .top)
+                    ForEach(sections) { section in
+                        let posters = section.usesPosters
+                        let width = posters ? posterWidth : cardWidth
+                        VStack(alignment: .leading, spacing: 32) {
+                            if sections.count > 1 {
+                                Text(section.id.displayTitle).font(TVTypography.sectionTitle).accessibilityAddTraits(.isHeader)
+                            }
+                            LazyVGrid(columns: posters ? TVPosterLayout.columns(width: width) : columns,
+                                      spacing: posters ? TVPosterLayout.posterRowSpacing : spacing) {
+                                ForEach(section.items) { item in
+                                    LiveCardView(
+                                        index: item.index, currentLiveModel: item.room, cardWidth: width,
+                                        coverHeight: posters ? width / OnDemandListProfile.posterAspectRatio : TVLayout.roomCoverHeight(for: width),
+                                        usesPoster: posters, onCoverPresentationChange: { isShowingRoomCover = $0 }
+                                    )
+                                    .frame(minHeight: posters ? nil : TVLayout.roomCardHeight(for: width), alignment: .top)
+                                }
+                            }
                         }
-                        if request.isLoading {
-                            ProgressView()
-                                .accessibilityLabel("正在加载更多结果")
-                                .frame(width: cardWidth, height: cardHeight)
-                        }
+                        .focusSection()
+                    }
+                    if request.isLoading {
+                        ProgressView().accessibilityLabel("正在加载更多结果").frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -630,6 +649,8 @@ struct SearchRoomView: View {
             .padding(.top, 32)
             .padding(.bottom, TVLayout.verticalSafeArea)
         }
+        .scrollClipDisabled()
+        .tvCardScrollBounds(belowHeader: true)
         .focusSection()
     }
 

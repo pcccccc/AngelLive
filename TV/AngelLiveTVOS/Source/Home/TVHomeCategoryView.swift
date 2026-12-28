@@ -4,6 +4,7 @@ import SwiftUI
 
 struct TVHomeCategoryView: View {
     let route: PluginHomeCategoryRoute
+    private var posters: Bool { route.presentation.kind.usesPosterPresentation }
     private let appViewModel: AppState
     private let playback: TVHomePlaybackCoordinator
 
@@ -31,7 +32,7 @@ struct TVHomeCategoryView: View {
     var body: some View {
         GeometryReader { geometry in
             let contentWidth = geometry.size.width - 2 * TVLayout.horizontalSafeArea
-            categoryContent(cardWidth: TVLayout.roomCardWidth(in: contentWidth))
+            categoryContent(cardWidth: posters ? TVPosterLayout.cardWidth(in: contentWidth) : TVLayout.roomCardWidth(in: contentWidth))
         }
         .ignoresSafeArea(.container, edges: TVHomeMetrics.ignoredEdges)
         .background { TVCanvasBackground() }
@@ -60,7 +61,7 @@ struct TVHomeCategoryView: View {
                     .accessibilityAddTraits(.isHeader)
 
                 if model.rooms.isEmpty {
-                    emptyCategory
+                    emptyCategory(cardWidth: cardWidth)
                 } else {
                     roomGrid(cardWidth: cardWidth)
                     if model.isLoading {
@@ -79,14 +80,16 @@ struct TVHomeCategoryView: View {
         .scrollClipDisabled()
     }
 
-    private var emptyCategory: some View {
+    private func emptyCategory(cardWidth: CGFloat) -> some View {
         // 返回始终可聚焦，重试期间也保留退出路径。
         let waitingForRooms = model.isLoading || (model.hasMore && model.errorMessage == nil)
         return VStack(spacing: 28) {
-            if waitingForRooms {
+            if waitingForRooms && posters {
+                TVPosterSkeleton(width: cardWidth)
+            } else if waitingForRooms {
                 ProgressView("正在加载分类")
             } else {
-                Text(model.errorMessage ?? "该分类暂无内容")
+                Text(model.errorMessage ?? (posters ? route.presentation.emptyTitle : "该分类暂无内容"))
                     .font(.title3)
                     .lineLimit(4)
                     .multilineTextAlignment(.center)
@@ -109,8 +112,9 @@ struct TVHomeCategoryView: View {
 
     private func roomGrid(cardWidth: CGFloat) -> some View {
         let spacing = TVLayout.gridCardSpacing
-        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
+        let columns = posters ? TVPosterLayout.columns(width: cardWidth)
+            : Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: posters ? TVPosterLayout.posterRowSpacing : spacing) {
             ForEach(model.rooms.tvIndexedRooms, id: \.element.id) { index, room in
                 let card = TVHomePlaybackCoordinator.Card.category(route, room)
                 LiveCardView(
@@ -118,7 +122,8 @@ struct TVHomeCategoryView: View {
                     currentLiveModel: room,
                     onToast: playback.show,
                     cardWidth: cardWidth,
-                    coverHeight: TVLayout.roomCoverHeight(for: cardWidth),
+                    coverHeight: posters ? cardWidth / OnDemandListProfile.posterAspectRatio : TVLayout.roomCoverHeight(for: cardWidth),
+                    usesPoster: posters,
                     homeSelection: { playback.open(room: room, rooms: model.rooms, mode: .direct, card: card) },
                     onCoverPresentationChange: playback.cardCoverChanged,
                     isCheckingHomeRoom: playback.validatingCard == card,
@@ -127,9 +132,9 @@ struct TVHomeCategoryView: View {
                 .environment(liveViewModel)
                 .environment(appViewModel)
                 .frame(width: cardWidth)
-                .frame(minHeight: TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
+                .frame(minHeight: posters ? nil : TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
                 .task {
-                    if index >= model.rooms.count - TVLayout.gridColumns, model.errorMessage == nil {
+                    if index >= model.rooms.count - columns.count, model.errorMessage == nil {
                         await model.loadMore()
                     }
                 }

@@ -13,6 +13,7 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
     @Environment(AppFavoriteModel.self) private var viewModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.presentToast) private var presentToast
+    let page: FavoritePageState
     let searchText: String
     let navigationState: LiveRoomNavigationState
     let namespace: Namespace.ID
@@ -28,6 +29,7 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> FavoriteListViewController {
         let vc = FavoriteListViewController(
             viewModel: viewModel,
+            page: page,
             navigationState: navigationState,
             namespace: namespace
         )
@@ -40,6 +42,11 @@ struct FavoriteListViewControllerWrapper: UIViewControllerRepresentable {
         uiViewController.toastPresenter = { presentToast($0) }
         // 当应用在后台时跳过 UI 更新，避免 iOS 18 的 DiffableDataSource 崩溃
         guard scenePhase == .active else { return }
+
+        if page.segment == .onDemand {
+            uiViewController.updatePosters(searchText: searchText)
+            return
+        }
 
         let currentSignature = ViewStateSignature(
             isLoading: viewModel.isLoading,

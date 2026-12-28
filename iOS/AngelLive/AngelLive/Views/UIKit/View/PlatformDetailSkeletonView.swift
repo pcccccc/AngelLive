@@ -12,13 +12,15 @@ import AngelLiveDependencies
 
 /// 平台详情页的骨架屏视图
 struct PlatformDetailSkeletonView: View {
+    var usesPosters = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 0) {
             // 主分类导航骨架
-            mainCategorySkeletonView
+            if !usesPosters { mainCategorySkeletonView }
 
             // 二级分类分段控制器骨架
             subCategorySkeletonView
@@ -70,10 +72,11 @@ struct PlatformDetailSkeletonView: View {
     @ViewBuilder
     private func roomListSkeletonView(geometry: GeometryProxy) -> some View {
         let traits = UITraitCollection {
+            $0.verticalSizeClass = UIUserInterfaceSizeClass(verticalSizeClass)
             $0.horizontalSizeClass = UIUserInterfaceSizeClass(horizontalSizeClass)
             $0.preferredContentSizeCategory = UIContentSizeCategory(dynamicTypeSize)
         }
-        let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits)
+        let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits, usesPosters: usesPosters)
         if metrics.itemWidth > 0 {
             metrics.skeletonGrid(compatibleWith: traits)
         }

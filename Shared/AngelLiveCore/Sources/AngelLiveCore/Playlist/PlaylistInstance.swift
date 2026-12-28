@@ -234,7 +234,14 @@ private actor PlaylistInstanceDisk {
 }
 
 public final class PlaylistInstanceStore: Sendable {
-    public static let shared = PlaylistInstanceStore(persistence: PlaylistInstanceKeychain(), warmInBackground: true)
+    public static let shared: PlaylistInstanceStore = {
+        #if DEBUG
+        if PosterDemoPage.current != nil {
+            return PlaylistInstanceStore(persistence: PlaylistInstanceMemoryPersistence())
+        }
+        #endif
+        return PlaylistInstanceStore(persistence: PlaylistInstanceKeychain(), warmInBackground: true)
+    }()
 
     private let disk: PlaylistInstanceDisk
     private let warmInBackground: Bool

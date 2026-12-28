@@ -7,14 +7,12 @@ struct ShortDramaEpisodesPanelContent: View {
     let room: LiveModel
     let model: ShortDramaPlaybackModel
     let onSelect: (String) -> Void
-    let onHeaderDragChanged: (DragGesture.Value) -> Void
-    let onHeaderDragEnded: (DragGesture.Value) -> Void
-    let onHeaderDragCancelled: () -> Void
     let availableWidth: CGFloat
-    let presentationSettled: Bool
+    let inDrawer: Bool
     let animateCurrentEpisode: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .body) private var cellHeight: CGFloat = 48
     @State private var browseGroupID: String?
     @State private var positionedLayout: EpisodeGridLayout?
 
@@ -30,10 +28,8 @@ struct ShortDramaEpisodesPanelContent: View {
     }
 
     private var columns: [GridItem] {
-        let interiorWidth = max(44, availableWidth - 40)
-        let widthBasedCount = max(1, Int((interiorWidth + 8) / 52))
-        let preferredCount = dynamicTypeSize.isAccessibilitySize ? 3 : 5
-        let count = min(preferredCount, widthBasedCount)
+        let count = ShortDramaPanelMetrics.episodeColumns(width: availableWidth, inDrawer: inDrawer,
+                                                         accessibility: dynamicTypeSize.isAccessibilitySize)
         return Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
     }
 
@@ -43,25 +39,39 @@ struct ShortDramaEpisodesPanelContent: View {
         let scrollEpisodeID = group?.contains(episodeID: model.selectedEpisodeID) == true
             ? model.selectedEpisodeID : visibleEpisodes.first?.id
         VStack(spacing: 0) {
-            episodeHeader
-
-            episodeListHeader
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            if !dynamicTypeSize.isAccessibilitySize { episodeInformation }
 
             GeometryReader { viewport in
                 ScrollViewReader { proxy in
                     ScrollView {
+                        // 辅助字号下允许作品信息随列表滚动，给短边窗口保留选集空间。
+                        if dynamicTypeSize.isAccessibilitySize {
+                            episodeInformation.padding(.top, inDrawer ? 12 : 0)
+                        }
                         LazyVGrid(columns: columns, spacing: 8) {
                             ForEach(visibleEpisodes) { episode in
                                 episodeCell(episode)
                                     .id(episode.id)
                             }
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 24)
+                        .padding(.horizontal, ShortDramaPanelMetrics.contentInset)
+                        .padding(.top, inDrawer ? 12 : 0)
+                        .padding(.bottom, inDrawer ? 20 : 24)
                     }
                     .scrollIndicators(.hidden)
+                    .mask {
+                        VStack(spacing: 0) {
+                            if inDrawer {
+                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 12)
+                            }
+                            Color.black
+                            if inDrawer {
+                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 20)
+                            }
+                        }
+                    }
                     .task(id: EpisodeScrollTarget(
                         episodeID: scrollEpisodeID,
                         layout: EpisodeGridLayout(
@@ -69,20 +79,16 @@ struct ShortDramaEpisodesPanelContent: View {
                             episodeIDs: visibleEpisodes.map(\.id),
                             width: viewport.size.width,
                             columnCount: columns.count
-                        ),
-                        presentationSettled: presentationSettled
+                        )
                     )) {
-                        guard presentationSettled, viewport.size.height > 0,
-                              let id = scrollEpisodeID else { return }
+                        guard viewport.size.height > 0, let id = scrollEpisodeID else { return }
                         let layout = EpisodeGridLayout(
                             groupID: group?.id,
                             episodeIDs: visibleEpisodes.map(\.id),
                             width: viewport.size.width,
                             columnCount: columns.count
                         )
-                        // A detent's settlement is only the initial positioning gate. Once
-                        // positioned, only changing the browsed group, its contents or its
-                        // layout repositions the grid; playback samples never change browsing.
+                        // 仅在分组、内容或列布局变化时重新定位，播放采样不打断浏览。
                         guard positionedLayout != layout else { return }
                         // Let the lazy grid register stable targets after insertion/reflow.
                         await Task.yield()
@@ -103,6 +109,15 @@ struct ShortDramaEpisodesPanelContent: View {
             if browseGroupID == nil || !groupIDs.contains(where: { $0 == browseGroupID }) {
                 browseGroupID = browsedGroup?.id
             }
+        }
+    }
+
+    private var episodeInformation: some View {
+        VStack(spacing: 0) {
+            episodeHeader
+            episodeListHeader
+                .padding(.horizontal, ShortDramaPanelMetrics.contentInset)
+                .padding(.bottom, inDrawer ? 0 : 12)
         }
     }
 
@@ -176,13 +191,8 @@ struct ShortDramaEpisodesPanelContent: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .shortDramaPanelDragRegion(
-                onChanged: onHeaderDragChanged,
-                onEnded: onHeaderDragEnded,
-                onCancelled: onHeaderDragCancelled
-            )
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, ShortDramaPanelMetrics.contentInset)
         .padding(.bottom, 20)
     }
 
@@ -221,21 +231,19 @@ struct ShortDramaEpisodesPanelContent: View {
                 if isSelected {
                     Image(systemName: "waveform")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .symbolEffect(
-                            .variableColor.iterative,
-                            options: .speed(0.6),
-                            isActive: animateCurrentEpisode
-                        )
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(PlayerDetailChrome.accent)
+                        .symbolEffect(.scale.up, isActive: animateCurrentEpisode)
                         .padding(5)
                         .accessibilityHidden(true)
                 }
             }
-            .frame(height: 48)
-            .background(isSelected ? .white.opacity(0.12) : .white.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            .frame(height: max(44, cellHeight))
+            .background(isSelected ? PlayerDetailChrome.accent.opacity(0.16) : .white.opacity(0.045),
+                        in: RoundedRectangle(cornerRadius: 10))
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isSelected ? .white : .white.opacity(0.08), lineWidth: isSelected ? 1.5 : 1)
+                    .strokeBorder(isSelected ? PlayerDetailChrome.accent : .white.opacity(0.08), lineWidth: isSelected ? 1.5 : 1)
             }
             .contentShape(RoundedRectangle(cornerRadius: 10))
         }
@@ -248,7 +256,6 @@ struct ShortDramaEpisodesPanelContent: View {
 private struct EpisodeScrollTarget: Equatable {
     let episodeID: String?
     let layout: EpisodeGridLayout
-    let presentationSettled: Bool
 }
 
 private struct EpisodeGridLayout: Equatable {

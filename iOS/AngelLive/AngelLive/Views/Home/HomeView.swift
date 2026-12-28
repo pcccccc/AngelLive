@@ -12,6 +12,7 @@ import SharedAssets
 import SwiftUI
 
 struct HomeView: View {
+    private var posterEnvironment = PosterGridEnvironment()
     private let usesPersistedPlatformSelection: Bool
 
     @Environment(AppFavoriteModel.self) private var favoriteModel
@@ -131,6 +132,7 @@ private extension HomeView {
 
     func homeScrollView(containerSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
         let containerWidth = containerSize.width
+        let posterMetrics = posterEnvironment.metrics(in: containerWidth)
         let featuredCardWidth = featuredRoomCardWidth(for: containerWidth)
         let compactCardWidth = compactRoomCardWidth(for: containerWidth)
         // Use the selection/catalog, not the number of completed requests, so
@@ -185,6 +187,7 @@ private extension HomeView {
                         cardWidth: pluginCardWidth,
                         safeAreaInsets: safeAreaInsets,
                         gridColumnCount: gridColumnCount,
+                        posterMetrics: posterMetrics,
                         namespace: roomTransitionNamespace,
                         onSelect: { room, rooms, sourceID in
                             openRoom(room, rooms: rooms, mode: .direct, transitionSourceID: sourceID)
@@ -199,6 +202,7 @@ private extension HomeView {
                         cardWidth: pluginCardWidth,
                         safeAreaInsets: safeAreaInsets,
                         gridColumnCount: gridColumnCount,
+                        posterMetrics: posterMetrics,
                         namespace: roomTransitionNamespace,
                         onSelect: { room, rooms, sourceID in
                             openRoom(room, rooms: rooms, mode: .direct, transitionSourceID: sourceID)
@@ -210,7 +214,12 @@ private extension HomeView {
                     HomeRoomSectionsLoading(
                         featuredCardWidth: featuredCardWidth,
                         compactCardWidth: compactCardWidth,
-                        safeAreaInsets: safeAreaInsets
+                        safeAreaInsets: safeAreaInsets,
+                        posterMetrics: posterMetrics,
+                        showsSingleSource: showsSingleSource,
+                        posterSources: viewModel.platformOptions.filter {
+                            viewModel.selectedPluginId == nil || $0.pluginId == viewModel.selectedPluginId
+                        }.prefix(2).map { PlatformHostBehavior.isOnDemand($0.liveType) }
                     )
                     .modifier(HomeAfterFavoritesPadding(whenEmpty: -44))
                 }

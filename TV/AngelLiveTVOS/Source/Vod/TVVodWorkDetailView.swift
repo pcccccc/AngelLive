@@ -6,6 +6,7 @@ import UIKit
 
 struct TVVodWorkDetailView: View {
     let room: LiveModel
+    @Environment(AppState.self) private var app
     let model: VodPlaybackModel
     let frozenProgress: DetailProgress?
     let onExit: () -> Void
@@ -23,7 +24,7 @@ struct TVVodWorkDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum SectionID: Hashable { case episodes }
-    private enum Item: Hashable { case play, retry, exit, episode(String) }
+    private enum Item: Hashable { case play, favorite, retry, exit, episode(String) }
 
     /// Keep the browser mounted behind playback without subscribing to every progress sample.
     struct DetailProgress {
@@ -167,6 +168,12 @@ struct TVVodWorkDetailView: View {
                     .disabled(true)
                     #endif
                 }
+                OnDemandFavoriteButton(room: room, favorites: app.favoriteViewModel) { title, symbol in
+                    Label(title, systemImage: symbol)
+                }
+                .buttonStyle(TVVodPillStyle(selected: false))
+                .focusEffectDisabled()
+                .focused($focus, equals: .favorite)
                 if let sourceOptions, sourceOptions.sources.count > 1 { sourcePicker(sourceOptions) }
             }
         }

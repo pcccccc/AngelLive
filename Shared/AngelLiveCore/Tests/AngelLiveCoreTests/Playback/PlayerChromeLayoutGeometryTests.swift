@@ -4,6 +4,25 @@ import Testing
 
 @Suite("PlayerChromeLayoutGeometry")
 struct PlayerChromeLayoutGeometryTests {
+    @Test("短剧选集在横屏留出四边，竖屏和抽屉网格分别为五列和四列")
+    func shortDramaEpisodePanel() {
+        typealias Panel = PlayerChromeLayoutGeometry.ShortDramaPanelMetrics
+        let portrait = Panel(containerSize: CGSize(width: 440, height: 860), safeLeading: 0, safeTrailing: 0)
+        #expect(!portrait.isLandscape)
+        #expect(Panel.episodeColumns(width: 440, inDrawer: false, accessibility: false) == 5)
+        let phone = Panel(containerSize: CGSize(width: 782, height: 419), safeLeading: 87, safeTrailing: 87)
+        #expect(phone.isLandscape && phone.trailingClearance == 87)
+        #expect((360...380).contains(phone.drawerWidth))
+        #expect(956 - phone.drawerWidth >= 0.6 * 956)
+        #expect(Panel.contentInset == 20 && Panel.drawerVerticalInset == 18)
+        #expect(Panel.episodeColumns(width: phone.drawerWidth, inDrawer: true, accessibility: false) == 4)
+        #expect(Panel.episodeColumns(width: phone.drawerWidth, inDrawer: true, accessibility: true) == 3)
+        let tablet = Panel(containerSize: CGSize(width: 1200, height: 820), safeLeading: 0, safeTrailing: 0)
+        #expect(tablet.drawerWidth == 380 && tablet.trailingClearance == 20)
+        let small = Panel(containerSize: CGSize(width: 368, height: 300), safeLeading: 0, safeTrailing: 0)
+        #expect(small.drawerWidth + small.trailingClearance + 20 <= 368)
+    }
+
     @Test("Concentric landscape insets align all four corners with the physical screen corner radius while lock clears Dynamic Island independently")
     func concentricLandscapeInsetsAlignFourCornersAndLockClearsIsland() {
         // Pro Max display (R = 62pt -> concentricEdge = 40pt): all four corner insets match 40pt,

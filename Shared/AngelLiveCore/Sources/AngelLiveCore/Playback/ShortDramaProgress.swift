@@ -82,6 +82,7 @@ public struct ShortDramaHistoryClassification: Sendable {
     }
 
     fileprivate let pluginIDs: [RoomIdentity: String]
+    fileprivate var installedCategories: [LiveType: FavoriteContentCategory] = [:]
 
     static func make(
         for rooms: [LiveModel],
@@ -92,21 +93,28 @@ public struct ShortDramaHistoryClassification: Sendable {
         guard !rooms.isEmpty else { return Self(pluginIDs: [:]) }
         let platformMap = platforms()
         let installed = installedPluginIDs()
-        var isShortDramaByPlugin: [String: Bool] = [:]
+        var kinds: [String: PlatformContentPresentationKind] = [:]
+        var unresolved = Set<String>()
+        var installedCategories: [LiveType: FavoriteContentCategory] = [:]
         var pluginIDs: [RoomIdentity: String] = [:]
         for room in rooms {
             guard let platform = platformMap[room.liveType], installed.contains(platform.pluginId) else { continue }
-            let isShortDrama: Bool
-            if let cached = isShortDramaByPlugin[platform.pluginId] {
-                isShortDrama = cached
+            let kind: PlatformContentPresentationKind
+            if let cached = kinds[platform.pluginId] {
+                kind = cached
             } else {
-                let behavior = try? resolveManifest(platform.pluginId).hostBehavior
-                isShortDrama = behavior?.contentKind == "shortDrama" && behavior?.episodeSelection == "qualityList"
-                isShortDramaByPlugin[platform.pluginId] = isShortDrama
+                guard !unresolved.contains(platform.pluginId) else { continue }
+                guard let manifest = try? resolveManifest(platform.pluginId) else {
+                    unresolved.insert(platform.pluginId)
+                    continue
+                }
+                kind = PlatformHostBehavior.presentationKind(for: manifest)
+                kinds[platform.pluginId] = kind
             }
-            if isShortDrama { pluginIDs[RoomIdentity(room)] = platform.pluginId }
+            installedCategories[room.liveType] = kind.favoriteCategory
+            if kind == .shortDrama { pluginIDs[RoomIdentity(room)] = platform.pluginId }
         }
-        return Self(pluginIDs: pluginIDs)
+        return Self(pluginIDs: pluginIDs, installedCategories: installedCategories)
     }
 }
 
@@ -133,10 +141,19 @@ extension ShortDramaProgressSnapshot: PlaybackProgressRecord {
 @MainActor
 @Observable
 public final class ShortDramaProgressStore {
-    public static let shared = ShortDramaProgressStore()
+    public static let shared: ShortDramaProgressStore = {
+        #if DEBUG
+        if let root = UITestLaunchConfiguration.process?.directory {
+            return ShortDramaProgressStore(directory: root.appendingPathComponent("ShortDramaProgress", isDirectory: true),
+                                           write: { try $0.write(to: $1, options: .atomic) })
+        }
+        #endif
+        return ShortDramaProgressStore()
+    }()
     public enum StorageError: Error { case invalidSnapshot }
     public var historyEntries: [ShortDramaHistoryEntry] { storage.historyEntries }
     public var historyRevision: UInt { storage.historyRevision }
+    private(set) var explicitFlushRevision: UInt = 0
     /// The snapshot used by the most recently completed history refresh.
     public private(set) var latestHistoryClassification = ShortDramaHistoryClassification(pluginIDs: [:])
     public var historyWarning: String? {
@@ -286,7 +303,9 @@ public final class ShortDramaProgressStore {
         })
         return rooms.filter {
             let identity = ShortDramaHistoryClassification.RoomIdentity($0)
+            let category = classification.installedCategories[$0.liveType] ?? $0.contentCategory
             return classification.pluginIDs[identity] == nil && !recordedRooms.contains(identity)
+                && category?.isOnDemand != true
         }
     }
 
@@ -337,6 +356,7 @@ public final class ShortDramaProgressStore {
 
     public func flush(for key: ShortDramaProgressKey) throws {
         try storage.flush(key, now: .now)
+        explicitFlushRevision &+= 1
     }
 
     public func flushIfNeeded(for key: ShortDramaProgressKey, now: Date = .now) throws {

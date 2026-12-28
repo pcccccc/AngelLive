@@ -80,8 +80,12 @@ struct PlatformDetailView: View {
                     } : nil
                 )
             } else if viewModel.isLoadingCategories && viewModel.categories.isEmpty {
-                ProgressView("加载分类中...")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if profile.kind.usesPosterPresentation {
+                    posterLoading
+                } else {
+                    ProgressView("加载分类中...")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else if !viewModel.categories.isEmpty {
                 // 房间列表
                 roomListView
@@ -337,6 +341,22 @@ struct PlatformDetailView: View {
     }
 
     // MARK: - 房间列表视图
+    private var profile: OnDemandListProfile {
+        .profile(for: PlatformHostBehavior.presentationKind(for: viewModel.platform.liveType))
+    }
+
+    private var posterLoading: some View {
+        ScrollView {
+            MacPosterGrid {
+                ForEach(0..<24, id: \.self) { _ in MacPosterSkeleton() }
+            }
+            .shimmering(active: !reduceMotion)
+        }
+        .scrollDisabled(true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载")
+    }
+
     @ViewBuilder
     private var roomListView: some View {
         let rooms = viewModel.roomList
@@ -345,6 +365,8 @@ struct PlatformDetailView: View {
         let gridSpacing: CGFloat = 16
 
         switch viewModel.roomListPhase {
+        case .skeleton where profile.kind.usesPosterPresentation:
+            posterLoading
         case .skeleton:
             LiveRoomSkeletonGrid(
                 minCardWidth: cardWidths.lowerBound,
@@ -382,26 +404,21 @@ struct PlatformDetailView: View {
             }
         case .empty:
             ErrorView.empty(
-                title: "暂无直播",
-                message: "换个分类看看，或稍后再试",
-                symbolName: "video.slash",
+                title: profile.emptyTitle,
+                message: profile.emptyMessage,
+                symbolName: profile.kind.isOnDemand ? profile.emptySymbolName : "video.slash",
                 tint: .secondary,
+                layout: .compact(minHeight: 0),
                 isRetrying: viewModel.isLoadingRooms,
                 onRetry: {
                     Task { await viewModel.loadRoomList() }
                 }
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .content:
             ScrollView {
-                LazyVGrid(
-                    columns: [
-                        GridItem(
-                            .adaptive(minimum: cardWidths.lowerBound, maximum: cardWidths.upperBound),
-                            spacing: gridSpacing
-                        )
-                    ],
-                    spacing: gridSpacing
-                ) {
+                let usesPosters = profile.kind.usesPosterPresentation
+                let items = Group {
                     ForEach(rooms) { room in
                         Button {
                             fullscreenPlayerManager.openRoom(
@@ -410,11 +427,15 @@ struct PlatformDetailView: View {
                                 categoryRooms: viewModel.currentRoomListModel
                             )
                         } label: {
-                            LiveRoomCard(
-                                room: room, maximumCardWidth: cardWidths.upperBound,
-                                onEditBookmark: { editingBookmark = $0 },
-                                onDeleteBookmark: { removingBookmark = $0 }
-                            )
+                            if usesPosters {
+                                MacPosterCard(room: room)
+                            } else {
+                                LiveRoomCard(
+                                    room: room, maximumCardWidth: cardWidths.upperBound,
+                                    onEditBookmark: { editingBookmark = $0 },
+                                    onDeleteBookmark: { removingBookmark = $0 }
+                                )
+                            }
                         }
                         .buttonStyle(MacRoomCardButtonStyle())
                         .macRoomCardHoverEffect()
@@ -428,7 +449,15 @@ struct PlatformDetailView: View {
                         }
                     }
                 }
-                .padding(gridSpacing)
+                if usesPosters {
+                    MacPosterGrid { items }
+                } else {
+                    LazyVGrid(columns: [
+                        GridItem(.adaptive(minimum: cardWidths.lowerBound, maximum: cardWidths.upperBound),
+                                 spacing: gridSpacing)
+                    ], spacing: gridSpacing) { items }
+                    .padding(gridSpacing)
+                }
 
                 if viewModel.isLoadingMoreRooms {
                     ProgressView()

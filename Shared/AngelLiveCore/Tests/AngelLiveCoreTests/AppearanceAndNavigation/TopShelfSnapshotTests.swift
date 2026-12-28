@@ -3,6 +3,17 @@ import Testing
 @testable import AngelLiveCore
 
 struct TopShelfSnapshotTests {
+    @Test("Top Shelf excludes on-demand entries even with a stale live status")
+    func onlyLiveContent() {
+        var drama = room(liveType: "source-drama")
+        drama.contentCategory = .shortDrama
+        var film = room(liveType: "source-film")
+        film.contentCategory = .longVideo
+        let live = room()
+        #expect(TopShelfSnapshot(favorites: [drama, live, film]) == TopShelfSnapshot(favorites: [live]))
+        #expect(TopShelfSnapshot(favorites: [drama, film]).items.isEmpty)
+    }
+
     @Test("Top Shelf snapshot keeps live favorites and round-trips offline")
     func roundTrip() throws {
         let containerURL = temporaryDirectoryURL()
@@ -209,6 +220,6 @@ private extension TopShelfSnapshotTests {
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Caches", isDirectory: true)
             .appendingPathComponent("TopShelf", isDirectory: true)
-            .appendingPathComponent("favorites-v1.json")
+            .appendingPathComponent("favorites-v2.json")
     }
 }

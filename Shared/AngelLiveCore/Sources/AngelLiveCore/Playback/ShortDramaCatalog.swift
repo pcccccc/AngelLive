@@ -26,6 +26,11 @@ public enum ShortDramaCatalogError: Error, LocalizedError, Equatable, Sendable {
 
 /// qualityList 的 qn 是正整数集数；宿主保留所有分集并按集数排序。
 public enum ShortDramaCatalog {
+    // UTF-8 length prefixes keep arbitrary plugin/room separators collision-free.
+    static func episodeID(pluginID: String, roomID: String, number: Int) -> String {
+        "\(pluginID.utf8.count):\(pluginID)\(roomID.utf8.count):\(roomID)\(number)"
+    }
+
     public static func episodes(
         pluginID: String,
         roomID: String,
@@ -48,8 +53,7 @@ public enum ShortDramaCatalog {
         }
         return cdn.qualitys.sorted { $0.qn < $1.qn }.map { quality in
             let title = quality.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            // UTF-8 length prefixes keep arbitrary plugin/room separators collision-free.
-            let id = "\(pluginID.utf8.count):\(pluginID)\(roomID.utf8.count):\(roomID)\(quality.qn)"
+            let id = episodeID(pluginID: pluginID, roomID: roomID, number: quality.qn)
             return ShortDramaEpisode(
                 id: id,
                 number: quality.qn,

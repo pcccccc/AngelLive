@@ -385,6 +385,7 @@ public final class FavoriteSyncEngine: Sendable {
                 || a.roomTitle != b.roomTitle
                 || a.roomCover != b.roomCover
                 || a.userHeadImg != b.userHeadImg
+                || a.contentCategory != b.contentCategory
                 || !cloudDatesEqual(a.identityUpdatedAt, b.identityUpdatedAt)
                 || !cloudDatesEqual(a.pinnedAt, b.pinnedAt)
         }

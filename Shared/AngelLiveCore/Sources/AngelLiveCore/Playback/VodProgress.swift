@@ -124,12 +124,21 @@ extension VodProgressSnapshot: PlaybackProgressRecord {
 @MainActor
 @Observable
 public final class VodProgressStore {
-    public static let shared = VodProgressStore()
+    public static let shared: VodProgressStore = {
+        #if DEBUG
+        if let root = UITestLaunchConfiguration.process?.directory {
+            return VodProgressStore(directory: root.appendingPathComponent("VodProgress", isDirectory: true),
+                                    write: { try $0.write(to: $1, options: .atomic) })
+        }
+        #endif
+        return VodProgressStore()
+    }()
     public enum StorageError: Error { case invalidSnapshot }
 
     private let storage: PlaybackProgressStorage<VodProgressSnapshot>
     public var historyEntries: [VodHistoryEntry] { storage.historyEntries }
     public var historyRevision: UInt { storage.historyRevision }
+    private(set) var explicitFlushRevision: UInt = 0
     public var historyWarning: String? {
         if !storage.writeFailures.isEmpty { return "部分影视历史暂时无法保存" }
         return storage.historyReadFailed ? "部分影视历史暂时无法读取" : nil
@@ -190,6 +199,7 @@ public final class VodProgressStore {
 
     public func flush(for key: VodProgressKey) throws {
         try storage.flush(key, now: .now)
+        explicitFlushRevision &+= 1
     }
 
     public func flushIfNeeded(for key: VodProgressKey, now: Date = .now) throws {

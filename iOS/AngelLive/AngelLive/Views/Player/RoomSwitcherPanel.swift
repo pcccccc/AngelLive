@@ -164,7 +164,7 @@ struct RoomSwitcherListContent: DynamicProperty {
     func rooms(for source: RoomSwitchSource) -> [LiveModel] {
         let currentRoom = player.currentRoom
         return RoomSwitchCandidates.orderedRooms(
-            for: source, favorites: source == .favorite ? favorites.roomList : [],
+            for: source, favorites: source == .favorite ? favorites.liveRoomList : [],
             history: source == .history ? Self.historyRooms(history.watchList, preserving: historySnapshot) : [],
             category: source == .category ? category.rooms : [], includesOnDemand: true
         )

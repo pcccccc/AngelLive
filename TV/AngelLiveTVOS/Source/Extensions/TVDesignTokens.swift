@@ -55,8 +55,10 @@ enum TVTypography {
     static let panelSection = Font.system(size: 26, weight: .semibold)
     static let groupHeader = Font.system(size: 24, weight: .semibold)
     static let body = Font.system(size: 29, weight: .regular)
-    static let cardTitle = Font.system(size: 26, weight: .semibold)
-    static let cardMeta = Font.system(size: 23, weight: .medium)
+    static let cardTitleSize: CGFloat = 26
+    static let cardMetaSize: CGFloat = 23
+    static let cardTitle = Font.system(size: cardTitleSize, weight: .semibold)
+    static let cardMeta = Font.system(size: cardMetaSize, weight: .medium)
     static let badge = Font.system(size: 23, weight: .semibold)
 }
 
@@ -206,16 +208,26 @@ private struct TVRowSurfaceModifier: ViewModifier {
 struct TVPillButtonStyle: ButtonStyle {
     let idleFill: Color
     var isVisible = true
+    var idleText: Color = .white
+    var showsSelection = false
+
+    static func choice(selected: Bool) -> Self {
+        Self(idleFill: selected ? .white.opacity(0.28) : .black.opacity(0.22),
+             idleText: selected ? .white : .white.opacity(0.7), showsSelection: selected)
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.modifier(TVPillSurface(
-            idleFill: idleFill, isVisible: isVisible, isPressed: configuration.isPressed
+            idleFill: idleFill, idleText: idleText, showsSelection: showsSelection,
+            isVisible: isVisible, isPressed: configuration.isPressed
         ))
     }
 }
 
 private struct TVPillSurface: ViewModifier {
     let idleFill: Color
+    let idleText: Color
+    let showsSelection: Bool
     let isVisible: Bool
     let isPressed: Bool
     @Environment(\.isEnabled) private var isEnabled
@@ -228,11 +240,17 @@ private struct TVPillSurface: ViewModifier {
             .lineLimit(1)
             .padding(.horizontal, 32)
             .frame(height: TVLayout.defaultControlHeight)
-            .foregroundStyle(isFocused ? TVSurface.focusForeground : .white)
+            .foregroundStyle(isFocused ? TVSurface.focusForeground : idleText)
             .background {
                 Capsule()
                     .fill(isFocused ? TVSurface.focusFill : idleFill)
                     .shadow(color: isFocused ? TVSurface.focusShadow : .clear, radius: 22, y: 12)
+            }
+            .overlay {
+                if showsSelection && !isFocused {
+                    Capsule().strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
             }
             .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
             .opacity(isEnabled ? (isPressed ? 0.8 : 1) : 0.45)

@@ -13,6 +13,8 @@ import AngelLiveDependencies
 struct FavoriteView: View {
     let isSelected: Bool
     @Environment(AppFavoriteModel.self) private var viewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var page = FavoritePageState()
     @State private var searchText = ""
     @State private var isSearching = false
     @State private var contentWidth: CGFloat = 900
@@ -30,11 +32,11 @@ struct FavoriteView: View {
     // 过滤后的房间列表
     private var filteredGroupedRoomList: [FavoriteLiveSectionModel] {
         guard !searchText.isEmpty else {
-            return viewModel.groupedRoomList
+            return viewModel.liveGroupedRoomList
         }
 
         let lowercasedSearch = searchText.lowercased()
-        return viewModel.groupedRoomList.compactMap { section in
+        return viewModel.liveGroupedRoomList.compactMap { section in
             let filteredRooms = section.roomList.filter { room in
                 room.userName.lowercased().contains(lowercasedSearch) ||
                 room.roomTitle.lowercased().contains(lowercasedSearch)
@@ -49,19 +51,20 @@ struct FavoriteView: View {
     }
 
     var body: some View {
-        ScrollView {
-            if viewModel.isLoading {
-                skeletonView()
-            } else if viewModel.shouldShowBlockingCloudError {
-                // 仅真错误(未登录/拉取失败)显示同步不可用。关同步时 cloudKitReady 也为 false,
-                // 但那是正常的纯本地态,应继续展示本地收藏(与 iOS 一致)。
-                cloudKitErrorView()
-            } else if viewModel.roomList.isEmpty {
-                emptyStateView()
-            } else {
-                favoriteContentView()
-            }
+        VStack(spacing: 0) {
+            FavoriteCategoryControls(page: page, favorites: viewModel)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onTapGesture {
+                    if isSearching {
+                        withAnimation(.spring(duration: 0.25)) {
+                            isSearching = false
+                            searchText = ""
+                        }
+                    }
+                }
         }
+        .favoritePageUpdates(page, favorites: viewModel, isActive: isSelected)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
@@ -69,20 +72,12 @@ struct FavoriteView: View {
             guard newWidth > 0, abs(newWidth - contentWidth) >= 1 else { return }
             contentWidth = newWidth
         }
-        .onTapGesture {
-            if isSearching {
-                withAnimation(.spring(duration: 0.25)) {
-                    isSearching = false
-                    searchText = ""
-                }
-            }
-        }
         .navigationTitle("收藏")
         .navigationSubtitle(navigationSubtitleText)
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 MacLiveRoomDensityMenu()
-                FavoriteRefreshButton(viewModel: viewModel, referenceDate: clockTick)
+                FavoriteRefreshButton(viewModel: viewModel, page: page, referenceDate: clockTick)
             }
 
             if #available(macOS 26.0, *) {
@@ -98,7 +93,7 @@ struct FavoriteView: View {
                         .frame(width: isSearching ? nil : 16, height: 16)
 
                     if isSearching {
-                        TextField("搜索主播名或房间标题", text: $searchText)
+                        TextField(page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题", text: $searchText)
                             .textFieldStyle(.plain)
                             .frame(width: 160)
 
@@ -130,18 +125,15 @@ struct FavoriteView: View {
             MacPageRefreshRegistration(
                 isSelected: isSelected,
                 action: MacPageRefreshAction(id: ObjectIdentifier(viewModel)) {
-                    Task { await viewModel.pullToRefresh() }
+                    Task { await page.refresh(viewModel) }
                 }
             )
         )
-        .task {
-            clockTick = Date()
+        .task(id: isSelected ? page.segment : nil) {
+            guard isSelected, page.segment == .live else { return }
             if viewModel.shouldSync(reason: .pageAppear) {
                 await viewModel.syncWithActor(reason: .pageAppear)
             }
-        }
-        .task(id: isSelected) {
-            guard isSelected else { return }
             clockTick = Date()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
@@ -151,7 +143,50 @@ struct FavoriteView: View {
         }
     }
 
+    @ViewBuilder
+    private var content: some View {
+        if viewModel.isLoading && viewModel.roomList.isEmpty {
+            ScrollView {
+                if page.segment == .onDemand {
+                    MacPosterGrid {
+                        ForEach(0..<24, id: \.self) { _ in MacPosterSkeleton() }
+                    }
+                    .shimmering(active: !reduceMotion)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("正在加载")
+                } else {
+                    skeletonView()
+                }
+            }
+        } else if viewModel.shouldShowBlockingCloudError {
+            cloudKitErrorView()
+        } else if page.segment == .onDemand {
+            let rooms = page.posters(in: viewModel, searchText: searchText)
+            if rooms.isEmpty {
+                emptyStateView()
+            } else {
+                ScrollView {
+                    MacPosterGrid {
+                        ForEach(rooms) { room in
+                            LiveRoomCardButton(room: room) {
+                                MacPosterCard(room: room, showsSource: true, progress: page.progressByRoomID[room.id],
+                                              loadsProgress: false)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if filteredGroupedRoomList.isEmpty {
+            emptyStateView()
+        } else {
+            ScrollView { favoriteContentView() }
+        }
+    }
+
     private var navigationSubtitleText: String {
+        if page.segment == .onDemand {
+            return "共 \(page.posters(in: viewModel, searchText: searchText).count) 部收藏"
+        }
         if viewModel.isFavoriteStatusRefreshing {
             return "正在更新直播状态…"
         }
@@ -163,39 +198,28 @@ struct FavoriteView: View {
 
     @ViewBuilder
     private func emptyStateView() -> some View {
+        let searching = !searchText.isEmpty
+        let title = page.segment == .onDemand ? "未找到相关作品" : "未找到相关主播"
         ErrorView.empty(
-            title: "暂无收藏",
-            message: "在“全部配置”中打开来源，收藏喜欢的内容后，就能在这里找到。",
-            symbolName: "star",
-            tint: .secondary
+            title: searching ? title : "暂无收藏",
+            message: searching ? "试试其他关键词，或者清空搜索看看全部收藏内容。" : "在“全部配置”中打开来源，收藏喜欢的内容后，就能在这里找到。",
+            symbolName: searching ? "magnifyingglass" : "star",
+            tint: .secondary,
+            layout: .compact(minHeight: 0)
         )
     }
 
     @ViewBuilder
     private func cloudKitErrorView() -> some View {
         ErrorView(
+            layout: .compact(minHeight: 0),
             title: "收藏同步不可用",
             message: viewModel.cloudKitStateString,
             showRetry: true,
             onRetry: {
-                startFavoriteSync(force: true)
+                Task { await page.refresh(viewModel) }
             }
         )
-    }
-
-    private func startFavoriteSync(force: Bool) {
-        Task(priority: .background) {
-            await loadFavorites(force: force)
-        }
-    }
-
-    @MainActor
-    private func loadFavorites(force: Bool = false) async {
-        if force {
-            await viewModel.pullToRefresh()
-        } else if viewModel.shouldSync(reason: .pageAppear) {
-            await viewModel.syncWithActor(reason: .pageAppear)
-        }
     }
 
     @ViewBuilder
@@ -233,27 +257,17 @@ struct FavoriteView: View {
     private func favoriteContentView() -> some View {
         let displayList = mergedSections(filteredGroupedRoomList)
 
-        if displayList.isEmpty && !searchText.isEmpty {
-            // 搜索无结果
-            ErrorView.empty(
-                title: "未找到相关主播",
-                message: "试试其他关键词，或者清空搜索看看全部收藏内容。",
-                symbolName: "magnifyingglass",
-                tint: .secondary
-            )
-        } else {
-            let layout = gridLayout
-            let elements = layout.elements(for: displayList)
+        let layout = gridLayout
+        let elements = layout.elements(for: displayList)
 
-            // 只使用一个懒加载容器。每行高度由固定卡片宽度和 16:9 封面决定，
-            // 避免嵌套 LazyVGrid 在滚动复用时反复估算 section 高度。
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(elements) { element in
-                    favoriteElementView(element, layout: layout)
-                }
+        // 只使用一个懒加载容器。每行高度由固定卡片宽度和 16:9 封面决定，
+        // 避免嵌套 LazyVGrid 在滚动复用时反复估算 section 高度。
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(elements) { element in
+                favoriteElementView(element, layout: layout)
             }
-            .padding(.bottom, 80)
         }
+        .padding(.bottom, 80)
     }
 
     /// `FavoriteLiveSectionModel.id` 就是逻辑分组键。同步和状态刷新交叉时如果
@@ -465,15 +479,17 @@ private enum FavoriteGridElement: Identifiable {
 
 private struct FavoriteRefreshButton: View {
     let viewModel: AppFavoriteModel
+    let page: FavoritePageState
     let referenceDate: Date
     @State private var isRefreshing = false
     @State private var rotationAngle: Double = 0
 
     private var showsStaleDot: Bool {
-        !isRefreshing && viewModel.shouldShowStaleRefreshIndicator(at: referenceDate)
+        page.segment == .live && !isRefreshing && viewModel.shouldShowStaleRefreshIndicator(at: referenceDate)
     }
 
     private var tooltipText: String {
+        if page.segment == .onDemand { return "同步收藏并刷新观看进度 (⌘R)" }
         if isRefreshing || viewModel.isFavoriteStatusRefreshing {
             return "正在刷新收藏…"
         }
@@ -500,7 +516,7 @@ private struct FavoriteRefreshButton: View {
                 }
             }
         }
-        .disabled(isRefreshing || viewModel.isLoading || viewModel.isFavoriteStatusRefreshing)
+        .disabled(isRefreshing || viewModel.isLoading || (page.segment == .live ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing))
         .buttonStyle(.plain)
         .frame(width: 36, height: 36)
         .help(tooltipText)
@@ -515,7 +531,7 @@ private struct FavoriteRefreshButton: View {
             withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
                 rotationAngle = 360
             }
-            await viewModel.pullToRefresh()
+            await page.refresh(viewModel)
             withAnimation {
                 rotationAngle = 0
             }

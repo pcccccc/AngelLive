@@ -82,6 +82,7 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
     @MainActor
     func makeModel(
         progressStore: VodProgressStore,
+        roomOverride: LiveModel? = nil,
         prepareMedia: @escaping @Sendable () async throws -> VodDemoMedia.Files
     ) -> VodPlaybackModel {
         if self == .longVideo,
@@ -98,7 +99,7 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
             loadDetail: {
                 guard self == .series || self == .movie else { throw VodCatalogError.unsupportedPlugin }
                 let media = try await prepareMedia()
-                return detail(media: media)
+                return detail(media: media, roomOverride: roomOverride)
             },
             resolvePlayback: { detail, episode, sourceID in
                 guard self == .series || self == .movie else { throw VodCatalogError.unsupportedPlugin }
@@ -113,7 +114,7 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
                 {"isLive":false,"url":"\(url.absoluteString)"}
                 """
                 let parsed = try VodCatalog.playback(from: Data(json.utf8), workID: detail.workID, episode: episode,
-                                                     liveType: liveType)
+                                                     liveType: roomOverride?.liveType ?? liveType)
                 return VodResolvedPlayback(
                     workID: detail.workID, episodeID: episode.id, rawEpisodeID: episode.episodeID,
                     sourceID: sourceID ?? Self.sources.first?.id, sources: Self.sources,
@@ -156,7 +157,9 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
         ("对岸有灯", "海峡两端的灯同时亮起，阿岑终于把那盒回信交给了最后一位收信人。")
     ]
 
-    private func detail(media: VodDemoMedia.Files) -> VodWorkDetail {
+    private func detail(media: VodDemoMedia.Files, roomOverride: LiveModel?) -> VodWorkDetail {
+        let source = roomOverride?.liveType.rawValue ?? pluginID
+        let workID = roomOverride?.roomId ?? id
         let first = VodSeason(id: "season-a", number: 1, title: "第一季")
         let second = VodSeason(id: "season-b", number: 2, title: "第二季")
         let seasons = self == .series ? [first, second] : [
@@ -169,7 +172,7 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
                 let number = index + 1
                 let still = self == .movie ? 2 : (index + (season == second ? Self.firstSeason.count : 0)) % 6 + 1
                 return VodEpisode(
-                    pluginID: pluginID, workID: id, episodeID: "\(season.id)-episode-\(number)",
+                    pluginID: source, workID: workID, episodeID: "\(season.id)-episode-\(number)",
                     seasonID: season.id, number: number, title: story.title, durationHint: 60,
                     stillURL: media.directory.appendingPathComponent("still-\(still).jpg").absoluteString,
                     synopsis: story.synopsis
@@ -177,7 +180,7 @@ public enum VodDemoWork: String, Identifiable, CaseIterable, Sendable {
             }
         }
         return VodWorkDetail(
-            pluginID: pluginID, workID: id, title: title, kind: self == .series ? .series : .movie,
+            pluginID: source, workID: workID, title: roomOverride?.roomTitle ?? title, kind: self == .series ? .series : .movie,
             synopsis: synopsis,
             posterURL: media.directory.appendingPathComponent("\(id).jpg").absoluteString,
             backdropURL: media.directory.appendingPathComponent("\(id)-hero.jpg").absoluteString,

@@ -193,6 +193,7 @@ private extension TVHomeView {
     func homeScrollView(artworkSize: CGSize, processor: TVHomeArtworkProcessor?) -> some View {
         let rails = self.rails
         let cardWidth = TVLayout.roomCardWidth(in: artworkSize.width - 2 * TVLayout.horizontalSafeArea)
+        let posterWidth = TVPosterLayout.cardWidth(in: artworkSize.width - 2 * TVLayout.horizontalSafeArea)
         // 没有通过画质检查的大图时，首个货架直接进入顶部安全区。
         let showsHero = !enhancesArtwork || !displayedBannerEntries.isEmpty || isAwaitingFirstContent || rails.isEmpty
         return ScrollView(.vertical) {
@@ -204,13 +205,13 @@ private extension TVHomeView {
                 ForEach(rails) { rail in
                     TVHomeRoomRail(
                         rail: rail,
-                        cardWidth: cardWidth,
+                        cardWidth: rail.usesPosters ? posterWidth : cardWidth,
                         appViewModel: appViewModel,
                         onSeeAll: openCategory,
                         playback: playback
                     )
                     .focusedValue(\.tvHomeRailFocused, true)
-                    .padding(.top, rail.id == rails.first?.id ? 0 : TVLayout.gridCardSpacing)
+                    .padding(.top, rail.id == rails.first?.id ? 0 : (rail.usesPosters ? TVPosterLayout.posterRowSpacing : TVLayout.gridCardSpacing))
                 }
                 if !model.failedPluginNames.isEmpty {
                     TVHomeFailureCard(
@@ -329,7 +330,7 @@ private extension TVHomeView {
     }
 
     var favoriteRail: TVHomeRailData? {
-        let rooms = Array(appViewModel.favoriteViewModel.roomList.prefix(10))
+        let rooms = Array(appViewModel.favoriteViewModel.liveRoomList.prefix(10))
         guard !rooms.isEmpty else { return nil }
         return TVHomeRailData(
             id: "favorites",
@@ -373,7 +374,7 @@ private extension TVHomeView {
                     TVHomeRailData.Item(id: item.id, index: index, room: item.room)
                 },
                 route: route,
-                playbackMode: .direct
+                playbackMode: .direct, usesPosters: entry.usesPosters
             )
         }
     }

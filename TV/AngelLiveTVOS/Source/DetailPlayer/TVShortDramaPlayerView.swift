@@ -29,6 +29,7 @@ enum TVShortDramaRoute {
 /// Television playback uses the existing control capsules and right-hand selection panel.
 struct TVShortDramaPlayerView: View {
     let room: LiveModel
+    @Environment(AppState.self) private var app
     let onExit: () -> Void
 
     @State private var model: ShortDramaPlaybackModel
@@ -67,7 +68,7 @@ struct TVShortDramaPlayerView: View {
     @State private var hideTask: Task<Void, Never>?
 
     private enum Control: Hashable {
-        case reveal, playPause, previous, next, backward, forward, episodes, rate, settings, progress, retry, exit
+        case reveal, playPause, previous, next, backward, forward, episodes, favorite, rate, settings, progress, retry, exit
     }
 
     init(room: LiveModel, onExit: @escaping () -> Void) {
@@ -320,6 +321,11 @@ struct TVShortDramaPlayerView: View {
             }
             Spacer(minLength: 0)
             TVPlayerControlGroup {
+                OnDemandFavoriteButton(room: room, favorites: app.favoriteViewModel) { title, symbol in
+                    Label(title, systemImage: symbol).font(.system(size: 26, weight: .semibold))
+                }
+                .modifier(TVPlayerControlButtonModifier(isFocused: focusedControl == .favorite, shape: .capsule))
+                .focused($focusedControl, equals: .favorite)
                 Button { presentPanel(.episodes, from: .episodes) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "list.bullet").font(.system(size: 30, weight: .bold))

@@ -38,6 +38,8 @@ extension Array where Element == LiveModel {
                 && lhs.roomTitle == rhs.roomTitle && lhs.roomCover == rhs.roomCover
                 && lhs.userHeadImg == rhs.userHeadImg && lhs.liveState == rhs.liveState
                 && lhs.liveWatchedCount == rhs.liveWatchedCount
+                && lhs.badgeText == rhs.badgeText && lhs.episodeSummary == rhs.episodeSummary
+                && lhs.rating == rhs.rating && lhs.year == rhs.year && lhs.isCompleted == rhs.isCompleted
         }
     }
 

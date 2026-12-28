@@ -18,12 +18,15 @@ private enum CloudFavoriteFields {
     static let liveType = "live_type"
     static let identityUpdatedAt = "identity_updated_at"
     static let pinnedAt = "pinned_at"
+    static let contentCategory = "content_category"
     static let containerIdentifier = "iCloud.icloud.dev.igod.simplelive"
 }
 
 public final class FavoriteService: NSObject {
 
     /// 默认区和自定义区共用同一份收藏字段。复用服务器记录时，nil 必须清除旧置顶。
+    /// `content_category` 为可选向后兼容字段：缺省时若对应插件已安装则按 manifest 补全，
+    /// 插件未安装时保持 nil，避免误将未知来源写成 `.live`。
     static func write(_ room: LiveModel, to record: CKRecord) {
         record[CloudFavoriteFields.roomId] = room.roomId as CKRecordValue
         record[CloudFavoriteFields.userId] = room.userId as CKRecordValue
@@ -34,10 +37,14 @@ public final class FavoriteService: NSObject {
         record[CloudFavoriteFields.liveType] = room.liveType.rawValue as CKRecordValue
         record[CloudFavoriteFields.identityUpdatedAt] = room.identityUpdatedAt as CKRecordValue?
         record[CloudFavoriteFields.pinnedAt] = room.pinnedAt as CKRecordValue?
+        let category = room.contentCategory ?? PlatformHostBehavior.installedPluginContentCategory(for: room.liveType)
+        record[CloudFavoriteFields.contentCategory] = category?.rawValue as CKRecordValue?
     }
 
     static func liveModel(from record: CKRecord) -> LiveModel? {
         guard let type = LiveType(rawValue: record[CloudFavoriteFields.liveType] as? String ?? "") else { return nil }
+        let contentCategory = (record[CloudFavoriteFields.contentCategory] as? String)
+            .flatMap(FavoriteContentCategory.init(storageValue:))
         return LiveModel(
             userName: record[CloudFavoriteFields.userName] as? String ?? "",
             roomTitle: record[CloudFavoriteFields.roomTitle] as? String ?? "",
@@ -49,7 +56,8 @@ public final class FavoriteService: NSObject {
             roomId: record[CloudFavoriteFields.roomId] as? String ?? "",
             liveWatchedCount: nil,
             identityUpdatedAt: record[CloudFavoriteFields.identityUpdatedAt] as? Date,
-            pinnedAt: record[CloudFavoriteFields.pinnedAt] as? Date
+            pinnedAt: record[CloudFavoriteFields.pinnedAt] as? Date,
+            contentCategory: contentCategory
         )
     }
 

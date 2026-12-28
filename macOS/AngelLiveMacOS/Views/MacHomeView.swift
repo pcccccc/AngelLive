@@ -71,11 +71,11 @@ struct MacHomeView: View {
                 LazyVStack(alignment: .leading, spacing: 36) {
                     hero(contentWidth: contentWidth)
 
-                    if !favoriteModel.roomList.isEmpty {
+                    if !favoriteModel.liveRoomList.isEmpty {
                         MacHomeRoomRail(
                             title: "我的收藏",
                             subtitle: favoriteModel.isFavoriteStatusRefreshing ? "状态更新中" : nil,
-                            rooms: Array(favoriteModel.roomList.prefix(10)),
+                            rooms: Array(favoriteModel.liveRoomList.prefix(10)),
                             trailingTitle: "全部",
                             trailingAction: onShowFavorites,
                             openMode: .favorite
@@ -87,14 +87,16 @@ struct MacHomeView: View {
                     }
 
                     if isAwaitingFirstContent {
-                        MacHomeLoadingSections()
+                        MacHomeLoadingSections(posterSources: model.platformOptions.filter {
+                            model.selectedPluginId == nil || $0.pluginId == model.selectedPluginId
+                        }.prefix(2).map { PlatformHostBehavior.isOnDemand($0.liveType) })
                             .shimmering()
                     }
 
                     if model.hasLoaded,
                        model.bannerEntries.isEmpty,
                        model.sectionEntries.isEmpty,
-                       favoriteModel.roomList.isEmpty {
+                       favoriteModel.liveRoomList.isEmpty {
                         ErrorView.empty(
                             title: "暂无首页推荐",
                             message: "已安装的内容源暂未返回推荐内容，请稍后刷新。",
@@ -327,7 +329,7 @@ private struct MacHomePluginSection: View {
             subtitle: subtitle,
             rooms: entry.section.items.map(\.room),
             route: route,
-            openMode: .direct
+            openMode: .direct, usesPosters: entry.usesPosters
         )
     }
 }
@@ -340,6 +342,7 @@ private struct MacHomeRoomRail: View {
     var trailingAction: (() -> Void)?
     var route: PluginHomeCategoryRoute?
     let openMode: MacHomeRoomOpenMode
+    var usesPosters = false
 
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(ToastManager.self) private var toastManager
@@ -374,7 +377,7 @@ private struct MacHomeRoomRail: View {
                         MacHomeAllRoomsView(
                             title: title,
                             rooms: rooms,
-                            openMode: openMode
+                            openMode: openMode, usesPosters: usesPosters
                         )
                     } label: {
                         MacHomeSeeAllLabel()
@@ -383,16 +386,24 @@ private struct MacHomeRoomRail: View {
                 }
             }
 
-            LazyVGrid(
-                columns: [
-                    GridItem(.adaptive(minimum: 196, maximum: 248), spacing: 12)
-                ],
-                alignment: .leading,
-                spacing: 18
-            ) {
-                ForEach(rooms) { room in
-                    MacHomeRoomTile(room: room) {
-                        open(room)
+            if usesPosters {
+                MacPosterGrid(padded: false) {
+                    ForEach(rooms) { room in
+                        LiveRoomCardButton(room: room) { MacPosterCard(room: room) }
+                    }
+                }
+            } else {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.adaptive(minimum: 196, maximum: 248), spacing: 12)
+                    ],
+                    alignment: .leading,
+                    spacing: 18
+                ) {
+                    ForEach(rooms) { room in
+                        MacHomeRoomTile(room: room) {
+                            open(room)
+                        }
                     }
                 }
             }
@@ -1035,21 +1046,29 @@ private struct MacHomeHeroRemoteImage: View {
 }
 
 private struct MacHomeLoadingSections: View {
+    let posterSources: [Bool]
+
     var body: some View {
-        ForEach(0..<2, id: \.self) { _ in
+        ForEach(0..<(posterSources == [true] ? 1 : 2), id: \.self) { index in
             VStack(alignment: .leading, spacing: 14) {
                 RoundedRectangle(cornerRadius: 5)
                     .fill(Color.gray.opacity(0.28))
                     .frame(width: 150, height: 22)
-                LazyVGrid(
-                    columns: [
-                        GridItem(.adaptive(minimum: 196, maximum: 248), spacing: 12)
-                    ],
-                    alignment: .leading,
-                    spacing: 18
-                ) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        LiveRoomCardSkeleton()
+                if posterSources.indices.contains(index) && posterSources[index] {
+                    MacPosterGrid(padded: false) {
+                        ForEach(0..<6, id: \.self) { _ in MacPosterSkeleton() }
+                    }
+                } else {
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.adaptive(minimum: 196, maximum: 248), spacing: 12)
+                        ],
+                        alignment: .leading,
+                        spacing: 18
+                    ) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            LiveRoomCardSkeleton()
+                        }
                     }
                 }
             }
@@ -1086,6 +1105,7 @@ private struct MacHomeAllRoomsView: View {
     let title: String
     let rooms: [LiveModel]
     let openMode: MacHomeRoomOpenMode
+    var usesPosters = false
 
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @Environment(ToastManager.self) private var toastManager
@@ -1093,24 +1113,33 @@ private struct MacHomeAllRoomsView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(
-                columns: [
-                    GridItem(.adaptive(minimum: 196, maximum: 248), spacing: 16)
-                ],
-                spacing: 22
-            ) {
-                ForEach(rooms) { room in
-                    Button {
-                        open(room)
-                    } label: {
-                        LiveRoomCard(room: room)
+            if usesPosters {
+                MacPosterGrid(padded: false) {
+                    ForEach(rooms) { room in
+                        LiveRoomCardButton(room: room) { MacPosterCard(room: room) }
                     }
-                    .buttonStyle(MacRoomCardButtonStyle())
-                    .macRoomCardHoverEffect()
-                    .modifier(MacHomeRoomAccessibility(room: room))
                 }
+                .padding(24)
+            } else {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.adaptive(minimum: 196, maximum: 248), spacing: 16)
+                    ],
+                    spacing: 22
+                ) {
+                    ForEach(rooms) { room in
+                        Button {
+                            open(room)
+                        } label: {
+                            LiveRoomCard(room: room)
+                        }
+                        .buttonStyle(MacRoomCardButtonStyle())
+                        .macRoomCardHoverEffect()
+                        .modifier(MacHomeRoomAccessibility(room: room))
+                    }
+                }
+                .padding(24)
             }
-            .padding(24)
         }
         .background(AppConstants.Colors.primaryBackground)
         .navigationTitle(title)
@@ -1138,11 +1167,18 @@ private struct MacHomeCategoryView: View {
     }
 
     var body: some View {
+        let profile = route.presentation
+        let posters = profile.kind.usesPosterPresentation
         Group {
             if model.rooms.isEmpty, model.isLoading {
                 ScrollView {
-                    LiveRoomSkeletonGrid()
-                        .padding(.vertical, 20)
+                    if posters {
+                        MacPosterGrid {
+                            ForEach(0..<12, id: \.self) { _ in MacPosterSkeleton() }
+                        }
+                    } else {
+                        LiveRoomSkeletonGrid().padding(.vertical, 20)
+                    }
                 }
                 .shimmering()
             } else if model.rooms.isEmpty, let error = model.errorMessage {
@@ -1154,34 +1190,44 @@ private struct MacHomeCategoryView: View {
                 )
             } else if model.rooms.isEmpty {
                 ErrorView.empty(
-                    title: "暂无直播",
-                    message: "当前推荐分类下没有正在直播的房间。",
-                    symbolName: "video.slash",
-                    tint: .secondary
+                    title: posters ? profile.emptyTitle : "暂无直播",
+                    message: posters ? profile.emptyMessage : "当前推荐分类下没有正在直播的房间。",
+                    symbolName: posters ? profile.emptySymbolName : "video.slash",
+                    tint: .secondary, layout: .compact(minHeight: 0)
                 )
             } else {
                 ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 16)],
-                        spacing: 20
-                    ) {
-                        ForEach(model.rooms) { room in
-                            Button {
-                                fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
-                            } label: {
-                                LiveRoomCard(room: room)
+                    if posters {
+                        MacPosterGrid {
+                            ForEach(model.rooms) { room in
+                                LiveRoomCardButton(room: room) { MacPosterCard(room: room) }
+                                    .onAppear {
+                                        if room.id == model.rooms.last?.id { Task { await model.loadMore() } }
+                                    }
                             }
-                            .buttonStyle(MacRoomCardButtonStyle())
-                            .macRoomCardHoverEffect()
-                            .onAppear {
-                                if room.id == model.rooms.last?.id {
-                                    Task { await model.loadMore() }
+                        }
+                    } else {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 16)],
+                            spacing: 20
+                        ) {
+                            ForEach(model.rooms) { room in
+                                Button {
+                                    fullscreenPlayerManager.openRoom(room, openWindow: openWindow)
+                                } label: {
+                                    LiveRoomCard(room: room)
+                                }
+                                .buttonStyle(MacRoomCardButtonStyle())
+                                .macRoomCardHoverEffect()
+                                .onAppear {
+                                    if room.id == model.rooms.last?.id {
+                                        Task { await model.loadMore() }
+                                    }
                                 }
                             }
                         }
+                        .padding(24)
                     }
-                    .padding(24)
-
                     if model.isLoading {
                         ProgressView()
                             .padding(.bottom, 24)
@@ -1189,6 +1235,8 @@ private struct MacHomeCategoryView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppConstants.Colors.primaryBackground)
         .navigationTitle(route.title)
         .toolbar {
             ToolbarItem {

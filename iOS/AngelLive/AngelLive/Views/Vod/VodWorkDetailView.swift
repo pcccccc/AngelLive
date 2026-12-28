@@ -132,6 +132,7 @@ struct VodWorkDetailView: View {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 12) {
                             if let episode = model.preferredEpisode { playButton(episode, detail: detail) }
+                            PlayerWorkFavoriteButton(room: room)
                             if let sourceOptions, sourceOptions.sources.count > 1 {
                                 sourcePicker(sourceOptions).fixedSize(horizontal: true, vertical: false)
                             }
@@ -140,6 +141,7 @@ struct VodWorkDetailView: View {
 
                         VStack(alignment: .leading, spacing: 10) {
                             if let episode = model.preferredEpisode { playButton(episode, detail: detail) }
+                            PlayerWorkFavoriteButton(room: room)
                             if let sourceOptions, sourceOptions.sources.count > 1 { sourcePicker(sourceOptions) }
                         }
                     }
@@ -259,6 +261,25 @@ struct VodWorkDetailView: View {
         let offered = (try? await model.sources(for: episode)) ?? []
         guard !Task.isCancelled, query == sourceQuery else { return }
         sourceOptions = VodEpisodeSourceOptions(query: query, sources: offered, previous: sourceOptions)
+    }
+}
+
+struct PlayerWorkFavoriteButton: View {
+    let room: LiveModel
+    @Environment(AppFavoriteModel.self) private var favorites
+
+    var body: some View {
+        OnDemandFavoriteButton(room: room, favorites: favorites) { title, symbol in
+            Label(title, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .frame(minHeight: 44)
+                .playerGlass(in: Capsule())
+                .overlay { Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1).allowsHitTesting(false) }
+        }
+        .buttonStyle(.plain)
     }
 }
 

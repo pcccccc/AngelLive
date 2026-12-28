@@ -35,11 +35,6 @@ struct ShortDramaPlayerView: View {
     @State var playbackRate: Float = 1
     @State var panel: ShortDramaPanel?
     @State private(set) var latestPanelMetrics: ShortDramaPanelMetrics?
-    @State var panelVisibleHeight: CGFloat = 0
-    @State var panelPresentationOpacity = 0.0
-    @State var panelTargetDetent: ShortDramaPanelDetent = .medium
-    @State var panelDragStartHeight: CGFloat?
-    @State var panelDragStartDetent: ShortDramaPanelDetent?
     @State var resumeAfterPanel = false
     @State var resumeSelectedEpisodeAfterPanel = false
     @State var panelPlaybackID: UUID?
@@ -63,7 +58,6 @@ struct ShortDramaPlayerView: View {
     @AccessibilityFocusState var accessibilityFocus: ShortDramaAccessibilityFocus?
     @Environment(\.dismiss) var dismiss
     @Environment(\.scenePhase) var scenePhase
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.appWindowContext) private var windowContext
     @Environment(\.layoutDirection) private var layoutDirection
@@ -114,9 +108,9 @@ struct ShortDramaPlayerView: View {
         GeometryReader { geometry in
             let panelMetrics = ShortDramaPanelMetrics(
                 containerSize: geometry.size,
-                isRegularWidth: horizontalSizeClass == .regular
+                safeLeading: geometry.safeAreaInsets.leading, safeTrailing: geometry.safeAreaInsets.trailing
             )
-            let landscape = geometry.size.width > geometry.size.height
+            let landscape = panelMetrics.isLandscape
             let landscapeLayout = landscape ? LandscapePlayerLayout(
                 geometry: geometry, window: windowContext?.window, direction: layoutDirection
             ) : nil
@@ -177,9 +171,8 @@ struct ShortDramaPlayerView: View {
                         .padding(.horizontal, portraitInsets.horizontal)
                 }
 
-                panelOverlay(metrics: panelMetrics, bottomInset: geometry.safeAreaInsets.bottom)
-                    .frame(width: geometry.size.width, height: geometry.size.height + geometry.safeAreaInsets.bottom, alignment: .bottom)
-                    .frame(height: geometry.size.height, alignment: .top)
+                panelOverlay(metrics: panelMetrics)
+                    .ignoresSafeArea(.container)
                     .zIndex(10)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
@@ -191,14 +184,16 @@ struct ShortDramaPlayerView: View {
             .onAppear {
                 latestPanelMetrics = panelMetrics
             }
-            .onChange(of: panelMetrics) { _, _ in
+            .onChange(of: panelMetrics) { previous, _ in
                 latestPanelMetrics = panelMetrics
+                if previous.isLandscape != landscape, panel != nil, !panelTransitioning {
+                    updatePanelPlayback(landscape: landscape)
+                }
                 if !landscape { isLocked = false }
                 orientation.geometryDidChange()
                 showControls()
                 cancelSeek()
                 cancelEpisodeSwipe()
-                cancelPanelDetentDrag(using: panelMetrics)
             }
             .modifier(PlayerPagePan(
                 route: swipeRoute,
@@ -263,8 +258,6 @@ struct ShortDramaPlayerView: View {
             handleScenePhase(phase)
             if phase == .active {
                 showControls()
-            } else if let latestPanelMetrics {
-                cancelPanelDetentDrag(using: latestPanelMetrics)
             }
         }
         .onChange(of: model.playback?.id) { oldValue, newValue in
@@ -288,11 +281,6 @@ struct ShortDramaPlayerView: View {
             orientation.restore()
             panelAnimationToken = UUID()
             panelTransitioning = false
-            panelDragStartHeight = nil
-            panelDragStartDetent = nil
-            panelVisibleHeight = 0
-            panelPresentationOpacity = 0
-            panelTargetDetent = .closed
             invalidateEpisodeSwipe()
             model.cancel()
             playerController.stop()
@@ -399,7 +387,11 @@ struct ShortDramaPlayerView: View {
             guard wasPlayingBeforeBackground else { return }
             guard !isSeeking else { return }
             wasPlayingBeforeBackground = false
-            guard panel == nil, !model.hasFinished else { return }
+            guard !model.hasFinished else { return }
+            if panel != nil || panelTransitioning {
+                if !panelTransitioning { updatePanelPlayback(landscape: latestPanelMetrics?.isLandscape == true) }
+                return
+            }
             playerController.play()
         case .inactive:
             break

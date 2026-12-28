@@ -80,16 +80,46 @@ struct AngelLiveApp: App {
 #if DEBUG
 private struct HistoryInspectionRoot: View {
     let context: UITestHistoryContext
-    @State private var pluginAvailability = PluginAvailabilityService()
+    @State private var search = SearchViewModel()
+    @State private var player = PlayerCoordinatorManager()
 
     var body: some View {
-        NavigationStack {
-            HistoryListView(progressStore: context.progress, migratesStandaloneHistory: false)
+        Group {
+            if PosterDemoPage.current != nil {
+                PosterDemoRoot(context: context) { page in
+                    switch page {
+                    case .home, .singleHome: HomeView()
+                    case .favorite: FavoriteView()
+                    case .detail: VodWorkDetailView(room: page.room, presentsOverSource: false)
+                    case .player: ShortDramaPlayerView(room: page.room, presentsOverSource: false)
+                    case .list, .dramaList:
+                        NavigationStack { PlatformDetailViewControllerWrapper(platform: page.platform) }
+                    case .search:
+                        SearchView(catalog: .init(platforms: SandboxPluginCatalog.availablePlatforms()))
+                    case .vodSearch:
+                        NavigationStack { SearchView(platform: page.platform) }
+                    case .history: history
+                    }
+                }
+                .environment(search)
+                .environment(player)
+                .appWindowContext()
+                .appNavigationStyle()
+                .arcLoadingStyle()
+            } else {
+                history
+            }
         }
         .environment(context.history)
         .environment(context.favorite)
-        .environment(pluginAvailability)
+        .environment(context.pluginAvailability)
         .installToast(position: .top)
+    }
+
+    private var history: some View {
+        NavigationStack {
+            HistoryListView(progressStore: context.progress, vodStore: context.vodProgress, migratesStandaloneHistory: false)
+        }
     }
 }
 
@@ -307,7 +337,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
             return true
         }
         #if canImport(KSPlayer)
-        if VodDemoWork.isEnabled {
+        if VodDemoWork.isEnabled || ProcessInfo.processInfo.arguments.contains("-AngelLivePosterDemo") {
             PlaybackAudioSessionCoordinator.shared.configureForLaunch(
                 allowsMixing: true, mixWithOthers: PlayerSettingModel().mixWithOtherAudio
             )

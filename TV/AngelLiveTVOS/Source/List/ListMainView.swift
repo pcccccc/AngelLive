@@ -14,6 +14,8 @@ enum FocusableField: Hashable {
     case historyClear
     case historyKind(TVHistoryKind)
     case historyContent(String)
+    case favoriteKind(FavoriteContentSegment)
+    case favoriteFilter(OnDemandFavoriteFilter)
     case leftFavorite(Int, Int)
     case platformInfo
     case platformSearch
@@ -23,16 +25,19 @@ enum FocusableField: Hashable {
 }
 
 private struct PlatformRoomLayout {
-    static let columnCount = TVLayout.gridColumns
-    static let spacing = TVLayout.gridCardSpacing
+    let usesPosters: Bool
+    var columnCount: Int { usesPosters ? TVPosterLayout.posterGridColumns : TVLayout.gridColumns }
+    var spacing: CGFloat { usesPosters ? TVPosterLayout.posterCardSpacing : TVLayout.gridCardSpacing }
+    var rowSpacing: CGFloat { usesPosters ? TVPosterLayout.posterRowSpacing : spacing }
     let cardWidth: CGFloat
 
     var gridWidth: CGFloat {
-        CGFloat(Self.columnCount) * cardWidth + CGFloat(Self.columnCount - 1) * Self.spacing
+        CGFloat(columnCount) * cardWidth + CGFloat(columnCount - 1) * spacing
     }
 
     var columns: [GridItem] {
-        Array(repeating: GridItem(.fixed(cardWidth), spacing: Self.spacing), count: Self.columnCount)
+        if usesPosters { return TVPosterLayout.columns(width: cardWidth) }
+        return Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: columnCount)
     }
 }
 
@@ -68,6 +73,12 @@ struct ListMainView: View {
 
     private let platform: Platformdescription
     private var liveType: LiveType { platform.liveType }
+    private var profile: OnDemandListProfile {
+        .profile(for: PlatformHostBehavior.presentationKind(for: liveType))
+    }
+    private var columnCount: Int {
+        profile.kind.usesPosterPresentation ? TVPosterLayout.posterGridColumns : TVLayout.gridColumns
+    }
     @State private var liveViewModel: LiveViewModel
     @FocusState var focusState: FocusableField?
     var appViewModel: AppState
@@ -100,7 +111,7 @@ struct ListMainView: View {
             let index = cardIndex ?? focusedIndex
             if direction == .left && isSidebarTriggerSource(.mainContent(index)) {
                 openSidebar()
-            } else if direction == .up && index < PlatformRoomLayout.columnCount {
+            } else if direction == .up && index < columnCount {
                 focusState = canSearchPlatform ? .platformSearch : .platformInfo
             }
         case .emptyContent:
@@ -152,7 +163,7 @@ struct ListMainView: View {
         guard rooms.indices.contains(index) else { return }
         liveViewModel.currentRoom = rooms[index]
         liveViewModel.selectedRoomListIndex = index
-        if index >= rooms.count - PlatformRoomLayout.columnCount {
+        if index >= rooms.count - columnCount {
             liveViewModel.loadMoreDisplayedRooms()
         }
     }
@@ -311,7 +322,7 @@ struct ListMainView: View {
     private func isSidebarTriggerSource(_ focus: FocusableField?) -> Bool {
         switch focus {
         case .mainContent(let index):
-            return liveViewModel.roomList.indices.contains(index) && index % PlatformRoomLayout.columnCount == 0
+            return liveViewModel.roomList.indices.contains(index) && index % columnCount == 0
         case .emptyContent:
             return roomPhase == .empty
         default:
@@ -461,8 +472,10 @@ struct ListMainView: View {
     private var emptyStateView: some View {
         let direct = DirectStreamPlatformIdentity.isDirectStream(liveType)
         return AppEmptyStateView(
-            icon: .videoOff, tone: .neutral, surface: .page, title: direct ? "暂无直链" : "暂无直播",
-            message: direct ? "请前往「来源」添加直链，或稍后重试。" : "当前分类暂时没有正在开播的房间"
+            icon: profile.kind.isOnDemand ? .film : .videoOff, tone: .neutral, surface: .page,
+            title: direct ? "暂无直链" : profile.emptyTitle,
+            message: direct ? "请前往「来源」添加直链，或稍后重试。" :
+                (profile.kind.isOnDemand ? profile.emptyMessage : "当前分类暂时没有正在开播的房间")
         ) {
             emptyRetryButton
                 .focused($focusState, equals: .emptyContent)
@@ -488,7 +501,9 @@ struct ListMainView: View {
     private var roomListView: some View {
         GeometryReader { geometry in
             let available = geometry.size.width - 2 * TVLayout.horizontalSafeArea
-            let layout = PlatformRoomLayout(cardWidth: TVLayout.roomCardWidth(in: available))
+            let posters = profile.kind.usesPosterPresentation
+            let layout = PlatformRoomLayout(usesPosters: posters, cardWidth: posters
+                ? TVPosterLayout.cardWidth(in: available) : TVLayout.roomCardWidth(in: available))
             VStack(spacing: 0) {
                 platformTitleView
                     .frame(width: layout.gridWidth)
@@ -503,6 +518,8 @@ struct ListMainView: View {
                             .padding(.top, headerToGridSpacing)
                             .padding(.bottom, TVLayout.verticalSafeArea)
                     }
+                    .scrollClipDisabled(posters)
+                    .tvCardScrollBounds(belowHeader: posters)
                     .id(liveViewModel.displayedCategoryModel.map(ObjectIdentifier.init))
                     .focusSection()
                 }
@@ -514,9 +531,11 @@ struct ListMainView: View {
 
     private func roomGrid(_ layout: PlatformRoomLayout) -> some View {
         VStack(spacing: headerToGridSpacing) {
-            if roomPhase == .skeleton {
+            if roomPhase == .skeleton && layout.usesPosters {
+                TVPosterSkeleton(width: layout.cardWidth)
+            } else if roomPhase == .skeleton {
                 TVRoomSkeletonGrid(
-                    columns: layout.columns, spacing: PlatformRoomLayout.spacing,
+                    columns: layout.columns, spacing: layout.spacing,
                     cardWidth: layout.cardWidth,
                     coverHeight: TVLayout.roomCoverHeight(for: layout.cardWidth),
                     cardHeight: TVLayout.roomCardHeight(for: layout.cardWidth)
@@ -527,6 +546,7 @@ struct ListMainView: View {
                     rooms: coveredRooms?.rooms ?? category.rooms,
                     contentRevision: coveredRooms?.revision ?? liveViewModel.platformRoomContentRevision,
                     cardWidth: layout.cardWidth,
+                    usesPosters: layout.usesPosters,
                     focus: $focusState,
                     moves: platformRoomMoves,
                     onCoverPresentationChange: handleCardCover
@@ -808,6 +828,7 @@ private struct PlatformRoomGrid: View, Equatable {
     let rooms: [LiveModel]
     let contentRevision: Int
     let cardWidth: CGFloat
+    let usesPosters: Bool
     let focus: FocusState<FocusableField?>.Binding
     let moves: PlatformRoomMoves
     let onCoverPresentationChange: @MainActor (Bool) -> Void
@@ -826,7 +847,7 @@ private struct PlatformRoomGrid: View, Equatable {
 
     // 同一分类网格挂载期间，焦点绑定和命令发布者始终由同一个页面持有。
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.category === rhs.category && lhs.contentRevision == rhs.contentRevision && lhs.cardWidth == rhs.cardWidth
+        lhs.usesPosters == rhs.usesPosters && lhs.category === rhs.category && lhs.contentRevision == rhs.contentRevision && lhs.cardWidth == rhs.cardWidth
     }
 
     private var items: [Item] {
@@ -843,12 +864,12 @@ private struct PlatformRoomGrid: View, Equatable {
     }
 
     var body: some View {
-        let layout = PlatformRoomLayout(cardWidth: cardWidth)
-        LazyVGrid(columns: layout.columns, alignment: .center, spacing: PlatformRoomLayout.spacing) {
+        let layout = PlatformRoomLayout(usesPosters: usesPosters, cardWidth: cardWidth)
+        LazyVGrid(columns: layout.columns, alignment: .center, spacing: layout.rowSpacing) {
             ForEach(items) { item in
                 PlatformRoomCard(
                     index: item.index, room: item.room, contentRevision: contentRevision, cardWidth: cardWidth,
-                    focus: focus, moves: moves, onCoverPresentationChange: onCoverPresentationChange
+                    usesPosters: usesPosters, focus: focus, moves: moves, onCoverPresentationChange: onCoverPresentationChange
                 )
                 .equatable()
             }
@@ -861,16 +882,19 @@ private struct PlatformRoomCard: View, Equatable {
     let room: LiveModel
     let contentRevision: Int
     let cardWidth: CGFloat
+    let usesPosters: Bool
     let focus: FocusState<FocusableField?>.Binding
     let moves: PlatformRoomMoves
     let onCoverPresentationChange: @MainActor (Bool) -> Void
 
     // LiveModel 的 == 只比较身份。分页保留已有卡片，同身份刷新时也核对显示和动作使用的字段。
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.cardWidth == rhs.cardWidth && lhs.index == rhs.index && lhs.room == rhs.room &&
+        lhs.usesPosters == rhs.usesPosters && lhs.cardWidth == rhs.cardWidth && lhs.index == rhs.index && lhs.room == rhs.room &&
         lhs.room.userName == rhs.room.userName && lhs.room.roomTitle == rhs.room.roomTitle &&
         lhs.room.roomCover == rhs.room.roomCover && lhs.room.userHeadImg == rhs.room.userHeadImg &&
         lhs.room.liveWatchedCount == rhs.room.liveWatchedCount && lhs.room.liveState == rhs.room.liveState &&
+        lhs.room.badgeText == rhs.room.badgeText && lhs.room.episodeSummary == rhs.room.episodeSummary &&
+        lhs.room.rating == rhs.room.rating && lhs.room.year == rhs.room.year && lhs.room.isCompleted == rhs.room.isCompleted &&
         lhs.room.userId == rhs.room.userId && lhs.room.identityUpdatedAt == rhs.room.identityUpdatedAt
     }
 
@@ -884,9 +908,10 @@ private struct PlatformRoomCard: View, Equatable {
             contentRevision: contentRevision,
             cardWidth: cardWidth,
             coverHeight: TVLayout.roomCoverHeight(for: cardWidth),
+            usesPoster: usesPosters,
             onCoverPresentationChange: onCoverPresentationChange
         )
         .frame(width: cardWidth)
-        .frame(minHeight: TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
+        .frame(minHeight: usesPosters ? nil : TVLayout.roomCardHeight(for: cardWidth), alignment: .top)
     }
 }

@@ -560,7 +560,12 @@ private extension PluginHomeFeedService {
             liveState: normalizedOptional(room.liveState, maximumLength: Limits.badgeLength),
             userId: normalized(room.userId, maximumLength: Limits.idLength),
             roomId: roomID,
-            liveWatchedCount: normalizedOptional(room.liveWatchedCount, maximumLength: Limits.badgeLength)
+            liveWatchedCount: normalizedOptional(room.liveWatchedCount, maximumLength: Limits.badgeLength),
+            badgeText: normalizedOptional(room.badgeText, maximumLength: Limits.badgeLength),
+            episodeSummary: normalizedOptional(room.episodeSummary, maximumLength: Limits.badgeLength),
+            rating: normalizedOptional(room.rating, maximumLength: Limits.badgeLength),
+            year: normalizedOptional(room.year, maximumLength: Limits.badgeLength),
+            isCompleted: room.isCompleted
         )
     }
 

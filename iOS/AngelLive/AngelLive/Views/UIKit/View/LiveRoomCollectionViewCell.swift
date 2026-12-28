@@ -30,6 +30,15 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
         backgroundColor = .clear
     }
 
+    func configurePoster(_ room: LiveModel, metrics: PosterGridMetrics, namespace: Namespace.ID?,
+                         showsSource: Bool = false, progress: OnDemandFavoriteProgressSummary? = nil) {
+        let poster = PosterCardView(room: room, compact: metrics.compact, namespace: namespace,
+                                    showsSource: showsSource, progress: progress, loadsProgress: !showsSource)
+            .id(room.id)
+            .frame(maxHeight: .infinity, alignment: .top)
+        applyRootView(AnyView(poster), interactive: false)
+    }
+
     /// 仅复用房间卡片外观，点击统一交给 UICollectionViewDelegate。
     func configureForSelection(
         with room: LiveModel,

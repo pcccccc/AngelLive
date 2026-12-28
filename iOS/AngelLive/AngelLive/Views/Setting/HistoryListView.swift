@@ -26,7 +26,8 @@ struct HistoryListView: View {
     private let migratesStandaloneHistory: Bool
     @State private var hasPreparedHistory = false
     @State private var showClearAlert = false
-    @State private var selectedType = 0
+    @State private var selectedType: HistoryContentKind = .live
+    private let vodStore: VodProgressStore
     @State private var progressStore: ShortDramaProgressStore
     @State private var historyError: String?
     @State private var liveRooms: [LiveModel] = []
@@ -34,9 +35,11 @@ struct HistoryListView: View {
 
     init(
         progressStore: ShortDramaProgressStore = .shared,
+        vodStore: VodProgressStore = .shared,
         catalogRevision: UInt = 0,
         migratesStandaloneHistory: Bool = true
     ) {
+        self.vodStore = vodStore
         _progressStore = State(initialValue: progressStore)
         self.catalogRevision = catalogRevision
         self.migratesStandaloneHistory = migratesStandaloneHistory
@@ -49,7 +52,7 @@ struct HistoryListView: View {
         guard !Task.isCancelled, request.rooms.matchesRoomListContent(historyModel.watchList) else { return }
         classification = (request, snapshot)
         refreshLiveRooms(for: request)
-        historyError = progressStore.historyWarning
+        if let warning = progressStore.historyWarning { historyError = warning }
     }
 
     private func refreshLiveRooms(for request: HistoryRefreshRequest) {
@@ -59,15 +62,22 @@ struct HistoryListView: View {
     }
 
     private var hasCurrentHistory: Bool {
-        selectedType == 0 ? !liveRooms.isEmpty : !progressStore.historyEntries.isEmpty
+        switch selectedType {
+        case .live: !liveRooms.isEmpty
+        case .shortDrama: !progressStore.historyEntries.isEmpty
+        case .vod: !vodStore.historyEntries.isEmpty
+        }
     }
 
     private func clearCurrentHistory() {
-        if selectedType == 0 {
-            historyModel.removeHistories(ids: Set(liveRooms.map(\.id)))
-        } else {
-            do { try progressStore.clearHistory() }
-            catch { historyError = "清空短剧历史失败，请重试。" }
+        do {
+            switch selectedType {
+            case .live: historyModel.removeHistories(ids: Set(liveRooms.map(\.id)))
+            case .shortDrama: try progressStore.clearHistory()
+            case .vod: try vodStore.clearHistory()
+            }
+        } catch {
+            historyError = "清空\(selectedType.rawValue)历史失败，请重试。"
         }
     }
 
@@ -110,8 +120,10 @@ struct HistoryListView: View {
             navigationState: navigationState,
             namespace: roomTransitionNamespace,
             progressStore: progressStore,
+            vodStore: vodStore,
             liveRooms: migratesStandaloneHistory ? liveRooms.refreshingDirectStreamTitles() : liveRooms,
             historyEntries: progressStore.historyEntries,
+            vodEntries: vodStore.historyEntries,
             catalogRevision: catalogRevision,
             selectedType: $selectedType,
             onOpenShortDrama: { room in
@@ -142,7 +154,7 @@ struct HistoryListView: View {
                 }
             }
         }
-        .alert(selectedType == 0 ? "清空直播历史" : "清空短剧历史", isPresented: $showClearAlert) {
+        .alert("清空\(selectedType.rawValue)历史", isPresented: $showClearAlert) {
             Button("取消", role: .cancel) { }
                 .accessibilityIdentifier("history.clear.cancel")
             Button("清空", role: .destructive) {
@@ -150,9 +162,15 @@ struct HistoryListView: View {
             }
             .accessibilityIdentifier("history.clear.confirm")
         } message: {
-            Text(selectedType == 0 ? "确定要清空直播观看记录吗？" : "确定要清空短剧观看记录吗？续播进度仍会保留。")
+            Text(selectedType.clearMessage)
         }
 
+        .task(id: selectedType) {
+            if selectedType == .vod { await vodStore.loadHistoryAsync() }
+        }
+        .onChange(of: vodStore.historyWarning) { _, warning in
+            if let warning { historyError = warning }
+        }
         .task(id: request) {
             await refreshHistory(request)
         }
@@ -186,21 +204,25 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
     let navigationState: LiveRoomNavigationState
     let namespace: Namespace.ID
     let progressStore: ShortDramaProgressStore
+    let vodStore: VodProgressStore
     let liveRooms: [LiveModel]
     let historyEntries: [ShortDramaHistoryEntry]
+    let vodEntries: [VodHistoryEntry]
     let catalogRevision: UInt
-    @Binding var selectedType: Int
+    @Binding var selectedType: HistoryContentKind
     let onOpenShortDrama: (LiveModel) -> Void
 
     @MainActor final class Coordinator {
         var liveRooms: [LiveModel]
         var entries: [ShortDramaHistoryEntry]
+        var vodEntries: [VodHistoryEntry]
         var historyRevision: UInt
         var catalogRevision: UInt
 
         init(_ wrapper: HistoryListViewControllerWrapper) {
             liveRooms = wrapper.liveRooms
             entries = wrapper.historyEntries
+            vodEntries = wrapper.vodEntries
             historyRevision = wrapper.progressStore.historyRevision
             catalogRevision = wrapper.catalogRevision
         }
@@ -214,6 +236,7 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
             navigationState: navigationState,
             namespace: namespace,
             progressStore: progressStore,
+            vodStore: vodStore,
             liveRooms: liveRooms,
             favoriteModel: favoriteModel
         )
@@ -242,11 +265,15 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
                 && old.episodeNumber == new.episodeNumber && old.episodeTitle == new.episodeTitle
                 && old.completed == new.completed && floor(old.position) == floor(new.position)
         }
+        if applied.vodEntries != vodEntries || applied.catalogRevision != catalogRevision {
+            applied.vodEntries = vodEntries
+            uiViewController.reloadPosters(.vod)
+        }
         if applied.historyRevision != revision || applied.catalogRevision != catalogRevision || !sameEntries {
             applied.entries = historyEntries
             applied.historyRevision = revision
             applied.catalogRevision = catalogRevision
-            uiViewController.reloadShortDrama()
+            uiViewController.reloadPosters(.shortDrama)
         }
     }
 }
