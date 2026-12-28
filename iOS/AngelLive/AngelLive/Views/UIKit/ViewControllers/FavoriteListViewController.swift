@@ -40,7 +40,7 @@ class FavoriteListViewController: UIViewController {
     private var content = FavoriteListContent(groups: [], segment: .live, byPlatform: false, key: \.id)
     private var usesPosters: Bool
     private var hasCategories: Bool
-    private var showsFilters = false
+    private var headerLayout: FavoritePosterHeaderMetrics.Layout
     private var posterProgress: [String: OnDemandFavoriteProgressSummary] = [:]
     private var searchText = ""
     private enum StateView: Equatable {
@@ -98,6 +98,7 @@ class FavoriteListViewController: UIViewController {
         self.page = page
         self.hasCategories = page.categoryTitle(in: viewModel) != nil
         self.usesPosters = hasCategories && page.segment == .onDemand
+        self.headerLayout = .init(usesPosters: usesPosters, favorites: viewModel)
         self.navigationState = navigationState
         self.namespace = namespace
         super.init(nibName: nil, bundle: nil)
@@ -229,7 +230,8 @@ class FavoriteListViewController: UIViewController {
     }
 
     private func configureCategories(_ header: FavoriteCategorySwitcher) {
-        header.update(page: page, favorites: viewModel, margin: gridLayout.metrics.horizontalPadding)
+        header.update(page: page, favorites: viewModel, margin: gridLayout.metrics.horizontalPadding,
+                      layout: headerLayout)
     }
 
     private func refreshCategoryHeader() {
@@ -331,7 +333,7 @@ class FavoriteListViewController: UIViewController {
         if hasCategories {
             let header = NSCollectionLayoutBoundarySupplementaryItem(
                 layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
-                                                   heightDimension: .estimated(MainCategoryStyle.height)),
+                                                   heightDimension: .estimated(headerLayout.height())),
                 elementKind: FavoriteCategorySwitcher.kind, alignment: .top
             )
             header.pinToVisibleBounds = false
@@ -373,7 +375,7 @@ class FavoriteListViewController: UIViewController {
             if !usesGrid { section.orthogonalScrollingBehavior = .continuous }
             section.interGroupSpacing = usesGrid ? metrics.lineSpacing : metrics.interitemSpacing
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: self.usesPosters ? FavoritePosterHeaderMetrics.gridTopInset : FavoriteSectionLayout.topInset,
+                top: self.usesPosters ? self.headerLayout.posterTopInset : FavoriteSectionLayout.topInset,
                 leading: metrics.horizontalPadding,
                 bottom: FavoriteSectionLayout.bottomInset, trailing: metrics.horizontalPadding
             )
@@ -408,6 +410,8 @@ class FavoriteListViewController: UIViewController {
                 startHeaderClockTimer()
             }
         }
+        let previousLayout = headerLayout
+        headerLayout = .init(usesPosters: usesPosters, favorites: viewModel)
         if hasCategories != nextHasCategories {
             hasCategories = nextHasCategories
             (collectionView.collectionViewLayout as? UICollectionViewCompositionalLayout)?.configuration = layoutConfiguration()
@@ -415,10 +419,8 @@ class FavoriteListViewController: UIViewController {
         if hasCategories {
             refreshCategoryHeader()
         }
-        let filters = usesPosters && !viewModel.onDemandRoomList.isEmpty
-        if filters != showsFilters {
-            showsFilters = filters
-            // 重新测量全局页头，同时保留分类条的滚动位置和指示线。
+        if headerLayout.height() != previousLayout.height() {
+            // 只有筛选行增减需要改页头高度。同行排序不改变分栏的尺寸和位置。
             collectionView.collectionViewLayout.invalidateLayout()
         }
         updateFilteredSections(animated: switched)
@@ -499,11 +501,12 @@ class FavoriteListViewController: UIViewController {
         let metrics = gridLayout.metrics
         let traits = collectionView.traitCollection
         let available = collectionView.bounds.inset(by: collectionView.adjustedContentInset).height
-        let minimumHeight = max(0, available - (hasCategories ? MainCategoryStyle.height : 0))
+        let minimumHeight = max(0, available - (hasCategories ? headerLayout.height() : 0))
         let stateView: AnyView
         switch displayedState {
         case .loading:
-            stateView = AnyView(FavoriteSkeletonView(metrics: metrics, traits: traits, groupsByPlatform: groupsByPlatform))
+            stateView = AnyView(FavoriteSkeletonView(metrics: metrics, traits: traits, groupsByPlatform: groupsByPlatform,
+                                                     posterTopInset: headerLayout.posterTopInset))
         case .error(let message, let error, let refreshing):
             stateView = AnyView(FavoriteCloudUnavailableView(
                 statusMessage: message, syncError: error, hasLocalFavorites: !viewModel.roomList.isEmpty,
@@ -843,10 +846,11 @@ struct FavoriteSkeletonView: View {
     let metrics: LiveRoomGridMetrics
     let traits: UITraitCollection
     let groupsByPlatform: Bool
+    let posterTopInset: CGFloat
 
     var body: some View {
         if let poster = metrics.poster {
-            poster.skeletonRows().padding(.top, FavoritePosterHeaderMetrics.gridTopInset)
+            poster.skeletonRows().padding(.top, posterTopInset)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("正在加载")
         } else {

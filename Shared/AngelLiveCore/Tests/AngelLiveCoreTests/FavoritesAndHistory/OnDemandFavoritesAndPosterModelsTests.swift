@@ -556,12 +556,17 @@ struct FavoriteRefreshIsolationTests {
         _ = model.updateFavoriteRefreshCatalog(["source-drama": dramaMeta])
         #expect(model.shouldShowFavoriteCategorySwitch)
         #expect(model.onDemandFavoriteTitle == "短剧")
+        typealias HeaderLayout = FavoritePosterHeaderMetrics.Layout
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .segmentsOnly)
 
         // Add shortDrama and longVideo without pre-populated contentCategory -> auto-stamped on add.
         let dramaRoom = makeRoom(liveType: dramaType, userName: "悬疑", roomTitle: "短剧甲", liveState: nil, roomId: "d-1")
         let vodRoom = makeRoom(liveType: vodType, userName: "科幻", roomTitle: "长片乙", liveState: nil, roomId: "v-1")
         try await model.addFavorite(room: dramaRoom)
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .inlineSort)
+        #expect(HeaderLayout(usesPosters: false, favorites: model) == .segmentsOnly)
         try await model.addFavorite(room: vodRoom)
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .filterRow)
 
         #expect(model.roomList.count == 3)
         #expect(model.liveRoomList.map(\.roomId) == ["l-1"])
@@ -635,6 +640,7 @@ struct FavoriteRefreshIsolationTests {
         model.updateFavoriteRefreshCatalog(["source-vod": video, "source-drama": dramaMeta])
         #expect(installedPage.categoryTitle(in: model) == "影视与短剧")
         #expect(model.availableOnDemandFilters == [.all])
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .inlineSort)
         model.updateFavoriteRefreshCatalog([:])
         page.normalize(using: model)
         #expect(page.segment == .onDemand)

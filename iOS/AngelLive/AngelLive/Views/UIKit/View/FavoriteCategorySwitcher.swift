@@ -6,17 +6,21 @@ import UIKit
 /// 整个列表共用一个全局页头。切换内容时保留同一个 JX 实例及其指示线动画。
 final class FavoriteCategorySwitcher: UICollectionReusableView, JXSegmentedViewDelegate {
     static let kind = "FavoriteCategorySwitcher"
+    private typealias Metrics = FavoritePosterHeaderMetrics
     private let strip = MainCategorySegmentedView()
     private let source = JXSegmentedTitleDataSource()
     private let segments = FavoriteContentSegment.allCases
     private weak var page: FavoritePageState?
     private let stack = UIStackView()
-    private var controls: (UIView & UIContentView)?
+    private var headerLayout: Metrics.Layout = .segmentsOnly
+    private var filterRow: (UIView & UIContentView)?
+    private var inlineSort: (UIView & UIContentView)?
+    private var sortTrailing: NSLayoutConstraint?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         stack.axis = .vertical
-        stack.spacing = FavoritePosterHeaderMetrics.segmentSpacing
+        stack.spacing = Metrics.segmentSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(strip)
         addSubview(stack)
@@ -24,13 +28,14 @@ final class FavoriteCategorySwitcher: UICollectionReusableView, JXSegmentedViewD
             strip.heightAnchor.constraint(equalToConstant: MainCategoryStyle.height),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor)
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: -Metrics.segmentTopTrim)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(page: FavoritePageState, favorites: AppFavoriteModel, margin: CGFloat) {
+    func update(page: FavoritePageState, favorites: AppFavoriteModel, margin: CGFloat,
+                layout: FavoritePosterHeaderMetrics.Layout) {
         guard let title = page.categoryTitle(in: favorites),
               let index = segments.firstIndex(of: page.segment) else { return }
         self.page = page
@@ -47,32 +52,62 @@ final class FavoriteCategorySwitcher: UICollectionReusableView, JXSegmentedViewD
         }
         if index != strip.selectedIndex { strip.selectItemAt(index: index) }
 
-        let showControls = page.segment == .onDemand && !favorites.onDemandRoomList.isEmpty
-        if showControls {
+        headerLayout = layout
+        if layout == .filterRow {
             let content = UIHostingConfiguration {
                 FavoriteOnDemandControls(page: page, favorites: favorites)
                     .padding(.horizontal, margin)
             }.margins(.all, 0)
-            if let controls {
-                controls.configuration = content
+            if let filterRow {
+                filterRow.configuration = content
             } else {
                 let row = content.makeContentView()
                 stack.addArrangedSubview(row)
-                controls = row
+                filterRow = row
             }
+        } else if layout == .inlineSort {
+            let content = UIHostingConfiguration { FavoriteSortMenu(page: page) }.margins(.all, 0)
+            if let inlineSort {
+                inlineSort.configuration = content
+            } else {
+                // 独立于纵向测高和 JX 宽度。标题中心已比文字与橙线的整体中心高 (6 + 3.5) / 2 pt。
+                let menu = content.makeContentView()
+                menu.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(menu)
+                let trailing = menu.trailingAnchor.constraint(equalTo: trailingAnchor)
+                NSLayoutConstraint.activate([
+                    trailing,
+                    menu.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+                    menu.heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.hitHeight),
+                    menu.widthAnchor.constraint(greaterThanOrEqualToConstant: Metrics.hitHeight)
+                ])
+                sortTrailing = trailing
+                inlineSort = menu
+            }
+            sortTrailing?.constant = -margin
         }
-        controls?.isHidden = !showControls
+        filterRow?.isHidden = layout != .filterRow
+        inlineSort?.isHidden = layout != .inlineSort
         setNeedsLayout()
+    }
+
+    // 保留超出页头测量范围的菜单热区和分段原有的上沿触摸范围。
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if let inlineSort, !inlineSort.isHidden, inlineSort.frame.contains(point) { return true }
+        return stack.frame.contains(point) || super.point(inside: point, with: event)
     }
 
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes)
         -> UICollectionViewLayoutAttributes {
-        let size = stack.systemLayoutSizeFitting(
-            CGSize(width: attributes.size.width, height: 0),
-            withHorizontalFittingPriority: .required,
-            verticalFittingPriority: .fittingSizeLevel
-        )
-        attributes.size.height = ceil(size.height)
+        var rowHeight = Metrics.hitHeight
+        if headerLayout == .filterRow, let filterRow {
+            rowHeight = filterRow.systemLayoutSizeFitting(
+                CGSize(width: attributes.size.width, height: 0),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel
+            ).height
+        }
+        attributes.size.height = headerLayout.height(filterRowHeight: rowHeight)
         return attributes
     }
 

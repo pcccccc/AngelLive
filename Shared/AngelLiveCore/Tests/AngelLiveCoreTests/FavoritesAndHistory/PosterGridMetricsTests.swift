@@ -130,6 +130,37 @@ struct PosterGridMetricsTests {
         #expect(Header.liveHeaderHeight - Header.liveHeaderTop - Header.liveHeaderBottom == 18)
     }
 
+    @Test("收藏全局页头只收回分段文字上沿留白，直播与同行排序等高")
+    func favoriteSingleRowHeader() {
+        typealias Header = FavoritePosterHeaderMetrics
+        typealias Bar = CategoryBarMetrics
+        let live = Header.Layout.segmentsOnly
+        let single = Header.Layout.inlineSort
+        #expect(Header.segmentTopTrim == 11)
+        #expect((0...2).contains((Bar.height - Bar.titleSize) / 2 - Header.segmentTopTrim))
+        #expect((13...15).contains(24.67 - Header.segmentTopTrim))
+        #expect(live.height() == 29)
+        #expect(single.height() == live.height())
+        #expect(single.height(filterRowHeight: 96) == live.height())
+        #expect(single.height() + Header.segmentTopTrim == Bar.height)
+        #expect(Bar.indicatorOffset + single.posterTopInset == 14)
+        #expect(Bar.indicatorOffset + Header.liveHeaderTop == 16)
+    }
+
+    @Test("收藏双行筛选保留两侧 14pt 留白，窄屏换行按实际内容增高")
+    func favoriteTwoRowHeader() {
+        typealias Header = FavoritePosterHeaderMetrics
+        let dual = Header.Layout.filterRow
+        let single = Header.Layout.inlineSort
+        let touchPadding = (Header.hitHeight - Header.filterHeight) / 2
+        #expect(dual.height() == 79)
+        #expect(dual.height() - single.height() == Header.segmentSpacing + Header.hitHeight)
+        #expect(CategoryBarMetrics.indicatorOffset + Header.segmentSpacing + touchPadding == 14)
+        #expect(touchPadding + dual.posterTopInset == 14)
+        #expect(dual.height() + dual.posterTopInset - single.height() - single.posterTopInset == 46)
+        #expect(dual.height(filterRowHeight: 96) == 131)
+    }
+
     @Test("分栏只在有选择时显示底线，列表滚动到底仍有额外留白")
     func categoryChoices() {
         #expect(!CategoryBarMetrics.showsIndicator(itemCount: 0))

@@ -84,6 +84,8 @@ public extension View {
 
 #if !os(tvOS)
 public enum FavoritePosterHeaderMetrics {
+    // 大标题已自带底距。只收回 JX 标题上方整点留白，保留原始行高和指示线坐标。
+    public static let segmentTopTrim = floor((CategoryBarMetrics.height - CategoryBarMetrics.titleSize) / 2)
     public static let filterHeight: CGFloat = 32
     public static let hitHeight: CGFloat = 44
     private static let hitInset = (hitHeight - filterHeight) / 2
@@ -101,6 +103,29 @@ public enum FavoritePosterHeaderMetrics {
     public static let liveHeaderHeight = hitHeight
     public static let liveHeaderTop: CGFloat = 16 - CategoryBarMetrics.indicatorOffset
     public static let liveHeaderBottom: CGFloat = 12
+
+    public enum Layout: Equatable, Sendable {
+        case segmentsOnly, inlineSort, filterRow
+
+        @MainActor public init(usesPosters: Bool, favorites: AppFavoriteModel) {
+            guard usesPosters, !favorites.onDemandRoomList.isEmpty else {
+                self = .segmentsOnly
+                return
+            }
+            // 只按实际可见的筛选选项排版，搜索结果为空时仍能改排序和筛选。
+            self = favorites.availableOnDemandFilters.count > 1 ? .filterRow : .inlineSort
+        }
+
+        public func height(filterRowHeight: CGFloat = hitHeight) -> CGFloat {
+            let firstRow = CategoryBarMetrics.height - segmentTopTrim
+            guard self == .filterRow else { return firstRow }
+            return firstRow + segmentSpacing + max(hitHeight, ceil(filterRowHeight))
+        }
+
+        public var posterTopInset: CGFloat {
+            self == .filterRow ? gridTopInset : CategoryBarMetrics.gridTopInset
+        }
+    }
 }
 
 #if os(macOS)
@@ -148,11 +173,11 @@ public struct FavoriteOnDemandControls: View {
                 HStack(spacing: 8) {
                     filters
                     Spacer(minLength: 0)
-                    sortMenu
+                    FavoriteSortMenu(page: page)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     ScrollView(.horizontal) { filters }.scrollIndicators(.hidden)
-                    sortMenu
+                    FavoriteSortMenu(page: page)
                         #if os(iOS)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         #endif
@@ -194,8 +219,17 @@ public struct FavoriteOnDemandControls: View {
             .fixedSize()
         }
     }
+}
 
-    private var sortMenu: some View {
+/// 同行排序与双行筛选共用原生菜单和同一份排序状态。
+public struct FavoriteSortMenu: View {
+    @Bindable private var page: FavoritePageState
+
+    public init(page: FavoritePageState) {
+        self.page = page
+    }
+
+    public var body: some View {
         Menu {
             Picker("排序", selection: $page.sortOrder) {
                 ForEach(OnDemandFavoriteSortOrder.allCases) { order in
@@ -212,7 +246,8 @@ public struct FavoriteOnDemandControls: View {
                     .font(.system(size: FavoritePosterHeaderMetrics.sortTitleSize, weight: .medium))
             }
             .foregroundStyle(Color.accentColor)
-            .frame(minHeight: FavoritePosterHeaderMetrics.hitHeight, alignment: .trailing)
+            .frame(minWidth: FavoritePosterHeaderMetrics.hitHeight,
+                   minHeight: FavoritePosterHeaderMetrics.hitHeight, alignment: .trailing)
             .contentShape(.rect)
             #else
             Label(page.sortOrder.displayTitle, systemImage: "arrow.up.arrow.down")
