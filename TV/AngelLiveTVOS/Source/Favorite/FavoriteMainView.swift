@@ -100,13 +100,13 @@ struct FavoriteMainView: View {
     var body: some View {
         let sections = usesPosters ? [] : favoriteSections
         let posters = usesPosters ? (coveredRooms ?? displayedRooms) : []
-        let showsSwitcher = favorites.shouldShowFavoriteCategorySwitch || (coveredRooms != nil && usesPosters)
+        let title = favorites.onDemandFavoriteTitle
         GeometryReader { geometry in
             let available = geometry.size.width - 2 * TVLayout.horizontalSafeArea
             let width = TVLayout.roomCardWidth(in: available)
             VStack(alignment: .leading, spacing: 0) {
-                if showsSwitcher {
-                    typeSwitcher(firstIndex: usesPosters ? posters.indices.first : sections.first?.items.first?.index)
+                if let title {
+                    typeSwitcher(title: title, firstIndex: usesPosters ? posters.indices.first : sections.first?.items.first?.index)
                 }
                 Group {
                     if !posters.isEmpty {
@@ -117,7 +117,7 @@ struct FavoriteMainView: View {
                         favoriteList(sections, width: width)
                     }
                 }
-                .tvCardScrollBounds(belowHeader: showsSwitcher, topSpacing: 36)
+                .tvCardScrollBounds(belowHeader: title != nil, topSpacing: 36)
             }
             .overlay(alignment: .top) {
                 // 远离列表顶部时也提供按键反馈。短请求沿用现有圆环的最短显示时间。
@@ -133,6 +133,16 @@ struct FavoriteMainView: View {
         .background { TVCanvasBackground() }
         .tvRoomCardFeedback(liveViewModel)
         .favoritePageUpdates(page, favorites: favorites)
+        .onChange(of: title) { _, next in
+            if next == nil, coveredRooms == nil, case .favoriteKind = focus {
+                focus = favorites.liveRoomList.isEmpty ? nil : .mainContent(0)
+            }
+        }
+        .onChange(of: favorites.availableOnDemandFilters) { _, options in
+            guard options.count == 1, case .favoriteFilter = focus else { return }
+            if title != nil { focus = .favoriteKind(.onDemand) }
+            else { focus = favorites.liveRoomList.isEmpty ? nil : .mainContent(0) }
+        }
         .onChange(of: displayedRooms.map(\.id)) { oldIDs, newIDs in
             guard coveredRooms == nil else { return }
             liveViewModel.roomList = displayedRooms
@@ -197,7 +207,7 @@ struct FavoriteMainView: View {
         }
     }
 
-    private func typeSwitcher(firstIndex: Int?) -> some View {
+    private func typeSwitcher(title: String, firstIndex: Int?) -> some View {
         HStack(spacing: 30) {
             ForEach(FavoriteContentSegment.allCases) { segment in
                 Button {
@@ -205,7 +215,7 @@ struct FavoriteMainView: View {
                     liveViewModel.currentRoom = nil
                     focus = .favoriteKind(segment)
                 } label: {
-                    Label(segment.displayTitle, systemImage: segment == .live ? "tv" : "film")
+                    Label(segment == .live ? segment.displayTitle : title, systemImage: segment == .live ? "tv" : "film")
                         .font(TVTypography.cardTitle)
                         .fontWeight(page.segment == segment ? .semibold : .regular)
                 }
@@ -410,7 +420,7 @@ struct FavoriteMainView: View {
     private var emptyFavorites: some View {
         let hasError = favorites.shouldShowBlockingCloudError
         let hasSource = appViewModel.capabilities.hasAnyPlayableSource
-        let guidance = usesPosters ? "收藏喜欢的影片或短剧后，会显示在这里。" : hasSource ? "观看时添加收藏，就能在这里快速找到喜欢的内容。" : "前往「平台」添加直播流链接、M3U 播放列表或订阅源。"
+        let guidance = usesPosters ? "收藏喜欢的作品后，会显示在这里。" : hasSource ? "观看时添加收藏，就能在这里快速找到喜欢的内容。" : "前往「平台」添加直播流链接、M3U 播放列表或订阅源。"
         let message = hasError ? cloudErrorExplanation : (syncMessage ?? guidance)
         return AppEmptyStateView(
             icon: hasError ? .cloud : .star,

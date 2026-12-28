@@ -37,7 +37,7 @@ public struct OnDemandFavoriteButton<Content: View>: View {
         }
         .disabled(saving)
         .accessibilityLabel(saved ? "已收藏" : "收藏")
-        .accessibilityHint(saved ? "取消收藏" : "添加到影视与短剧")
+        .accessibilityHint(saved ? "取消收藏" : "添加到收藏")
         .alert("无法更新收藏", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
         )) {

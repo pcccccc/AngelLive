@@ -21,6 +21,7 @@ nonisolated private struct HistoryRefreshRequest: Equatable {
 
 struct HistoryListView: View {
     @Environment(HistoryModel.self) private var historyModel
+    @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.displayScale) private var displayScale
     private let catalogRevision: UInt
     private let migratesStandaloneHistory: Bool
@@ -116,7 +117,9 @@ struct HistoryListView: View {
     @ViewBuilder
     private var playerPresentation: some View {
         let request = HistoryRefreshRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
+        let capabilities = favoriteModel.installedOnDemandCapabilities
         let baseView = HistoryListViewControllerWrapper(
+            capabilities: capabilities,
             navigationState: navigationState,
             namespace: roomTransitionNamespace,
             progressStore: progressStore,
@@ -134,6 +137,12 @@ struct HistoryListView: View {
                 #endif
             }
         )
+        // JX caches children by index. Rebuild only when the tab identities change.
+        .id(capabilities)
+        .onChange(of: capabilities, initial: true) { _, next in
+            showClearAlert = false
+            selectedType = next.historySelection(selectedType)
+        }
         .navigationTitle("历史记录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -201,6 +210,7 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.presentToast) private var presentToast
+    let capabilities: OnDemandCapabilities
     let navigationState: LiveRoomNavigationState
     let namespace: Namespace.ID
     let progressStore: ShortDramaProgressStore
@@ -233,6 +243,8 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> HistoryListViewController {
         let vc = HistoryListViewController(
             historyModel: historyModel,
+            availableTabs: capabilities.historyTabs,
+            selectedType: capabilities.historySelection(selectedType),
             navigationState: navigationState,
             namespace: namespace,
             progressStore: progressStore,
@@ -241,14 +253,25 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
             favoriteModel: favoriteModel
         )
         vc.toastPresenter = { presentToast($0) }
-        vc.onSelectionChanged = { selectedType = $0 }
+        vc.onSelectionChanged = selectType
         vc.onOpenShortDrama = onOpenShortDrama
         return vc
     }
 
+    private func selectType(_ kind: HistoryContentKind) {
+        guard favoriteModel.installedOnDemandCapabilities == capabilities else { return }
+        selectedType = kind
+    }
+
+    static func dismantleUIViewController(_ controller: HistoryListViewController, coordinator: Coordinator) {
+        controller.cancelPendingNavigation()
+        controller.onSelectionChanged = nil
+        controller.onOpenShortDrama = nil
+    }
+
     func updateUIViewController(_ uiViewController: HistoryListViewController, context: Context) {
         uiViewController.toastPresenter = { presentToast($0) }
-        uiViewController.onSelectionChanged = { selectedType = $0 }
+        uiViewController.onSelectionChanged = selectType
         uiViewController.onOpenShortDrama = onOpenShortDrama
         // 避免后台状态触发 UICollectionView 更新导致 iOS 18 崩溃
         guard scenePhase == .active else { return }

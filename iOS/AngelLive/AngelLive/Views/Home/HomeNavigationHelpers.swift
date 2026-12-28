@@ -143,6 +143,7 @@ struct HomeAfterFavoritesPadding: ViewModifier {
 }
 
 struct HomeCompactHeader: View {
+    @Environment(\.homePageMargin) private var pageMargin
 
     var body: some View {
         HStack {
@@ -153,7 +154,7 @@ struct HomeCompactHeader: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, AppConstants.Spacing.sm)
-        .padding(.horizontal, AppConstants.Spacing.xl)
+        .padding(.horizontal, pageMargin)
         .padding(.bottom, AppConstants.Spacing.md)
         .background(AppConstants.Colors.primaryBackground)
         .accessibilityElement(children: .combine)
@@ -222,7 +223,8 @@ struct HomeCategoryView: View {
 
     private func roomList(containerWidth: CGFloat) -> some View {
         let poster = route.presentation.kind.usesPosterPresentation ? posterEnvironment.metrics(in: containerWidth) : nil
-        let availableWidth = max(1, containerWidth - AppConstants.Spacing.xl * 2)
+        let pageMargin = PosterGridMetrics.pageMargin(for: containerWidth)
+        let availableWidth = max(1, containerWidth - pageMargin * 2)
         let columnCount = max(1, Int((availableWidth + AppConstants.Spacing.lg) / (154 + AppConstants.Spacing.lg)))
         let totalSpacing = AppConstants.Spacing.lg * CGFloat(columnCount - 1)
         let cardWidth = min(280, (availableWidth - totalSpacing) / CGFloat(columnCount))
@@ -259,7 +261,7 @@ struct HomeCategoryView: View {
                     }
                 }
             }
-            .padding(.horizontal, poster?.horizontalPadding ?? AppConstants.Spacing.xl)
+            .padding(.horizontal, pageMargin)
             .padding(.vertical, AppConstants.Spacing.xl)
             .background {
                 AngelHaloRefreshIndicator(bridge: pullRefreshBridge)

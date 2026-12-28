@@ -12,8 +12,9 @@ import AngelLiveCore
 import AngelLiveDependencies
 
 private enum FavoriteSectionLayout {
-    static let headerHeight: CGFloat = 44
-    static let topInset: CGFloat = 15
+    static let headerHeight = FavoritePosterHeaderMetrics.liveHeaderHeight
+    // 44pt 分组头已在 20pt 正文下保留 12pt。
+    static let topInset: CGFloat = 0
     static let bottomInset: CGFloat = 24
 }
 
@@ -277,7 +278,7 @@ class FavoriteListViewController: UIViewController {
             if usesGrid {
                 let rowSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(size.height))
                 group = .horizontal(layoutSize: rowSize, repeatingSubitem: item, count: metrics.columns)
-                group.interItemSpacing = .fixed(metrics.interitemSpacing)
+                group.interItemSpacing = .flexible(metrics.interitemSpacing)
             } else {
                 group = .horizontal(layoutSize: itemSize, subitems: [item])
             }
@@ -453,8 +454,8 @@ class FavoriteListViewController: UIViewController {
         let emptyView = AnyView(
             AppEmptyStateView(
                 icon: .heart, tone: .accent, surface: .page,
-                title: usesPosters ? "暂无影视与短剧收藏" : "暂无收藏",
-                message: usesPosters ? "收藏喜欢的影片或短剧后，会显示在这里。" : "在其他页面添加喜欢的直播间后，会显示在这里。"
+                title: usesPosters ? "暂无作品收藏" : "暂无收藏",
+                message: usesPosters ? "收藏喜欢的作品后，会显示在这里。" : "在其他页面添加喜欢的直播间后，会显示在这里。"
             )
         )
         showStateView(emptyView, storeIn: &emptyHostingController)
@@ -892,7 +893,7 @@ struct FavoriteSkeletonView: View {
     var body: some View {
         if let poster = metrics.poster {
             ScrollView {
-                poster.skeletonRows.padding(.top, FavoritePosterHeaderMetrics.gridTopInset)
+                poster.skeletonRows().padding(.top, FavoritePosterHeaderMetrics.gridTopInset)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("正在加载")

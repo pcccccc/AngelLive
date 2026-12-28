@@ -2,6 +2,11 @@ import Foundation
 
 /// iOS 列表和收藏共用。宽度已经扣除容器左右安全区，分屏仍按实际可用宽度分档。
 public struct PosterGridMetrics: Equatable, Sendable {
+    /// 与系统导航栏共用安全区内的可用宽度。密度只控制列数与列间距。
+    public static func pageMargin(for containerWidth: CGFloat) -> CGFloat {
+        containerWidth >= 414 ? 20 : 16
+    }
+
     public let columns: Int
     public let horizontalPadding: CGFloat
     public let interitemSpacing: CGFloat
@@ -19,21 +24,22 @@ public struct PosterGridMetrics: Equatable, Sendable {
         }
         compact = density == .compact && !isAccessibilityCategory
         lineSpacing = compact ? 16 : 18
+        horizontalPadding = Self.pageMargin(for: containerWidth)
         if isPad && containerWidth >= 1100 {
             columns = 5 + step
-            (horizontalPadding, interitemSpacing) = (24, 16)
+            interitemSpacing = 16
         } else if isPad && containerWidth >= 720 {
             columns = 4 + step
-            (horizontalPadding, interitemSpacing) = (20, 16)
+            interitemSpacing = 16
         } else if isPad || isLandscape {
             columns = 3 + step
-            (horizontalPadding, interitemSpacing) = (20, 12)
+            interitemSpacing = 12
         } else {
             columns = isAccessibilityCategory ? 2 : 2 + step
-            (horizontalPadding, interitemSpacing) = switch density {
-            case .comfortable: (20, 14)
-            case .standard: (16, 12)
-            case .compact: (14, 8)
+            interitemSpacing = switch density {
+            case .comfortable: 14
+            case .standard: 12
+            case .compact: 8
             }
         }
         let gaps = interitemSpacing * CGFloat(columns - 1)
@@ -45,6 +51,17 @@ public struct PosterGridMetrics: Equatable, Sendable {
         }
         railWidth = min(bounds.upperBound, max(bounds.lowerBound, itemWidth))
     }
+}
+
+/// iOS 文字分栏按字号和指示条的可见边缘定义纵向间距。
+public enum CategoryBarMetrics {
+    public static let height: CGFloat = 40
+    public static let titleSize: CGFloat = 17
+    public static let itemSpacing: CGFloat = 24
+    public static let indicatorWidth: CGFloat = 20
+    public static let indicatorHeight: CGFloat = 3.5
+    public static let indicatorOffset: CGFloat = 2
+    public static let gridTopInset: CGFloat = 14 - indicatorOffset
 }
 
 public extension PlatformGridDensity {

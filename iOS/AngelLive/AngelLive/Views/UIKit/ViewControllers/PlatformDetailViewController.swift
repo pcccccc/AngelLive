@@ -38,7 +38,7 @@ class PlatformDetailViewController: UIViewController {
     private lazy var mainCategoryDataSource = JXSegmentedTitleDataSource()
 
     private lazy var mainCategorySegmentedView: JXSegmentedView = {
-        let view = JXSegmentedView()
+        let view = MainCategorySegmentedView()
         MainCategoryStyle.configure(view, dataSource: mainCategoryDataSource)
         view.delegate = self
         view.translatesAutoresizingMaskIntoConstraints = false

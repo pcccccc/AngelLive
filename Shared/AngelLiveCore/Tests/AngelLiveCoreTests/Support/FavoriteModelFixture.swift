@@ -39,9 +39,6 @@ struct FavoriteModelFixture {
         },
         installedContentCategoryResolver: @escaping @Sendable (LiveType) -> FavoriteContentCategory? = {
             PlatformHostBehavior.installedPluginContentCategory(for: $0)
-        },
-        hasInstalledOnDemandPluginProvider: @escaping @Sendable () -> Bool = {
-            PlatformHostBehavior.hasInstalledOnDemandPlugin
         }
     ) -> AppFavoriteModel {
         let model = AppFavoriteModel(
@@ -51,8 +48,7 @@ struct FavoriteModelFixture {
             localStore: store,
             refreshStrategyProvider: refreshStrategyProvider,
             contentCategoryResolver: contentCategoryResolver,
-            installedContentCategoryResolver: installedContentCategoryResolver,
-            hasInstalledOnDemandPluginProvider: hasInstalledOnDemandPluginProvider
+            installedContentCategoryResolver: installedContentCategoryResolver
         )
         model.favoriteICloudSyncEnabled = false
         return model

@@ -240,32 +240,32 @@ struct LiveRoomGridMetrics: Equatable {
             horizontalRailItemWidth = 0
             return
         }
-        let layout: (columns: Int, padding: CGFloat, gap: CGFloat, line: CGFloat, visible: CGFloat)
+        let layout: (columns: Int, gap: CGFloat, line: CGFloat, visible: CGFloat)
         if horizontalSizeClass != .regular {
             layout = switch density {
-            case .comfortable: (1, 20, 14, 22, 1.18)
-            case .compact where !isAccessibilityCategory: (3, 16, 10, 16, 3.20)
-            case .standard, .compact: (2, 20, 15, 22, 2.20)
+            case .comfortable: (1, 14, 22, 1.18)
+            case .compact where !isAccessibilityCategory: (3, 10, 16, 3.20)
+            case .standard, .compact: (2, 15, 22, 2.20)
             }
         } else if containerWidth < 720 {
             layout = switch density {
-            case .comfortable: (2, 20, 16, 24, 2.15)
-            case .standard: (2, 20, 16, 24, 2.20)
-            case .compact: (3, 16, 12, 18, 3.20)
+            case .comfortable: (2, 16, 24, 2.15)
+            case .standard: (2, 16, 24, 2.20)
+            case .compact: (3, 12, 18, 3.20)
             }
         } else {
             layout = switch density {
-            case .comfortable: (2, 20, 16, 24, 2.20)
-            case .standard: (3, 20, 16, 24, 3.20)
-            case .compact: (containerWidth >= 1100 ? 5 : 4, 20, 14, 20, 4.20)
+            case .comfortable: (2, 16, 24, 2.20)
+            case .standard: (3, 16, 24, 3.20)
+            case .compact: (containerWidth >= 1100 ? 5 : 4, 14, 20, 4.20)
             }
         }
-        horizontalPadding = layout.padding
+        horizontalPadding = PosterGridMetrics.pageMargin(for: containerWidth)
         interitemSpacing = layout.gap
         lineSpacing = layout.line
         horizontalRailVisibleItems = layout.visible
 
-        let availableWidth = max(0, containerWidth - 2 * layout.padding)
+        let availableWidth = max(0, containerWidth - 2 * horizontalPadding)
         var count = layout.columns
         while count > 1 && availableWidth <= layout.gap * CGFloat(count - 1) {
             count -= 1

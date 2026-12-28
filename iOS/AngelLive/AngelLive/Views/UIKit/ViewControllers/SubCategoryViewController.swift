@@ -29,20 +29,10 @@ class SubCategoryViewController: UIViewController {
     private lazy var subCategoryDataSource = JXSegmentedTitleDataSource()
 
     private lazy var subCategorySegmentedView: JXSegmentedView = {
-        let view = JXSegmentedView()
-        view.backgroundColor = UIColor(AppConstants.Colors.primaryBackground)
-        view.dataSource = subCategoryDataSource
+        let view = MainCategorySegmentedView()
+        view.pageContainer = self.view
+        MainCategoryStyle.configure(view, dataSource: subCategoryDataSource)
         view.delegate = self
-
-        // 配置线条指示器
-        let indicator = JXSegmentedIndicatorLineView()
-        indicator.indicatorWidth = 20
-        indicator.indicatorColor = UIColor(AppConstants.Colors.accent)
-        indicator.indicatorHeight = 4
-        indicator.indicatorCornerRadius = 2
-        indicator.verticalOffset = 2 // 指示器向上偏移，更贴近文字
-        view.indicators = [indicator]
-
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
     }()
@@ -61,12 +51,14 @@ class SubCategoryViewController: UIViewController {
                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
         button.accessibilityLabel = "分类管理"
         button.setImage(image, for: .normal)
+        button.contentHorizontalAlignment = .trailing
         button.tintColor = UIColor(AppConstants.Colors.accent)
         button.addTarget(self, action: #selector(manageButtonTapped), for: .touchUpInside)
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
     }()
 
+    private lazy var manageTrailing = manageButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor)
     private lazy var categoryTrailing = subCategorySegmentedView.trailingAnchor.constraint(
         equalTo: view.safeAreaLayoutGuide.trailingAnchor
     )
@@ -102,6 +94,14 @@ class SubCategoryViewController: UIViewController {
         updateSubCategories()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let margin = PosterGridMetrics.pageMargin(for: view.safeAreaLayoutGuide.layoutFrame.width)
+        if manageTrailing.constant != -margin { manageTrailing.constant = -margin }
+        let reservedWidth = manageButton.isHidden ? 0 : margin + 44
+        if categoryTrailing.constant != -reservedWidth { categoryTrailing.constant = -reservedWidth }
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         subCategorySegmentedView.coordinateCategoryPans(in: navigationController)
@@ -125,11 +125,11 @@ class SubCategoryViewController: UIViewController {
             subCategorySegmentedView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             subCategorySegmentedView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             categoryTrailing,
-            subCategorySegmentedView.heightAnchor.constraint(equalToConstant: 50),
+            subCategorySegmentedView.heightAnchor.constraint(equalToConstant: MainCategoryStyle.height),
 
             // 管理按钮
             manageButton.centerYAnchor.constraint(equalTo: subCategorySegmentedView.centerYAnchor),
-            manageButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            manageTrailing,
             manageButton.widthAnchor.constraint(equalToConstant: 44),
             manageButton.heightAnchor.constraint(equalToConstant: 44),
 
@@ -158,29 +158,8 @@ class SubCategoryViewController: UIViewController {
         let titles = subCategories.map { $0.title }
         // 管理页可跨一级分类跳转。只有整个目录没有其他选项时才收起。
         manageButton.isHidden = viewModel.categories.count <= 1 && subCategories.count <= 1
-        categoryTrailing.constant = manageButton.isHidden ? 0 : -(16 + 44 + 8)
+        view.setNeedsLayout()
         subCategoryDataSource.titles = titles
-        subCategoryDataSource.isItemSpacingAverageEnabled = false
-
-        // 颜色配置
-        subCategoryDataSource.titleNormalColor = UIColor(AppConstants.Colors.secondaryText)
-        subCategoryDataSource.titleSelectedColor = UIColor(AppConstants.Colors.accent)
-
-        // 字体配置 - 选中时更大更粗
-        subCategoryDataSource.titleNormalFont = .systemFont(ofSize: 15, weight: .regular)
-        subCategoryDataSource.titleSelectedFont = .systemFont(ofSize: 16, weight: .bold)
-
-        // 开启缩放动画
-        subCategoryDataSource.isTitleZoomEnabled = true
-        subCategoryDataSource.titleSelectedZoomScale = 1.08
-
-        // 设置每个 item 的宽度为自适应（根据文字宽度）
-        subCategoryDataSource.itemWidth = JXSegmentedViewAutomaticDimension
-
-        // 内容边距
-        subCategorySegmentedView.contentEdgeInsetLeft = 20
-        subCategorySegmentedView.contentEdgeInsetRight = 20
-
         subCategorySegmentedView.reloadData()
         listContainerView.reloadData()
 

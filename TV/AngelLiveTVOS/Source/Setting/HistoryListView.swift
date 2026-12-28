@@ -135,13 +135,36 @@ struct TVHistoryListView: View {
             && playingVod == nil && !showClearAlert && feedbackMessage == nil
     }
 
+    private var capabilities: OnDemandCapabilities { appViewModel.favoriteViewModel.installedOnDemandCapabilities }
+    private var availableTabs: [TVHistoryKind] { capabilities.historyTabs }
+
+    private var initialFocus: FocusableField? {
+        if availableTabs.count > 1 { return .historyKind(selectedKind) }
+        return historyFocusIDs.first.map(FocusableField.historyContent)
+    }
+
     var body: some View {
         let request = historyRequest
         historyPage
             .tvRoomCardFeedback(liveViewModel)
             .environment(liveViewModel)
             .environment(appViewModel)
-            .defaultFocus($focus, .historyKind(selectedKind))
+            .defaultFocus($focus, initialFocus)
+            .onChange(of: capabilities, initial: true) { _, next in
+                pendingHistoryRemoval = nil
+                showClearAlert = false
+                let selection = next.historySelection(selectedKind)
+                if selection != selectedKind {
+                    vodLoadTask?.cancel()
+                    liveViewModel.currentRoom = nil
+                    playbackFocusID = nil
+                    selectedKind = selection
+                    focusSelectedKind()
+                } else if case .historyKind(let kind) = focus,
+                          !availableTabs.contains(kind) || availableTabs.count == 1 {
+                    focusSelectedKind()
+                }
+            }
             .onAppear {
                 isVisible = true
                 if selectedKind == .vod { loadVodHistory() }
@@ -182,9 +205,7 @@ struct TVHistoryListView: View {
                 Button("清空", role: .destructive, action: clearSelectedHistory)
                     .accessibilityIdentifier("history.clear.confirm")
             } message: {
-                Text(selectedKind == .live
-                     ? "确定要清空直播观看记录吗？短剧和点播记录会保留。"
-                     : "确定要清空\(selectedKind.rawValue)观看记录吗？已保存的逐集播放进度会保留。")
+                Text(selectedKind.clearMessage)
             }
             .alert("提示", isPresented: Binding(
                 get: { feedbackMessage != nil },
@@ -214,7 +235,7 @@ struct TVHistoryListView: View {
             let gridWidth = cardWidth * count + TVLayout.gridCardSpacing * (count - 1)
             VStack(alignment: .leading, spacing: 0) {
                 header
-                typeSwitcher.padding(.top, 28)
+                if availableTabs.count > 1 { typeSwitcher.padding(.top, 28) }
                 Group {
                     if recordCount == 0 {
                         emptyState
@@ -258,7 +279,7 @@ struct TVHistoryListView: View {
 
     private var typeSwitcher: some View {
         HStack(spacing: 30) {
-            ForEach(TVHistoryKind.allCases) { kind in
+            ForEach(availableTabs) { kind in
                 Button {
                     pendingHistoryRemoval = nil
                     vodLoadTask?.cancel()
@@ -419,11 +440,13 @@ struct TVHistoryListView: View {
     private func moveFromCard(_ direction: MoveCommandDirection, id: String) {
         guard let index = historyFocusIDs.firstIndex(of: id) else { return }
         let columns = selectedKind == .live ? TVLayout.gridColumns : TVPosterLayout.posterGridColumns
-        if direction == .up, index < columns { focusSelectedKind() }
+        if direction == .up, index < columns {
+            focus = availableTabs.count > 1 ? .historyKind(selectedKind) : .historyClear
+        }
     }
 
     private func focusSelectedKind() {
-        focus = .historyKind(selectedKind)
+        focus = initialFocus
     }
 
     private func leaveHistory() {

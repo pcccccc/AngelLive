@@ -22,6 +22,7 @@ struct RoomContentPresentationTests {
         }
         #expect(lookups == ["source-a": 1, "source-b": 1, "source-c": 1])
         #expect(sections.map(\.id) == [.live, .onDemand])
+        #expect(sections.map(\.displayTitle) == ["直播", "影视与短剧"])
         #expect(sections.map { $0.items.map(\.index) } == [[1, 4, 5], [0, 2, 3]])
         #expect(Set(sections.flatMap { $0.items.map(\.id) }).count == rooms.count)
         for item in sections.flatMap(\.items) { #expect(item.room == rooms[item.index]) }
@@ -34,6 +35,7 @@ struct RoomContentPresentationTests {
         for category in [FavoriteContentCategory.live, .shortDrama, .longVideo] {
             let result = RoomSearchSection.sections(for: rooms) { _ in category }
             #expect(result.map(\.usesPosters) == [category.isOnDemand])
+            #expect(result.first?.displayTitle == (category == .live ? "直播" : category == .shortDrama ? "短剧" : "影视"))
             #expect(result.first?.items.map(\.room) == rooms)
         }
     }

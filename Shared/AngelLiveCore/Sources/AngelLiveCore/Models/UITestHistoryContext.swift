@@ -84,12 +84,17 @@ public struct UITestHistoryContext {
         }
 
         let demo = configuration.posterPage != nil
-        if demo {
-            guard UITestLaunchConfiguration.process?.runID == configuration.runID else {
-                throw UITestLaunchConfiguration.ConfigurationError.invalidArguments
+        let ownsProcessStorage = UITestLaunchConfiguration.process?.runID == configuration.runID
+        if demo && !ownsProcessStorage { throw UITestLaunchConfiguration.ConfigurationError.invalidArguments }
+        // History smoke tests use the same installed-manifest gate as the app. A unit-test
+        // configuration never installs anything in the process-wide plugin directory.
+        if ownsProcessStorage {
+            let sources: [PosterDemoSource] = switch configuration.posterPage {
+            case .singleHome: [.vod]
+            case nil: [.drama, .vod]
+            default: PosterDemoSource.allCases
             }
-            try PosterDemoSource.install(in: LiveParsePlugins.shared.storage,
-                                         sources: configuration.posterPage == .singleHome ? [.vod] : PosterDemoSource.allCases)
+            try PosterDemoSource.install(in: LiveParsePlugins.shared.storage, sources: sources)
             LiveParseJSPlatformManager.reloadPlatformRegistry()
             PlatformCapability.invalidateCache()
         }
@@ -146,7 +151,9 @@ public struct UITestHistoryContext {
             defaults: defaults,
             localStore: FavoriteLocalStore(directory: configuration.favoritesDirectory)
         )
-        let availability = PluginAvailabilityService(initialInstalledPluginIds: demo ? Array(SandboxPluginCatalog.installedPluginMap().keys) : [])
+        let installed = ownsProcessStorage ? SandboxPluginCatalog.installedPluginMap() : [:]
+        favorite.updateFavoriteRefreshCatalog(installed)
+        let availability = PluginAvailabilityService(initialInstalledPluginIds: Array(installed.keys))
         return Self(history: history, progress: progress, vodProgress: vod, pluginAvailability: availability,
                     favorite: favorite, directory: directory)
     }

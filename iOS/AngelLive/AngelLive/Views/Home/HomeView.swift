@@ -140,7 +140,7 @@ private extension HomeView {
         let showsSingleSource = viewModel.selectedPluginId != nil || viewModel.platformOptions.count == 1
         let gridColumnCount = showsSingleSource ? homeGridColumnCount(for: containerWidth) : nil
         let pluginCardWidth = gridColumnCount.map { columns in
-            (containerWidth - AppConstants.Spacing.xl * 2
+            (containerWidth - posterMetrics.horizontalPadding * 2
                 - AppConstants.Spacing.md * CGFloat(columns - 1)) / CGFloat(columns)
         } ?? featuredCardWidth
         let hasConfiguredHomeSources = !pluginAvailability.installedPluginIds.isEmpty
@@ -232,6 +232,7 @@ private extension HomeView {
                     )
                 }
             }
+            .environment(\.homePageMargin, posterMetrics.horizontalPadding)
             .frame(width: containerWidth)
             .padding(.leading, safeAreaInsets.leading)
             .padding(.trailing, safeAreaInsets.trailing)
@@ -270,7 +271,8 @@ private extension HomeView {
     }
 
     func featuredRoomCardWidth(for containerWidth: CGFloat) -> CGFloat {
-        min(max((containerWidth - 52) / 1.72, 164), 300)
+        let available = containerWidth - 2 * PosterGridMetrics.pageMargin(for: containerWidth)
+        return min(max((available - AppConstants.Spacing.md) / 1.72, 164), 300)
     }
 
     func homeGridColumnCount(for containerWidth: CGFloat) -> Int {
@@ -279,7 +281,8 @@ private extension HomeView {
     }
 
     func compactRoomCardWidth(for containerWidth: CGFloat) -> CGFloat {
-        min(max((containerWidth - 56) / 2.05, 156), 240)
+        let available = containerWidth - 2 * PosterGridMetrics.pageMargin(for: containerWidth)
+        return min(max((available - AppConstants.Spacing.lg) / 2.05, 156), 240)
     }
 
     @ViewBuilder

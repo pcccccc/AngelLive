@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import AngelLiveCore
 import AngelLiveDependencies
 
 struct LiveRoomCardSkeleton: View {
@@ -96,7 +97,8 @@ struct RoomListSkeletonGrid: View {
                 }
             }
             .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, AppConstants.Spacing.xl)
+            .padding(.top, posterCompact == nil ? AppConstants.Spacing.xl : CategoryBarMetrics.gridTopInset)
+            .padding(.bottom, AppConstants.Spacing.xl)
         }
         .safeShimmering()
         .accessibilityElement(children: .ignore)
