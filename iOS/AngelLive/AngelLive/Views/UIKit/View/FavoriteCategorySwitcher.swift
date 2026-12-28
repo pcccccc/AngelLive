@@ -6,13 +6,14 @@ import UIKit
 /// 收藏页只有一份活动列表，分类切换和列表重建都由 page.segment 驱动。
 struct FavoriteCategorySwitcher: UIViewControllerRepresentable {
     let page: FavoritePageState
+    let onDemandTitle: String
 
     func makeUIViewController(context: Context) -> Controller {
-        Controller(page: page)
+        Controller(page: page, onDemandTitle: onDemandTitle)
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.update(page: page)
+        controller.update(page: page, onDemandTitle: onDemandTitle)
     }
 
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
@@ -27,16 +28,16 @@ struct FavoriteCategorySwitcher: UIViewControllerRepresentable {
         private weak var adjustedBar: UINavigationBar?
         private var previousLeadingMargin: CGFloat = 0
 
-        init(page: FavoritePageState) {
+        init(page: FavoritePageState, onDemandTitle: String) {
             self.page = page
             super.init(nibName: nil, bundle: nil)
+            source.titles = [FavoriteContentSegment.live.displayTitle, onDemandTitle]
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         override func loadView() {
             view = strip
-            source.titles = segments.map(\.displayTitle)
             if let index = segments.firstIndex(of: page.segment) {
                 strip.defaultSelectedIndex = index
             }
@@ -73,8 +74,15 @@ struct FavoriteCategorySwitcher: UIViewControllerRepresentable {
             adjustedBar = nil
         }
 
-        func update(page: FavoritePageState) {
+        func update(page: FavoritePageState, onDemandTitle: String) {
             self.page = page
+            if source.titles.last != onDemandTitle {
+                source.titles = [FavoriteContentSegment.live.displayTitle, onDemandTitle]
+                if isViewLoaded {
+                    strip.reloadDataWithoutListContainer()
+                    configureAccessibility()
+                }
+            }
             guard let index = segments.firstIndex(of: page.segment), index != strip.selectedIndex else { return }
             strip.selectItemAt(index: index)
         }
@@ -90,7 +98,7 @@ struct FavoriteCategorySwitcher: UIViewControllerRepresentable {
             strip.accessibilityElements = segments.enumerated().map { index, segment in
                 let element = UIAccessibilityElement(accessibilityContainer: strip)
                 element.accessibilityIdentifier = "favorite.type.\(segment.id)"
-                element.accessibilityLabel = segment.displayTitle
+                element.accessibilityLabel = source.titles[index]
                 element.accessibilityTraitsBlock = { [weak strip] in
                     strip?.selectedIndex == index ? [.button, .selected] : .button
                 }

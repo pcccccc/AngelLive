@@ -20,6 +20,7 @@ public struct RoomSearchSection: Identifiable, Sendable {
     }
 
     public let id: FavoriteContentSegment
+    public let displayTitle: String
     public let items: [Item]
     public var usesPosters: Bool { id == .onDemand }
 
@@ -32,21 +33,24 @@ public struct RoomSearchSection: Identifiable, Sendable {
         var unknown = Set<LiveType>()
         var live: [Item] = []
         var posters: [Item] = []
+        var kinds: OnDemandCapabilities = []
         for (index, room) in rooms.enumerated() {
             if categories[room.liveType] == nil, !unknown.contains(room.liveType) {
                 if let category = installedCategory(room.liveType) { categories[room.liveType] = category }
                 else { unknown.insert(room.liveType) }
             }
             let item = Item(index: index, room: room)
-            if (categories[room.liveType] ?? room.contentCategory ?? .live).isOnDemand {
+            let category = categories[room.liveType] ?? room.contentCategory ?? .live
+            if category.isOnDemand {
+                kinds.formUnion(OnDemandCapabilities(category))
                 posters.append(item)
             } else {
                 live.append(item)
             }
         }
         var result: [Self] = []
-        if !live.isEmpty { result.append(Self(id: .live, items: live)) }
-        if !posters.isEmpty { result.append(Self(id: .onDemand, items: posters)) }
+        if !live.isEmpty { result.append(Self(id: .live, displayTitle: FavoriteContentSegment.live.displayTitle, items: live)) }
+        if let title = kinds.title { result.append(Self(id: .onDemand, displayTitle: title, items: posters)) }
         return result
     }
 }

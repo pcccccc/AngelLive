@@ -16,6 +16,7 @@ import JXSegmentedView
 /// Uses the same category strip and interactive paging container as the platform room list.
 final class HistoryListViewController: UIViewController {
     private let historyModel: HistoryModel
+    private let availableTabs: [HistoryContentKind]
     private var liveRooms: [LiveModel]
     private let navigationState: LiveRoomNavigationState
     private let namespace: Namespace.ID
@@ -33,12 +34,14 @@ final class HistoryListViewController: UIViewController {
         didSet { pages.values.forEach { $0.toastPresenter = toastPresenter } }
     }
 
-    init(historyModel: HistoryModel, navigationState: LiveRoomNavigationState,
+    init(historyModel: HistoryModel, availableTabs: [HistoryContentKind], selectedType: HistoryContentKind,
+         navigationState: LiveRoomNavigationState,
          namespace: Namespace.ID, progressStore: ShortDramaProgressStore = .shared,
          vodStore: VodProgressStore = .shared,
          liveRooms: [LiveModel],
          favoriteModel: AppFavoriteModel? = nil) {
         self.historyModel = historyModel
+        self.availableTabs = availableTabs
         self.liveRooms = liveRooms
         self.navigationState = navigationState
         self.namespace = namespace
@@ -46,6 +49,7 @@ final class HistoryListViewController: UIViewController {
         self.vodStore = vodStore
         self.favoriteModel = favoriteModel
         super.init(nibName: nil, bundle: nil)
+        segmentedView.defaultSelectedIndex = availableTabs.firstIndex(of: selectedType) ?? 0
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -54,13 +58,14 @@ final class HistoryListViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIColor(AppConstants.Colors.primaryBackground)
         MainCategoryStyle.configure(segmentedView, dataSource: dataSource)
-        dataSource.titles = HistoryContentKind.allCases.map(\.rawValue)
+        dataSource.titles = availableTabs.map(\.rawValue)
+        segmentedView.isHidden = availableTabs.count == 1
         // JX owns visual selection separately from UICollectionView's tap-selected cells.
         // Expose semantic controls on the strip so stale native cell selection cannot leak.
         segmentedView.collectionView.accessibilityElementsHidden = true
         typeAccessibilityElements = dataSource.titles.enumerated().map { index, title in
             let element = UIAccessibilityElement(accessibilityContainer: segmentedView)
-            element.accessibilityIdentifier = "history.type.\(HistoryContentKind.allCases[index].identifier)"
+            element.accessibilityIdentifier = "history.type.\(availableTabs[index].identifier)"
             element.accessibilityLabel = title
             element.accessibilityActivateBlock = { [weak self] in
                 guard let self else { return false }
@@ -82,7 +87,7 @@ final class HistoryListViewController: UIViewController {
             segmentedView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             segmentedView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             segmentedView.heightAnchor.constraint(equalToConstant: MainCategoryStyle.height),
-            listContainer.topAnchor.constraint(equalTo: segmentedView.bottomAnchor),
+            listContainer.topAnchor.constraint(equalTo: segmentedView.isHidden ? view.safeAreaLayoutGuide.topAnchor : segmentedView.bottomAnchor),
             listContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             listContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             listContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor)
@@ -112,8 +117,12 @@ final class HistoryListViewController: UIViewController {
         pages[0]?.updateLiveRooms(rooms)
     }
 
+    func cancelPendingNavigation() {
+        pages.values.forEach { $0.cancelPendingNavigation() }
+    }
+
     func reloadPosters(_ kind: HistoryContentKind) {
-        if let index = HistoryContentKind.allCases.firstIndex(of: kind) {
+        if let index = availableTabs.firstIndex(of: kind) {
             pages[index]?.reloadPosters()
         }
     }
@@ -122,19 +131,19 @@ final class HistoryListViewController: UIViewController {
 extension HistoryListViewController: JXSegmentedViewDelegate {
     func segmentedView(_ segmentedView: JXSegmentedView, didSelectedItemAt index: Int) {
         updateTypeAccessibility()
-        pages.values.forEach { $0.cancelPendingNavigation() }
-        onSelectionChanged?(HistoryContentKind.allCases[index])
+        cancelPendingNavigation()
+        onSelectionChanged?(availableTabs[index])
     }
 }
 
 extension HistoryListViewController: JXSegmentedListContainerViewDataSource {
-    func numberOfLists(in listContainerView: JXSegmentedListContainerView) -> Int { HistoryContentKind.allCases.count }
+    func numberOfLists(in listContainerView: JXSegmentedListContainerView) -> Int { availableTabs.count }
 
     func listContainerView(_ listContainerView: JXSegmentedListContainerView,
                            initListAt index: Int) -> JXSegmentedListContainerViewListDelegate {
         let page = HistoryContentListViewController(
             historyModel: historyModel, navigationState: navigationState,
-            namespace: namespace, favoriteModel: favoriteModel, kind: HistoryContentKind.allCases[index],
+            namespace: namespace, favoriteModel: favoriteModel, kind: availableTabs[index],
             progressStore: progressStore, vodStore: vodStore, liveRooms: liveRooms
         )
         page.toastPresenter = toastPresenter

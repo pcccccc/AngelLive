@@ -624,7 +624,7 @@ struct SearchRoomView: View {
                         let width = posters ? posterWidth : cardWidth
                         VStack(alignment: .leading, spacing: 32) {
                             if sections.count > 1 {
-                                Text(section.id.displayTitle).font(TVTypography.sectionTitle).accessibilityAddTraits(.isHeader)
+                                Text(section.displayTitle).font(TVTypography.sectionTitle).accessibilityAddTraits(.isHeader)
                             }
                             LazyVGrid(columns: posters ? TVPosterLayout.columns(width: width) : columns,
                                       spacing: posters ? TVPosterLayout.posterRowSpacing : spacing) {

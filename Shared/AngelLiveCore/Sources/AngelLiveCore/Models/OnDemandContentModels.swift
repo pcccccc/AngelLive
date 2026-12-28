@@ -77,6 +77,41 @@ public enum FavoriteContentCategory: String, Codable, Sendable, Equatable, Hasha
     }
 }
 
+/// 已安装插件提供的两种能力。历史只看安装状态，收藏标题还要包含尚未移除的作品。
+public struct OnDemandCapabilities: OptionSet, Sendable, Hashable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    public static let shortDrama = Self(rawValue: 1 << 0)
+    public static let longVideo = Self(rawValue: 1 << 1)
+
+    init(_ category: FavoriteContentCategory) {
+        switch category {
+        case .live: self = []
+        case .shortDrama: self = .shortDrama
+        case .longVideo: self = .longVideo
+        }
+    }
+
+    public var historyTabs: [HistoryContentKind] {
+        var tabs: [HistoryContentKind] = [.live]
+        if contains(.shortDrama) { tabs.append(.shortDrama) }
+        if contains(.longVideo) { tabs.append(.vod) }
+        return tabs
+    }
+
+    public func historySelection(_ selected: HistoryContentKind) -> HistoryContentKind {
+        historyTabs.contains(selected) ? selected : .live
+    }
+
+    var title: String? {
+        if isEmpty { return nil }
+        if self == .shortDrama { return OnDemandFavoriteFilter.shortDrama.displayTitle }
+        if self == .longVideo { return OnDemandFavoriteFilter.longVideo.displayTitle }
+        return FavoriteContentSegment.onDemand.displayTitle
+    }
+}
+
 /// 收藏页顶部分段维度：直播 vs 影视与短剧。
 public enum FavoriteContentSegment: String, CaseIterable, Identifiable, Codable, Sendable, Equatable, Hashable {
     case live

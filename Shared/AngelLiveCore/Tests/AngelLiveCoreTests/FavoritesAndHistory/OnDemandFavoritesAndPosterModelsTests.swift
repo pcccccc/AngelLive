@@ -1,6 +1,5 @@
 import CloudKit
 import Foundation
-import os
 import Testing
 
 @testable import AngelLiveCore
@@ -95,19 +94,68 @@ struct OnDemandContentClassificationTests {
             hostBehavior: ManifestHostBehavior(contentKind: "shortDrama", episodeSelection: "qualityList")
         )
 
-        #expect(!PlatformHostBehavior.hasInstalledOnDemandPlugin(in: [:]))
-        #expect(!PlatformHostBehavior.hasInstalledOnDemandPlugin(in: ["source-live": livePlugin]))
-        #expect(PlatformHostBehavior.hasInstalledOnDemandPlugin(in: [
+        #expect(PlatformHostBehavior.installedOnDemandCapabilities(in: [:]).isEmpty)
+        #expect(PlatformHostBehavior.installedOnDemandCapabilities(in: ["source-live": livePlugin]).isEmpty)
+        #expect(PlatformHostBehavior.installedOnDemandCapabilities(in: [
             "source-live": livePlugin,
             "source-drama": dramaPlugin,
-        ]))
+        ]) == [.shortDrama])
 
         // Selected manifest override can promote a plugin to vod even if metadata lacks hostBehavior.
-        let promoted = PlatformHostBehavior.hasInstalledOnDemandPlugin(
+        let promoted = PlatformHostBehavior.installedOnDemandCapabilities(
             in: ["source-live": livePlugin],
-            resolveBehavior: { _ in ManifestHostBehavior(contentKind: "vod") }
+            selectedKind: { _ in .vod }
         )
-        #expect(promoted)
+        #expect(promoted == [.longVideo])
+        let pinnedLive = PlatformHostBehavior.installedOnDemandCapabilities(
+            in: ["source-drama": dramaPlugin],
+            selectedKind: { _ in PlatformHostBehavior.presentationKind(for: nil as ManifestHostBehavior?) }
+        )
+        #expect(pinnedLive.isEmpty)
+    }
+
+    @Test("History and favorites follow the installed manifest matrix and preserve only valid selections")
+    @MainActor
+    func installedTabMatrix() throws {
+        let fixture = try FavoriteModelFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.makeModel()
+        func plugin(_ id: String, _ kind: String?, types: [String]? = nil) -> SandboxPluginMetadata {
+            SandboxPluginMetadata(pluginId: id, version: "1.0.0", displayName: nil, liveTypes: types ?? [id],
+                                  hostBehavior: kind.map { ManifestHostBehavior(contentKind: $0, episodeSelection: "qualityList") })
+        }
+        let live = plugin("fixture.live-only", nil)
+        let long = plugin("fixture.feature", "longVideo")
+        let drama = plugin("fixture.series", "shortDrama")
+        let vod = plugin("fixture.movie", "vod")
+        let native = plugin("fixture.native", "shortDrama", types: [
+            DirectStreamPlatformIdentity.rawValue, PlaylistPlatformIdentity.prefix + UUID().uuidString
+        ])
+        let matrix: [([SandboxPluginMetadata], [HistoryContentKind], String?)] = [
+            ([], [.live], nil), ([live], [.live], nil), ([native], [.live], nil),
+            ([long], [.live, .vod], "影视"), ([vod], [.live, .vod], "影视"),
+            ([drama], [.live, .shortDrama], "短剧"), ([drama, vod], [.live, .shortDrama, .vod], "影视与短剧")
+        ]
+        for (plugins, tabs, title) in matrix {
+            model.updateFavoriteRefreshCatalog(Dictionary(uniqueKeysWithValues: plugins.map { ($0.pluginId, $0) }))
+            let capabilities = model.installedOnDemandCapabilities
+            #expect(capabilities.historyTabs == tabs)
+            #expect((capabilities.historyTabs.count > 1) == (title != nil))
+            for kind in HistoryContentKind.allCases {
+                let selected = capabilities.historySelection(kind)
+                #expect(selected == (tabs.contains(kind) ? kind : .live))
+                #expect(capabilities.historyTabs.firstIndex(of: selected) == (tabs.firstIndex(of: kind) ?? 0))
+            }
+            #expect(model.onDemandFavoriteTitle == title)
+            #expect(model.shouldShowFavoriteCategorySwitch == (title != nil))
+            #expect(model.availableOnDemandFilters == [.all])
+            let page = FavoritePageState()
+            page.segment = .onDemand
+            page.filter = .shortDrama
+            page.normalize(using: model)
+            #expect(page.segment == (title == nil ? .live : .onDemand))
+            #expect(page.filter == .all)
+        }
     }
 
     @Test("OnDemandListProfile exposes 2:3 ratio, line limits, and truthful badge/subtitle extraction")
@@ -466,7 +514,6 @@ struct FavoriteRefreshIsolationTests {
             failureCacheInvalidator: .none
         )
 
-        let hasOnDemandPlugin = OSAllocatedUnfairLock(initialState: false)
         let liveType = LiveType(rawValue: "source-live")!
         let dramaType = LiveType(rawValue: "source-drama")!
         let vodType = LiveType(rawValue: "source-vod")!
@@ -486,11 +533,11 @@ struct FavoriteRefreshIsolationTests {
             contentCategoryResolver: { room in
                 categoryForType(room.liveType) ?? room.contentCategory ?? .live
             },
-            installedContentCategoryResolver: categoryForType,
-            hasInstalledOnDemandPluginProvider: { hasOnDemandPlugin.withLock { $0 } }
+            installedContentCategoryResolver: categoryForType
         )
 
         // Pure live / zero-plugin user hides category switch.
+        model.updateFavoriteRefreshCatalog([:])
         #expect(!model.shouldShowFavoriteCategorySwitch)
 
         let liveRoom = makeRoom(liveType: liveType, userName: "LiveHost", roomTitle: "Live Show", liveState: "0", roomId: "l-1")
@@ -499,7 +546,6 @@ struct FavoriteRefreshIsolationTests {
         #expect(!model.shouldShowFavoriteCategorySwitch)
 
         // Installing an on-demand plugin shows switch even before adding on-demand favorites.
-        hasOnDemandPlugin.withLock { $0 = true }
         let dramaMeta = SandboxPluginMetadata(
             pluginId: "source-drama",
             version: "1.0.0",
@@ -509,6 +555,7 @@ struct FavoriteRefreshIsolationTests {
         )
         _ = model.updateFavoriteRefreshCatalog(["source-drama": dramaMeta])
         #expect(model.shouldShowFavoriteCategorySwitch)
+        #expect(model.onDemandFavoriteTitle == "短剧")
 
         // Add shortDrama and longVideo without pre-populated contentCategory -> auto-stamped on add.
         let dramaRoom = makeRoom(liveType: dramaType, userName: "悬疑", roomTitle: "短剧甲", liveState: nil, roomId: "d-1")
@@ -531,9 +578,10 @@ struct FavoriteRefreshIsolationTests {
         #expect(page.posters(in: model).map(\.roomId) == ["v-1"])
 
         // Even after uninstalling plugins, existing on-demand favorites keep the switch visible.
-        hasOnDemandPlugin.withLock { $0 = false }
         _ = model.updateFavoriteRefreshCatalog([:])
         #expect(model.shouldShowFavoriteCategorySwitch)
+        #expect(model.onDemandFavoriteTitle == "影视与短剧")
+        #expect(model.installedOnDemandCapabilities.historyTabs == [.live])
 
         // Full manual refresh only polls live room; on-demand rooms have 0 calls and stay preserved.
         await model.pullToRefresh()
@@ -567,11 +615,20 @@ struct FavoriteRefreshIsolationTests {
         #expect(await harness.callCount("v-1") == 0)
 
         try await model.removeFavoriteRoom(room: vodRoom)
+        #expect(model.onDemandFavoriteTitle == "短剧")
+        let video = SandboxPluginMetadata(pluginId: "source-vod", version: "1.0.0", displayName: nil,
+                                          liveTypes: ["source-vod"], hostBehavior: ManifestHostBehavior(contentKind: "vod"))
+        model.updateFavoriteRefreshCatalog(["source-vod": video])
+        #expect(model.installedOnDemandCapabilities.historyTabs == [.live, .vod])
+        #expect(model.onDemandFavoriteTitle == "影视与短剧")
+        #expect(model.availableOnDemandFilters == [.all])
+        model.updateFavoriteRefreshCatalog([:])
         page.normalize(using: model)
         #expect(page.segment == .onDemand)
         #expect(page.filter == .all)
         #expect(page.posters(in: model).map(\.roomId) == ["d-1"])
         try await model.removeFavoriteRoom(room: dramaRoom)
+        #expect(model.onDemandFavoriteTitle == nil)
         page.normalize(using: model)
         #expect(page.segment == .live)
     }

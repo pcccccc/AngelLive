@@ -184,7 +184,7 @@ public final class AppFavoriteModel {
     @ObservationIgnored private let injectedRetryCoordinator: PersistentSyncRetryCoordinator?
     @ObservationIgnored private let contentCategoryResolver: @Sendable (LiveModel) -> FavoriteContentCategory
     @ObservationIgnored private let installedContentCategoryResolver: @Sendable (LiveType) -> FavoriteContentCategory?
-    @ObservationIgnored private let hasInstalledOnDemandPluginProvider: @Sendable () -> Bool
+    private var catalogCapabilities: OnDemandCapabilities?
 
     @MainActor private var favoriteRetryCoordinator: PersistentSyncRetryCoordinator? {
         if let injectedRetryCoordinator { return injectedRetryCoordinator }
@@ -228,9 +228,6 @@ public final class AppFavoriteModel {
         },
         installedContentCategoryResolver: @escaping @Sendable (LiveType) -> FavoriteContentCategory? = {
             PlatformHostBehavior.installedPluginContentCategory(for: $0)
-        },
-        hasInstalledOnDemandPluginProvider: @escaping @Sendable () -> Bool = {
-            PlatformHostBehavior.hasInstalledOnDemandPlugin
         }
     ) {
         self.defaults = defaults
@@ -242,7 +239,6 @@ public final class AppFavoriteModel {
         self.refreshStrategyProvider = refreshStrategyProvider
         self.contentCategoryResolver = contentCategoryResolver
         self.installedContentCategoryResolver = installedContentCategoryResolver
-        self.hasInstalledOnDemandPluginProvider = hasInstalledOnDemandPluginProvider
         self.syncPreferenceEnabled = Self.storedFavoriteSyncEnabled(in: defaults)
     }
 
@@ -276,29 +272,32 @@ public final class AppFavoriteModel {
         liveRoomList.groupedBySections(style: style)
     }
 
-    /// 是否展示收藏页「直播 ｜ 影视与短剧」分段切换条。
-    /// 纯直播且零点播/短剧插件、无此类收藏时自动隐藏，保护零插件与纯直播体验。
-    public var shouldShowFavoriteCategorySwitch: Bool {
-        _ = catalogUpdateVersion
-        return !onDemandRoomList.isEmpty || hasInstalledOnDemandPluginProvider()
+    /// 三端根视图随安装目录更新此快照。首个快照到达前也以本地目录为准。
+    public var installedOnDemandCapabilities: OnDemandCapabilities {
+        catalogCapabilities ?? PlatformHostBehavior.installedOnDemandCapabilities
     }
 
-    /// 影视与短剧收藏页内的可用轻筛选选项：仅当同时存在长视频与短剧收藏时显示细项。
-    public var availableOnDemandFilters: [OnDemandFavoriteFilter] {
-        let items = onDemandRoomList
-        var hasLongVideo = false
-        var hasShortDrama = false
-        for room in items {
-            switch contentCategoryResolver(room) {
-            case .longVideo: hasLongVideo = true
-            case .shortDrama: hasShortDrama = true
-            case .live: break
-            }
-            if hasLongVideo && hasShortDrama {
-                return OnDemandFavoriteFilter.allCases
-            }
+    private var savedOnDemandKinds: OnDemandCapabilities {
+        _ = catalogUpdateVersion
+        var kinds: OnDemandCapabilities = []
+        for room in roomList {
+            kinds.formUnion(OnDemandCapabilities(contentCategoryResolver(room)))
+            if kinds == [.shortDrama, .longVideo] { break }
         }
-        return [.all]
+        return kinds
+    }
+
+    public var onDemandFavoriteTitle: String? {
+        let installed = installedOnDemandCapabilities
+        if installed == [.shortDrama, .longVideo] { return installed.title }
+        return installed.union(savedOnDemandKinds).title
+    }
+
+    public var shouldShowFavoriteCategorySwitch: Bool { onDemandFavoriteTitle != nil }
+
+    /// 仅在用户确实收藏了两类作品时提供筛选，避免产生空选项。
+    public var availableOnDemandFilters: [OnDemandFavoriteFilter] {
+        savedOnDemandKinds == [.shortDrama, .longVideo] ? OnDemandFavoriteFilter.allCases : [.all]
     }
 
     /// 按筛选类型、搜索词与排序方式查询影视与短剧收藏（零网络请求）。
@@ -1035,7 +1034,9 @@ public final class AppFavoriteModel {
         let snapshot = Set(plugins.values)
         defer { favoriteCatalogSnapshot = snapshot }
         let isFirstSnapshot = favoriteCatalogSnapshot == nil
-        let changed = favoriteCatalogSnapshot.map { $0 != snapshot } ?? false
+        let capabilities = PlatformHostBehavior.installedOnDemandCapabilities(in: plugins)
+        let changed = !isFirstSnapshot && (favoriteCatalogSnapshot != snapshot || catalogCapabilities != capabilities)
+        if catalogCapabilities != capabilities { catalogCapabilities = capabilities }
         if isFirstSnapshot || changed {
             catalogUpdateVersion &+= 1
             if !displayedRooms.isEmpty {

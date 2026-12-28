@@ -453,8 +453,8 @@ class FavoriteListViewController: UIViewController {
         let emptyView = AnyView(
             AppEmptyStateView(
                 icon: .heart, tone: .accent, surface: .page,
-                title: usesPosters ? "暂无影视与短剧收藏" : "暂无收藏",
-                message: usesPosters ? "收藏喜欢的影片或短剧后，会显示在这里。" : "在其他页面添加喜欢的直播间后，会显示在这里。"
+                title: usesPosters ? "暂无作品收藏" : "暂无收藏",
+                message: usesPosters ? "收藏喜欢的作品后，会显示在这里。" : "在其他页面添加喜欢的直播间后，会显示在这里。"
             )
         )
         showStateView(emptyView, storeIn: &emptyHostingController)

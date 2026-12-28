@@ -30,6 +30,7 @@ struct MacHistoryLoadRequest: Equatable {
 
 struct MacHistoryView: View {
     @Environment(HistoryModel.self) private var historyModel
+    @Environment(AppFavoriteModel.self) private var favoriteModel
     private let catalogRevision: UInt
     @Environment(ToastManager.self) private var toastManager
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
@@ -60,9 +61,12 @@ struct MacHistoryView: View {
     }
 
     var body: some View {
+        let capabilities = favoriteModel.installedOnDemandCapabilities
         let request = MacHistoryLoadRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
         VStack(spacing: 0) {
-            historyTypeNavigator
+            if capabilities.historyTabs.count > 1 {
+                historyTypeNavigator(capabilities.historyTabs)
+            }
             GeometryReader { _ in
                 if isEmpty {
                     ErrorView.empty(
@@ -80,6 +84,10 @@ struct MacHistoryView: View {
             }
         }
         .navigationTitle("历史记录")
+        .onChange(of: capabilities, initial: true) { _, next in
+            showClearAlert = false
+            selectedType = next.historySelection(selectedType)
+        }
         .toolbar {
             ToolbarItem {
                 MacLiveRoomDensityMenu()
@@ -122,9 +130,9 @@ struct MacHistoryView: View {
         .onChange(of: progressStore.historyRevision) { _, _ in refreshLiveRooms() }
     }
 
-    private var historyTypeNavigator: some View {
+    private func historyTypeNavigator(_ availableTabs: [HistoryContentKind]) -> some View {
         HStack(spacing: 16) {
-            ForEach(HistoryContentKind.allCases) { kind in
+            ForEach(availableTabs) { kind in
                 let isSelected = selectedType == kind
                 Button { selectedType = kind } label: {
                     VStack(alignment: .leading, spacing: 6) {

@@ -562,7 +562,7 @@ struct SearchView: View {
                 ForEach(sections) { section in
                     VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
                         if sections.count > 1 {
-                            Text(section.id.displayTitle).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                            Text(section.displayTitle).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                         }
                         if section.usesPosters {
                             LazyVGrid(columns: poster.gridItems, spacing: poster.lineSpacing) {

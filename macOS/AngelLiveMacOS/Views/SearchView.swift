@@ -462,7 +462,7 @@ struct SearchView: View {
                 ForEach(sections) { section in
                     VStack(alignment: .leading, spacing: 14) {
                         if sections.count > 1 {
-                            Text(section.id.displayTitle).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                            Text(section.displayTitle).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                         }
                         if section.usesPosters {
                             MacPosterGrid(padded: false) {

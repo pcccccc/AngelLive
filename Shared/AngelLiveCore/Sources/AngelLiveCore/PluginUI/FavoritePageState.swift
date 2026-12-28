@@ -95,11 +95,11 @@ public struct FavoriteCategoryControls: View {
     }
 
     public var body: some View {
-        if favorites.shouldShowFavoriteCategorySwitch {
+        if let title = favorites.onDemandFavoriteTitle {
             VStack(spacing: 8) {
                 Picker("收藏类型", selection: $page.segment) {
                     ForEach(FavoriteContentSegment.allCases) { segment in
-                        Text(segment.displayTitle).tag(segment)
+                        Text(segment == .live ? segment.displayTitle : title).tag(segment)
                     }
                 }
                 .pickerStyle(.segmented)
