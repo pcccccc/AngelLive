@@ -76,12 +76,14 @@ public extension View {
 
 #if !os(tvOS)
 public enum FavoritePosterHeaderMetrics {
-    public static let filterHeight: CGFloat = 34
+    public static let filterHeight: CGFloat = 32
     public static let hitHeight: CGFloat = 44
     private static let hitInset = (hitHeight - filterHeight) / 2
-    // 一级分类条底边到胶囊 10pt，短底线还内缩 2pt。
-    public static let segmentSpacing: CGFloat = 10 - hitInset
-    public static let gridTopInset: CGFloat = 15 - hitInset
+    public static let segmentSpacing = CategoryBarMetrics.gridTopInset - hitInset
+    public static let gridTopInset: CGFloat = 14 - hitInset
+    public static let liveHeaderHeight: CGFloat = 44
+    // 分组头居中的 20pt 标题和计数胶囊各自上下已留 12pt。
+    public static let liveHeaderInset: CGFloat = 16 - CategoryBarMetrics.indicatorOffset - (liveHeaderHeight - 20) / 2
 }
 
 #if os(macOS)
@@ -184,10 +186,15 @@ public struct FavoriteOnDemandControls: View {
             Label(page.sortOrder.displayTitle, systemImage: "arrow.up.arrow.down")
                 .labelStyle(.titleAndIcon)
                 #if os(iOS)
+                .foregroundStyle(.tint)
                 .frame(minHeight: FavoritePosterHeaderMetrics.hitHeight)
                 .contentShape(.rect)
                 #endif
         }
+        #if os(iOS)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        #endif
         .fixedSize()
     }
 }

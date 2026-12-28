@@ -24,7 +24,7 @@ final class HistoryListViewController: UIViewController {
     private let progressStore: ShortDramaProgressStore
     private let vodStore: VodProgressStore
     private let dataSource = JXSegmentedTitleDataSource()
-    private let segmentedView = JXSegmentedView()
+    private let segmentedView = MainCategorySegmentedView()
     private lazy var listContainer = JXSegmentedListContainerView(dataSource: self)
     private var pages: [Int: HistoryContentListViewController] = [:]
     private var typeAccessibilityElements: [UIAccessibilityElement] = []

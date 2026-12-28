@@ -2,6 +2,10 @@ import AngelLiveCore
 import SharedAssets
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var homePageMargin: CGFloat = AppConstants.Spacing.xl
+}
+
 private struct HomeRoomPresentation: Identifiable {
     let id: String
     let room: LiveModel
@@ -114,8 +118,10 @@ struct HomePluginRoomSection: View {
 }
 
 private struct HomeRoomSection<Trailing: View>: View {
+    @Environment(\.homePageMargin) private var pageMargin
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var measuredRailHeight: CGFloat = 0
+    @ScaledMetric(relativeTo: .title3) private var titleSize: CGFloat = 20
 
     let title: String
     let subtitle: String?
@@ -159,7 +165,9 @@ private struct HomeRoomSection<Trailing: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
+        // 单行标题旁的“全部”已有 44pt 点击区，只补足字底到卡片还差的距离。
+        let titleInset = subtitle?.isEmpty == false ? 0 : max(0, (44 - titleSize) / 2)
+        VStack(alignment: .leading, spacing: max(0, AppConstants.Spacing.md - titleInset)) {
             HomeSectionHeader(title: title, subtitle: subtitle) {
                 trailing
             }
@@ -179,7 +187,7 @@ private struct HomeRoomSection<Trailing: View>: View {
                         roomButton(for: item)
                     }
                 }
-                .padding(.horizontal, posterMetrics?.horizontalPadding ?? AppConstants.Spacing.xl)
+                .padding(.horizontal, pageMargin)
             } else {
                 roomScroll
             }
@@ -200,8 +208,8 @@ private struct HomeRoomSection<Trailing: View>: View {
                         }
                 }
             }
-            .padding(.leading, AppConstants.Spacing.xl + safeAreaInsets.leading)
-            .padding(.trailing, AppConstants.Spacing.xl + safeAreaInsets.trailing)
+            .padding(.leading, pageMargin + safeAreaInsets.leading)
+            .padding(.trailing, pageMargin + safeAreaInsets.trailing)
         }
         .contentMargins(0, for: .scrollContent)
         .frame(minHeight: measuredRailHeight)
@@ -256,6 +264,7 @@ private struct HomeRoomCardButton: View {
 }
 
 private struct HomeSectionHeader<Trailing: View>: View {
+    @Environment(\.homePageMargin) private var pageMargin
     let title: String
     let subtitle: String?
     let trailing: Trailing
@@ -271,7 +280,7 @@ private struct HomeSectionHeader<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: AppConstants.Spacing.md) {
+        HStack(alignment: subtitle?.isEmpty == false ? .firstTextBaseline : .center, spacing: AppConstants.Spacing.md) {
             VStack(alignment: .leading, spacing: AppConstants.Spacing.xs) {
                 Text(title)
                     .font(.title3.weight(.bold))
@@ -288,11 +297,12 @@ private struct HomeSectionHeader<Trailing: View>: View {
             Spacer(minLength: AppConstants.Spacing.sm)
             trailing
         }
-        .padding(.horizontal, AppConstants.Spacing.xl)
+        .padding(.horizontal, pageMargin)
     }
 }
 
 private struct HomeEmptyRail: View {
+    @Environment(\.homePageMargin) private var pageMargin
     let message: String
     let systemImage: String
 
@@ -318,7 +328,7 @@ private struct HomeEmptyRail: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, AppConstants.Spacing.xl)
+        .padding(.horizontal, pageMargin)
         .frame(minHeight: 58)
         .accessibilityElement(children: .combine)
     }
@@ -362,6 +372,7 @@ struct HomeRoomSectionsLoading: View {
 }
 
 private struct HomeRoomSectionLoading: View {
+    @Environment(\.homePageMargin) private var pageMargin
     let cardWidth: CGFloat
     let safeAreaInsets: EdgeInsets
     let posters: PosterGridMetrics?
@@ -377,11 +388,11 @@ private struct HomeRoomSectionLoading: View {
                     .fill(Color.secondary.opacity(0.12))
                     .frame(width: 132, height: 12)
             }
-            .padding(.horizontal, AppConstants.Spacing.xl)
+            .padding(.horizontal, pageMargin)
             .safeShimmering()
 
             if let posters, isGrid {
-                posters.skeletonRows
+                posters.skeletonRows()
             } else {
                 skeletonRail
             }
@@ -399,8 +410,8 @@ private struct HomeRoomSectionLoading: View {
                     }
                 }
             }
-            .padding(.leading, AppConstants.Spacing.xl + safeAreaInsets.leading)
-            .padding(.trailing, AppConstants.Spacing.xl + safeAreaInsets.trailing)
+            .padding(.leading, pageMargin + safeAreaInsets.leading)
+            .padding(.trailing, pageMargin + safeAreaInsets.trailing)
         }
         .contentMargins(0, for: .scrollContent)
         .scrollDisabled(true)
@@ -412,6 +423,7 @@ private struct HomeRoomSectionLoading: View {
 }
 
 struct HomeFeedFailureCard: View {
+    @Environment(\.homePageMargin) private var pageMargin
     let pluginNames: [String]
     let isRefreshing: Bool
     let retry: () -> Void
@@ -443,6 +455,6 @@ struct HomeFeedFailureCard: View {
             AppConstants.Colors.secondaryBackground,
             in: RoundedRectangle(cornerRadius: AppConstants.CornerRadius.lg)
         )
-        .padding(.horizontal, AppConstants.Spacing.xl)
+        .padding(.horizontal, pageMargin)
     }
 }

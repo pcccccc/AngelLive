@@ -16,17 +16,11 @@ struct FavoriteCategorySwitcher: UIViewControllerRepresentable {
         controller.update(page: page, onDemandTitle: onDemandTitle)
     }
 
-    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
-        controller.restoreTitleMargin()
-    }
-
     final class Controller: UIViewController, JXSegmentedViewDelegate {
-        private let strip = JXSegmentedView()
+        private let strip = MainCategorySegmentedView()
         private let source = JXSegmentedTitleDataSource()
         private let segments = FavoriteContentSegment.allCases
         private var page: FavoritePageState
-        private weak var adjustedBar: UINavigationBar?
-        private var previousLeadingMargin: CGFloat = 0
 
         init(page: FavoritePageState, onDemandTitle: String) {
             self.page = page
@@ -42,36 +36,8 @@ struct FavoriteCategorySwitcher: UIViewControllerRepresentable {
                 strip.defaultSelectedIndex = index
             }
             MainCategoryStyle.configure(strip, dataSource: source)
-            // 把标题间距平分到两侧触控区，保持文字中心和短底线共轴。
-            let inset = AppConstants.Spacing.lg - source.itemSpacing / 2
-            strip.contentEdgeInsetLeft = inset
-            strip.contentEdgeInsetRight = inset
-            source.itemWidthIncrement = source.itemSpacing
-            source.itemSpacing = 0
             strip.delegate = self
             configureAccessibility()
-        }
-
-        override func viewIsAppearing(_ animated: Bool) {
-            super.viewIsAppearing(animated)
-            // 宽屏导航栏默认可能留出 20pt。仅在分类条可见时对齐原生大标题。
-            guard let bar = navigationController?.navigationBar,
-                  bar.directionalLayoutMargins.leading != AppConstants.Spacing.lg else { return }
-            adjustedBar = bar
-            previousLeadingMargin = bar.directionalLayoutMargins.leading
-            bar.directionalLayoutMargins.leading = AppConstants.Spacing.lg
-        }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            restoreTitleMargin()
-        }
-
-        func restoreTitleMargin() {
-            if let bar = adjustedBar, bar.directionalLayoutMargins.leading == AppConstants.Spacing.lg {
-                bar.directionalLayoutMargins.leading = previousLeadingMargin
-            }
-            adjustedBar = nil
         }
 
         func update(page: FavoritePageState, onDemandTitle: String) {

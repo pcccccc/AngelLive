@@ -54,16 +54,20 @@ struct FavoriteView: View {
     }
 
     /// 收藏列表主体(UIKit 集合视图包装 + 安全区域/大标题处理),iOS 17/18/26 共用。
-    private var favoriteList: some View {
+    private func favoriteContent(pageMargin: CGFloat) -> some View {
         VStack(spacing: 0) {
             if let title = viewModel.onDemandFavoriteTitle {
                 VStack(spacing: FavoritePosterHeaderMetrics.segmentSpacing) {
                     FavoriteCategorySwitcher(page: page, onDemandTitle: title)
-                        .frame(height: FavoritePosterHeaderMetrics.hitHeight)
-                    FavoriteOnDemandControls(page: page, favorites: viewModel)
-                        .padding(.horizontal, AppConstants.Spacing.lg)
+                        .frame(height: MainCategoryStyle.height)
+                    if page.segment == .onDemand {
+                        FavoriteOnDemandControls(page: page, favorites: viewModel)
+                            .padding(.horizontal, pageMargin)
+                    }
                 }
-                .padding(.bottom, page.segment == .onDemand ? 0 : AppConstants.Spacing.sm)
+                // 大标题下方已预留原生页边距，扣除分栏文字上方的半行留白。
+                .padding(.top, -(MainCategoryStyle.height - CategoryBarMetrics.titleSize) / 2)
+                .padding(.bottom, page.segment == .onDemand ? 0 : FavoritePosterHeaderMetrics.liveHeaderInset)
             }
             FavoriteListViewControllerWrapper(
                 page: page,
@@ -75,6 +79,12 @@ struct FavoriteView: View {
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 0) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 0) }
             .ignoresSafeArea(.container, edges: viewModel.shouldShowFavoriteCategorySwitch ? .bottom : [.top, .bottom])
+        }
+    }
+
+    private var favoriteList: some View {
+        GeometryReader { geometry in
+            favoriteContent(pageMargin: PosterGridMetrics.pageMargin(for: geometry.size.width))
         }
         // 严格保留原生大标题结构与折叠行为，不加自定义副标题与横幅。
         .navigationTitle("收藏")

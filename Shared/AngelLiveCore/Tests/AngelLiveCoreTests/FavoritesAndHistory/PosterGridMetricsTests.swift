@@ -36,15 +36,35 @@ struct PosterGridMetricsTests {
         }
     }
 
-    @Test("搜索与历史沿用手机密度，舒展两列与默认三列使用不同边距")
+    @Test("分栏、搜索、收藏与历史按实际宽度共用外边距，旋转和分屏不依赖设备型号")
+    func adaptivePageMargins() {
+        let cases: [(CGFloat, CGFloat)] = [
+            (320, 16), (390, 16), (413.9, 16), (414, 20), (440, 20), (844, 20), (1194, 20)
+        ]
+        for (width, margin) in cases {
+            #expect(PosterGridMetrics.pageMargin(for: width) == margin)
+            for density in [PlatformGridDensity.comfortable, .standard, .compact] {
+                for pad in [false, true] {
+                    let grid = PosterGridMetrics(containerWidth: width, isPad: pad, isLandscape: width > 700,
+                                                 density: density, isAccessibilityCategory: false)
+                    #expect(grid.horizontalPadding == margin)
+                    let lastEdge = margin + CGFloat(grid.columns) * grid.itemWidth
+                        + CGFloat(grid.columns - 1) * grid.interitemSpacing
+                    #expect(abs(width - lastEdge - margin) < 0.001)
+                }
+            }
+        }
+    }
+
+    @Test("搜索与历史沿用手机密度，舒展两列与默认三列保留相同外轨")
     func portraitPhoneColumns() {
         func metrics(_ density: PlatformGridDensity, accessible: Bool = false) -> PosterGridMetrics {
             PosterGridMetrics(containerWidth: 440, isPad: false, isLandscape: false, density: density,
                               isAccessibilityCategory: accessible)
         }
         let standard = metrics(PlatformAppearanceSnapshot().liveRoomDensity(for: .phone))
-        #expect(standard.columns == 3 && standard.itemWidth == 128)
-        #expect(standard.horizontalPadding == 16 && standard.interitemSpacing == 12)
+        #expect(standard.columns == 3 && abs(standard.itemWidth - 376.0 / 3) < 0.001)
+        #expect(standard.horizontalPadding == 20 && standard.interitemSpacing == 12)
         let wide = metrics(.comfortable)
         #expect(wide.columns == 2 && wide.itemWidth == 193)
         #expect(wide.horizontalPadding == 20 && wide.interitemSpacing == 14)
@@ -91,9 +111,18 @@ struct PosterGridMetricsTests {
         #expect(FavoriteContentSegment.allCases.map(\.displayTitle) == ["直播", "影视与短剧"])
         typealias Header = FavoritePosterHeaderMetrics
         let outset = (Header.hitHeight - Header.filterHeight) / 2
-        #expect(Header.hitHeight == 44)
-        #expect(Header.segmentSpacing + outset == 10)
-        #expect(Header.gridTopInset + outset == 15)
+        typealias Bar = CategoryBarMetrics
+        #expect(Bar.height == 40 && Bar.titleSize == 17 && Bar.itemSpacing == 24)
+        #expect(Bar.indicatorWidth == 20 && Bar.indicatorHeight == 3.5 && Bar.indicatorOffset == 2)
+        let titleToLine = (Bar.height - Bar.titleSize) / 2 - Bar.indicatorHeight - Bar.indicatorOffset
+        #expect(titleToLine == 6)
+        #expect(Header.hitHeight == 44 && Header.filterHeight == 32)
+        #expect(Bar.indicatorOffset + Header.segmentSpacing + outset == 14)
+        #expect(Header.gridTopInset + outset == 14)
+        #expect(Bar.indicatorOffset + Bar.gridTopInset == 14)
+        let liveInset = (Header.liveHeaderHeight - 20) / 2
+        #expect(Bar.indicatorOffset + Header.liveHeaderInset + liveInset == 16)
+        #expect(liveInset == 12)
     }
 
     @Test func focusedTelevisionPosterFits() {

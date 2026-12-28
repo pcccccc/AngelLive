@@ -810,7 +810,8 @@ final class LiveRoomGridLayout {
         if let flow = layout as? UICollectionViewFlowLayout {
             flow.minimumInteritemSpacing = current.interitemSpacing
             flow.minimumLineSpacing = current.lineSpacing
-            flow.sectionInset = UIEdgeInsets(top: 20, left: current.horizontalPadding, bottom: 20, right: current.horizontalPadding)
+            flow.sectionInset = UIEdgeInsets(top: usesPosters ? CategoryBarMetrics.gridTopInset : 20,
+                                            left: current.horizontalPadding, bottom: 20, right: current.horizontalPadding)
         }
         guard current.itemWidth > 0 else { return false }
         layout.invalidateLayout()

@@ -11,12 +11,13 @@ struct PosterCardView: View {
     var showsSource = false
     var progress: OnDemandFavoriteProgressSummary?
     var loadsProgress = true
+    var cornerRadius: CGFloat?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
         OnDemandPoster(room: room, progress: progress, showsSource: showsSource, loadsProgress: loadsProgress,
-                       radius: compact ? 10 : 12,
+                       radius: cornerRadius ?? (compact ? 10 : 12),
                        twoLineMetadataBlockHeight: PosterGridMetrics.metadataHeight(compact: compact, traits: traits),
                        titleFont: (compact ? Font.caption : .subheadline).weight(.semibold),
                        subtitleFont: compact ? .caption2 : .caption) { artwork in
@@ -33,9 +34,10 @@ struct PosterCardView: View {
 
 struct PosterCardSkeleton: View {
     let compact: Bool
+    var cornerRadius: CGFloat?
 
     var body: some View {
-        PosterCardView(room: nil, compact: compact)
+        PosterCardView(room: nil, compact: compact, cornerRadius: cornerRadius)
             .accessibilityHidden(true)
     }
 }
@@ -59,10 +61,10 @@ extension PosterGridMetrics {
         Array(repeating: GridItem(.fixed(itemWidth), spacing: interitemSpacing, alignment: .top), count: columns)
     }
 
-    @MainActor var skeletonRows: some View {
+    @MainActor func skeletonRows(cornerRadius: CGFloat? = nil) -> some View {
         LazyVGrid(columns: gridItems, spacing: lineSpacing) {
             ForEach(0..<(columns * 2), id: \.self) { _ in
-                PosterCardSkeleton(compact: compact)
+                PosterCardSkeleton(compact: compact, cornerRadius: cornerRadius)
             }
         }
         .padding(.horizontal, horizontalPadding)
