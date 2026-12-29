@@ -32,6 +32,9 @@ extension ShortDramaPlayerView {
         _ direction: PlayerPagePan.Direction, _ start: CGPoint, _ window: UIWindow, _ back: PlayerPanAction?
     ) -> PlayerPanAction? {
         if direction == .back { return back }
+        if direction == .seek {
+            return pictureSeekAction(width: window.bounds.width)
+        }
         guard direction == .vertical, isCurrentPlaybackReady, !episodeSwipeTransitioning,
               let height = episodeSwipeRegion.height(at: start, in: window) else { return nil }
         return PlayerPanAction(

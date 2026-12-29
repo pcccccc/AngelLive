@@ -24,10 +24,7 @@ struct ShortDramaPlayerView: View {
     @State private var playbackTimeline = OnDemandTimeline()
     @State var videoNaturalSize: CGSize?
     @State var playbackIsSeekable = false
-    @State var seekPlaybackID: UUID?
-    @State var resumeAfterSeek = false
-    @State private var seekToken = UUID()
-    @State var seekCommitInFlight = false
+    @State var seek: ShortDramaScrub?
     @State private var orientationController: ShortDramaOrientationController
     @State private(set) var controlsVisible = true
     @State var isLocked = false
@@ -72,10 +69,6 @@ struct ShortDramaPlayerView: View {
     var playerController: KSShortDramaPlayerController { playbackController }
     var timeline: OnDemandTimeline { playbackTimeline }
     var episodeSwipeRegion: ShortDramaEpisodeSwipeRegion { swipeRegion }
-    var seekRequestID: UUID {
-        get { seekToken }
-        nonmutating set { seekToken = newValue }
-    }
     var episodeSwipeToken: UUID {
         get { swipeToken }
         nonmutating set { swipeToken = newValue }
@@ -84,7 +77,12 @@ struct ShortDramaPlayerView: View {
         get { panelToken }
         nonmutating set { panelToken = newValue }
     }
-    var isSeeking: Bool { seekPlaybackID != nil }
+    var isSeeking: Bool { seek != nil }
+    var seekCommitInFlight: Bool { seek?.isTracking == false }
+    var isPictureSeeking: Bool {
+        if case .picture = seek?.source { return seek?.isTracking == true }
+        return false
+    }
     var isScrubbing: Bool { timeline.scrub.isScrubbing }
 
     init(room: LiveModel, presentsOverSource: Bool) {
@@ -101,7 +99,8 @@ struct ShortDramaPlayerView: View {
     }
 
     private var allowsPageSwipe: Bool {
-        scenePhase == .active && !isLocked && !isLeavingPage && panel == nil && !panelTransitioning && !isSeeking
+        // A picture scrub is owned by the page pan itself. Disabling its recognizer here would cancel it.
+        scenePhase == .active && !isLocked && !isLeavingPage && controlsAvailable && (!isSeeking || isPictureSeeking)
     }
 
     var body: some View {
@@ -167,6 +166,7 @@ struct ShortDramaPlayerView: View {
                         .ignoresSafeArea(.container)
                 } else {
                     regularControls(topControls(metrics: panelMetrics))
+                        .excludingPlayerPan(.top)
                         .padding(.top, overlayInset)
                         .padding(.horizontal, portraitInsets.horizontal)
                 }
@@ -197,10 +197,13 @@ struct ShortDramaPlayerView: View {
             }
             .modifier(PlayerPagePan(
                 route: swipeRoute,
-                verticalRatio: Self.episodeSwipeAxisRatio
+                mode: .shortDrama(
+                    ready: isCurrentPlaybackReady && !model.isLoading && controlsAcceptInput,
+                    seekable: canSeek, duration: timeline.seekDuration
+                )
             ))
             .modifier(PlayerBackSwipe(
-                enabled: allowsPageSwipe,
+                enabled: allowsPageSwipe && !isSeeking,
                 width: geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing,
                 exitsFullscreen: exitsLandscapeFullscreen,
                 revealsRoomList: presentsOverSource && !exitsLandscapeFullscreen,
@@ -322,7 +325,8 @@ struct ShortDramaPlayerView: View {
     var showsControls: Bool { controlsVisible && controlsAvailable && !isScrubbing && !isLocked }
 
     var canInteractWithProgress: Bool {
-        controlsVisible && controlsAvailable && controlsAcceptInput && canSeek && !isLocked
+        scenePhase == .active && !isLocked && !isLeavingPage && !isPictureSeeking
+            && isCurrentPlaybackReady && !model.isLoading && controlsAvailable && controlsAcceptInput && canSeek
     }
 
     private var shouldAutoHideControls: Bool {
@@ -374,26 +378,27 @@ struct ShortDramaPlayerView: View {
         if phase != .active { persistCurrentProgress() }
         switch phase {
         case .background:
-            wasPlayingBeforeBackground = isSeeking ? resumeAfterSeek : (
-                (panel != nil || panelTransitioning)
-                    ? resumeAfterPanel || resumeSelectedEpisodeAfterPanel
-                    : playerController.wantsPlayback
-            )
+            let playbackIntent = (panel != nil || panelTransitioning)
+                ? resumeAfterPanel || resumeSelectedEpisodeAfterPanel
+                : playerController.wantsPlayback
+            wasPlayingBeforeBackground = seek?.resume ?? (wasPlayingBeforeBackground || playbackIntent)
             cancelSeek()
             cancelEpisodeSwipe()
             playerController.pause()
         case .active:
             guard wasPlayingBeforeBackground else { return }
-            guard !isSeeking else { return }
             wasPlayingBeforeBackground = false
-            guard !model.hasFinished else { return }
+            guard !isSeeking, !model.hasFinished else { return }
             if panel != nil || panelTransitioning {
                 if !panelTransitioning { updatePanelPlayback(landscape: latestPanelMetrics?.isLandscape == true) }
                 return
             }
             playerController.play()
         case .inactive:
-            break
+            if let seek {
+                wasPlayingBeforeBackground = seek.resume
+                cancelSeek()
+            }
         @unknown default:
             break
         }

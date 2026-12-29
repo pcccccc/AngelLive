@@ -249,6 +249,7 @@ struct UnifiedPlayerControlOverlay: View {
                         playbackBottomBar
                             .modifier(ChromeVisibility(visible: showsControls, reduceMotion: reduceMotion))
                     }
+                    .excludingPlayerPan(.bottom, when: isMaskVisible)
                 }
                 .padding(layout.insets)
 
@@ -337,6 +338,7 @@ struct UnifiedPlayerControlOverlay: View {
                 }
                 Spacer(minLength: 0)
                 playbackBottomBar
+                    .excludingPlayerPan(.row, when: isMaskVisible)
             }
 
             if showsCentralPlay {
@@ -362,6 +364,7 @@ struct UnifiedPlayerControlOverlay: View {
                     fullscreenTopBar
                     Spacer(minLength: 0)
                     playbackBottomBar
+                        .excludingPlayerPan(.bottom, when: isMaskVisible)
                 }
 
                 if showsCentralPlay {

@@ -1,10 +1,11 @@
+import AngelLiveCore
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 struct PlayerPanAction {
     enum Kind: String {
-        case back, page, hideControls, restoreControls, episode, openDrawer
+        case back, page, hideControls, restoreControls, episode, seek, openDrawer
     }
 
     let kind: Kind
@@ -25,6 +26,7 @@ struct PlayerPanAction {
 final class PlayerPagePanGestureRecognizer: UIPanGestureRecognizer {
     private(set) var start: CGPoint?
     private var end: CGPoint?
+    var routing: PlayerPanRouting?
 
     var travel: CGPoint {
         guard let start, let window = view?.window else { return .zero }
@@ -48,6 +50,21 @@ final class PlayerPagePanGestureRecognizer: UIPanGestureRecognizer {
         super.touchesBegan(touches, with: event)
     }
 
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        // UIKit asks shouldBegin only once. Wait out diagonal motion before it can fail the whole drag.
+        if routing?.waitsForIntent == true, state == .possible,
+           let start, let window = view?.window, let touch = touches.first {
+            let point = touch.location(in: window)
+            let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
+            guard let intent = routing?.lock(delta) else { return }
+            if intent == .ignored {
+                state = .failed
+                return
+            }
+        }
+        super.touchesMoved(touches, with: event)
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         if let touch = touches.first, let window = view?.window {
             end = touch.location(in: window)
@@ -59,36 +76,32 @@ final class PlayerPagePanGestureRecognizer: UIPanGestureRecognizer {
         super.reset()
         start = nil
         end = nil
+        routing = nil
+    }
+}
+
+extension View {
+    func excludingPlayerPan(_ scope: PlayerPanRouting.Exclusion, when enabled: Bool = true) -> some View {
+        anchorPreference(key: PlayerPagePan.ExcludedBounds.self, value: .bounds) {
+            enabled ? [(scope, $0)] : []
+        }
     }
 }
 
 struct PlayerPagePan: ViewModifier {
+    typealias Direction = PlayerPanRouting.Direction
     typealias Route = (Direction, CGPoint, UIWindow, PlayerPanAction?) -> PlayerPanAction?
 
     struct ExcludedBounds: PreferenceKey {
-        static var defaultValue: Anchor<CGRect>? { nil }
-        static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-            value = nextValue() ?? value
-        }
-    }
-
-    enum Direction {
-        case back, forward, vertical
-
-        init?(_ travel: CGPoint, layoutDirection: LayoutDirection, verticalRatio: CGFloat) {
-            if abs(travel.x) > abs(travel.y) * 1.25 {
-                let sign: CGFloat = layoutDirection == .leftToRight ? 1 : -1
-                self = travel.x * sign > 0 ? .back : .forward
-            } else if abs(travel.y) > abs(travel.x) * verticalRatio {
-                self = .vertical
-            } else {
-                return nil
-            }
+        typealias Value = [(PlayerPanRouting.Exclusion, Anchor<CGRect>)]
+        static var defaultValue: Value { [] }
+        static func reduce(value: inout Value, nextValue: () -> Value) {
+            value.append(contentsOf: nextValue())
         }
     }
 
     var route: Route?
-    var verticalRatio: CGFloat = 1.25
+    var mode: PlayerPanRouting.Mode = .standard
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.playerBackAction) private var backAction
     @Environment(\.playerBackIsSettling) private var backIsSettling
@@ -101,8 +114,8 @@ struct PlayerPagePan: ViewModifier {
                     enabled: route != nil || backAction != nil || backIsDismissing,
                     routesAdditionalSwipes: route != nil,
                     layoutDirection: layoutDirection,
-                    verticalRatio: verticalRatio,
-                    excludedBounds: excluded.map { geometry[$0] },
+                    mode: mode,
+                    excludedBounds: excluded.map { ($0.0, geometry[$0.1]) },
                     route: { direction, start, window in
                         if backIsDismissing { return nil }
                         if backIsSettling && direction != .back { return nil }
@@ -132,8 +145,8 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
     let enabled: Bool
     let routesAdditionalSwipes: Bool
     let layoutDirection: LayoutDirection
-    let verticalRatio: CGFloat
-    let excludedBounds: CGRect?
+    let mode: PlayerPanRouting.Mode
+    let excludedBounds: [(PlayerPanRouting.Exclusion, CGRect)]
     let route: (PlayerPagePan.Direction, CGPoint, UIWindow) -> PlayerPanAction?
 
     func makeUIView(context: Context) -> Anchor {
@@ -207,7 +220,9 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
         func detach() {
             pan.view?.removeGestureRecognizer(pan)
             controller = nil
+            let previous = action
             action = nil
+            previous?.cancel()
         }
 
         private var hasPresentedOverlay: Bool {
@@ -220,9 +235,14 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            let point = touch.location(in: self)
-            guard configuration.enabled, window != nil, bounds.contains(point),
-                  configuration.excludedBounds?.contains(point) != true else { return false }
+            // The page may still be rebounding. Its leading edge must not move the window's back zone.
+            guard let window, pan.start == nil, bounds.contains(touch.location(in: self)),
+                  let routing = PlayerPanRouting(
+                    start: touch.location(in: window), viewport: window.bounds,
+                    rightToLeft: configuration.layoutDirection == .rightToLeft,
+                    enabled: configuration.enabled, mode: configuration.mode,
+                    exclusions: configuration.excludedBounds.map { ($0.0, convert($0.1, to: window)) }
+                  ) else { return false }
             if hasPresentedOverlay {
                 #if DEBUG
                 PlayerPagePan.trace("excluded presented overlay")
@@ -247,15 +267,14 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
                 if view === pan.view { break }
                 hitView = view.superview
             }
+            pan.routing = routing
             return true
         }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             action = nil
             guard configuration.enabled, !hasPresentedOverlay, let window, let start = pan.start,
-                  let direction = PlayerPagePan.Direction(
-                    pan.travel, layoutDirection: configuration.layoutDirection, verticalRatio: configuration.verticalRatio
-                  )
+                  let direction = pan.routing?.lock(pan.travel), direction != .ignored
             else { return false }
             action = configuration.route(direction, start, window)
             #if DEBUG
@@ -329,7 +348,7 @@ private struct PlayerPagePanAnchor: UIViewRepresentable {
                 } else {
                     action.cancel()
                 }
-            case .cancelled:
+            case .cancelled, .failed:
                 self.action = nil
                 #if DEBUG
                 PlayerPagePan.trace("cancelled \(action.kind.rawValue)")

@@ -61,6 +61,7 @@ extension VodLandscapePlayerView {
                     bottomBar(hasPlayback: hasPlayback, hasEpisodeCatalog: hasEpisodeCatalog)
                         .modifier(VodChromeVisibility(isVisible: showsChrome && (hasPlayback || hasEpisodeCatalog)))
                 }
+                .excludingPlayerPan(.bottom, when: drawer == nil && (hasPlayback || hasEpisodeCatalog))
             }
         }
         .padding(layout.insets)

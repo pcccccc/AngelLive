@@ -54,6 +54,7 @@ extension ShortDramaPlayerView {
                     let videoBottom = (viewport.height + fittedVideoSize(in: viewport).height) / 2
 
                     regularControls(fullscreenButton)
+                        .excludingPlayerPan(.control, when: showsControls)
                         .padding(.top, videoBottom + 16)
                         .frame(maxWidth: .infinity)
                         .offset(y: playbackSurfaceOffset)
@@ -195,9 +196,10 @@ extension ShortDramaPlayerView {
 
                     VStack(spacing: 0) {
                         regularControls(landscapeTopBar(metrics: metrics, titleWidth: titleWidth))
+                            .excludingPlayerPan(.top)
                         Spacer(minLength: 0)
                         VStack(spacing: 0) {
-                            progressControl()
+                            progressControl(landscapeInsets: chromeInsets)
                             regularControls(
                                 landscapeBottomBar(metrics: metrics)
                             )
@@ -212,6 +214,7 @@ extension ShortDramaPlayerView {
                     isLocked.toggle()
                     showControls()
                 }
+                .excludingPlayerPan(.control)
                 .position(x: layout.lockInset + PlayerChrome.controlSize / 2, y: geometry.size.height / 2)
             }
         }
