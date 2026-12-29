@@ -649,9 +649,10 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         isDragging: Bool,
         isDecelerating: Bool,
         panVelocityY: Double,
-        contentOffsetDeltaY: Double
+        contentOffsetDeltaY: Double,
+        usesNativeRetraction: Bool = false
     ) -> Bool {
-        if isDragging || isDecelerating { return true }
+        if usesNativeRetraction || isDragging || isDecelerating { return true }
         // 手指向上滑（浏览列表）时 panVelocityY < 0；伴随 contentOffset.y 正向增大。
         if panVelocityY < -15.0 { return true }
         if contentOffsetDeltaY > 4.0 && panVelocityY < -5.0 { return true }

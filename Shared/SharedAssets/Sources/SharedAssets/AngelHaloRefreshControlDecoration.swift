@@ -56,6 +56,9 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
 
     public let haloView = AngelHaloRefreshView()
 
+    /// 全幅集合视图由系统独占槽位收起。保留原有 SwiftUI 列表的过冲保护。
+    public var usesNativeRetraction = false
+
     /// 供 `AngelHaloRefreshPacing.run(scrollViewIDProvider:)` 按滚动视图隔离手势与落位计时。
     public var pacingScrollViewID: ObjectIdentifier? {
         scrollViewID
@@ -267,6 +270,21 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
             )
             CATransaction.commit()
         }
+    }
+
+    /// 取消当前手势和反馈，保留绑定，避免切换分段后重装观察器。
+    public func cancelRefresh() {
+        isPendingProgrammaticTrigger = false
+        didProgrammaticallyTrigger = false
+        isExternalRefreshing = false
+        hasActiveRefreshSession = false
+        lastReportedRefreshing = false
+        isAwaitingRefreshControlEnd = refreshControl?.isRefreshing == true
+        pullGesture = .init()
+        wasDragging = false
+        setRegisteredActiveDrag(false)
+        clearRetractGuard()
+        haloView.reset()
     }
 
     public func detach() {
@@ -545,7 +563,8 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
             isDragging: isDragging,
             isDecelerating: scrollView.isDecelerating,
             panVelocityY: panVelocityY,
-            contentOffsetDeltaY: Double(contentOffsetDeltaY)
+            contentOffsetDeltaY: Double(contentOffsetDeltaY),
+            usesNativeRetraction: usesNativeRetraction
         )
 
         if shouldReleaseGuard {
@@ -615,6 +634,11 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         // 1. 若正处于 .completing（含 0.48..0.80s 尾韵随收窗口），继续同步 exposedSlot 驱动平滑消散，绝不提前 return。
         if haloView.physics.phase == .completing {
             wasDragging = isDragging
+            if usesNativeRetraction, !controlIsRefreshing,
+               Double(exposedSlot) <= AngelHaloPhysicsState.pauseDisplayLinkSlotThreshold {
+                haloView.reset()
+                return
+            }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             haloView.updatePull(distance: exposedSlot, isDragging: isDragging)
@@ -682,7 +706,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
                 transitionIntoSettlingOrRefreshing(verticalVelocity: verticalVelocity)
 
                 DispatchQueue.main.async { [weak self, weak scrollView, weak control] in
-                    guard let self else { return }
+                    guard let self, self.isPendingProgrammaticTrigger else { return }
                     self.isPendingProgrammaticTrigger = false
                     guard let scrollView, let control, !scrollView.isDragging else {
                         if let control, !control.isRefreshing {

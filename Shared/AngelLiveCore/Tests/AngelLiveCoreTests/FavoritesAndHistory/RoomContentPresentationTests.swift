@@ -4,8 +4,9 @@ import Testing
 
 @Suite("Search sections and poster history")
 struct RoomContentPresentationTests {
-    private func room(_ source: LiveType, _ id: String, _ category: FavoriteContentCategory? = nil) -> LiveModel {
-        LiveModel(userName: "", roomTitle: id, roomCover: "", userHeadImg: "",
+    private func room(_ source: LiveType, _ id: String, _ category: FavoriteContentCategory? = nil,
+                      title: String? = nil) -> LiveModel {
+        LiveModel(userName: "", roomTitle: title ?? id, roomCover: "", userHeadImg: "",
                   liveType: source, liveState: nil, userId: "", roomId: id,
                   liveWatchedCount: nil, contentCategory: category)
     }
@@ -55,6 +56,53 @@ struct RoomContentPresentationTests {
         #expect(content([a, a]).rooms.count == 2)
         #expect(content([a], segment: .onDemand).sections == [.posters])
         #expect(content([], segment: .onDemand).items[.placeholder] == [.placeholder])
+    }
+
+    @Test("37 个收藏分批回包只原位改字段，前台结束合并重排，增删和切换不等待")
+    func favoriteRoomBatches() {
+        func content(_ rooms: [LiveModel]) -> FavoriteListContent {
+            FavoriteListContent(groups: rooms.groupedByLiveState(), segment: .live, byPlatform: false, key: \.id)
+        }
+        var rooms = (0..<37).map { index in
+            var item = room("source-a", "room-\(index)")
+            item.liveState = LiveState.live.rawValue
+            return item
+        }
+        let initial = content(rooms)
+        rooms[20] = room("source-a", "room-20", title: "新标题")
+        rooms[20].liveState = LiveState.live.rawValue
+        let updated = content(rooms)
+        #expect(updated.update(from: initial, refreshing: true) == .inPlace)
+        for index in [0, 3, 16, 36] {
+            rooms[index].liveState = LiveState.close.rawValue
+            #expect(content(rooms).update(from: updated, refreshing: true) == .deferRegroup)
+        }
+        let final = content(rooms)
+        #expect(final.update(from: updated, refreshing: false) == .regroup)
+        #expect(final.update(from: final, refreshing: false) == .inPlace)
+        rooms.removeFirst()
+        #expect(content(rooms).update(from: updated, refreshing: true) == .replace)
+        let posters = FavoriteListContent(groups: rooms.groupedByLiveState(), segment: .onDemand,
+                                          byPlatform: false, key: \.id)
+        #expect(posters.update(from: content(rooms), refreshing: true) == .replace)
+    }
+
+    @Test("仅纠正静止重排漂移，原生刷新收起、惯性、越顶和高度变化不回写偏移")
+    func favoriteViewportRestoration() {
+        func view(_ y: CGFloat, top: CGFloat = 150, moving: Bool = false, height: CGFloat = 900) -> FavoriteListViewport {
+            FavoriteListViewport(bounds: CGRect(x: 0, y: y, width: 414, height: height),
+                                 topInset: top, bottomInset: 34, moving: moving)
+        }
+        let reading = view(350)
+        #expect(reading.offsetToRestore(after: view(410), contentHeight: 3000) == 350)
+        #expect(view(-150).offsetToRestore(after: view(-132), contentHeight: 3000) == -150)
+        #expect(reading.offsetToRestore(after: reading, contentHeight: 3000) == nil)
+        #expect(reading.offsetToRestore(after: view(410, moving: true), contentHeight: 3000) == nil)
+        #expect(view(350, moving: true).offsetToRestore(after: view(410), contentHeight: 3000) == nil)
+        #expect(view(-210, top: 210).offsetToRestore(after: view(-150), contentHeight: 3000) == nil)
+        #expect(view(-190).offsetToRestore(after: view(-150), contentHeight: 3000) == nil)
+        #expect(reading.offsetToRestore(after: view(100, height: 414), contentHeight: 3000) == nil)
+        #expect(reading.offsetToRestore(after: view(100), contentHeight: 966) == nil)
     }
 
     @Test("Mixed results retain source identities, original focus indices and stable order within each section")

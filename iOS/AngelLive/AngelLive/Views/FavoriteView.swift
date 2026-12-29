@@ -94,7 +94,7 @@ struct FavoriteView: View {
                     hasLocalFavorites: !viewModel.roomList.isEmpty,
                     isRefreshing: viewModel.isCloudSyncing,
                     onRetry: {
-                        Task { await page.refresh(viewModel) }
+                        Task { await page.refreshFromButton(viewModel) }
                     }
                 )
                 .toolbar {
@@ -152,26 +152,35 @@ private struct FavoriteRefreshToolbarButton: View {
 
     var body: some View {
         let isLive = page.segment == .live
-        let refreshing = isLive ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing
+        let request = page.manualRefresh
+        let refreshing = request != nil
         let spinning = refreshing && !reduceMotion
+        let busy = isLive ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing
+        let icon = KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
         Button {
-            Task { await page.refresh(viewModel) }
+            Task { await page.refreshFromButton(viewModel) }
         } label: {
-            KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
-                .rotationEffect(.degrees(spinning ? 360 : 0))
-                .animation(spinning ? .linear(duration: 1).repeatForever(autoreverses: false) : nil, value: spinning)
-                .overlay(alignment: .topTrailing) {
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Circle()
-                            .fill(AppConstants.Colors.accent)
-                            .frame(width: 6, height: 6)
-                            .offset(x: 2, y: -2)
-                            .opacity(isLive && viewModel.shouldShowStaleRefreshIndicator(at: context.date) ? 1 : 0)
-                            .accessibilityHidden(true)
-                    }
+            // 仅在转动时刷新图标。固定中心与角度，不给工具栏或状态点附加持续动画。
+            TimelineView(.animation(paused: !spinning)) { context in
+                let angle = spinning ? request?.angle(at: context.date) ?? 0 : 0
+                icon.rotationEffect(.degrees(angle), anchor: .center)
+            }
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+            .overlay(alignment: .topTrailing) {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Circle()
+                        .fill(AppConstants.Colors.accent)
+                        .frame(width: 6, height: 6)
+                        .offset(x: 2, y: -2)
+                        .opacity(isLive && viewModel.shouldShowStaleRefreshIndicator(at: context.date) ? 1 : 0)
+                        .accessibilityHidden(true)
                 }
+            }
         }
-        .disabled(refreshing || viewModel.isLoading)
+        .disabled(refreshing || busy || viewModel.isLoading)
         .accessibilityLabel(isLive ? "刷新收藏" : "同步收藏并刷新观看进度")
         .accessibilityValue(refreshing ? "正在刷新" : (isLive ? viewModel.relativeLastRefreshText() ?? "" : ""))
         .accessibilityIdentifier("favorite.toolbar.refresh")

@@ -292,6 +292,13 @@ struct AngelHaloPhysicsTests {
 
         // retractGuard releases immediately on dragging, decelerating, or active upward swipe velocity.
         #expect(!AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: false, panVelocityY: 0, contentOffsetDeltaY: 0))
+        // 全幅收藏列表的静止、收起和系统回弹帧均不能建立顶锚或另起弹簧动画。
+        for delta in [0.0, 0.5, 26, 60, -1] {
+            #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(
+                isDragging: false, isDecelerating: false, panVelocityY: 0,
+                contentOffsetDeltaY: delta, usesNativeRetraction: true
+            ))
+        }
         #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: true, isDecelerating: false, panVelocityY: 0, contentOffsetDeltaY: 0))
         #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: true, panVelocityY: 0, contentOffsetDeltaY: 0))
         #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: false, panVelocityY: -80, contentOffsetDeltaY: 0))

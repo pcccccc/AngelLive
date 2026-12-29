@@ -38,6 +38,7 @@ class FavoriteListViewController: UIViewController {
     private typealias DataSource = UICollectionViewDiffableDataSource<Section, Item>
     private var dataSource: DataSource!
     private var content = FavoriteListContent(groups: [], segment: .live, byPlatform: false, key: \.id)
+    private var hasDeferredRegroup = false
     private var usesPosters: Bool
     private var hasCategories: Bool
     private var headerLayout: FavoritePosterHeaderMetrics.Layout
@@ -55,7 +56,7 @@ class FavoriteListViewController: UIViewController {
     /// 由 SwiftUI wrapper 注入,用来在 contextMenu 失败时弹 swiftui-toasts 的 toast。
     var toastPresenter: ((ToastValue) -> Void)?
     private let haloDecoration = AngelHaloRefreshControlDecoration()
-    private var refreshTask: Task<Void, Never>?
+    private var pullRefresh: (request: FavoritePageState.ManualRefresh, task: Task<Void, Never>)?
     private var headerClockTimer: Timer?
 
     private lazy var collectionView: UICollectionView = {
@@ -136,6 +137,8 @@ class FavoriteListViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         haloDecoration.isActiveOnScreen = false
+        finishPullRefresh(cancelled: true)
+        page.cancelManualRefresh()
         stopHeaderClockTimer()
         if navigationScrollOwner?.contentScrollView(for: .top) === collectionView {
             navigationScrollOwner?.setContentScrollView(nil, for: .top)
@@ -175,6 +178,7 @@ class FavoriteListViewController: UIViewController {
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
+        haloDecoration.usesNativeRetraction = true
         haloDecoration.themeAccentProvider = { AngelHaloThemeAccent.current() }
         haloDecoration.hasNewlyLiveProvider = { [weak self] in
             self?.viewModel.hasNewlyLiveRoomsFromLastRefresh ?? false
@@ -310,7 +314,7 @@ class FavoriteListViewController: UIViewController {
                     onRefreshAll: { [weak self] in
                         guard let self else { return }
                         Task { @MainActor in
-                            await self.page.refresh(self.viewModel)
+                            await self.page.refreshFromButton(self.viewModel)
                             self.refreshVisibleSectionHeaders()
                         }
                     }
@@ -396,12 +400,14 @@ class FavoriteListViewController: UIViewController {
     // MARK: - Data
 
     func updateContent(searchText: String) {
+        let searchChanged = self.searchText != searchText
         self.searchText = searchText
         loadViewIfNeeded()
         let nextHasCategories = page.categoryTitle(in: viewModel) != nil
         let nextUsesPosters = nextHasCategories && page.segment == .onDemand
         let switched = nextUsesPosters != usesPosters
         if switched {
+            finishPullRefresh(cancelled: true)
             usesPosters = nextUsesPosters
             gridLayout.usesPosters = usesPosters
             if usesPosters {
@@ -423,10 +429,10 @@ class FavoriteListViewController: UIViewController {
             // 只有筛选行增减需要改页头高度。同行排序不改变分栏的尺寸和位置。
             collectionView.collectionViewLayout.invalidateLayout()
         }
-        updateFilteredSections(animated: switched)
+        updateFilteredSections(animated: switched, searchChanged: searchChanged)
     }
 
-    private func updateFilteredSections(animated: Bool = false) {
+    private func updateFilteredSections(animated: Bool = false, searchChanged: Bool = false) {
         let groups: [FavoriteLiveSectionModel]
         if usesPosters {
             var group = FavoriteLiveSectionModel()
@@ -448,6 +454,12 @@ class FavoriteListViewController: UIViewController {
 
         let next = FavoriteListContent(groups: groups, segment: usesPosters ? .onDemand : .live,
                                        byPlatform: !usesPosters && groupsByPlatform, key: viewModel.favoriteKey(for:))
+        let update = next.update(from: content, refreshing: !searchChanged && viewModel.isFavoriteStatusRefreshing)
+        hasDeferredRegroup = update == .deferRegroup
+        if hasDeferredRegroup {
+            refreshVisibleSectionHeaders()
+            return
+        }
         let progress = usesPosters ? page.progressByRoomID : [:]
         let changed = next.rooms.compactMap { item, room -> Item? in
             guard let old = content.rooms[item] else { return nil }
@@ -455,14 +467,21 @@ class FavoriteListViewController: UIViewController {
                 && posterProgress[old.id] == progress[room.id]
             return same ? nil : item
         }
-        let structureChanged = next.sections != content.sections || next.items != content.items
         let wasEmpty = content.rooms.isEmpty
         content = next
         posterProgress = progress
         let previousState = displayedState
         displayedState = currentState
         let stateChanged = previousState != displayedState && content.rooms.isEmpty
-        if structureChanged || !changed.isEmpty || stateChanged || animated {
+        if update == .inPlace, !stateChanged, !animated {
+            // 固定尺寸的卡片原位更新。尚未准备的单元格在出队时直接读取最新 content。
+            for item in changed {
+                guard let path = dataSource.indexPath(for: item),
+                      let cell = collectionView.cellForItem(at: path) as? LiveRoomCollectionViewCell,
+                      let room = next.rooms[item] else { continue }
+                configure(cell, room: room, section: path.section)
+            }
+        } else {
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             snapshot.appendSections(content.sections)
             for section in content.sections {
@@ -472,9 +491,29 @@ class FavoriteListViewController: UIViewController {
             if wasEmpty, content.rooms.isEmpty, previousState != nil {
                 snapshot.reconfigureItems([.placeholder])
             }
-            dataSource.apply(snapshot, animatingDifferences: animated && !UIAccessibility.isReduceMotionEnabled)
+            if update == .regroup {
+                UIView.performWithoutAnimation {
+                    let before = viewport
+                    dataSource.apply(snapshot, animatingDifferences: false)
+                    collectionView.layoutIfNeeded()
+                    if let y = before.offsetToRestore(after: viewport, contentHeight: collectionView.contentSize.height) {
+                        collectionView.contentOffset.y = y
+                    }
+                }
+            } else {
+                dataSource.apply(snapshot, animatingDifferences: animated && !UIAccessibility.isReduceMotionEnabled)
+            }
         }
         refreshVisibleSectionHeaders()
+    }
+
+    private var viewport: FavoriteListViewport {
+        let inset = collectionView.adjustedContentInset
+        return FavoriteListViewport(
+            bounds: collectionView.bounds, topInset: inset.top, bottomInset: inset.bottom,
+            moving: collectionView.isTracking || collectionView.isDragging || collectionView.isDecelerating
+                || refreshControl.isRefreshing || haloDecoration.haloView.physics.phase != .idle
+        )
     }
 
     private var currentState: StateView {
@@ -487,6 +526,10 @@ class FavoriteListViewController: UIViewController {
     }
 
     func updateStateViewsOnly() {
+        if hasDeferredRegroup, !viewModel.isFavoriteStatusRefreshing {
+            updateFilteredSections()
+            return
+        }
         let state = currentState
         guard displayedState != state else { return }
         displayedState = state
@@ -510,7 +553,9 @@ class FavoriteListViewController: UIViewController {
         case .error(let message, let error, let refreshing):
             stateView = AnyView(FavoriteCloudUnavailableView(
                 statusMessage: message, syncError: error, hasLocalFavorites: !viewModel.roomList.isEmpty,
-                isRefreshing: refreshing, onRetry: { [weak self] in self?.handleRefresh() }
+                isRefreshing: refreshing, onRetry: { [page, viewModel] in
+                    Task { await page.refreshFromButton(viewModel) }
+                }
             ))
         case .searchEmpty:
             stateView = AnyView(AppEmptyStateView(
@@ -540,39 +585,52 @@ class FavoriteListViewController: UIViewController {
     // MARK: - Actions
 
     @objc private func handleRefresh() {
-        guard refreshTask == nil else { return }
+        guard pullRefresh == nil else { return }
+        let request = page.beginManualRefresh()
         haloDecoration.update(isRefreshing: true)
-        refreshTask = Task { @MainActor in
-            defer {
-                refreshControl.endRefreshing()
-                refreshTask = nil
-                refreshVisibleSectionHeaders()
-            }
+        let task = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             await AngelHaloRefreshPacing.run(
-                scrollViewIDProvider: { [weak self] in self?.haloDecoration.pacingScrollViewID },
+                scrollViewIDProvider: { [weak self] in
+                    guard let self, self.page.manualRefresh == request else { return nil }
+                    return self.haloDecoration.pacingScrollViewID
+                },
                 onWillComplete: { [weak self] outcome in
-                    guard let self else { return }
+                    guard let self, self.page.manualRefresh == request else { return }
                     self.haloDecoration.notifyRefreshFinished(
                         outcome: outcome,
                         hasNewlyLiveRooms: !self.usesPosters && self.viewModel.hasNewlyLiveRoomsFromLastRefresh
                     )
                 },
                 operation: { [weak self] in
-                    guard let self else { return .failure }
-                    await self.page.refresh(self.viewModel)
-                    guard !Task.isCancelled else { return .failure }
-                    self.updateFilteredSections()
-                    return self.viewModel.shouldShowBlockingCloudError ? .failure : .success
+                    guard let page = self?.page, let model = self?.viewModel,
+                          page.manualRefresh == request else { return .failure }
+                    await page.refresh(model)
+                    return model.shouldShowBlockingCloudError ? .failure : .success
                 }
             )
-            if Task.isCancelled {
-                haloDecoration.update(isRefreshing: false, hasNewlyLiveRooms: false)
-            }
+            // 节奏控制器内部任务独立于调用者。迟到的旧任务不能收起下一次下拉。
+            guard let self, self.pullRefresh?.request == request else { return }
+            self.finishPullRefresh(cancelled: self.page.manualRefresh != request)
+            self.refreshVisibleSectionHeaders()
         }
+        pullRefresh = (request, task)
+    }
+
+    private func finishPullRefresh(cancelled: Bool) {
+        let current = pullRefresh
+        pullRefresh = nil
+        if cancelled {
+            current?.task.cancel()
+            haloDecoration.cancelRefresh()
+        }
+        if let current { page.endManualRefresh(current.request) }
+        if refreshControl.isRefreshing { refreshControl.endRefreshing() }
     }
 
     func cancelPendingRefresh() {
-        refreshTask?.cancel()
+        finishPullRefresh(cancelled: true)
+        page.cancelManualRefresh()
         haloDecoration.detach()
     }
 }

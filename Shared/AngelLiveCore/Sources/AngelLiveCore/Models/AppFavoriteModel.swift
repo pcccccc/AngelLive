@@ -725,6 +725,7 @@ public final class AppFavoriteModel {
 
         refreshEventTask?.cancel()
         patchFlushTask?.cancel()
+        patchFlushTask = nil
         pendingRoomPatches.removeAll(keepingCapacity: true)
         hasFlushedFirstRoomPatch = false
         preRefreshLiveStatesByKey = Dictionary(
@@ -777,12 +778,23 @@ public final class AppFavoriteModel {
         refreshEventTask = Task { @MainActor [weak self] in
             for await event in events {
                 guard let self else { return }
+                guard !Task.isCancelled else { break }
                 await self.consumeFavoriteRefreshEvent(event, preservesRefreshTimestamp: preservesRefreshTimestamp)
             }
             guard let self,
                   self.activeFavoriteRefreshGenerationID == generationID else { return }
             self.activeFavoriteRefreshGenerationID = nil
             self.activeFavoriteForegroundCompletion = nil
+            // 取消只结束事件流，没有 foregroundFinished / completed，不能留下刷新态或伪造成功时间。
+            if self.lastFavoriteRefreshSummary == nil {
+                self.favoriteForegroundPhase = .idle
+                self.currentFavoriteGenerationID = nil
+                self.pluginRefreshPhases = [:]
+                self.favoriteStatusFreshness = self.favoriteStatusFreshness.filter { $0.value != .refreshing }
+                self.patchFlushTask?.cancel()
+                self.patchFlushTask = nil
+                self.pendingRoomPatches.removeAll(keepingCapacity: true)
+            }
         }
         return handle
     }

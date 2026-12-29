@@ -4,7 +4,11 @@ import SwiftUI
 /// 每个收藏页独立持有筛选状态。成员与直播刷新仍由 AppFavoriteModel 管理。
 @MainActor @Observable
 public final class FavoritePageState {
-    public var segment: FavoriteContentSegment = .live
+    public var segment: FavoriteContentSegment = .live {
+        didSet {
+            if oldValue != segment { cancelManualRefresh() }
+        }
+    }
     public var filter: OnDemandFavoriteFilter = .all
     public var sortOrder: OnDemandFavoriteSortOrder = .recentlyWatched
     public private(set) var progressByRoomID: [String: OnDemandFavoriteProgressSummary] = [:]
@@ -52,6 +56,45 @@ public final class FavoritePageState {
         } else {
             await favorites.syncOnDemandFavorites()
             await reloadProgress(favorites)
+        }
+    }
+
+    /// 仅代表本页用户发起的刷新。共享模型的自动同步和前台预算外的回包不驱动工具栏。
+    public struct ManualRefresh: Equatable, Sendable {
+        private let id = UUID()
+        let startedAt = Date()
+
+        public func angle(at date: Date) -> Double {
+            max(0, date.timeIntervalSince(startedAt)).truncatingRemainder(dividingBy: 1) * 360
+        }
+    }
+
+    public private(set) var manualRefresh: ManualRefresh?
+
+    /// 手点后又下拉时，模型合并请求，提示由下拉控件接管到收起为止。
+    public func beginManualRefresh() -> ManualRefresh {
+        let request = ManualRefresh()
+        manualRefresh = request
+        return request
+    }
+
+    public func endManualRefresh(_ request: ManualRefresh) {
+        if manualRefresh == request { manualRefresh = nil }
+    }
+
+    public func cancelManualRefresh() {
+        manualRefresh = nil
+    }
+
+    public func refreshFromButton(_ favorites: AppFavoriteModel) async {
+        guard manualRefresh == nil, !Task.isCancelled else { return }
+        let request = beginManualRefresh()
+        defer { endManualRefresh(request) }
+        await withTaskCancellationHandler {
+            await refresh(favorites)
+        } onCancel: {
+            // 共享任务可以继续供其他页面使用。本页不等待共享任务的 value 才结束反馈。
+            Task { @MainActor [weak self] in self?.endManualRefresh(request) }
         }
     }
 }
