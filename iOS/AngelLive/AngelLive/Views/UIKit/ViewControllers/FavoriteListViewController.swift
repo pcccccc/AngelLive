@@ -18,15 +18,6 @@ private enum FavoriteSectionLayout {
     static let bottomInset: CGFloat = 24
 }
 
-private extension LiveRoomGridMetrics {
-    func favoriteItemWidth(compatibleWith traits: UITraitCollection, horizontalRail: Bool) -> CGFloat {
-        if horizontalRail { return horizontalRailItemWidth }
-        // 固定数量的子项必须完整放入一行，沿用收藏网格向下取整到物理像素的规则。
-        let scale = traits.displayScale
-        return scale > 0 ? (itemWidth * scale).rounded(.down) / scale : itemWidth
-    }
-}
-
 class FavoriteListViewController: UIViewController {
 
     // MARK: - Properties
@@ -225,8 +216,7 @@ class FavoriteListViewController: UIViewController {
             cell.configurePoster(room, metrics: poster, namespace: namespace,
                                  showsSource: true, progress: posterProgress[room.id])
         } else {
-            let width = metrics.favoriteItemWidth(compatibleWith: collectionView.traitCollection,
-                                                  horizontalRail: !isLiveSection(at: section))
+            let width = isLiveSection(at: section) ? metrics.itemWidth : metrics.horizontalRailItemWidth
             cell.configure(with: room, favoriteModel: viewModel, navigationState: navigationState,
                            namespace: namespace, showsCoverBadge: true, cardWidth: width)
         }
@@ -360,29 +350,25 @@ class FavoriteListViewController: UIViewController {
                 traitCollection: environment.traitCollection,
                 usesPosters: self.usesPosters
             )
-            let width = metrics.favoriteItemWidth(compatibleWith: environment.traitCollection, horizontalRail: !usesGrid)
-            let size = metrics.itemSize(compatibleWith: environment.traitCollection, width: width)
-            guard size.width > 0 else { return nil }
-
-            let itemSize = NSCollectionLayoutSize(widthDimension: .absolute(size.width), heightDimension: .absolute(size.height))
-            let item = NSCollectionLayoutItem(layoutSize: itemSize)
-            let group: NSCollectionLayoutGroup
+            let section: NSCollectionLayoutSection
             if usesGrid {
-                let rowSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(size.height))
-                group = .horizontal(layoutSize: rowSize, repeatingSubitem: item, count: metrics.columns)
-                group.interItemSpacing = .flexible(metrics.interitemSpacing)
+                guard let grid = metrics.gridSection(
+                    compatibleWith: environment.traitCollection,
+                    topInset: self.usesPosters ? self.headerLayout.posterTopInset : FavoriteSectionLayout.topInset,
+                    bottomInset: FavoriteSectionLayout.bottomInset
+                ) else { return nil }
+                section = grid
             } else {
-                group = .horizontal(layoutSize: itemSize, subitems: [item])
+                let size = metrics.itemSize(compatibleWith: environment.traitCollection, horizontalRail: true)
+                guard size.width > 0 else { return nil }
+                let itemSize = NSCollectionLayoutSize(widthDimension: .absolute(size.width), heightDimension: .absolute(size.height))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: itemSize, subitems: [NSCollectionLayoutItem(layoutSize: itemSize)])
+                section = NSCollectionLayoutSection(group: group)
+                section.orthogonalScrollingBehavior = .continuous
+                section.interGroupSpacing = metrics.interitemSpacing
+                section.contentInsets = .init(top: FavoriteSectionLayout.topInset, leading: metrics.horizontalPadding,
+                                              bottom: FavoriteSectionLayout.bottomInset, trailing: metrics.horizontalPadding)
             }
-
-            let section = NSCollectionLayoutSection(group: group)
-            if !usesGrid { section.orthogonalScrollingBehavior = .continuous }
-            section.interGroupSpacing = usesGrid ? metrics.lineSpacing : metrics.interitemSpacing
-            section.contentInsets = NSDirectionalEdgeInsets(
-                top: self.usesPosters ? self.headerLayout.posterTopInset : FavoriteSectionLayout.topInset,
-                leading: metrics.horizontalPadding,
-                bottom: FavoriteSectionLayout.bottomInset, trailing: metrics.horizontalPadding
-            )
             if self.usesPosters { return section }
             let headerSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1),
@@ -927,8 +913,7 @@ struct FavoriteSkeletonView: View {
 
     @ViewBuilder
     private func skeletonSection(horizontalRail: Bool) -> some View {
-        let width = metrics.favoriteItemWidth(compatibleWith: traits, horizontalRail: horizontalRail)
-        let size = metrics.itemSize(compatibleWith: traits, width: width)
+        let size = metrics.itemSize(compatibleWith: traits, horizontalRail: horizontalRail)
         if size.width > 0 {
             VStack(alignment: .leading, spacing: FavoriteSectionLayout.topInset) {
                 HStack(spacing: FavoritePosterHeaderMetrics.liveSpacing) {
@@ -958,7 +943,7 @@ struct FavoriteSkeletonView: View {
                         .padding(.horizontal, metrics.horizontalPadding)
                     }
                 } else {
-                    let column = GridItem(.fixed(size.width), spacing: metrics.interitemSpacing)
+                    let column = GridItem(.fixed(size.width), spacing: metrics.gridItemSpacing)
                     LazyVGrid(columns: Array(repeating: column, count: metrics.columns), spacing: metrics.lineSpacing) {
                         skeletonCards(count: metrics.columns * 2, size: size)
                     }

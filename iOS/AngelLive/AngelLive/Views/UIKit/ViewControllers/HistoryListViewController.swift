@@ -178,7 +178,8 @@ final class HistoryContentListViewController: UIViewController {
     var toastPresenter: ((ToastValue) -> Void)?
 
     private lazy var collectionView: UICollectionView = {
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: RoomListFlowLayout())
+        let layout = LiveRoomGridLayout.listLayout(usesPosters: kind != .live)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.contentInsetAdjustmentBehavior = .automatic
         AppNavigationStyle.configure(cv)
         cv.backgroundColor = .clear
@@ -361,14 +362,15 @@ extension HistoryContentListViewController: UICollectionViewDataSource {
         }
 
         guard indexPath.item < itemCount, let favoriteModel else { return cell }
-        let cardWidth = gridLayout.metrics.itemWidth
-        if let metrics = gridLayout.metrics.poster {
+        let grid = gridLayout.metrics
+        if let metrics = grid.poster {
             let entry = historyEntries[indexPath.item]
             cell.accessibilityIdentifier = "history.item.\(entry.identifier)"
             cell.configurePoster(entry.displayRoom, metrics: metrics, namespace: namespace,
                                  showsSource: true, progress: entry.progress)
         } else {
             let room = liveRooms[indexPath.item]
+            let cardWidth = grid.itemWidth
             cell.accessibilityIdentifier = "history.item.live.\(room.liveType.rawValue).\(room.roomId)"
             cell.configure(with: room, favoriteModel: favoriteModel, navigationState: navigationState,
                            namespace: namespace, liveCheckMode: .remote, onDelete: { [weak self] in
@@ -520,15 +522,6 @@ extension HistoryContentListViewController: UICollectionViewDelegate {
     }
 
 }
-
-// MARK: - UICollectionViewDelegateFlowLayout
-
-extension HistoryContentListViewController: UICollectionViewDelegateFlowLayout {
-    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        gridLayout.metrics.itemSize(compatibleWith: collectionView.traitCollection)
-    }
-}
-
 
 extension HistoryContentListViewController: JXSegmentedListContainerViewListDelegate {
     func listView() -> UIView { view }

@@ -36,6 +36,50 @@ struct PosterGridMetricsTests {
         }
     }
 
+    @Test("手机、横屏与分屏在各密度下按相同的外轨和列间距等分", arguments: PlatformGridDensity.allCases)
+    func posterRows(_ density: PlatformGridDensity) {
+        let step = density == .comfortable ? 0 : density == .standard ? 1 : 2
+        let cases: [([CGFloat], Bool, Bool, Int)] = [
+            ([320, 375, 390, 393, 402, 413.9, 414, 428, 430, 440], false, false, 2),
+            ([667, 734, 812, 844, 852, 874, 896, 926, 932, 956], false, true, 3),
+            ([320, 375, 507, 694, 719.5], true, false, 3),
+            ([720, 744, 768, 810, 820, 834, 1024, 1099.5], true, false, 4),
+            ([1100, 1112, 1133, 1180, 1194, 1210, 1366, 1376], true, true, 5)
+        ]
+        for (widths, pad, landscape, base) in cases {
+            for width in widths {
+                for accessible in [false, true] {
+                    let grid = PosterGridMetrics(containerWidth: width, isPad: pad, isLandscape: landscape,
+                                                 density: density, isAccessibilityCategory: accessible)
+                    let count = accessible && !pad && !landscape ? 2 : base + step
+                    let margin: CGFloat = width >= 414 ? 20 : 16
+                    #expect(grid.columns == count)
+                    #expect(grid.horizontalPadding == margin)
+                    #expect(grid.interitemSpacing == 12)
+                    let budget = width - 2 * margin - 12 * CGFloat(count - 1)
+                    #expect(grid.itemWidth == budget / CGFloat(count))
+                }
+            }
+        }
+    }
+
+    @Test("分屏逐像素验证两至七列均能放下且外轨对齐", arguments: [2, 3])
+    func pixelAlignedRows(_ scale: Int) {
+        for pixels in (320 * scale)...(1376 * scale) {
+            let width = CGFloat(pixels) / CGFloat(scale)
+            let margin = pixels >= 414 * scale ? 20 : 16
+            for count in 2...7 {
+                let row = RoomGridRowMetrics(containerWidth: width, horizontalPadding: CGFloat(margin),
+                                             columns: count, minimumSpacing: 12, displayScale: CGFloat(scale))
+                let budget = pixels - scale * (2 * margin + (count - 1) * 12)
+                #expect(row.itemWidth == CGFloat(budget / count) / CGFloat(scale))
+                #expect((12...13).contains(row.spacing))
+                let total = CGFloat(count) * row.itemWidth + CGFloat(count - 1) * row.spacing + CGFloat(2 * margin)
+                #expect(abs(total - width) < 0.0001)
+            }
+        }
+    }
+
     @Test("分栏、搜索、收藏与历史按实际宽度共用外边距，旋转和分屏不依赖设备型号")
     func adaptivePageMargins() {
         let cases: [(CGFloat, CGFloat)] = [
@@ -66,8 +110,8 @@ struct PosterGridMetricsTests {
         #expect(standard.columns == 3 && abs(standard.itemWidth - 376.0 / 3) < 0.001)
         #expect(standard.horizontalPadding == 20 && standard.interitemSpacing == 12)
         let wide = metrics(.comfortable)
-        #expect(wide.columns == 2 && wide.itemWidth == 193)
-        #expect(wide.horizontalPadding == 20 && wide.interitemSpacing == 14)
+        #expect(wide.columns == 2 && wide.itemWidth == 194)
+        #expect(wide.horizontalPadding == 20 && wide.interitemSpacing == 12)
         #expect(metrics(.compact).columns == 4)
         #expect(metrics(.standard, accessible: true).columns == 2)
         #expect(metrics(.compact, accessible: true).columns == 2)

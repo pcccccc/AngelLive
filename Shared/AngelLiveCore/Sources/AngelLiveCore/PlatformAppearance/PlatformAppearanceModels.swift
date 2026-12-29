@@ -39,10 +39,8 @@ public enum PlatformDeviceIdiom: String, Codable, Sendable, CaseIterable, Hashab
     }
 }
 
-public enum PlatformGridDensity: String, Codable, Sendable, CaseIterable, Hashable {
-    case comfortable, standard, compact
-
-    public func columns(for idiom: PlatformDeviceIdiom, availableWidth: Double, spacing: Double) -> Int {
+public extension PlatformGridDensity {
+    func columns(for idiom: PlatformDeviceIdiom, availableWidth: Double, spacing: Double) -> Int {
         let offset: Int = switch self {
         case .comfortable: 0
         case .standard: 1

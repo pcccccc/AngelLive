@@ -16,6 +16,7 @@ struct PlatformDetailSkeletonView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geometry in
@@ -68,6 +69,7 @@ struct PlatformDetailSkeletonView: View {
     @ViewBuilder
     private func roomListSkeletonView(geometry: GeometryProxy) -> some View {
         let traits = UITraitCollection {
+            $0.displayScale = displayScale
             $0.verticalSizeClass = UIUserInterfaceSizeClass(verticalSizeClass)
             $0.horizontalSizeClass = UIUserInterfaceSizeClass(horizontalSizeClass)
             $0.preferredContentSizeCategory = UIContentSizeCategory(dynamicTypeSize)
