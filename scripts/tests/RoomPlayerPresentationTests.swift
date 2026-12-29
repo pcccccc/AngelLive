@@ -30,7 +30,75 @@ enum RoomPlayerPresentationTests {
         completedPreviewPreparesAndClearsOnce()
         completedPreviewPreservesTheParentRoute()
         onlyTheCurrentCompletedSwipePreparesDismissal()
-        print("Passed 10 room player presentation cases")
+        playerAppearanceStaysLocal(source: .light)
+        playerAppearanceStaysLocal(source: .dark)
+        cancelledSwipeKeepsPlayerUntilButtonReturn()
+        completedSwipeReleasesOnlyThePlayer()
+        fullscreenSwipeKeepsTheRoom()
+        print("Passed 15 room player presentation cases")
+    }
+
+    private struct SchemeProbe: View {
+        @Environment(\.colorScheme) private var scheme
+        let record: (ColorScheme) -> Void
+
+        var body: some View {
+            let _ = record(scheme)
+            Color.clear.frame(width: 1, height: 1)
+        }
+    }
+
+    private static func playerAppearanceStaysLocal(source: ColorScheme) {
+        var player: ColorScheme?
+        var parent: ColorScheme?
+        var preference: ColorScheme? = .dark
+        // A nested playback surface must not be able to recolor the presenting window.
+        let content = SchemeProbe { player = $0 }
+            .preferredColorScheme(.dark)
+            .roomPlayerAppearance()
+            .overlayPreferenceValue(PreferredColorSchemeKey.self) { value in
+                SchemeProbe {
+                    parent = $0
+                    preference = value
+                }
+            }
+            .environment(\.colorScheme, source)
+        precondition(ImageRenderer(content: content).cgImage != nil)
+        precondition(player == .dark && parent == source && preference == nil)
+    }
+
+    private static func cancelledSwipeKeepsPlayerUntilButtonReturn() {
+        let source = Source()
+        let room = source.room
+        var presentation = source.presentation(id: room?.id)
+        presentation.prepareNonAnimatedDismiss = { preconditionFailure("Unexpected pop") }
+        let target = RoomPlayerSwipeTarget(travel: 200, velocity: 0, width: 400, exitsFullscreen: false)
+        precondition(target == .rebound)
+        target.finish(afterPreview: false, dismissRoom: presentation.swipeAction) { preconditionFailure() }
+        precondition(presentation.item.wrappedValue == room && source.disabledAnimations.isEmpty)
+        presentation.item.wrappedValue = nil
+        precondition(source.room == nil && source.disabledAnimations == [false])
+    }
+
+    private static func completedSwipeReleasesOnlyThePlayer() {
+        let source = Source()
+        let presentation = source.presentation(id: source.room?.id)
+        let target = RoomPlayerSwipeTarget(travel: 201, velocity: 0, width: 400, exitsFullscreen: false)
+        precondition(target == .dismiss)
+        target.finish(afterPreview: true, dismissRoom: presentation.swipeAction) { preconditionFailure() }
+        presentation.item.wrappedValue = nil
+        precondition(source.room == nil && source.disabledAnimations == [true])
+    }
+
+    private static func fullscreenSwipeKeepsTheRoom() {
+        let source = Source()
+        let room = source.room
+        let presentation = source.presentation(id: room?.id)
+        var leftFullscreen = false
+        let target = RoomPlayerSwipeTarget(travel: 40, velocity: 801, width: 400, exitsFullscreen: true)
+        precondition(target == .exitFullscreen)
+        target.finish(afterPreview: false, dismissRoom: presentation.swipeAction) { leftFullscreen = true }
+        precondition(leftFullscreen && presentation.item.wrappedValue == room && source.disabledAnimations.isEmpty)
     }
 
     private static func swipeAndSystemWritebackReleaseTheRoomOnce(afterPreview: Bool) {

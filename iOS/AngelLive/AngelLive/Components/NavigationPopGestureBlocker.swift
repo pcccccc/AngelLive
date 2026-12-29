@@ -78,6 +78,12 @@ private struct PushedPlayerNavigationGestures: UIViewControllerRepresentable {
             guard let marker = viewIfLoaded, marker.window != nil, let navigationController,
                   let entry = navigationController.topViewController, entry !== navigationController.viewControllers.first,
                   let host = entry.viewIfLoaded, marker.isDescendant(of: host) else { return }
+            // Before SwiftUI supported the status bar placement, the status bar
+            // followed the pushed controller's traits. Only this entry owns them.
+            if #unavailable(iOS 27.0), entry.overrideUserInterfaceStyle != .dark {
+                entry.overrideUserInterfaceStyle = .dark
+                entry.setNeedsStatusBarAppearanceUpdate()
+            }
             blocker.attach(to: host, in: navigationController)
             returnPreview?.pushedEntry = entry
         }

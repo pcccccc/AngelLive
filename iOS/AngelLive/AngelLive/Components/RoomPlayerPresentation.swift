@@ -1,5 +1,23 @@
 import SwiftUI
 
+extension View {
+    /// A push shares its presentation with the source list. Keep the player's
+    /// dark environment local and stop nested preferences at this boundary.
+    @ViewBuilder func roomPlayerAppearance() -> some View {
+        let player = environment(\.colorScheme, .dark)
+            .preferredColorScheme(nil)
+        #if os(iOS)
+        if #available(iOS 27.0, *) {
+            player.toolbarColorScheme(.dark, for: .statusBar)
+        } else {
+            player
+        }
+        #else
+        player
+        #endif
+    }
+}
+
 /// Resolve the player's effective room when UIKit asks for a transition source.
 final class RoomPlayerZoomTarget {
     var liveRoomID: (() -> String?)?
@@ -76,6 +94,28 @@ struct RoomPlayerPresentation<Item: Identifiable> {
             guard current()?.id == id else { return }
             if transaction.disablesAnimations { prepareNonAnimatedDismiss?() }
             dismiss(in: transaction)
+        }
+    }
+}
+
+/// The spring and its completion must agree on whether the source will be revealed.
+enum RoomPlayerSwipeTarget {
+    case rebound, exitFullscreen, dismiss
+
+    init(travel: CGFloat, velocity: CGFloat, width: CGFloat, exitsFullscreen: Bool) {
+        guard travel > width * 0.5 || velocity > 800 else {
+            self = .rebound
+            return
+        }
+        self = exitsFullscreen ? .exitFullscreen : .dismiss
+    }
+
+    func finish(afterPreview: Bool, dismissRoom: RoomPlayerSwipeAction?, onReturn: () -> Void) {
+        guard self != .rebound else { return }
+        if self == .dismiss, let dismissRoom {
+            dismissRoom(afterPreview: afterPreview)
+        } else {
+            onReturn()
         }
     }
 }

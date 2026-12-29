@@ -588,6 +588,8 @@ private struct RoomPlayerCoverPresenter: UIViewControllerRepresentable {
     final class PlayerHost: UIHostingController<RoomPlayerCoverRoot> {
         private var didClose: (() -> Void)?
 
+        override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
         init(rootView: RoomPlayerCoverRoot, didClose: @escaping () -> Void) {
             self.didClose = didClose
             super.init(rootView: rootView)
