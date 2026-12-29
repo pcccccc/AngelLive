@@ -3,6 +3,26 @@ import Foundation
 
 /// Pure layout and presentation rules shared by iOS and macOS player chrome.
 public enum PlayerChromeLayoutGeometry {
+    /// Messages grow down from the header until the last row reaches the safe bottom edge.
+    public struct LiveChatViewport: Equatable, Sendable {
+        private static let initialTopInset: CGFloat = 12
+        public let topInset: CGFloat
+        public let bottomInset: CGFloat
+        public let latestOffset: CGFloat
+
+        public init(height: CGFloat, rowsHeight: CGFloat, edgeInset: CGFloat, safeBottom: CGFloat) {
+            bottomInset = safeBottom + edgeInset
+            let bottomOffset = rowsHeight + bottomInset - height
+            // Restore the history inset only once the first row has already scrolled past it.
+            topInset = rowsHeight > 0 && bottomOffset < -edgeInset ? Self.initialTopInset : edgeInset
+            latestOffset = max(-topInset, bottomOffset)
+        }
+
+        public func isNearLatest(offset: CGFloat) -> Bool {
+            offset >= latestOffset - 80
+        }
+    }
+
     public struct ShortDramaPanelMetrics: Equatable, Sendable {
         public static let contentInset: CGFloat = 20
         public static let drawerVerticalInset: CGFloat = 18

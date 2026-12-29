@@ -250,10 +250,14 @@ struct RoomContentPresentationTests {
     @Test("Demo arguments are explicit and cannot be combined with an existing history run")
     func launchIsolation() throws {
         #expect(try UITestLaunchConfiguration.current(arguments: ["App"]) == nil)
-        #expect(PosterDemoPage.allCases.map(\.rawValue) == [
+        var pages = [
             "list", "dramaList", "detail", "player", "favorite", "home", "singleHome", "search", "vodSearch", "history",
             "favorite-pushed", "favorite-root-tab"
-        ])
+        ]
+        #if os(iOS)
+        pages.append("portrait-live-chat")
+        #endif
+        #expect(PosterDemoPage.allCases.map(\.rawValue) == pages)
         for page in PosterDemoPage.allCases {
             let arguments = ["App", "-AngelLivePosterDemo", page.rawValue]
             let config = try #require(try UITestLaunchConfiguration.current(arguments: arguments))
@@ -267,6 +271,19 @@ struct RoomContentPresentationTests {
             }
         }
         #expect(PosterDemoPage.localArtwork(for: URL(string: "https://posters.example.invalid/series.jpg")!) == nil)
+    }
+
+    @Test("聊天演示在隔离的直播房间使用本地媒体并保留直播交互")
+    func chatDemoPlayback() throws {
+        let room = PosterDemoSource.chatRoom
+        let sample = URL.temporaryDirectory.appendingPathComponent("sample.mp4")
+        let lines = PosterDemoPage.chatPlayback(sample: sample)
+        let quality = try #require(lines.first?.qualitys.first)
+        #expect(quality.liveType == room.liveType && quality.roomId == room.roomId)
+        #expect(room.contentCategory == .live && room.liveState == LiveState.live.rawValue)
+        #expect(RoomPlaybackResolver.playableURL(for: quality) == sample)
+        #expect(RoomPlaybackResolver.resolvePlan(selectedQuality: quality).isLive)
+        #expect(!RoomPlaybackResolver.shouldRefreshPlaybackOnSelection(quality, currentPlayURL: nil))
     }
 
     @Test("推入和标签根页收藏演示共用 37 个独立在播成员和两个占位标题")

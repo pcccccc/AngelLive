@@ -235,19 +235,21 @@ extension LiveDetailPlayerView {
                 if showInfoPanel {
                     if showsSidePanel {
                         // iPad 横屏：右侧面板
-                        informationArea
+                        informationArea()
                         .frame(width: 400)
                         .frame(maxHeight: .infinity, alignment: .topLeading)
                         .offset(x: geometry.size.width - 400, y: 0)
                     } else {
-                        // 竖屏：底部面板
-                        informationArea
-                        .frame(maxWidth: .infinity)
-                        .frame(height: max(0, geometry.size.height - playerHeight))
-                        .offset(x: 0, y: playerHeight)
-                        .transition(expandsEntryDetails ? entryInformationTransition : .identity)
-                        .allowsHitTesting(!expandsEntryDetails)
-                        .accessibilityHidden(expandsEntryDetails)
+                        // Only the chat scrolls under the home indicator. Keep the player and
+                        // inline room switcher in the original safe-area coordinate space.
+                        let chatBottom = viewModel.showsInlineRoomSwitcher ? 0 : geometry.safeAreaInsets.bottom
+                        informationArea(chatBottomInset: chatBottom)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .padding(.top, playerHeight)
+                            .ignoresSafeArea(.container, edges: chatBottom > 0 ? .bottom : [])
+                            .transition(expandsEntryDetails ? entryInformationTransition : .identity)
+                            .allowsHitTesting(!expandsEntryDetails)
+                            .accessibilityHidden(expandsEntryDetails)
                     }
                 }
             }
@@ -422,7 +424,7 @@ extension LiveDetailPlayerView {
                 .environment(viewModel)
                 .frame(maxWidth: .infinity)
 
-            informationArea
+            informationArea()
                 .frame(width: 400)
         }
     }
@@ -441,7 +443,7 @@ extension LiveDetailPlayerView {
                 .environment(viewModel)
                 .frame(maxWidth: .infinity)
 
-            informationArea
+            informationArea()
         }
     }
 }
