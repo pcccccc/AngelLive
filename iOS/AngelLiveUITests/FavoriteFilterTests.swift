@@ -17,6 +17,7 @@ final class FavoriteFilterTests: XCTestCase {
         let cancel = app.buttons["favorite.filter.cancel"]
         let noMatches = app.staticTexts["未找到相关主播"]
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        XCTAssertEqual(filter.label, "搜索收藏")
         XCTAssertFalse(app.searchFields.firstMatch.exists)
         XCTAssertFalse(field.exists)
         app.swipeUp()

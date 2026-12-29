@@ -194,7 +194,7 @@ struct RoomContentPresentationTests {
         }
     }
 
-    @Test("收藏根页的筛选放入右上工具组，推入页即使继承标签上下文也保留底部搜索")
+    @Test("收藏根页的搜索按钮位于右上工具组，推入页即使继承标签上下文也保留底部搜索")
     func favoriteSearchOwnership() {
         #expect(FavoriteSearchPresentation(inTabView: true, pushed: false) == .trailingGroupFilter)
         #expect(FavoriteSearchPresentation(inTabView: true, pushed: true) == .bottomBarField)
@@ -212,7 +212,7 @@ struct RoomContentPresentationTests {
         #expect(!FavoriteSearchPresentation.bottomBarField.highlightsFilter(isPresented: true, text: "直播"))
     }
 
-    @Test("根页默认无输入框，点击筛选后进入编辑，清空仍可继续输入，取消还原初始状态")
+    @Test("根页默认无输入框，点击“搜索收藏”后进入编辑，清空仍可继续输入，取消还原初始状态")
     func favoriteFilterEditing() {
         var input = FavoriteSearchInput()
         #expect(!input.isEditing)

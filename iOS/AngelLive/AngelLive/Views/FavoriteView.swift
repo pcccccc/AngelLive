@@ -86,11 +86,11 @@ struct FavoriteView: View {
                     Button {
                         searchInput.toggleEditing()
                     } label: {
-                        Image(systemName: "line.3.horizontal.decrease")
+                        Image(systemName: "magnifyingglass")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(active ? Color.accentColor : .primary)
                     }
-                    .accessibilityLabel("筛选收藏")
+                    .accessibilityLabel("搜索收藏")
                     .accessibilityAddTraits(active ? .isSelected : [])
                     .accessibilityIdentifier("favorite.toolbar.filter")
                 }
