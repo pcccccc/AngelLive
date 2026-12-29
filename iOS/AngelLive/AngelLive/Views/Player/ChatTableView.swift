@@ -130,7 +130,7 @@ struct ChatTableView: UIViewRepresentable {
         }
 
         private func viewport(in tableView: UITableView) -> PlayerChromeLayoutGeometry.LiveChatViewport {
-            // The cell contributes the other half of the gap at each edge.
+            // The cell contributes the other half of the bottom gap.
             .init(height: tableView.bounds.height, rowsHeight: tableView.chatRowsHeight,
                   edgeInset: AppConstants.Spacing.xs, safeBottom: safeBottom)
         }
@@ -146,6 +146,10 @@ struct ChatTableView: UIViewRepresentable {
             // the next row would move the last message up by the entire visible fragment.
             let distance = layout.latestOffset - tableView.bounds.minY
             guard abs(distance) >= 0.5 else { return }
+            if layout.latestOffset == -layout.topInset {
+                tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
+                return
+            }
             isScrollingToLatest = animated && distance > 0
             tableView.scrollToRow(at: IndexPath(row: messages.count - 1, section: 0),
                                   at: .bottom, animated: isScrollingToLatest)
