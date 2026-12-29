@@ -282,6 +282,7 @@ struct PluginManagementView: View {
             }
         }
         .refreshable {
+            guard !pullRefreshBridge.isRefreshing else { return }
             pullRefreshBridge.beginRefreshing()
             defer {
                 pullRefreshBridge.endRefreshing()

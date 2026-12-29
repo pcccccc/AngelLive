@@ -31,7 +31,6 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
     private var appliedRefreshInset: CGFloat = 0
     private var lastContentTravel: CGFloat = 0
     private var lastExposedSlot: CGFloat = 0
-    private var lastContentOffsetY: CGFloat = 0
     private var lastMetricsTimestamp: CFTimeInterval = 0
 
     private var lastReportedRefreshing = false
@@ -46,19 +45,11 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
     private var isAwaitingRefreshControlEnd = false
     private var lastControlRefreshing = false
 
-    /// iOS 26/27 SwiftUI `List`（`.large` 大标题 + `.searchable`）收起零过冲保护状态。
-    private var retractTopAnchorY: CGFloat?
-    private var retractStartOffsetY: CGFloat?
-    private var retractStartTime: CFTimeInterval = 0
-    private var retractGuardUntil: CFTimeInterval = 0
-    private var didDriveSmoothRetract = false
+    private var nativeRetraction = AngelHaloNativeRetraction()
+    private var retractionTask: Task<Void, Never>?
     private var isClampingRetractOvershoot = false
 
     public let haloView = AngelHaloRefreshView()
-
-    private var nativeRetraction = AngelHaloNativeRetraction()
-    /// 全幅集合视图由系统收起槽位，仅限位。其他列表保留原有回弹策略。
-    public var usesNativeRetraction = false
 
     /// 供 `AngelHaloRefreshPacing.run(scrollViewIDProvider:)` 按滚动视图隔离手势与落位计时。
     public var pacingScrollViewID: ObjectIdentifier? {
@@ -89,7 +80,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
             guard oldValue != isActiveOnScreen else { return }
             haloView.isActiveOnScreen = isActiveOnScreen
             if !isActiveOnScreen {
-                nativeRetraction = .init()
+                clearRetraction()
                 pullGesture = .init()
                 setRegisteredActiveDrag(false)
                 wasDragging = false
@@ -136,6 +127,9 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
             self.scrollView = scrollView
             let svID = ObjectIdentifier(scrollView)
             scrollViewID = svID
+            AngelHaloDragCoordinator.shared.observeTouch(for: svID) { [weak self] in
+                self?.isTouching == true
+            }
             originalTint = control.tintColor
             originalZPosition = control.layer.zPosition
             control.tintColor = .clear
@@ -154,7 +148,6 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
                 nonRefreshingExtraInset = scrollView.adjustedContentInset.top - scrollView.safeAreaInsets.top
             }
             lastControlRefreshing = control.isRefreshing
-            lastContentOffsetY = scrollView.contentOffset.y
 
             haloView.translatesAutoresizingMaskIntoConstraints = false
             haloView.clipsToBounds = false
@@ -204,7 +197,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
 
     /// 同步外部刷新态（如 `.refreshable` 或 `UIRefreshControl` 开始/结束刷新）。
     public func update(isRefreshing: Bool, hasNewlyLiveRooms: Bool? = nil) {
-        if isRefreshing { nativeRetraction = .init() }
+        if isRefreshing { clearRetraction() }
         isExternalRefreshing = isRefreshing
         let controlRefreshing = refreshControl?.isRefreshing == true
         if !isRefreshing && !controlRefreshing && !isPendingProgrammaticTrigger {
@@ -277,13 +270,53 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
 
     /// 在调用 endRefreshing() 的同一主线程事务中，先保存不含刷新槽的静止顶位。
     public func prepareForNativeRetraction() {
-        guard usesNativeRetraction, isActiveOnScreen, let scrollView, refreshControl?.isRefreshing == true else { return }
+        clearRetraction()
+        guard isActiveOnScreen, let scrollView, refreshControl?.isRefreshing == true else { return }
+        let adjusted = scrollView.adjustedContentInset.top
+        let resting = appliedRefreshInset > 0.5 ? max(0, adjusted - appliedRefreshInset) : lastNonRefreshingTopInset
         nativeRetraction.begin(
-            restingTopInset: lastNonRefreshingTopInset, adjustedTopInset: scrollView.adjustedContentInset.top,
+            restingTopInset: resting, adjustedTopInset: adjusted,
             offsetY: scrollView.contentOffset.y, size: scrollView.bounds.size,
-            isInteracting: scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating,
+            isInteracting: isTouching,
             now: CACurrentMediaTime()
         )
+        guard nativeRetraction.isActive else { return }
+
+        // endRefreshing() 可能只撤掉 inset，没有滚动或后续 KVO。给系统动画优先权，
+        // 仅在它停下后接续未走完的距离，绝不先写回旧的拉出位置。
+        retractionTask = Task { @MainActor [weak self] in
+            let deadline = ContinuousClock.now.advanced(by: .seconds(AngelHaloPhysicsState.retractionWindow))
+            repeat {
+                if #available(iOS 17.4, *) {
+                    try? await Task.sleep(for: .milliseconds(16))
+                } else {
+                    // 旧系统无法查询滚动动画，等原生收起窗口结束再检查。
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                }
+                guard !Task.isCancelled, let self, self.nativeRetraction.isActive,
+                      let view = self.scrollView, let control = self.refreshControl else { return }
+                if self.isTouching {
+                    self.clearRetraction()
+                    return
+                }
+                if control.isRefreshing { continue }
+                let animating: Bool
+                if #available(iOS 17.4, *) {
+                    animating = view.isScrollAnimating
+                } else {
+                    animating = false
+                }
+                if view.contentOffset.y >= -resting - 0.5 { return }
+                if let y = self.nativeRetraction.remainingTarget(
+                    offsetY: view.contentOffset.y, adjustedTopInset: view.adjustedContentInset.top,
+                    size: view.bounds.size, isInteracting: view.isDecelerating, isAnimating: animating
+                ) {
+                    view.setContentOffset(CGPoint(x: view.contentOffset.x, y: y),
+                                          animated: !UIAccessibility.isReduceMotionEnabled)
+                    return
+                }
+            } while ContinuousClock.now < deadline
+        }
     }
 
     /// 取消当前手势和反馈，保留绑定，避免切换分段后重装观察器。
@@ -297,8 +330,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         pullGesture = .init()
         wasDragging = false
         setRegisteredActiveDrag(false)
-        nativeRetraction = .init()
-        clearRetractGuard()
+        clearRetraction()
         haloView.reset()
     }
 
@@ -336,7 +368,6 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         appliedRefreshInset = 0
         lastContentTravel = 0
         lastExposedSlot = 0
-        lastContentOffsetY = 0
         lastMetricsTimestamp = 0
         lastReportedRefreshing = false
         lastControlRefreshing = false
@@ -347,8 +378,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         didProgrammaticallyTrigger = false
         isPendingProgrammaticTrigger = false
         isAwaitingRefreshControlEnd = false
-        nativeRetraction = .init()
-        clearRetractGuard()
+        clearRetraction()
     }
 
     // MARK: - Private 120Hz Sync
@@ -385,12 +415,16 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         }
     }
 
-    private func clearRetractGuard() {
-        retractTopAnchorY = nil
-        retractStartOffsetY = nil
-        retractStartTime = 0
-        retractGuardUntil = 0
-        didDriveSmoothRetract = false
+    private var isTouching: Bool {
+        guard isActiveOnScreen, let scrollView else { return false }
+        let pan = scrollView.panGestureRecognizer.state
+        return scrollView.isTracking || scrollView.isDragging || pan == .began || pan == .changed
+    }
+
+    private func clearRetraction() {
+        retractionTask?.cancel()
+        retractionTask = nil
+        nativeRetraction = .init()
     }
 
     private func currentBaselineTopInset(for scrollView: UIScrollView, controlIsRefreshing: Bool) -> CGFloat {
@@ -502,7 +536,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         if nativeRetraction.isActive, !isClampingRetractOvershoot,
            let target = nativeRetraction.correction(
                offsetY: scrollView.contentOffset.y, size: scrollView.bounds.size,
-               isInteracting: scrollView.isTracking || scrollView.isDragging || panState == .began,
+               isInteracting: isTouching,
                now: CACurrentMediaTime()
            ) {
             isClampingRetractOvershoot = true
@@ -541,13 +575,11 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         // 普通滚动只记录刷新前的基准。跳过子视图遍历、坐标转换、约束与渲染工作。
         if phase == .idle, pullDistance <= AngelHaloPhysicsState.deadzone,
            !controlIsRefreshing, !lastControlRefreshing, !isExternalRefreshing, !isPendingProgrammaticTrigger,
-           !lastReportedRefreshing, !hasActiveRefreshSession, !isAwaitingRefreshControlEnd,
-           retractTopAnchorY == nil {
+           !lastReportedRefreshing, !hasActiveRefreshSession, !isAwaitingRefreshControlEnd {
             wasDragging = false
             if exposedSlot <= 4 { didProgrammaticallyTrigger = false }
             lastMetricsTimestamp = 0
             lastContentTravel = 0
-            lastContentOffsetY = scrollView.contentOffset.y
             return
         }
         applyZPosition(to: control)
@@ -561,11 +593,9 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
             ? (1.0 / 60.0)
             : min(max(now - lastMetricsTimestamp, 0.002), 0.1)
         let verticalVelocity = (contentTravel - lastContentTravel) / CGFloat(dt)
-        let contentOffsetDeltaY = scrollView.contentOffset.y - lastContentOffsetY
         lastMetricsTimestamp = now
         lastContentTravel = contentTravel
         lastExposedSlot = exposedSlot
-        lastContentOffsetY = scrollView.contentOffset.y
 
         if let svID = scrollViewID {
             AngelHaloDragCoordinator.shared.updateExposure(
@@ -583,72 +613,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
             baselineTop: baselineTop
         )
 
-        // MARK: Retract Overshoot Guard（收起零过冲 + 主动上滑立即放行）
-        let controlJustEnded = lastControlRefreshing && !controlIsRefreshing
         lastControlRefreshing = controlIsRefreshing
-
-        let panVelocityY = Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y)
-        let shouldReleaseGuard = AngelHaloPhysicsState.shouldReleaseRetractGuard(
-            isDragging: isDragging,
-            isDecelerating: scrollView.isDecelerating,
-            panVelocityY: panVelocityY,
-            contentOffsetDeltaY: Double(contentOffsetDeltaY),
-            usesNativeRetraction: usesNativeRetraction
-        )
-
-        if shouldReleaseGuard {
-            clearRetractGuard()
-        } else if controlJustEnded {
-            // 仅在顶部静息附近（exposedSlot >= 14pt）结束刷新时启用顶锚保护；
-            // 若用户已滚离顶部，绝不设置 retractTopAnchorY，保持阅读位置纹丝不动。
-            let restingOffsetY = -scrollView.adjustedContentInset.top
-            if scrollView.contentOffset.y <= restingOffsetY + 2.0
-                && Double(exposedSlot) >= AngelHaloPhysicsState.silentCompletionSlotThreshold {
-                retractTopAnchorY = restingOffsetY
-                retractStartOffsetY = scrollView.contentOffset.y
-                retractStartTime = now
-                retractGuardUntil = now + AngelHaloPhysicsState.retractionWindow
-                didDriveSmoothRetract = false
-            }
-        }
-
-        if !shouldReleaseGuard,
-           !controlIsRefreshing,
-           !isClampingRetractOvershoot,
-           let anchorY = retractTopAnchorY,
-           now < retractGuardUntil {
-            let currentY = scrollView.contentOffset.y
-            let jumpedAbruptly: Bool = {
-                guard !didDriveSmoothRetract,
-                      let startY = retractStartOffsetY,
-                      (now - retractStartTime) < 0.08,
-                      anchorY - startY > 20.0 else { return false }
-                return currentY - startY > 25.0 && currentY >= anchorY - 4.0
-            }()
-
-            if jumpedAbruptly, let startY = retractStartOffsetY {
-                didDriveSmoothRetract = true
-                isClampingRetractOvershoot = true
-                scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: startY), animated: false)
-                isClampingRetractOvershoot = false
-                UIView.animate(
-                    withDuration: 0.32,
-                    delay: 0,
-                    usingSpringWithDamping: 1.0,
-                    initialSpringVelocity: 0,
-                    options: [.allowUserInteraction, .beginFromCurrentState]
-                ) { [weak scrollView] in
-                    guard let scrollView, !scrollView.isDragging, !scrollView.isDecelerating else { return }
-                    scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: anchorY)
-                }
-            } else if currentY > anchorY + 0.25 {
-                isClampingRetractOvershoot = true
-                scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: anchorY), animated: false)
-                isClampingRetractOvershoot = false
-            }
-        } else if now >= retractGuardUntil {
-            clearRetractGuard()
-        }
 
         // MARK: Refresh / Settling / Completing Lifecycle
         if !controlIsRefreshing && !isExternalRefreshing && !isPendingProgrammaticTrigger {
@@ -663,7 +628,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         // 1. 若正处于 .completing（含 0.48..0.80s 尾韵随收窗口），继续同步 exposedSlot 驱动平滑消散，绝不提前 return。
         if haloView.physics.phase == .completing {
             wasDragging = isDragging
-            if usesNativeRetraction, !controlIsRefreshing,
+            if !controlIsRefreshing,
                Double(exposedSlot) <= AngelHaloPhysicsState.pauseDisplayLinkSlotThreshold {
                 haloView.reset()
                 return

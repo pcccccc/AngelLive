@@ -169,7 +169,6 @@ class FavoriteListViewController: UIViewController {
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        haloDecoration.usesNativeRetraction = true
         haloDecoration.themeAccentProvider = { AngelHaloThemeAccent.current() }
         haloDecoration.hasNewlyLiveProvider = { [weak self] in
             self?.viewModel.hasNewlyLiveRoomsFromLastRefresh ?? false

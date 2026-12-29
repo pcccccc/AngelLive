@@ -479,7 +479,7 @@ public struct AngelHaloPullGesture: Sendable {
     }
 }
 
-/// 原生收起只限制向上越过顶位的帧。大标题折叠会反过来缩小 inset，因此顶位必须在收起前确定。
+/// 大标题折叠会反过来缩小 inset，向上限位必须在收起前确定。
 public struct AngelHaloNativeRetraction: Sendable {
     private var limit: (offsetY: CGFloat, size: CGSize, deadline: TimeInterval)?
     public var isActive: Bool { limit != nil }
@@ -502,6 +502,14 @@ public struct AngelHaloNativeRetraction: Sendable {
             return nil
         }
         return offsetY > limit.offsetY ? limit.offsetY : nil
+    }
+
+    /// UIKit 停止滚动后才检查剩余的下拉距离。刷新槽还没撤掉、内容已经滚走时都不写偏移。
+    public func remainingTarget(offsetY: CGFloat, adjustedTopInset: CGFloat, size: CGSize,
+                                isInteracting: Bool, isAnimating: Bool) -> CGFloat? {
+        guard let limit, size == limit.size, !isInteracting, !isAnimating,
+              -adjustedTopInset >= limit.offsetY - 0.5, offsetY < limit.offsetY - 0.5 else { return nil }
+        return limit.offsetY
     }
 }
 
@@ -1422,6 +1430,7 @@ public final class AngelHaloDragCoordinator {
 
     private struct ScrollViewRecord {
         var isDragging: Bool = false
+        var touchInProgress: (@MainActor () -> Bool)?
         var lastDragEndedAt: ContinuousClock.Instant?
         var isSettling: Bool = false
         var activeToken: UInt64 = 0
@@ -1435,6 +1444,11 @@ public final class AngelHaloDragCoordinator {
     private var nextToken: UInt64 = 1
 
     private init() {}
+
+    /// pan 已经结束时 UIScrollView 可能还在跟踪触摸，且松手不一定再产生偏移通知。
+    func observeTouch(for scrollViewID: ObjectIdentifier, _ isTouching: @escaping @MainActor () -> Bool) {
+        records[scrollViewID, default: ScrollViewRecord()].touchInProgress = isTouching
+    }
 
     public func beginDrag(for scrollViewID: ObjectIdentifier) {
         var rec = records[scrollViewID] ?? ScrollViewRecord()
@@ -1501,7 +1515,8 @@ public final class AngelHaloDragCoordinator {
     }
 
     public func isDragging(for scrollViewID: ObjectIdentifier) -> Bool {
-        records[scrollViewID]?.isDragging ?? false
+        guard let record = records[scrollViewID], record.isActiveOnScreen else { return false }
+        return record.touchInProgress?() ?? record.isDragging
     }
 
     public func isSettling(for scrollViewID: ObjectIdentifier) -> Bool {
@@ -1525,14 +1540,10 @@ public final class AngelHaloDragCoordinator {
         return !rec.isActiveOnScreen || rec.exposedSlot < AngelHaloPhysicsState.silentCompletionSlotThreshold
     }
 
-    public func waitUntilReleased(
-        for scrollViewID: ObjectIdentifier,
-        timeout: Duration = .seconds(4)
-    ) async {
-        guard isDragging(for: scrollViewID) else { return }
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while isDragging(for: scrollViewID) && clock.now < deadline && !Task.isCancelled {
+    public func waitUntilReleased(for scrollViewID: ObjectIdentifier, timeout: Duration? = nil) async {
+        let deadline = timeout.map { ContinuousClock.now.advanced(by: $0) }
+        while isDragging(for: scrollViewID) && !Task.isCancelled {
+            if let deadline, ContinuousClock.now >= deadline { return }
             try? await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -1580,8 +1591,13 @@ public enum AngelHaloRefreshPacing {
             let coordinator = AngelHaloDragCoordinator.shared
             let svID = scrollViewIDProvider?()
 
-            if let svID {
+            if let svID, coordinator.isDragging(for: svID) {
+                // 请求已经完成。松手直接交还原生收起，不再从松手时重新等待一轮悬停。
                 await coordinator.waitUntilReleased(for: svID)
+                onWillComplete?(outcome)
+                return
+            }
+            if let svID {
                 await coordinator.waitUntilSettled(for: svID)
             }
 
@@ -1632,10 +1648,10 @@ public enum AngelHaloRefreshPacing {
                         }
                     }
                 }
-                // 边界 3：完成释放槽位瞬间若用户手指正按住屏幕，等待松手再归位，不抢夺 contentOffset。
-                if let svID, coordinator.isDragging(for: svID) {
-                    await coordinator.waitUntilReleased(for: svID)
-                }
+            }
+            // 包含静默完成和刷新期间才附着的列表。以当前绑定为准。
+            if let current = scrollViewIDProvider?() {
+                await coordinator.waitUntilReleased(for: current)
             }
         }
         await work.value

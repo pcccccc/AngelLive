@@ -47,6 +47,7 @@ final class AngelHaloRefreshBridge {
     }
 
     func endRefreshing() {
+        probe?.prepareForNativeRetraction()
         isCompleting = false
         isRefreshing = false
         probe?.syncFromBridge(self)
@@ -98,6 +99,10 @@ final class AngelHaloRefreshProbeView: UIView {
 
     var pacingScrollViewID: ObjectIdentifier? {
         decoration.pacingScrollViewID
+    }
+
+    func prepareForNativeRetraction() {
+        decoration.prepareForNativeRetraction()
     }
 
     func syncFromBridge(_ bridge: AngelHaloRefreshBridge) {
@@ -152,7 +157,13 @@ final class AngelHaloRefreshProbeView: UIView {
             return
         }
         decoration.isActiveOnScreen = true
-        reconcile()
+        // updateUIView 可先于首次入窗。此时 reconcile 已解绑探针，需从桥接器补回当前轮状态。
+        if let bridge {
+            bridge.probe = self
+            syncFromBridge(bridge)
+        } else {
+            reconcile()
+        }
         attachmentTask?.cancel()
         attachmentTask = Task { @MainActor [weak self] in
             for delay in [0, 50, 150] {
@@ -207,6 +218,7 @@ final class AngelHaloRefreshProbeView: UIView {
     }
 
     func detach() {
+        lastCompleting = false
         attachmentTask?.cancel()
         attachmentTask = nil
         refreshControlObservation = nil
