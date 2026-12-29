@@ -16,7 +16,7 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
     let onCommit: (Double) -> Void
     let showsCompactTrack: Bool
     let visualBaselineOffset: CGFloat
-    let rail: CGRect?
+    let rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout?
     let showsScrubFeedback: Bool
     let onCancel: () -> Void
 
@@ -30,7 +30,7 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
         onCommit: @escaping (Double) -> Void,
         showsCompactTrack: Bool,
         visualBaselineOffset: CGFloat = 0,
-        rail: CGRect? = nil,
+        rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout? = nil,
         showsScrubFeedback: Bool = false,
         onCancel: @escaping () -> Void = {}
     ) {
@@ -158,7 +158,7 @@ final class ShortDramaAccessibleSlider: UIControl {
     }
     private var showsScrubFeedback = false
     private var showsThumb: Bool { isEditing || showsScrubFeedback }
-    private var rail: CGRect?
+    private var rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout?
     private var minimumValue = 0.0
     private var maximumValue = 1.0
     private var value = 0.0
@@ -174,10 +174,11 @@ final class ShortDramaAccessibleSlider: UIControl {
     }
 
     private var trackRect: CGRect {
-        CGRect(
-            x: rail?.minX ?? bounds.minX,
+        let frame = rail?.displayedRail(isEditing: isEditing, showsScrubFeedback: showsScrubFeedback) ?? bounds
+        return CGRect(
+            x: frame.minX,
             y: bounds.midY + visualBaselineOffset - trackThickness / 2,
-            width: rail?.width ?? bounds.width,
+            width: frame.width,
             height: trackThickness
         )
     }
@@ -196,10 +197,10 @@ final class ShortDramaAccessibleSlider: UIControl {
         _ range: ClosedRange<Double>,
         showsCompactTrack: Bool,
         visualBaselineOffset: CGFloat,
-        rail: CGRect?,
+        rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout?,
         showsScrubFeedback: Bool
     ) {
-        // Revealing the controls animates the compact rail inward. Keep the same mapping until touch-up.
+        // Keep the touch-down mapping as the labels leave the layout. Drawing uses the active rail.
         let rail = isEditing ? self.rail : rail
         guard minimumValue != range.lowerBound || maximumValue != range.upperBound
             || self.showsCompactTrack != showsCompactTrack
@@ -243,7 +244,7 @@ final class ShortDramaAccessibleSlider: UIControl {
         guard let context = UIGraphicsGetCurrentContext() else { return }
 
         let track = trackRect
-        let cornerRadius = showsCompactTrack ? 0 : track.height / 2
+        let cornerRadius = showsCompactTrack && !showsThumb ? 0 : track.height / 2
         let showsEnabledColors = isEnabled || showsCompactTrack || showsThumb
         let inactiveAlpha: CGFloat = showsEnabledColors ? 0.38 : 0.18
         context.setFillColor(UIColor.white.withAlphaComponent(inactiveAlpha).cgColor)
@@ -365,7 +366,8 @@ final class ShortDramaAccessibleSlider: UIControl {
 
     private func updateValue(at point: CGPoint) {
         // The time labels on either side of the rail map to the corresponding endpoint.
-        let nextValue = ShortDramaScrub.trackTime(at: point.x, rail: trackRect, range: minimumValue...maximumValue)
+        let nextValue = ShortDramaScrub.trackTime(at: point.x, rail: rail?.touchRail ?? trackRect,
+                                                 range: minimumValue...maximumValue)
         setProgressValue(nextValue, notify: true)
     }
 

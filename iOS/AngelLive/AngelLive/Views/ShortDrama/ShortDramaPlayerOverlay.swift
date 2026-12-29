@@ -90,19 +90,10 @@ extension ShortDramaPlayerView {
             .animation(PlayerChrome.visibilityAnimation(!isScrubbing, reduceMotion: reduceMotion), value: isScrubbing)
             .zIndex(2)
 
-            ZStack {
-                if isScrubbing {
-                    ShortDramaSeekReadout(timeline: timeline, isHorizontalVideo: isHorizontalVideo)
-                        .transition(.opacity)
-                }
+            if !landscape {
+                seekReadout(landscape: false)
+                    .padding(.top, PlayerChrome.inset + PlayerChrome.controlSize)
             }
-            .offset(y: centerOffset)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .animation(
-                PlayerChrome.visibilityAnimation(isScrubbing, reduceMotion: reduceMotion),
-                value: isScrubbing
-            )
 
             if !isLocked, let boundaryMessage {
                 Text(boundaryMessage)
@@ -117,6 +108,20 @@ extension ShortDramaPlayerView {
             }
         }
         .frame(width: size.width, height: size.height)
+    }
+
+    private func seekReadout(landscape: Bool) -> some View {
+        ZStack {
+            if isScrubbing {
+                ShortDramaSeekReadout(timeline: timeline, isHorizontalVideo: isHorizontalVideo)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .padding(.bottom, PlayerChromeLayoutGeometry.ShortDramaScrubLayout.readoutBottomPadding(landscape: landscape))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(PlayerChrome.visibilityAnimation(isScrubbing, reduceMotion: reduceMotion), value: isScrubbing)
     }
 
     func topControls(metrics: ShortDramaPanelMetrics, centersBackSymbol: Bool = false) -> some View {
@@ -198,6 +203,11 @@ extension ShortDramaPlayerView {
                         regularControls(landscapeTopBar(metrics: metrics, titleWidth: titleWidth))
                             .excludingPlayerPan(.top)
                         Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity)
+                            .overlay {
+                                seekReadout(landscape: true)
+                                    .padding(.top, LandscapePlayerLayout.progressGap)
+                            }
                         VStack(spacing: 0) {
                             progressControl(landscapeInsets: chromeInsets)
                             regularControls(

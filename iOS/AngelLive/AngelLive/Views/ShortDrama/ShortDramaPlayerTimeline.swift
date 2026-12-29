@@ -161,7 +161,7 @@ struct ShortDramaSeekReadout: View {
 
     var body: some View {
         PlayerSeekReadout(time: timeline.scrub.displayTime, duration: timeline.clock.duration,
-                                preview: timeline.preview.state, isHorizontalVideo: isHorizontalVideo)
+                          preview: timeline.preview.state, isHorizontalVideo: isHorizontalVideo, isShortDrama: true)
     }
 }
 
@@ -200,46 +200,24 @@ private struct ShortDramaProgressControl: View {
             ? PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics.progressBaselineOffset
             : 0
         let insets = portraitGeometry?.safeAreaInsets ?? landscapeInsets
-        let track = Color.clear.anchorPreference(key: TrackBounds.self, value: .bounds) { $0 }
+        let edge = landscape ? 0 : portraitEdgeInset
         let interactive = showsProgress && canInteractWithProgress
 
-        Group {
-            if let geometry = portraitGeometry {
-                let safeArea = geometry.safeAreaInsets
-                let fullSize = CGSize(
-                    width: geometry.size.width + safeArea.leading + safeArea.trailing,
-                    height: ShortDramaProgressSlider.hitHeight
-                )
-                PortraitProgressLayout(
-                    size: fullSize,
-                    safeArea: safeArea,
-                    edgeInset: portraitEdgeInset,
-                    controlsVisibility: controlsVisible ? 1 : 0
-                ) {
-                    progressTime(timeline.clock.elapsed)
-                        .opacity(controlsVisible ? 1 : 0)
-                    track
-                    progressTime(timeline.clock.duration)
-                        .opacity(controlsVisible ? 1 : 0)
+        // Only the resting row needs label slots. Keep one stable full-width UIKit control
+        // mounted while switching between that row and the shared scrub presentation.
+        Color.clear
+            .frame(height: ShortDramaProgressSlider.hitHeight)
+            .overlay {
+                if !isScrubbing {
+                    restingRow(insets: insets, baselineOffset: landscapeBaselineOffset)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    progressTime(timeline.clock.elapsed)
-                        .offset(x: -0.5, y: landscapeBaselineOffset)
-                    track
-                    progressTime(timeline.clock.duration)
-                        .offset(x: 1.0, y: landscapeBaselineOffset)
-                }
-                .padding(.leading, insets.leading)
-                .padding(.trailing, insets.trailing)
             }
-        }
-        .frame(height: ShortDramaProgressSlider.hitHeight)
-        // One full-width control owns the time labels, rail and outer margins. Draw and map
-        // touches against the original rail measured in that control's coordinate space.
-        .overlayPreferenceValue(TrackBounds.self) { anchor in
-            GeometryReader { geometry in
-                if let anchor {
+            .overlayPreferenceValue(TrackBounds.self) { anchor in
+                GeometryReader { geometry in
+                    let rail = PlayerChromeLayoutGeometry.ShortDramaScrubLayout(
+                        size: geometry.size, leading: insets.leading + edge, trailing: insets.trailing + edge,
+                        restingRail: anchor.map { geometry[$0] }
+                    )
                     ShortDramaProgressSlider(
                         value: Binding(get: { displayedTime }, set: { timeline.scrub.updateScrub(to: $0) }),
                         range: 0...(timeline.clock.hasDuration ? timeline.seekDuration : 1),
@@ -250,21 +228,54 @@ private struct ShortDramaProgressControl: View {
                         onCommit: commitSeek,
                         showsCompactTrack: !controlsVisible && !landscape,
                         visualBaselineOffset: landscapeBaselineOffset,
-                        rail: geometry[anchor], showsScrubFeedback: isScrubbing,
+                        rail: rail, showsScrubFeedback: isScrubbing,
                         onCancel: cancelSeek
                     )
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 }
             }
-        }
-        .padding(.leading, -insets.leading)
-        .padding(.trailing, -insets.trailing)
-        .opacity(showsProgress ? 1 : 0)
-        .allowsHitTesting(interactive)
-        .accessibilityHidden(!interactive)
-        .animation(visibilityAnimation, value: showsProgressControls)
-        .onChange(of: timeline.scrub.previewTime) { _, value in
-            if let value { updatePreview(value) }
+            .padding(.leading, -insets.leading)
+            .padding(.trailing, -insets.trailing)
+            .opacity(showsProgress ? 1 : 0)
+            .allowsHitTesting(interactive)
+            .accessibilityHidden(!interactive)
+            .animation(visibilityAnimation, value: showsProgressControls)
+            .onChange(of: timeline.scrub.previewTime) { _, value in
+                if let value { updatePreview(value) }
+            }
+    }
+
+    @ViewBuilder
+    private func restingRow(insets: EdgeInsets, baselineOffset: CGFloat) -> some View {
+        let track = Color.clear.anchorPreference(key: TrackBounds.self, value: .bounds) { $0 }
+        if let geometry = portraitGeometry {
+            let safeArea = geometry.safeAreaInsets
+            let fullSize = CGSize(
+                width: geometry.size.width + safeArea.leading + safeArea.trailing,
+                height: ShortDramaProgressSlider.hitHeight
+            )
+            PortraitProgressLayout(
+                size: fullSize,
+                safeArea: safeArea,
+                edgeInset: portraitEdgeInset,
+                controlsVisibility: controlsVisible ? 1 : 0
+            ) {
+                progressTime(timeline.clock.elapsed)
+                    .opacity(controlsVisible ? 1 : 0)
+                track
+                progressTime(timeline.clock.duration)
+                    .opacity(controlsVisible ? 1 : 0)
+            }
+        } else {
+            HStack(spacing: 8) {
+                progressTime(timeline.clock.elapsed)
+                    .offset(x: -0.5, y: baselineOffset)
+                track
+                progressTime(timeline.clock.duration)
+                    .offset(x: 1.0, y: baselineOffset)
+            }
+            .padding(.leading, insets.leading)
+            .padding(.trailing, insets.trailing)
         }
     }
 
@@ -323,8 +334,6 @@ private struct ShortDramaProgressControl: View {
 
     private func progressTime(_ time: Double) -> some View {
         PlayerTimeLabel(time: time)
-            .opacity(isScrubbing ? 0 : 1)
-            .animation(PlayerChrome.visibilityAnimation(!isScrubbing, reduceMotion: reduceMotion), value: isScrubbing)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

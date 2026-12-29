@@ -315,6 +315,60 @@ struct PlayerChromeLayoutGeometryTests {
         #expect(legacyFaceID.physicalBottom == 34)
     }
 
+    @Test("底栏拖动和画面横滑共用底栏边距，收起与展开时间标签不改变激活轨道")
+    func shortDramaScrubRail() {
+        let size = CGSize(width: 440, height: 44)
+        let edge = PlayerChromeLayoutGeometry.shortDramaPortraitChromeInsets(
+            bottomCornerRadius: 62, safeAreaBottom: 34
+        ).horizontal
+        let labeled = CGRect(x: 65 + 2.0 / 3, y: 0, width: 308 + 2.0 / 3, height: 44)
+        let compact = CGRect(origin: .zero, size: size)
+        for resting in [compact, labeled, nil] {
+            let layout = PlayerChromeLayoutGeometry.ShortDramaScrubLayout(
+                size: size, leading: edge, trailing: edge, restingRail: resting
+            )
+            let drag = layout.displayedRail(isEditing: true, showsScrubFeedback: false)
+            let picture = layout.displayedRail(isEditing: false, showsScrubFeedback: true)
+            #expect(drag == picture)
+            #expect(layout.displayedRail(isEditing: true, showsScrubFeedback: true) == drag)
+            #expect(drag.minX == 22 && drag.maxX == 418)
+            #expect(drag.minX - 8 == 14 && drag.maxX + 8 == 426)
+            if let resting {
+                #expect(layout.displayedRail(isEditing: false, showsScrubFeedback: false) == resting)
+            }
+            let touch = layout.touchRail
+            #expect(touch.height == 44)
+            for x: CGFloat in [0, 12, 22] {
+                #expect(ShortDramaScrub.trackTime(at: x, rail: touch, range: 0...178) == 0)
+            }
+            for x: CGFloat in [418, 435, 440] {
+                #expect(ShortDramaScrub.trackTime(at: x, rail: touch, range: 0...178) == 178)
+            }
+            if resting == labeled {
+                #expect(abs(ShortDramaScrub.trackTime(at: 200, rail: touch, range: 0...178)
+                    - ShortDramaScrub.trackTime(at: 200, rail: labeled, range: 0...178)) < 0.0001)
+            }
+        }
+    }
+
+    @Test("横屏和窄窗口遵循实际边距，底栏全宽排除与轨道到预览的间距相互独立")
+    func shortDramaScrubSpacing() {
+        typealias Layout = PlayerChromeLayoutGeometry.ShortDramaScrubLayout
+        let row = CGRect(x: 0, y: 813, width: 440, height: 44)
+        #expect(row.midY - Layout.readoutBottomPadding(landscape: false) == 779)
+        for x: CGFloat in [0, 12, 200, 439] {
+            #expect(PlayerPanRouting.Exclusion.bottom.contains(CGPoint(x: x, y: row.minY - 24), frame: row))
+            #expect(PlayerPanRouting.Exclusion.bottom.contains(CGPoint(x: x, y: row.maxY + 80), frame: row))
+        }
+        for width: CGFloat in [368, 956] {
+            let layout = Layout(size: CGSize(width: width, height: 44), leading: 52, trailing: 20, restingRail: nil)
+            let active = layout.displayedRail(isEditing: false, showsScrubFeedback: true)
+            #expect(active.minX == 52 && active.maxX == width - 20)
+            let centerBelowSpacer = active.midY + PlayerChromeLayoutGeometry.ShortDramaLandscapeControlMetrics.progressBaselineOffset
+            #expect(centerBelowSpacer + Layout.readoutBottomPadding(landscape: true) == 56)
+        }
+    }
+
     @Test("Short-drama stage center offset removes top safe-area drop in portrait and balances both in landscape")
     func shortDramaStageCenterOffsetCalculation() {
         // Portrait Pro Max (safeTop 62, safeBottom 34): eliminates the +31pt downward drop.

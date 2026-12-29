@@ -193,8 +193,33 @@ public enum PlayerChromeLayoutGeometry {
         )
     }
 
-    /// Vertical center offset aligning safe-area-hosted stage overlays (center play button and
-    /// seek readout) with the full-viewport playback surface inside the short-drama stage.
+    /// The slider keeps its full hit area even when the time labels disappear.
+    public struct ShortDramaScrubLayout: Equatable, Sendable {
+        private let restingRail: CGRect
+        private let activeRail: CGRect
+
+        public init(size: CGSize, leading: CGFloat, trailing: CGFloat, restingRail: CGRect?) {
+            activeRail = CGRect(x: leading, y: 0, width: max(0, size.width - leading - trailing), height: size.height)
+            self.restingRail = restingRail ?? activeRail
+        }
+
+        public func displayedRail(isEditing: Bool, showsScrubFeedback: Bool) -> CGRect {
+            isEditing || showsScrubFeedback ? activeRail : restingRail
+        }
+
+        // Keep the labeled rail's original time mapping. On the compact rail the outer
+        // margins belong to the endpoints, so the thumb never needs to leave the inset.
+        public var touchRail: CGRect { restingRail.intersection(activeRail) }
+
+        public static func readoutBottomPadding(landscape: Bool) -> CGFloat {
+            // The portrait video ends at the rail center. The landscape spacer ends at the hit area's top.
+            let centerBelowSpacer = ShortDramaLandscapeControlMetrics.minTouchTarget / 2
+                + ShortDramaLandscapeControlMetrics.progressBaselineOffset
+            return 56 - (landscape ? centerBelowSpacer : 0)
+        }
+    }
+
+    /// Vertical center offset aligning the play button with the full-viewport playback surface.
     public static func shortDramaStageCenterOffset(
         isLandscape: Bool,
         safeTop: CGFloat,
