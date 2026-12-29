@@ -260,6 +260,7 @@ struct VerticalLiveControllerView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             railWidth = width
         }
+        .excludingPlayerPan(.control, when: controlsVisible.wrappedValue)
         .padding(.trailing, PlayerChrome.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }

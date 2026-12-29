@@ -49,7 +49,6 @@ struct VodProgressTrack: View {
         .environment(\.layoutDirection, .leftToRight)
         .frame(height: PlayerChrome.controlSize)
         .allowsHitTesting(isEnabled)
-        .anchorPreference(key: PlayerPagePan.ExcludedBounds.self, value: .bounds) { isEnabled ? $0 : nil }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("播放进度")
         .accessibilityValue("\(playerTime(time)) / \(playerTime(duration))")

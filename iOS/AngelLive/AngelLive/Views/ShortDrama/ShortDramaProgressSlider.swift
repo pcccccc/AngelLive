@@ -1,3 +1,4 @@
+import AngelLiveCore
 import SwiftUI
 import UIKit
 
@@ -15,6 +16,8 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
     let onCommit: (Double) -> Void
     let showsCompactTrack: Bool
     let visualBaselineOffset: CGFloat
+    let rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout?
+    let showsScrubFeedback: Bool
     let onCancel: () -> Void
 
     init(
@@ -27,6 +30,8 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
         onCommit: @escaping (Double) -> Void,
         showsCompactTrack: Bool,
         visualBaselineOffset: CGFloat = 0,
+        rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout? = nil,
+        showsScrubFeedback: Bool = false,
         onCancel: @escaping () -> Void = {}
     ) {
         self._value = value
@@ -38,6 +43,8 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
         self.onCommit = onCommit
         self.showsCompactTrack = showsCompactTrack
         self.visualBaselineOffset = visualBaselineOffset
+        self.rail = rail
+        self.showsScrubFeedback = showsScrubFeedback
         self.onCancel = onCancel
     }
 
@@ -55,7 +62,8 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ShortDramaAccessibleSlider {
         let slider = ShortDramaAccessibleSlider()
-        slider.updateRange(range, showsCompactTrack: showsCompactTrack, visualBaselineOffset: visualBaselineOffset)
+        slider.updateRange(range, showsCompactTrack: showsCompactTrack, visualBaselineOffset: visualBaselineOffset,
+                           rail: rail, showsScrubFeedback: showsScrubFeedback)
         slider.setProgressValue(value, notify: false)
         slider.accessibilityLabel = accessibilityLabel
         slider.accessibilityValue = accessibilityValue
@@ -80,7 +88,8 @@ struct ShortDramaProgressSlider: UIViewRepresentable {
 
     func updateUIView(_ slider: ShortDramaAccessibleSlider, context: Context) {
         context.coordinator.parent = self
-        slider.updateRange(range, showsCompactTrack: showsCompactTrack, visualBaselineOffset: visualBaselineOffset)
+        slider.updateRange(range, showsCompactTrack: showsCompactTrack, visualBaselineOffset: visualBaselineOffset,
+                           rail: rail, showsScrubFeedback: showsScrubFeedback)
         slider.accessibilityLabel = accessibilityLabel
         slider.accessibilityValue = accessibilityValue
 
@@ -145,11 +154,11 @@ final class ShortDramaAccessibleSlider: UIControl {
     }
 
     private(set) var isEditing = false {
-        didSet {
-            thumb.isHidden = !isEditing
-            setNeedsDisplay()
-        }
+        didSet { updateFeedback() }
     }
+    private var showsScrubFeedback = false
+    private var showsThumb: Bool { isEditing || showsScrubFeedback }
+    private var rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout?
     private var minimumValue = 0.0
     private var maximumValue = 1.0
     private var value = 0.0
@@ -160,15 +169,16 @@ final class ShortDramaAccessibleSlider: UIControl {
     private var wasModalInPresentation = false
 
     private var trackThickness: CGFloat {
-        if isEditing { return 6 }
+        if showsThumb { return 6 }
         return showsCompactTrack ? 2 : ShortDramaProgressSlider.visibleTrackHeight
     }
 
     private var trackRect: CGRect {
-        CGRect(
-            x: bounds.minX,
+        let frame = rail?.displayedRail(isEditing: isEditing, showsScrubFeedback: showsScrubFeedback) ?? bounds
+        return CGRect(
+            x: frame.minX,
             y: bounds.midY + visualBaselineOffset - trackThickness / 2,
-            width: bounds.width,
+            width: frame.width,
             height: trackThickness
         )
     }
@@ -186,17 +196,29 @@ final class ShortDramaAccessibleSlider: UIControl {
     func updateRange(
         _ range: ClosedRange<Double>,
         showsCompactTrack: Bool,
-        visualBaselineOffset: CGFloat = 0
+        visualBaselineOffset: CGFloat,
+        rail: PlayerChromeLayoutGeometry.ShortDramaScrubLayout?,
+        showsScrubFeedback: Bool
     ) {
+        // Keep the touch-down mapping as the labels leave the layout. Drawing uses the active rail.
+        let rail = isEditing ? self.rail : rail
         guard minimumValue != range.lowerBound || maximumValue != range.upperBound
             || self.showsCompactTrack != showsCompactTrack
-            || self.visualBaselineOffset != visualBaselineOffset else { return }
+            || self.visualBaselineOffset != visualBaselineOffset
+            || self.rail != rail || self.showsScrubFeedback != showsScrubFeedback else { return }
         minimumValue = range.lowerBound
         maximumValue = range.upperBound
         self.showsCompactTrack = showsCompactTrack
         self.visualBaselineOffset = visualBaselineOffset
+        self.rail = rail
+        self.showsScrubFeedback = showsScrubFeedback
+        updateFeedback()
+    }
+
+    private func updateFeedback() {
+        thumb.isHidden = !showsThumb
         setNeedsDisplay()
-        if isEditing { setNeedsLayout() }
+        if showsThumb { setNeedsLayout() }
     }
 
     @discardableResult
@@ -206,7 +228,7 @@ final class ShortDramaAccessibleSlider: UIControl {
 
         value = nextValue
         setNeedsDisplay()
-        if isEditing { setNeedsLayout() }
+        if showsThumb { setNeedsLayout() }
         if notify {
             onValueChanged?(nextValue)
         }
@@ -222,8 +244,8 @@ final class ShortDramaAccessibleSlider: UIControl {
         guard let context = UIGraphicsGetCurrentContext() else { return }
 
         let track = trackRect
-        let cornerRadius = showsCompactTrack ? 0 : track.height / 2
-        let showsEnabledColors = isEnabled || showsCompactTrack
+        let cornerRadius = showsCompactTrack && !showsThumb ? 0 : track.height / 2
+        let showsEnabledColors = isEnabled || showsCompactTrack || showsThumb
         let inactiveAlpha: CGFloat = showsEnabledColors ? 0.38 : 0.18
         context.setFillColor(UIColor.white.withAlphaComponent(inactiveAlpha).cgColor)
         context.addPath(UIBezierPath(roundedRect: track, cornerRadius: cornerRadius).cgPath)
@@ -254,7 +276,6 @@ final class ShortDramaAccessibleSlider: UIControl {
 
         suspendModalDismissal()
         isEditing = true
-        setNeedsLayout()
         onEditingChanged?(true)
         guard isEditing else { return true }
         updateValue(at: touch.location(in: self))
@@ -319,6 +340,7 @@ final class ShortDramaAccessibleSlider: UIControl {
     private func configure() {
         backgroundColor = .clear
         isOpaque = false
+        isExclusiveTouch = true
         contentMode = .redraw
         thumb.backgroundColor = .white
         thumb.layer.cornerRadius = thumb.bounds.width / 2
@@ -343,16 +365,9 @@ final class ShortDramaAccessibleSlider: UIControl {
     }
 
     private func updateValue(at point: CGPoint) {
-        let track = trackRect
-        guard track.width > 0, maximumValue > minimumValue else {
-            setProgressValue(minimumValue, notify: true)
-            return
-        }
-
-        // Both drawing and touch mapping use the same full-width track bounds.
-        // Values outside the control during a drag stay clamped to the endpoints.
-        let fraction = min(max((point.x - track.minX) / track.width, 0), 1)
-        let nextValue = minimumValue + Double(fraction) * (maximumValue - minimumValue)
+        // The time labels on either side of the rail map to the corresponding endpoint.
+        let nextValue = ShortDramaScrub.trackTime(at: point.x, rail: rail?.touchRail ?? trackRect,
+                                                 range: minimumValue...maximumValue)
         setProgressValue(nextValue, notify: true)
     }
 

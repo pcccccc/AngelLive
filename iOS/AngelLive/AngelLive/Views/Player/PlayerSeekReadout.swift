@@ -8,25 +8,57 @@ struct PlayerSeekReadout: View {
     let duration: Double
     let preview: SeekPreviewState
     let isHorizontalVideo: Bool
+    var isShortDrama = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            Text(playerTime(time))
-                .foregroundStyle(.white)
-            Text(" / \(playerTime(duration))")
-                .foregroundStyle(.white.opacity(0.68))
-        }
-        .font(.system(size: 28, weight: .semibold).monospacedDigit())
-        .lineLimit(1)
-        .minimumScaleFactor(0.75)
-        .playerMediaText()
-        .overlay(alignment: .top) {
-            previewImage
-                .alignmentGuide(.top) { $0[VerticalAlignment.bottom] + 8 }
+        let size = isHorizontalVideo ? CGSize(width: 128, height: 72) : CGSize(width: 72, height: 128)
+        Group {
+            if isShortDrama {
+                let card = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                VStack(spacing: 8) {
+                    previewImage
+                        .frame(width: size.width)
+                        .frame(maxHeight: size.height)
+                        .clipShape(card)
+                        .overlay { card.strokeBorder(.white.opacity(0.18), lineWidth: 0.5) }
+                        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+
+                    timeLabels
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background {
+                            Capsule().fill(.black.opacity(0.58))
+                                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                        }
+                        .layoutPriority(1)
+                }
+            } else {
+                timeLabels
+                    .playerMediaText()
+                    .overlay(alignment: .top) {
+                        previewImage
+                            .frame(width: size.width, height: size.height)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .alignmentGuide(.top) { $0[VerticalAlignment.bottom] + 8 }
+                    }
+            }
         }
         .padding(.horizontal, PlayerChrome.inset)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private var timeLabels: some View {
+        HStack(spacing: 0) {
+            Text(playerTime(time))
+                .foregroundStyle(.white)
+            Text(" / \(playerTime(duration))")
+                .fontWeight(isShortDrama ? .medium : .semibold)
+                .foregroundStyle(.white.opacity(isShortDrama ? 0.72 : 0.68))
+        }
+        .font(.system(size: 28, weight: .semibold).monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
     }
 
     private var previewImage: some View {
@@ -51,8 +83,6 @@ struct PlayerSeekReadout: View {
                 ProgressView().tint(.white)
             }
         }
-        .frame(width: isHorizontalVideo ? 128 : 72, height: isHorizontalVideo ? 72 : 128)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 #endif

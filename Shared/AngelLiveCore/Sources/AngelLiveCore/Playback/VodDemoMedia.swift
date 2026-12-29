@@ -24,6 +24,15 @@ public actor VodDemoMedia {
     }
 
     private var files: Files?
+    private var shortDramaURL: URL?
+
+    func shortDramaSample() async throws -> URL {
+        if let shortDramaURL { return shortDramaURL }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        try await DemoWriter.writeShortDrama(to: url)
+        shortDramaURL = url
+        return url
+    }
 
     public func prepare() async throws -> Files {
         if let files { return files }
@@ -56,8 +65,7 @@ nonisolated private enum DemoWriter {
         }
     }
 
-    private static func video(at url: URL, stills: [CGImage]) async throws {
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    private static func videoTrack(frameRate: Int32) -> (AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor) {
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
@@ -76,6 +84,51 @@ nonisolated private enum DemoWriter {
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
         ])
+        return (video, pixels)
+    }
+
+    /// Short-drama demos need a seekable timeline and real preview frames, without waiting
+    /// for the full multi-track fixture to encode before the first episode can open.
+    @concurrent
+    static func writeShortDrama(to url: URL) async throws {
+        let stills = try DemoArtwork.stills(width: width, height: height).map { image in
+            guard let image else { throw MediaError.artwork }
+            return image
+        }
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let fps: Int32 = 2
+        let frameCount = 178 * Int(fps)
+        let (video, pixels) = videoTrack(frameRate: fps)
+        guard writer.canAdd(video) else { throw MediaError.writer }
+        writer.add(video)
+        guard writer.startWriting() else { throw writer.error ?? MediaError.writer }
+        writer.startSession(atSourceTime: .zero)
+        do {
+            guard let pool = pixels.pixelBufferPool else { throw MediaError.writer }
+            for index in 0..<frameCount {
+                try Task.checkCancellation()
+                while !video.isReadyForMoreMediaData {
+                    guard writer.status == .writing else { throw writer.error ?? MediaError.writer }
+                    try await Task.sleep(for: .milliseconds(3))
+                }
+                let frame = index * duration * Int(frameRate) / frameCount
+                let pixel = try frameBuffer(pool: pool, frame: frame, stills: stills)
+                let time = CMTime(value: Int64(index), timescale: fps)
+                guard pixels.append(pixel, withPresentationTime: time) else { throw writer.error ?? MediaError.writer }
+            }
+            video.markAsFinished()
+            writer.endSession(atSourceTime: CMTime(value: Int64(frameCount), timescale: fps))
+            await writer.finishWriting()
+            guard writer.status == .completed else { throw writer.error ?? MediaError.writer }
+        } catch {
+            writer.cancelWriting()
+            throw error
+        }
+    }
+
+    private static func video(at url: URL, stills: [CGImage]) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let (video, pixels) = videoTrack(frameRate: frameRate)
         let aac: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000

@@ -54,6 +54,7 @@ extension ShortDramaPlayerView {
                     let videoBottom = (viewport.height + fittedVideoSize(in: viewport).height) / 2
 
                     regularControls(fullscreenButton)
+                        .excludingPlayerPan(.control, when: showsControls)
                         .padding(.top, videoBottom + 16)
                         .frame(maxWidth: .infinity)
                         .offset(y: playbackSurfaceOffset)
@@ -89,19 +90,10 @@ extension ShortDramaPlayerView {
             .animation(PlayerChrome.visibilityAnimation(!isScrubbing, reduceMotion: reduceMotion), value: isScrubbing)
             .zIndex(2)
 
-            ZStack {
-                if isScrubbing {
-                    ShortDramaSeekReadout(timeline: timeline, isHorizontalVideo: isHorizontalVideo)
-                        .transition(.opacity)
-                }
+            if !landscape {
+                seekReadout(landscape: false)
+                    .padding(.top, PlayerChrome.inset + PlayerChrome.controlSize)
             }
-            .offset(y: centerOffset)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .animation(
-                PlayerChrome.visibilityAnimation(isScrubbing, reduceMotion: reduceMotion),
-                value: isScrubbing
-            )
 
             if !isLocked, let boundaryMessage {
                 Text(boundaryMessage)
@@ -116,6 +108,20 @@ extension ShortDramaPlayerView {
             }
         }
         .frame(width: size.width, height: size.height)
+    }
+
+    private func seekReadout(landscape: Bool) -> some View {
+        ZStack {
+            if isScrubbing {
+                ShortDramaSeekReadout(timeline: timeline, isHorizontalVideo: isHorizontalVideo)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .padding(.bottom, PlayerChromeLayoutGeometry.ShortDramaScrubLayout.readoutBottomPadding(landscape: landscape))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(PlayerChrome.visibilityAnimation(isScrubbing, reduceMotion: reduceMotion), value: isScrubbing)
     }
 
     func topControls(metrics: ShortDramaPanelMetrics, centersBackSymbol: Bool = false) -> some View {
@@ -195,9 +201,15 @@ extension ShortDramaPlayerView {
 
                     VStack(spacing: 0) {
                         regularControls(landscapeTopBar(metrics: metrics, titleWidth: titleWidth))
+                            .excludingPlayerPan(.top)
                         Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity)
+                            .overlay {
+                                seekReadout(landscape: true)
+                                    .padding(.top, LandscapePlayerLayout.progressGap)
+                            }
                         VStack(spacing: 0) {
-                            progressControl()
+                            progressControl(landscapeInsets: chromeInsets)
                             regularControls(
                                 landscapeBottomBar(metrics: metrics)
                             )
@@ -212,6 +224,7 @@ extension ShortDramaPlayerView {
                     isLocked.toggle()
                     showControls()
                 }
+                .excludingPlayerPan(.control)
                 .position(x: layout.lockInset + PlayerChrome.controlSize / 2, y: geometry.size.height / 2)
             }
         }
