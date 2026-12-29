@@ -14,9 +14,10 @@ import UIKit
 struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.tabBarSelectionContext) private var tab
     let embeddedInNavigationStack: Bool
-    @State private var page = FavoritePageState()
-    @State private var searchText = ""
+    @State private var page = FavoritePageState(installedSourcesOnly: true)
+    @State private var searchInput = FavoriteSearchInput()
     @State private var showsCloudSyncDetails = false
     /// 共享导航状态 - 在 PiP 背景/前台切换时保持稳定
     @State private var navigationState = LiveRoomNavigationState()
@@ -29,7 +30,6 @@ struct FavoriteView: View {
 
     var body: some View {
         playerPresentation
-            .searchable(text: $searchText, prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
             .favoritePageUpdates(page, favorites: viewModel)
             .task {
                 await loadIfNeeded()
@@ -53,45 +53,23 @@ struct FavoriteView: View {
         }
     }
 
-    /// 收藏列表主体(UIKit 集合视图包装 + 安全区域/大标题处理),iOS 17/18/26 共用。
-    private func favoriteContent(pageMargin: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            if let title = viewModel.onDemandFavoriteTitle {
-                VStack(spacing: FavoritePosterHeaderMetrics.segmentSpacing) {
-                    FavoriteCategorySwitcher(page: page, onDemandTitle: title)
-                        .frame(height: MainCategoryStyle.height)
-                    if page.segment == .onDemand {
-                        FavoriteOnDemandControls(page: page, favorites: viewModel)
-                            .padding(.horizontal, pageMargin)
-                    }
-                }
-                // 大标题下方已预留原生页边距，扣除分栏文字上方的半行留白。
-                .padding(.top, -(MainCategoryStyle.height - CategoryBarMetrics.titleSize) / 2)
-                .padding(.bottom, page.segment == .onDemand ? 0 : FavoritePosterHeaderMetrics.liveHeaderInset)
-            }
-            FavoriteListViewControllerWrapper(
-                page: page,
-                searchText: searchText,
-                navigationState: navigationState,
-                namespace: roomTransitionNamespace
-            )
-            .id(page.segment)
-            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 0) }
-            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 0) }
-            .ignoresSafeArea(.container, edges: viewModel.shouldShowFavoriteCategorySwitch ? .bottom : [.top, .bottom])
-        }
-    }
-
     private var favoriteList: some View {
-        GeometryReader { geometry in
-            favoriteContent(pageMargin: PosterGridMetrics.pageMargin(for: geometry.size.width))
-        }
-        // 严格保留原生大标题结构与折叠行为，不加自定义副标题与横幅。
+        let search = FavoriteSearchPresentation(inTabView: tab != nil, pushed: embeddedInNavigationStack)
+        return FavoriteListViewControllerWrapper(
+            page: page,
+            searchText: searchInput.text,
+            navigationState: navigationState,
+            namespace: roomTransitionNamespace
+        )
+        .ignoresSafeArea(.container, edges: .vertical)
+        .favoriteSearch(input: $searchInput, presentation: search,
+                        prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
+        .favoriteNavigationBar()
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
+            if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showsCloudSyncDetails = true
                     } label: {
@@ -101,18 +79,22 @@ struct FavoriteView: View {
                     .accessibilityLabel("云同步暂不可用")
                     .accessibilityHint("本地收藏仍可使用，查看同步说明")
                 }
-                if page.segment == .live {
-                    FavoriteRefreshToolbarButton(viewModel: viewModel)
-                } else {
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if #available(iOS 26.0, *), search == .trailingGroupFilter {
+                    let active = search.highlightsFilter(isPresented: searchInput.isEditing, text: searchInput.text)
                     Button {
-                        Task { await page.refresh(viewModel) }
+                        searchInput.toggleEditing()
                     } label: {
-                        KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(active ? Color.accentColor : .primary)
                     }
-                    .disabled(viewModel.isCloudSyncing || viewModel.isLoading)
-                    .accessibilityLabel("同步收藏并刷新观看进度")
-                    .accessibilityIdentifier("favorite.toolbar.refresh")
+                    .accessibilityLabel("搜索收藏")
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityIdentifier("favorite.toolbar.filter")
                 }
+                FavoriteRefreshToolbarButton(viewModel: viewModel, page: page)
                 LiveRoomDensityToolbarMenu()
             }
         }
@@ -124,7 +106,7 @@ struct FavoriteView: View {
                     hasLocalFavorites: !viewModel.roomList.isEmpty,
                     isRefreshing: viewModel.isCloudSyncing,
                     onRetry: {
-                        Task { await page.refresh(viewModel) }
+                        Task { await page.refreshFromButton(viewModel) }
                     }
                 )
                 .toolbar {
@@ -158,38 +140,144 @@ struct FavoriteView: View {
     }
 }
 
-/// 收藏页导航栏原生刷新按钮：与密度菜单同属 topBarTrailing 组，iOS 26 自动融合进同一 Liquid Glass 胶囊。
-/// 平衡档且数据陈旧（≥ 5 分钟）时仅在图标右上角点亮 6pt 主强调色微点，点击立即手动刷新。
-private struct FavoriteRefreshToolbarButton: View {
-    let viewModel: AppFavoriteModel
-    @Environment(\.displayScale) private var displayScale
+private extension View {
+    @ViewBuilder
+    func favoriteSearch(input: Binding<FavoriteSearchInput>, presentation: FavoriteSearchPresentation,
+                        prompt: LocalizedStringKey) -> some View {
+        let text = input.text
+        if #available(iOS 26.0, *) {
+            switch presentation {
+            case .trailingGroupFilter:
+                // 根页挂载 searchable 会让系统在移除搜索按钮后仍保留顶部抽屉。
+                safeAreaInset(edge: .bottom, spacing: 0) {
+                    FavoriteFilterBar(input: input, prompt: prompt)
+                }
+            case .bottomBarField:
+                searchable(text: text, placement: .automatic, prompt: prompt)
+                    .searchToolbarBehavior(.automatic)
+                    .toolbar { DefaultToolbarItem(kind: .search, placement: .bottomBar) }
+            }
+        } else {
+            searchable(text: text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+        }
+    }
+
+    @ViewBuilder func favoriteNavigationBar() -> some View {
+        if #available(iOS 27.0, *) {
+            toolbarMinimizationBehavior(.never, for: .navigationBar)
+        } else {
+            self
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct FavoriteFilterBar: View {
+    @Binding var input: FavoriteSearchInput
+    let prompt: LocalizedStringKey
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let showsStaleDot = viewModel.shouldShowStaleRefreshIndicator(at: context.date)
-            Button {
-                Task { await viewModel.pullToRefresh() }
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
-                    if showsStaleDot {
-                        Circle()
-                            .fill(AppConstants.Colors.accent)
-                            .frame(width: 6, height: 6)
-                            .offset(x: 2, y: -2)
-                            .accessibilityHidden(true)
+        ZStack {
+            if input.isEditing {
+                GlassEffectContainer(spacing: AppConstants.Spacing.sm) {
+                    HStack(spacing: AppConstants.Spacing.sm) {
+                        field
+                        Button("取消") { input.cancel() }
+                            .buttonStyle(.glass)
+                            .controlSize(.large)
+                            .fixedSize()
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier("favorite.filter.cancel")
                     }
                 }
+                .containerRelativeFrame(.horizontal) { width, _ in
+                    max(0, width - 2 * PosterGridMetrics.pageMargin(for: width))
+                }
+                .padding(.vertical, AppConstants.Spacing.sm)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .disabled(viewModel.isFavoriteStatusRefreshing || viewModel.isLoading)
-            .accessibilityLabel("刷新收藏")
-            .accessibilityValue(
-                viewModel.isFavoriteStatusRefreshing
-                    ? "正在刷新"
-                    : (showsStaleDot ? "数据已超过 5 分钟，轻点刷新" : (viewModel.relativeLastRefreshText(at: context.date) ?? ""))
-            )
-            .accessibilityIdentifier("favorite.toolbar.refresh")
         }
+        .animation(reduceMotion ? nil : .smooth, value: input.isEditing)
+    }
+
+    private var field: some View {
+        HStack(spacing: AppConstants.Spacing.sm) {
+            KubaiLineIcon(.search, progress: 0, size: 18, strokeWidth: 2.1,
+                          variant: .outline, color: .secondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $input.text)
+                .focused($focused)
+                .frame(minHeight: 44)
+                .onAppear { focused = true }
+                .onChange(of: focused) { _, focused in
+                    if !focused { input.endEditing() }
+                }
+                .submitLabel(.done)
+                .onSubmit { input.endEditing() }
+                .accessibilityIdentifier("favorite.filter.field")
+            if !input.text.isEmpty {
+                Button {
+                    input.text = ""
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("清除筛选内容")
+                .accessibilityIdentifier("favorite.filter.clear")
+            }
+        }
+        .padding(.leading, AppConstants.Spacing.md)
+        .padding(.trailing, input.text.isEmpty ? AppConstants.Spacing.md : 0)
+        .glassEffect(.regular, in: .capsule)
+    }
+}
+
+/// 工具组的按钮和标签始终保留，刷新只改变旋转、可用性和状态点。
+private struct FavoriteRefreshToolbarButton: View {
+    let viewModel: AppFavoriteModel
+    let page: FavoritePageState
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isLive = page.segment == .live
+        let request = page.manualRefresh
+        let refreshing = request != nil
+        let spinning = refreshing && !reduceMotion
+        let busy = isLive ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing
+        let icon = KubaiMenuTemplateImages.shared.refreshToolbarImage(displayScale: displayScale)
+        Button {
+            Task { await page.refreshFromButton(viewModel) }
+        } label: {
+            // 仅在转动时刷新图标。固定中心与角度，不给工具栏或状态点附加持续动画。
+            TimelineView(.animation(paused: !spinning)) { context in
+                let angle = spinning ? request?.angle(at: context.date) ?? 0 : 0
+                icon.rotationEffect(.degrees(angle), anchor: .center)
+            }
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+            .overlay(alignment: .topTrailing) {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Circle()
+                        .fill(AppConstants.Colors.accent)
+                        .frame(width: 6, height: 6)
+                        .offset(x: 2, y: -2)
+                        .opacity(isLive && viewModel.shouldShowStaleRefreshIndicator(at: context.date) ? 1 : 0)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .disabled(refreshing || busy || viewModel.isLoading)
+        .accessibilityLabel(isLive ? "刷新收藏" : "同步收藏并刷新观看进度")
+        .accessibilityValue(refreshing ? "正在刷新" : (isLive ? viewModel.relativeLastRefreshText() ?? "" : ""))
+        .accessibilityIdentifier("favorite.toolbar.refresh")
     }
 }
 

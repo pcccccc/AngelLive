@@ -16,6 +16,15 @@ extension LiveModel {
         DirectStreamPlatformIdentity.isDirectStream(liveType)
     }
 
+    nonisolated func matchesCardDisplay(_ other: LiveModel, poster: Bool) -> Bool {
+        guard self == other, userName == other.userName, userId == other.userId,
+              roomTitle == other.roomTitle, roomCover == other.roomCover,
+              userHeadImg == other.userHeadImg, liveState == other.liveState,
+              contentCategory == other.contentCategory else { return false }
+        return !poster || (badgeText == other.badgeText && episodeSummary == other.episodeSummary
+            && rating == other.rating && year == other.year && isCompleted == other.isCompleted)
+    }
+
     @MainActor fileprivate var savedStreamBookmark: StreamBookmark? {
         guard isDirectStreamRoom else { return nil }
         return StreamBookmarkService.shared.bookmark(id: roomId)
@@ -92,6 +101,12 @@ struct LiveRoomDensityToolbarMenu: View {
 }
 
 extension AppConstants.AspectRatio {
+    static func cardTitleFont(compact: Bool, dynamicTypeSize: DynamicTypeSize) -> Font {
+        if compact { return .caption.weight(.semibold) }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return Font(cardTitleFont(compatibleWith: traits))
+    }
+
     static func cardHeight(width: CGFloat, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
         return cardHeight(width: width, traitCollection: traits)
@@ -112,6 +127,15 @@ struct LiveRoomCard: View {
     enum Presentation {
         case standard
         case home
+
+        func usesCompactLayout(width: CGFloat) -> Bool {
+            self == .standard && width < AppConstants.AspectRatio.compactCardWidthThreshold
+        }
+
+        func titleFont(compact: Bool, dynamicTypeSize: DynamicTypeSize) -> Font {
+            if self == .home { return .subheadline.bold() }
+            return AppConstants.AspectRatio.cardTitleFont(compact: compact, dynamicTypeSize: dynamicTypeSize)
+        }
     }
 
     let room: LiveModel
@@ -140,6 +164,7 @@ struct LiveRoomCard: View {
     /// 正在查询直播状态中
     @State private var isCheckingLiveState = false
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
     @Environment(\.presentToast) private var presentToast
@@ -158,12 +183,11 @@ struct LiveRoomCard: View {
     }
 
     private var isCompactLayout: Bool {
-        presentation == .standard
-            && (referenceWidth ?? width ?? 200) < AppConstants.AspectRatio.compactCardWidthThreshold
+        presentation.usesCompactLayout(width: referenceWidth ?? width ?? 200)
     }
 
     private var cardShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: isCompactLayout ? 10 : AppConstants.CornerRadius.lg, style: .continuous)
+        RoundedRectangle(cornerRadius: AppConstants.CornerRadius.md, style: .continuous)
     }
 
     /// 是否使用外部导航（外部状态存在时使用外部导航）
@@ -327,23 +351,20 @@ struct LiveRoomCard: View {
 
     @ViewBuilder
     private var cardContent: some View {
+        let content = VStack(alignment: .leading, spacing: LiveRoomCardMetrics.infoSpacing) {
+            cardCover
+            roomInfo
+        }
         if presentation == .home {
-            VStack {
-                cardCover
-                roomInfo
-            }
-            .frame(width: width, alignment: .topLeading)
+            content.frame(width: width, alignment: .topLeading)
         } else {
-            VStack(alignment: .leading, spacing: isCompactLayout ? 6 : 8) {
-                cardCover
-                roomInfo
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .frame(
-                width: width,
-                height: width.map { AppConstants.AspectRatio.cardHeight(width: $0, dynamicTypeSize: dynamicTypeSize) },
-                alignment: .topLeading
-            )
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(
+                    width: width,
+                    height: width.map { AppConstants.AspectRatio.cardHeight(width: $0, dynamicTypeSize: dynamicTypeSize) },
+                    alignment: .topLeading
+                )
         }
     }
 
@@ -352,13 +373,16 @@ struct LiveRoomCard: View {
             if presentation == .home {
                 coverView
                     .frame(height: width.map { $0 / AppConstants.AspectRatio.pic })
-                    .cornerRadius(AppConstants.CornerRadius.lg)
-                    .clipped()
+                    .clipShape(cardShape)
             } else {
                 coverView
                     .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
                     .clipShape(cardShape)
             }
+        }
+        .overlay {
+            cardShape.strokeBorder(colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
         }
         // TODO: 平台图标和直播状态暂时隐藏，待重新设计后恢复
 //        .overlay(alignment: .topTrailing) {
@@ -376,27 +400,37 @@ struct LiveRoomCard: View {
     }
 
     private var roomInfo: some View {
-        HStack(alignment: presentation == .home ? .top : .center, spacing: 8) {
+        let text = LiveRoomCardText(
+            title: room.roomTitle.orDash, host: room.userName, subtitle: displaySubtitle,
+            isLive: !usesLogoCover && (room.liveState == nil || room.liveState == LiveState.live.rawValue),
+            sourceName: SandboxPluginCatalog.platform(for: room.liveType)?.platformName
+        )
+        return HStack(alignment: .top, spacing: 8) {
             if !isCompactLayout {
                 avatarView
-                    .frame(width: 32, height: 32)
+                    .frame(width: LiveRoomCardMetrics.avatarSize, height: LiveRoomCardMetrics.avatarSize)
                     .clipShape(Circle())
+                    .overlay {
+                        Circle().strokeBorder(colorScheme == .dark ? .white.opacity(0.12) : .black.opacity(0.06),
+                                              lineWidth: 0.5)
+                            .allowsHitTesting(false)
+                    }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: LiveRoomCardMetrics.metadataSpacing) {
                 Group {
-                    if room.isDirectStreamRoom {
-                        Text(verbatim: room.roomTitle.orDash)
+                    if room.isDirectStreamRoom || text.title != room.roomTitle.orDash {
+                        Text(verbatim: text.title)
                     } else {
-                        TranslatedRoomTitle(room.roomTitle.orDash)
+                        TranslatedRoomTitle(text.title)
                     }
                 }
-                .font(isCompactLayout ? .caption.weight(.semibold) : .subheadline.bold())
+                .font(presentation.titleFont(compact: isCompactLayout, dynamicTypeSize: dynamicTypeSize))
                 .foregroundStyle(AppConstants.Colors.primaryText)
                 .lineLimit(presentation == .home ? 2 : 1)
                 .fixedSize(horizontal: false, vertical: presentation == .home)
 
-                Text(displaySubtitle)
+                Text(verbatim: text.subtitle.isEmpty ? " " : text.subtitle)
                     .font(isCompactLayout ? .caption2 : .caption)
                     .foregroundStyle(AppConstants.Colors.secondaryText)
                     .lineLimit(1)
@@ -472,13 +506,11 @@ struct LiveRoomCard: View {
                 Rectangle()
                     .fill(AppConstants.Colors.secondaryBackground)
                 if let url = coverURL {
-                    KFImage.pluginURL(url, liveType: room.liveType)
-                        .visibleContentLoadingPolicy()
-                        .setProcessor(DownsamplingImageProcessor(size: coverDownsampleSize(for: geometry.size)))
-                        .scaleFactor(displayScale)
-                        .placeholder { logoMonogram(size: geometry.size.height * 0.4) }
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
+                    LiveRoomImage(url: url, liveType: room.liveType, processor: DownsamplingImageProcessor(
+                        size: CGSize(width: geometry.size.width, height: geometry.size.height)
+                    ), mode: .fit) {
+                        logoMonogram(size: geometry.size.height * 0.4)
+                    }
                         .padding(geometry.size.height * 0.18)
                 } else {
                     logoMonogram(size: geometry.size.height * 0.4)
@@ -501,7 +533,7 @@ struct LiveRoomCard: View {
         .accessibilityHidden(true)
     }
 
-    /// 封面图容器：有 URL 时双层 KFImage（模糊背景 + 清晰前景，不变形），失败或无 URL 时用本地占位
+    /// 直播封面只显示处理好的单张位图，台标保留原始比例。
     @ViewBuilder
     private var coverView: some View {
         if usesLogoCover {
@@ -513,54 +545,17 @@ struct LiveRoomCard: View {
 
     private var standardCoverView: some View {
         GeometryReader { geometry in
-            let targetSize = coverDownsampleSize(for: geometry.size)
-
-            Group {
-                if let url = coverURL {
-                    // 背景模糊层：模糊在缓存时预处理，避免滚动时 GPU 实时模糊（减少 offscreen passes）
-                    KFImage.pluginURL(url, liveType: room.liveType)
-                        .visibleContentLoadingPolicy()
-                        .setProcessor(
-                            DownsamplingImageProcessor(size: CGSize(width: 80, height: 45))
-                            |> BlurImageProcessor(blurRadius: 8)
-                        )
-                        .scaleFactor(displayScale)
-                        .placeholder {
-                            Rectangle()
-                                .fill(AppConstants.Colors.placeholderGradient())
-                        }
-                        .resizable()
-                        .overlay(
-                            // 前景层按卡片实际显示尺寸解码，保留少量余量，避免完整解码原图占用内存。
-                            KFImage.pluginURL(url, liveType: room.liveType)
-                                .visibleContentLoadingPolicy()
-                                .setProcessor(DownsamplingImageProcessor(size: targetSize))
-                                .scaleFactor(displayScale)
-                                .placeholder {
-                                    placeholderCover()
-                                }
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                        )
-                } else {
+            if let url = coverURL, geometry.size.width > 0 {
+                LiveRoomImage(url: url, liveType: room.liveType, processor: LiveRoomCoverProcessor(
+                    width: geometry.size.width, scale: displayScale
+                ), mode: .fill) {
                     placeholderCover()
                 }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+            } else {
+                placeholderCover()
             }
         }
-    }
-
-    /// Kingfisher 的 DownsamplingImageProcessor 接收点数，内部会结合 scaleFactor 生成物理像素。
-    /// 额外保留 25% 尺寸余量，兼顾转场、缩放和高密度屏幕下的清晰度。
-    private func coverDownsampleSize(for size: CGSize) -> CGSize {
-        guard size.width > 1, size.height > 1 else {
-            return CGSize(width: 240, height: 135)
-        }
-
-        let headroom: CGFloat = 1.25
-        return CGSize(
-            width: size.width * headroom,
-            height: size.height * headroom
-        )
     }
 
     /// 头像：无效 URL 时展示占位；播放列表频道显示台标。
@@ -570,30 +565,26 @@ struct LiveRoomCard: View {
                 ZStack {
                     Circle().fill(AppConstants.Colors.secondaryBackground)
                     if let url = avatarURL {
-                        KFImage.pluginURL(url, liveType: room.liveType)
-                            .visibleContentLoadingPolicy()
-                            .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
-                            .scaleFactor(displayScale)
-                            .placeholder { logoMonogram(size: 13) }
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .padding(5)
+                        LiveRoomImage(url: url, liveType: room.liveType, processor: avatarProcessor, mode: .fit) {
+                            logoMonogram(size: 13)
+                        }
+                        .padding(5)
                     } else {
                         logoMonogram(size: 13)
                     }
                 }
             } else if let url = avatarURL {
-                KFImage.pluginURL(url, liveType: room.liveType)
-                    .visibleContentLoadingPolicy()
-                    .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
-                    .scaleFactor(displayScale)
-                    .placeholder { avatarPlaceholder }
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
+                LiveRoomImage(url: url, liveType: room.liveType, processor: avatarProcessor, mode: .fill) {
+                    avatarPlaceholder
+                }
             } else {
                 avatarPlaceholder
             }
         }
+    }
+
+    private var avatarProcessor: DownsamplingImageProcessor {
+        DownsamplingImageProcessor(size: CGSize(width: 48, height: 48))
     }
 
     private var avatarPlaceholder: some View {

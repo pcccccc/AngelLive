@@ -4,10 +4,105 @@ import Testing
 
 @Suite("Search sections and poster history")
 struct RoomContentPresentationTests {
-    private func room(_ source: LiveType, _ id: String, _ category: FavoriteContentCategory? = nil) -> LiveModel {
-        LiveModel(userName: "", roomTitle: id, roomCover: "", userHeadImg: "",
+    private func room(_ source: LiveType, _ id: String, _ category: FavoriteContentCategory? = nil,
+                      title: String? = nil) -> LiveModel {
+        LiveModel(userName: "", roomTitle: title ?? id, roomCover: "", userHeadImg: "",
                   liveType: source, liveState: nil, userId: "", roomId: id,
                   liveWatchedCount: nil, contentCategory: category)
+    }
+
+    @Test("直播卡片只清理完整的主播名尾缀，保留已有分区和原始标题")
+    func liveCardTitle() {
+        func text(_ title: String, subtitle: String = "小满", live: Bool = true,
+                  source: String? = "城市") -> LiveRoomCardText {
+            LiveRoomCardText(title: title, host: "小满", subtitle: subtitle, isLive: live, sourceName: source)
+        }
+        for raw in [" 小满 正在直播\n", "小满正在直播"] {
+            #expect(text(raw).title == "小满")
+            #expect(text(raw).subtitle == "城市")
+            #expect(text(raw, subtitle: "旅行").subtitle == "旅行")
+            #expect(text(raw, source: nil).subtitle == "")
+            #expect(text(raw, source: "小满").subtitle == "")
+            #expect(text(raw, live: false).title == raw)
+        }
+        #expect(text("小满").subtitle == "城市")
+        #expect(text("小满 正在直播 旅行").title == "小满 正在直播 旅行")
+        #expect(text("小满  正在直播").title == "小满  正在直播")
+        #expect(text("旅途").subtitle == "小满")
+    }
+
+    @Test("收藏分段与分组切换保留成员标识，平台重名或重复收藏不会冲突")
+    func favoriteListSections() {
+        var a = room("source-a", "same")
+        a.liveState = LiveState.live.rawValue
+        var b = room("source-b", "same")
+        b.liveState = LiveState.close.rawValue
+        func content(_ rooms: [LiveModel], segment: FavoriteContentSegment = .live,
+                     byPlatform: Bool = false) -> FavoriteListContent {
+            var groups = rooms.groupedByLiveState()
+            if byPlatform {
+                for index in groups.indices { groups[index].title = "同名来源" }
+            }
+            return FavoriteListContent(groups: groups, segment: segment, byPlatform: byPlatform, key: \.id)
+        }
+        let byStatus = content([a, b])
+        let bySource = content([a, b], byPlatform: true)
+        #expect(bySource.sections == [.platform("source-a"), .platform("source-b")])
+        #expect(Set(byStatus.rooms.keys) == Set(bySource.rooms.keys))
+        b.liveState = LiveState.live.rawValue
+        let active = content([b, a])
+        #expect(active.sections == [.status(LiveState.live.rawValue)])
+        #expect(Set(byStatus.rooms.keys) == Set(active.rooms.keys))
+        #expect(content([a, a]).rooms.count == 2)
+        #expect(content([a], segment: .onDemand).sections == [.posters])
+        #expect(content([], segment: .onDemand).items[.placeholder] == [.placeholder])
+    }
+
+    @Test("37 个收藏分批回包只原位改字段，前台结束合并重排，增删和切换不等待")
+    func favoriteRoomBatches() {
+        func content(_ rooms: [LiveModel]) -> FavoriteListContent {
+            FavoriteListContent(groups: rooms.groupedByLiveState(), segment: .live, byPlatform: false, key: \.id)
+        }
+        var rooms = (0..<37).map { index in
+            var item = room("source-a", "room-\(index)")
+            item.liveState = LiveState.live.rawValue
+            return item
+        }
+        let initial = content(rooms)
+        rooms[20] = room("source-a", "room-20", title: "新标题")
+        rooms[20].liveState = LiveState.live.rawValue
+        let updated = content(rooms)
+        #expect(updated.update(from: initial, refreshing: true) == .inPlace)
+        for index in [0, 3, 16, 36] {
+            rooms[index].liveState = LiveState.close.rawValue
+            #expect(content(rooms).update(from: updated, refreshing: true) == .deferRegroup)
+        }
+        let final = content(rooms)
+        #expect(final.update(from: updated, refreshing: false) == .regroup)
+        #expect(final.update(from: final, refreshing: false) == .inPlace)
+        rooms.removeFirst()
+        #expect(content(rooms).update(from: updated, refreshing: true) == .replace)
+        let posters = FavoriteListContent(groups: rooms.groupedByLiveState(), segment: .onDemand,
+                                          byPlatform: false, key: \.id)
+        #expect(posters.update(from: content(rooms), refreshing: true) == .replace)
+    }
+
+    @Test("仅纠正静止重排漂移，原生刷新收起、惯性、越顶和高度变化不回写偏移")
+    func favoriteViewportRestoration() {
+        func view(_ y: CGFloat, top: CGFloat = 150, moving: Bool = false, height: CGFloat = 900) -> FavoriteListViewport {
+            FavoriteListViewport(bounds: CGRect(x: 0, y: y, width: 414, height: height),
+                                 topInset: top, bottomInset: 34, moving: moving)
+        }
+        let reading = view(350)
+        #expect(reading.offsetToRestore(after: view(410), contentHeight: 3000) == 350)
+        #expect(view(-150).offsetToRestore(after: view(-132), contentHeight: 3000) == -150)
+        #expect(reading.offsetToRestore(after: reading, contentHeight: 3000) == nil)
+        #expect(reading.offsetToRestore(after: view(410, moving: true), contentHeight: 3000) == nil)
+        #expect(view(350, moving: true).offsetToRestore(after: view(410), contentHeight: 3000) == nil)
+        #expect(view(-210, top: 210).offsetToRestore(after: view(-150), contentHeight: 3000) == nil)
+        #expect(view(-190).offsetToRestore(after: view(-150), contentHeight: 3000) == nil)
+        #expect(reading.offsetToRestore(after: view(100, height: 414), contentHeight: 3000) == nil)
+        #expect(reading.offsetToRestore(after: view(100), contentHeight: 966) == nil)
     }
 
     @Test("Mixed results retain source identities, original focus indices and stable order within each section")
@@ -99,12 +194,65 @@ struct RoomContentPresentationTests {
         }
     }
 
+    @Test("收藏根页的搜索按钮位于右上工具组，推入页即使继承标签上下文也保留底部搜索")
+    func favoriteSearchOwnership() {
+        #expect(FavoriteSearchPresentation(inTabView: true, pushed: false) == .trailingGroupFilter)
+        #expect(FavoriteSearchPresentation(inTabView: true, pushed: true) == .bottomBarField)
+        #expect(FavoriteSearchPresentation(inTabView: false, pushed: true) == .bottomBarField)
+        #expect(FavoriteSearchPresentation(inTabView: false, pushed: false) == .bottomBarField)
+    }
+
+    @Test("收藏根页打开输入或保留筛选词时高亮，清空并收起后恢复")
+    func favoriteFilterHighlight() {
+        let root = FavoriteSearchPresentation(inTabView: true, pushed: false)
+        #expect(!root.highlightsFilter(isPresented: false, text: ""))
+        #expect(root.highlightsFilter(isPresented: true, text: ""))
+        #expect(root.highlightsFilter(isPresented: true, text: "直播"))
+        #expect(root.highlightsFilter(isPresented: false, text: "直播"))
+        #expect(!FavoriteSearchPresentation.bottomBarField.highlightsFilter(isPresented: true, text: "直播"))
+    }
+
+    @Test("根页默认无输入框，点击“搜索收藏”后进入编辑，清空仍可继续输入，取消还原初始状态")
+    func favoriteFilterEditing() {
+        var input = FavoriteSearchInput()
+        #expect(!input.isEditing)
+        #expect(input.text.isEmpty)
+        input.toggleEditing()
+        #expect(input.isEditing)
+        input.text = "海岸"
+        input.text = ""
+        #expect(input.isEditing)
+        input.text = "夜景"
+        input.cancel()
+        #expect(input == FavoriteSearchInput())
+    }
+
+    @Test("收起空筛选释放焦点，提交非空筛选保留结果，再次打开可修改或取消")
+    func favoriteFilterDismissal() {
+        var input = FavoriteSearchInput()
+        input.toggleEditing()
+        input.toggleEditing()
+        #expect(input == FavoriteSearchInput())
+        input.toggleEditing()
+        input.text = "旅行"
+        input.endEditing()
+        #expect(!input.isEditing)
+        #expect(input.text == "旅行")
+        input.toggleEditing()
+        #expect(input.isEditing)
+        #expect(input.text == "旅行")
+        input.cancel()
+        #expect(input.text.isEmpty)
+        #expect(!input.isEditing)
+    }
+
     #if DEBUG
     @Test("Demo arguments are explicit and cannot be combined with an existing history run")
     func launchIsolation() throws {
         #expect(try UITestLaunchConfiguration.current(arguments: ["App"]) == nil)
         #expect(PosterDemoPage.allCases.map(\.rawValue) == [
-            "list", "dramaList", "detail", "player", "favorite", "home", "singleHome", "search", "vodSearch", "history"
+            "list", "dramaList", "detail", "player", "favorite", "home", "singleHome", "search", "vodSearch", "history",
+            "favorite-pushed", "favorite-root-tab"
         ])
         for page in PosterDemoPage.allCases {
             let arguments = ["App", "-AngelLivePosterDemo", page.rawValue]
@@ -119,6 +267,17 @@ struct RoomContentPresentationTests {
             }
         }
         #expect(PosterDemoPage.localArtwork(for: URL(string: "https://posters.example.invalid/series.jpg")!) == nil)
+    }
+
+    @Test("推入和标签根页收藏演示共用 37 个独立在播成员和两个占位标题")
+    func liveFavoriteFixture() {
+        #expect(PosterDemoPage.allCases.filter(\.usesLiveFavorites) == [.favoritePushed, .favoriteRootTab])
+        let rooms = PosterDemoSource.liveFavorites
+        #expect(rooms.count == 37)
+        #expect(Set(rooms.map(\.id)).count == 37)
+        #expect(rooms.allSatisfy { $0.liveState == LiveState.live.rawValue })
+        #expect(rooms.filter { $0.roomTitle == "\($0.userName) 正在直播" }.count == 2)
+        #expect(rooms.allSatisfy { !($0.userHeadImg.isEmpty || $0.roomCover.isEmpty) })
     }
 
     @Test("The offline fixtures support real plugin calls for category, home, mixed search and drama playback")

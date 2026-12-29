@@ -406,7 +406,7 @@ private struct HomeRoomSectionLoading: View {
                     if let posters {
                         PosterCardSkeleton(compact: posters.compact).frame(width: posters.railWidth).safeShimmering()
                     } else {
-                        LiveRoomCardSkeleton(width: cardWidth)
+                        LiveRoomCardSkeleton(width: cardWidth, presentation: .home)
                     }
                 }
             }

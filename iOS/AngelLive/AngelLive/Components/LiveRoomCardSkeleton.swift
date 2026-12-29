@@ -12,37 +12,39 @@ import AngelLiveDependencies
 struct LiveRoomCardSkeleton: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let width: CGFloat
+    let presentation: LiveRoomCard.Presentation
     var shimmers: Bool
 
-    init(width: CGFloat = 280, shimmers: Bool = true) {
+    init(width: CGFloat = 280, presentation: LiveRoomCard.Presentation = .standard, shimmers: Bool = true) {
         self.width = max(width, 0)
+        self.presentation = presentation
         self.shimmers = shimmers
     }
 
     var body: some View {
-        let isCompactLayout = width < AppConstants.AspectRatio.compactCardWidthThreshold
-        VStack(alignment: .leading, spacing: isCompactLayout ? 6 : 8) {
+        let isCompactLayout = presentation.usesCompactLayout(width: width)
+        VStack(alignment: .leading, spacing: LiveRoomCardMetrics.infoSpacing) {
             // 封面图骨架（与 LiveRoomCard 保持一致的比例）
             Rectangle()
                 .fill(Color.gray.opacity(0.3))
                 .aspectRatio(AppConstants.AspectRatio.pic, contentMode: .fit)
                 .clipShape(RoundedRectangle(
-                    cornerRadius: isCompactLayout ? 10 : AppConstants.CornerRadius.lg,
+                    cornerRadius: AppConstants.CornerRadius.md,
                     style: .continuous
                 ))
 
             // 主播信息骨架
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 if !isCompactLayout {
                     Circle()
                         .fill(Color.gray.opacity(0.3))
-                        .frame(width: 32, height: 32)
+                        .frame(width: LiveRoomCardMetrics.avatarSize, height: LiveRoomCardMetrics.avatarSize)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: LiveRoomCardMetrics.metadataSpacing) {
                     textPlaceholder(
                         width: min(width * 0.6, 180),
-                        font: isCompactLayout ? .caption.weight(.semibold) : .subheadline.bold()
+                        font: presentation.titleFont(compact: isCompactLayout, dynamicTypeSize: dynamicTypeSize)
                     )
                     textPlaceholder(width: min(width * 0.4, 120), font: isCompactLayout ? .caption2 : .caption)
                 }
@@ -50,7 +52,7 @@ struct LiveRoomCardSkeleton: View {
         }
         .frame(
             width: width,
-            height: AppConstants.AspectRatio.cardHeight(width: width, dynamicTypeSize: dynamicTypeSize),
+            height: presentation == .home ? nil : AppConstants.AspectRatio.cardHeight(width: width, dynamicTypeSize: dynamicTypeSize),
             alignment: .topLeading
         )
         .safeShimmering(active: shimmers)
@@ -98,7 +100,7 @@ struct RoomListSkeletonGrid: View {
             }
             .padding(.horizontal, horizontalPadding)
             .padding(.top, posterCompact == nil ? AppConstants.Spacing.xl : CategoryBarMetrics.gridTopInset)
-            .padding(.bottom, AppConstants.Spacing.xl)
+            .padding(.bottom, CategoryBarMetrics.gridBottomInset)
         }
         .safeShimmering()
         .accessibilityElement(children: .ignore)

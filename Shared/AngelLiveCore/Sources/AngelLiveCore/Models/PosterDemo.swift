@@ -4,12 +4,18 @@ import Foundation
 /// Each launch owns a fresh UI-test sandbox. A page never points at the production plugin catalog.
 public enum PosterDemoPage: String, Sendable, CaseIterable {
     case list, dramaList, detail, player, favorite, home, singleHome, search, vodSearch, history
+    case favoritePushed = "favorite-pushed"
+    case favoriteRootTab = "favorite-root-tab"
     public static var current: Self? { UITestLaunchConfiguration.process?.posterPage }
+
+    var usesLiveFavorites: Bool { self == .favoritePushed || self == .favoriteRootTab }
 
     public static func localArtwork(for url: URL) -> URL? {
         guard current != nil, let root = UITestLaunchConfiguration.process?.directory,
               url.host == "posters.example.invalid",
-              PosterDemoSource.artwork.contains(url.lastPathComponent) else { return nil }
+              PosterDemoSource.artwork.contains(url.lastPathComponent)
+                || (current?.usesLiveFavorites == true && PosterDemoSource.liveArtwork.contains(url.lastPathComponent))
+        else { return nil }
         return root.appendingPathComponent("Artwork").appendingPathComponent(url.lastPathComponent)
     }
 
@@ -28,6 +34,23 @@ enum PosterDemoSource: String, CaseIterable {
     case vod = "fixture.vod"
 
     static let artwork = ["series.jpg", "movie.jpg"] + (1...6).map { "still-\($0).jpg" }
+    static let liveArtwork = (1...37).map { "cover-\($0).jpg" }
+
+    static var liveFavorites: [LiveModel] {
+        let sample = live.rooms[0]
+        let base = URL(string: sample.roomCover)!.deletingLastPathComponent()
+        let titles = ["沿海漫步", "晴日车站", "暮色港湾", "山城夜话", "林间日记", "旧城散步"]
+        return liveArtwork.enumerated().map { index, file in
+            let name = "漫游者 \(index + 1)"
+            let title = index == 0 || index == liveArtwork.count - 1
+                ? "\(name) 正在直播" : "\(titles[index % titles.count]) · \(index + 1)"
+            let cover = base.appendingPathComponent(file).absoluteString
+            return LiveModel(userName: name, roomTitle: title, roomCover: cover, userHeadImg: cover,
+                             liveType: live.type, liveState: LiveState.live.rawValue, userId: "host-\(index)",
+                             roomId: "room-\(index)", liveWatchedCount: nil, contentCategory: .live)
+        }
+    }
+
     var type: LiveType { LiveType(stringLiteral: rawValue) }
     var title: String {
         switch self {
@@ -155,7 +178,9 @@ public extension UITestHistoryContext {
         _ = try await VodDemoMedia.prepareCatalogArtwork(in: directory.appendingPathComponent("Artwork"))
         await pluginAvailability.checkAvailability()
         favorite.updateFavoriteRefreshCatalog(SandboxPluginCatalog.installedPluginMap())
-        if page != .singleHome && page != .detail && page != .player {
+        if page.usesLiveFavorites {
+            _ = try await favorite.insertFavorites(PosterDemoSource.liveFavorites + PosterDemoSource.drama.rooms.prefix(7))
+        } else if page != .singleHome && page != .detail && page != .player {
             let samples = PosterDemoSource.live.rooms.prefix(2) + PosterDemoSource.drama.rooms.prefix(7) + PosterDemoSource.vod.rooms.prefix(7)
             _ = try await favorite.insertFavorites(Array(samples))
         }

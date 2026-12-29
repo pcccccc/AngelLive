@@ -556,12 +556,17 @@ struct FavoriteRefreshIsolationTests {
         _ = model.updateFavoriteRefreshCatalog(["source-drama": dramaMeta])
         #expect(model.shouldShowFavoriteCategorySwitch)
         #expect(model.onDemandFavoriteTitle == "短剧")
+        typealias HeaderLayout = FavoritePosterHeaderMetrics.Layout
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .segmentsOnly)
 
         // Add shortDrama and longVideo without pre-populated contentCategory -> auto-stamped on add.
         let dramaRoom = makeRoom(liveType: dramaType, userName: "悬疑", roomTitle: "短剧甲", liveState: nil, roomId: "d-1")
         let vodRoom = makeRoom(liveType: vodType, userName: "科幻", roomTitle: "长片乙", liveState: nil, roomId: "v-1")
         try await model.addFavorite(room: dramaRoom)
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .inlineSort)
+        #expect(HeaderLayout(usesPosters: false, favorites: model) == .segmentsOnly)
         try await model.addFavorite(room: vodRoom)
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .filterRow)
 
         #expect(model.roomList.count == 3)
         #expect(model.liveRoomList.map(\.roomId) == ["l-1"])
@@ -577,11 +582,21 @@ struct FavoriteRefreshIsolationTests {
         #expect(await harness.callCount("l-1") == 0)
         #expect(page.posters(in: model).map(\.roomId) == ["v-1"])
 
+        let installedPage = FavoritePageState(installedSourcesOnly: true)
+        #expect(installedPage.categoryTitle(in: model) == "短剧")
+        installedPage.segment = .onDemand
+        installedPage.normalize(using: model)
+        #expect(installedPage.segment == .onDemand)
         // Even after uninstalling plugins, existing on-demand favorites keep the switch visible.
         _ = model.updateFavoriteRefreshCatalog([:])
         #expect(model.shouldShowFavoriteCategorySwitch)
         #expect(model.onDemandFavoriteTitle == "影视与短剧")
         #expect(model.installedOnDemandCapabilities.historyTabs == [.live])
+
+        installedPage.normalize(using: model)
+        #expect(installedPage.categoryTitle(in: model) == nil)
+        #expect(installedPage.segment == .live)
+        #expect(installedPage.posters(in: model).count == 2)
 
         // Full manual refresh only polls live room; on-demand rooms have 0 calls and stay preserved.
         await model.pullToRefresh()
@@ -620,8 +635,12 @@ struct FavoriteRefreshIsolationTests {
                                           liveTypes: ["source-vod"], hostBehavior: ManifestHostBehavior(contentKind: "vod"))
         model.updateFavoriteRefreshCatalog(["source-vod": video])
         #expect(model.installedOnDemandCapabilities.historyTabs == [.live, .vod])
+        #expect(installedPage.categoryTitle(in: model) == "影视")
         #expect(model.onDemandFavoriteTitle == "影视与短剧")
+        model.updateFavoriteRefreshCatalog(["source-vod": video, "source-drama": dramaMeta])
+        #expect(installedPage.categoryTitle(in: model) == "影视与短剧")
         #expect(model.availableOnDemandFilters == [.all])
+        #expect(HeaderLayout(usesPosters: true, favorites: model) == .inlineSort)
         model.updateFavoriteRefreshCatalog([:])
         page.normalize(using: model)
         #expect(page.segment == .onDemand)

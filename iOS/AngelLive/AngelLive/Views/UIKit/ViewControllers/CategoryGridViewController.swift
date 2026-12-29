@@ -31,9 +31,10 @@ class CategoryGridViewController: UIViewController, JXSegmentedListContainerView
         layout.scrollDirection = .vertical
         layout.minimumLineSpacing = 12
         layout.minimumInteritemSpacing = 12
-        layout.sectionInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        layout.sectionInset = UIEdgeInsets(top: 16, left: 16, bottom: CategoryBarMetrics.gridBottomInset, right: 16)
 
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.contentInsetAdjustmentBehavior = .automatic
         AppNavigationStyle.configure(collectionView)
         collectionView.backgroundColor = UIColor(AppConstants.Colors.primaryBackground)
         collectionView.delegate = self

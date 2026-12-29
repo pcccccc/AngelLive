@@ -272,10 +272,44 @@ nonisolated private enum DemoWriter {
         _ = try write(DemoArtwork.movieImage, name: "movie-hero.jpg")
         _ = try write(DemoArtwork.seriesPoster, name: "series.jpg")
         _ = try write(DemoArtwork.moviePoster, name: "movie.jpg")
+        if PosterDemoPage.current?.usesLiveFavorites == true {
+            for (index, file) in PosterDemoSource.liveArtwork.enumerated() {
+                _ = try write(liveCover(index), name: file)
+            }
+        }
         let stills = DemoArtwork.stills(width: width, height: height)
         return try stills.enumerated().map { index, image in
             try write(image, name: "still-\(index + 1).jpg")
         }
+    }
+
+    /// 纯色图案与人形剪影，让上缘裁切、左右羽化和不同明度下的内环均可量测。
+    static func liveCover(_ index: Int) -> CGImage? {
+        let portrait = index.isMultiple(of: 2)
+        let width = portrait ? 540 : 960
+        let height = portrait ? 960 : 540
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: CGFloat(width), y: CGFloat(height))
+        let tint = CGFloat(index % 7) / 8
+        context.setFillColor(red: 0.14 + tint, green: 0.43, blue: 0.78 - tint * 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        context.setFillColor(red: 1, green: 0.83, blue: 0.44, alpha: 0.5)
+        context.fillEllipse(in: CGRect(x: 0.16 + tint / 4, y: 0.44, width: 0.58, height: 0.58))
+        context.setFillColor(red: 0.06, green: 0.1, blue: 0.23, alpha: 0.85)
+        if portrait {
+            context.fillEllipse(in: CGRect(x: 0.25, y: 0.65, width: 0.5, height: 0.29))
+            context.fillEllipse(in: CGRect(x: -0.04, y: -0.15, width: 1.08, height: 0.78))
+            context.setFillColor(red: 0.96, green: 0.73, blue: 0.58, alpha: 1)
+            context.fillEllipse(in: CGRect(x: 0.31, y: 0.61, width: 0.38, height: 0.24))
+        } else {
+            for column in 0..<12 {
+                context.fill(CGRect(x: CGFloat(column) / 12, y: 0, width: 0.084,
+                                    height: 0.18 + CGFloat((column * 13 + index) % 7) / 18))
+            }
+        }
+        return context.makeImage()
     }
 
     private static func writeSubtitles(in directory: URL) throws {

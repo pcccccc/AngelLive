@@ -61,7 +61,7 @@ struct SearchView: View {
     @State private var submittedStreamSearch: RoomSearchRequest?
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     @FocusState private var platformFieldFocused: Bool
-    private static let posterRadius: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var platformLabelSize: CGFloat = 17
     private enum KindChangeBehavior {
         case normal
         case preserveTextOnly
@@ -127,6 +127,16 @@ struct SearchView: View {
 
     private var searchPlatformOptions: [LiveParseJSPlatform] {
         activeSearchKind == .share ? catalog.shares : catalog.keywords
+    }
+
+    private var showsPlatformFilter: Bool {
+        platform == nil && !searchPlatformOptions.isEmpty
+    }
+
+    private var contentTopInset: CGFloat {
+        let belowPlatform = showsPlatformFilter && clipboardBannerChangeCount == nil
+            && searchRequest.authenticationRequiredPluginIDs.isEmpty
+        return SearchResultMetrics.contentTopInset(belowPlatform: belowPlatform, labelSize: platformLabelSize)
     }
 
     private var searchPlatformSelection: Binding<String?> {
@@ -314,12 +324,14 @@ struct SearchView: View {
                         }
                     }
                 }
-                if platform == nil && !searchPlatformOptions.isEmpty {
+                if showsPlatformFilter {
                     SearchPlatformFilter(
                         platforms: searchPlatformOptions,
                         selection: searchPlatformSelection
                     )
                     .padding(.horizontal, horizontalPadding)
+                    .padding(.top, SearchResultMetrics.platformTopInset(belowPicker: searchKinds.count > 1,
+                                                                      labelSize: platformLabelSize))
                 }
                 if let bannerChangeCount = clipboardBannerChangeCount, searchKinds.contains(.share) {
                     clipboardShareBanner(changeCount: bannerChangeCount)
@@ -359,7 +371,6 @@ struct SearchView: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, horizontalPadding)
             .padding(.top, AppConstants.Spacing.sm)
-            .padding(.bottom, AppConstants.Spacing.md)
     }
 
     private var searchEmptyMessage: String {
@@ -498,7 +509,8 @@ struct SearchView: View {
                     .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, AppConstants.Spacing.sm)
+                .padding(.top, contentTopInset)
+                .padding(.bottom, AppConstants.Spacing.sm)
             }
             .scrollDismissesKeyboard(.interactively)
         }
@@ -533,18 +545,29 @@ struct SearchView: View {
             : String(localized: "换个关键词试试，也可以切换平台筛选。")
     }
 
-    
+    /// 按标题的可见上沿计算组间距，不将字号上方的半行留白再算一次。
+    private var sectionTitleInset: CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        let font = UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traits)
+        return (ceil(font.lineHeight) - font.pointSize) / 2
+    }
+
+    private func liveGrid<Content: View>(
+        availableWidth: CGFloat, @ViewBuilder content: (CGFloat, Int) -> Content
+    ) -> some View {
+        let columns = horizontalSizeClass == .regular ? 3 : 2
+        let spacing: CGFloat = 15
+        let width = max(0, availableWidth - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+        let column = GridItem(.fixed(width), spacing: spacing, alignment: .top)
+        return LazyVGrid(columns: Array(repeating: column, count: columns), spacing: SearchResultMetrics.liveRowSpacing) {
+            content(width, columns)
+        }
+    }
+
     private func searchResultsGrid(geometry: GeometryProxy) -> some View {
         let sections = RoomSearchSection.sections(for: searchRequest.rooms)
         let poster = posterEnvironment.metrics(in: geometry.size.width)
         let horizontalPadding = poster.horizontalPadding
-        let columns = horizontalSizeClass == .regular ? 3 : 2
-        let horizontalSpacing: CGFloat = 15
-        let verticalSpacing: CGFloat = 24
-        let screenWidth = geometry.size.width
-        let totalHorizontalSpacing = horizontalPadding * 2 + horizontalSpacing * CGFloat(columns - 1)
-        let cardWidth = (screenWidth - totalHorizontalSpacing) / CGFloat(columns)
-        let cardHeight = AppConstants.AspectRatio.cardHeight(width: cardWidth, dynamicTypeSize: dynamicTypeSize)
 
         return VStack(spacing: 0) {
             if !searchRequest.authenticationRequiredPluginIDs.isEmpty {
@@ -565,41 +588,42 @@ struct SearchView: View {
             }
 
             ScrollView {
-                ForEach(sections) { section in
-                    VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
-                        if sections.count > 1 {
-                            Text(section.displayTitle).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                        }
-                        if section.usesPosters {
-                            LazyVGrid(columns: poster.gridItems, spacing: poster.lineSpacing) {
-                                ForEach(section.items) { item in
-                                    Button { navigationState.navigate(to: item.room) } label: {
-                                        PosterCardView(room: item.room, compact: poster.compact,
-                                                       namespace: roomTransitionNamespace, showsSource: platform == nil,
-                                                       cornerRadius: Self.posterRadius)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .liveRoomCardContextMenu(for: item.room)
-                                }
+                VStack(alignment: .leading, spacing: SearchResultMetrics.sectionSpacing) {
+                    ForEach(sections) { section in
+                        VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
+                            if sections.count > 1 {
+                                Text(section.displayTitle)
+                                    .font(.title3.bold())
+                                    .padding(.top, -sectionTitleInset)
+                                    .accessibilityAddTraits(.isHeader)
                             }
-                        } else {
-                            LazyVGrid(
-                                columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: horizontalSpacing), count: columns),
-                                spacing: verticalSpacing
-                            ) {
-                                ForEach(section.items) { item in
-                                    LiveRoomCard(room: item.room, referenceWidth: cardWidth, showsCoverBadge: true)
-                                        .environment(\.liveRoomNavigationState, navigationState)
-                                        .environment(\.roomTransitionNamespace, roomTransitionNamespace)
-                                        .frame(width: cardWidth, height: cardHeight)
-                                        .transition(.opacity.combined(with: .move(edge: .top)))
+                            if section.usesPosters {
+                                LazyVGrid(columns: poster.gridItems, spacing: poster.lineSpacing) {
+                                    ForEach(section.items) { item in
+                                        Button { navigationState.navigate(to: item.room) } label: {
+                                            PosterCardView(room: item.room, compact: poster.compact,
+                                                           namespace: roomTransitionNamespace, showsSource: platform == nil,
+                                                           cornerRadius: SearchResultMetrics.posterRadius)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .liveRoomCardContextMenu(for: item.room)
+                                    }
+                                }
+                            } else {
+                                liveGrid(availableWidth: geometry.size.width - 2 * horizontalPadding) { width, _ in
+                                    ForEach(section.items) { item in
+                                        LiveRoomCard(room: item.room, width: width, showsCoverBadge: true)
+                                            .environment(\.liveRoomNavigationState, navigationState)
+                                            .environment(\.roomTransitionNamespace, roomTransitionNamespace)
+                                            .transition(.opacity.combined(with: .move(edge: .top)))
+                                    }
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.bottom, AppConstants.Spacing.md)
                 }
+                .padding(.horizontal, horizontalPadding)
+                .padding(.bottom, AppConstants.Spacing.md)
 
                 if platform != nil && searchRequest.hasMore {
                     Group {
@@ -614,7 +638,7 @@ struct SearchView: View {
                     .padding(.bottom, AppConstants.Spacing.md)
                 }
             }
-            .contentMargins(.top, AppConstants.Spacing.md, for: .scrollContent)
+            .contentMargins(.top, contentTopInset, for: .scrollContent)
             .defaultScrollAnchor(.top)
             .appNavigationStyle()
             .scrollBounceBehavior(.basedOnSize)
@@ -632,9 +656,10 @@ struct SearchView: View {
     private func searchSkeletonGrid(geometry: GeometryProxy) -> some View {
         if searchesPosters {
             ScrollView {
-                posterEnvironment.metrics(in: geometry.size.width).skeletonRows(cornerRadius: Self.posterRadius)
+                posterEnvironment.metrics(in: geometry.size.width).skeletonRows(cornerRadius: SearchResultMetrics.posterRadius)
             }
-            .contentMargins(.vertical, AppConstants.Spacing.md, for: .scrollContent)
+            .contentMargins(.top, contentTopInset, for: .scrollContent)
+            .contentMargins(.bottom, AppConstants.Spacing.md, for: .scrollContent)
             .scrollDisabled(true)
         } else {
             liveSkeletonGrid(geometry: geometry)
@@ -643,25 +668,17 @@ struct SearchView: View {
 
     private func liveSkeletonGrid(geometry: GeometryProxy) -> some View {
         let horizontalPadding = PosterGridMetrics.pageMargin(for: geometry.size.width)
-        let columns = horizontalSizeClass == .regular ? 3 : 2
-        let horizontalSpacing: CGFloat = 15
-        let verticalSpacing: CGFloat = 24
-        let screenWidth = geometry.size.width
-        let totalHorizontalSpacing = horizontalPadding * 2 + horizontalSpacing * CGFloat(columns - 1)
-        let cardWidth = (screenWidth - totalHorizontalSpacing) / CGFloat(columns)
 
         return ScrollView {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: horizontalSpacing), count: columns),
-                spacing: verticalSpacing
-            ) {
+            liveGrid(availableWidth: geometry.size.width - 2 * horizontalPadding) { cardWidth, columns in
                 ForEach(0..<columns * 2, id: \.self) { _ in
                     LiveRoomCardSkeleton(width: cardWidth)
                 }
             }
             .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, AppConstants.Spacing.md)
+            .padding(.bottom, AppConstants.Spacing.md)
         }
+        .contentMargins(.top, contentTopInset, for: .scrollContent)
         .scrollBounceBehavior(.basedOnSize)
     }
 
@@ -850,7 +867,7 @@ private struct SearchPlatformFilter: View {
                     .font(.subheadline)
                     .foregroundStyle(.tint)
                     .lineLimit(1)
-                    .frame(minHeight: 44, alignment: .trailing)
+                    .frame(minHeight: SearchResultMetrics.platformHitHeight, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -859,7 +876,7 @@ private struct SearchPlatformFilter: View {
             .accessibilityValue(selectedPlatformAccessibilityValue)
             .accessibilityHint("选择搜索平台")
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: SearchResultMetrics.platformHitHeight)
     }
 }
 

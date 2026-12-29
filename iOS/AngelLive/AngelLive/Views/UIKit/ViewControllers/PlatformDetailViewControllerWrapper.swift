@@ -74,6 +74,7 @@ struct PlatformDetailViewControllerWrapper: View {
             pluginAvailability: pluginAvailability,
             presentToast: presentToast
         )
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     @ViewBuilder

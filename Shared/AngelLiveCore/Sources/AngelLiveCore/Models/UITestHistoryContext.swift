@@ -91,6 +91,7 @@ public struct UITestHistoryContext {
         if ownsProcessStorage {
             let sources: [PosterDemoSource] = switch configuration.posterPage {
             case .singleHome: [.vod]
+            case .favoritePushed, .favoriteRootTab: [.live, .drama]
             case nil: [.drama, .vod]
             default: PosterDemoSource.allCases
             }

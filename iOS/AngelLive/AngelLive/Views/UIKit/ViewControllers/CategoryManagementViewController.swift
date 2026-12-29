@@ -34,7 +34,7 @@ class CategoryManagementViewController: UIViewController {
         indicator.indicatorHeight = 4
         indicator.indicatorCornerRadius = 2
         indicator.verticalOffset = 2
-        view.indicators = [indicator]
+        view.indicators = CategoryBarMetrics.showsIndicator(itemCount: viewModel?.categories.count ?? 0) ? [indicator] : []
 
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
@@ -88,7 +88,7 @@ class CategoryManagementViewController: UIViewController {
             listContainerView.topAnchor.constraint(equalTo: mainCategorySegmentedView.bottomAnchor),
             listContainerView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             listContainerView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            listContainerView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+            listContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
         // 关联 segmentedView 和容器，支持左右滑动切换

@@ -166,17 +166,21 @@ enum AppConstants {
         static let pic = 16.0 / 9.0
         static let compactCardWidthThreshold: CGFloat = 136
 
+        static func cardTitleFont(compatibleWith traits: UITraitCollection?) -> UIFont {
+            UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+                for: .systemFont(ofSize: LiveRoomCardMetrics.titleSize, weight: .semibold),
+                compatibleWith: traits
+            )
+        }
+
         /// 封面与两行信息的高度使用卡片实际宽度和所在容器的动态字体。
         static func cardHeight(width cardWidth: CGFloat, traitCollection: UITraitCollection? = nil) -> CGFloat {
-            func lineHeight(_ style: UIFont.TextStyle) -> CGFloat {
-                UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection).lineHeight
-            }
-            if cardWidth < compactCardWidthThreshold {
-                let infoHeight = max(30, ceil(lineHeight(.caption1) + 2 + lineHeight(.caption2)))
-                return ceil(cardWidth / pic + 6 + infoHeight)
-            }
-            let infoHeight = max(36, ceil(lineHeight(.subheadline) + 2 + lineHeight(.caption1)))
-            return ceil(cardWidth / pic + 8 + infoHeight)
+            let compact = cardWidth < compactCardWidthThreshold
+            let title = compact ? UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+                                : cardTitleFont(compatibleWith: traitCollection)
+            let subtitle = UIFont.preferredFont(forTextStyle: compact ? .caption2 : .caption1, compatibleWith: traitCollection)
+            return LiveRoomCardMetrics.height(coverHeight: cardWidth / pic, titleLineHeight: title.lineHeight,
+                                              subtitleLineHeight: subtitle.lineHeight, compact: compact)
         }
 
         static func card(width cardWidth: CGFloat) -> CGFloat {

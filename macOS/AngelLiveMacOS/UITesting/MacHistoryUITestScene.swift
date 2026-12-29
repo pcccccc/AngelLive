@@ -41,7 +41,7 @@ struct MacHistoryUITestRoot: View {
                                 PlatformDetailView().environment(PlatformDetailViewModel(platform: page.platform))
                             case .detail, .player:
                                 MacRoomPlaybackDestination(room: page.room, presentation: .embedded(close: {}))
-                            case .favorite: FavoriteView()
+                            case .favorite, .favoritePushed, .favoriteRootTab: FavoriteView()
                             case .history: history
                             case .search, .vodSearch: SearchView(platform: page == .vodSearch ? page.platform : nil)
                             }

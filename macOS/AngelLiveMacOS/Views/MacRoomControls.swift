@@ -357,7 +357,7 @@ struct MacRoomControls: View {
                     viewModel.refreshPlayback()
                 } label: {
                     macPlayerLineIcon { size, strokeWidth in
-                        KubaiLineIcon(.rotateCw, trigger: refreshTrigger, size: size, strokeWidth: strokeWidth, color: .white)
+                        KubaiLineIcon(.sync, trigger: refreshTrigger, size: size, strokeWidth: strokeWidth, color: .white)
                     }
                 }
                 .onHover { if $0 && !viewModel.isLoading { refreshTrigger += 1 } }

@@ -901,11 +901,13 @@ public actor FavoriteRefreshSession {
     }
 
     private func finishForeground(generationID: UUID) async {
+        // 读时钟会让出 actor。之后再取当前代际，不能用等待前的副本覆盖新进度或复活已取消的会话。
+        let now = await timing.now()
         guard var current = active,
               current.id == generationID,
               !current.foregroundFinished else { return }
         current.foregroundFinished = true
-        current.foregroundDuration = max(await timing.now() - current.startedAt, .zero)
+        current.foregroundDuration = max(now - current.startedAt, .zero)
         let pending = Set(current.pluginProgress.compactMap { pluginId, progress in
             progress.completed < progress.total ? pluginId : nil
         })

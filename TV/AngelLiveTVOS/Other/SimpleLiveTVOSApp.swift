@@ -219,7 +219,7 @@ struct SimpleLiveTVOSApp: App {
                             case .home, .singleHome: TVHomeView(appViewModel: appViewModel, enhancesArtwork: true)
                             case .detail: TVVodContainerView(room: page.room, settings: appViewModel.generalSettingsViewModel) {}
                             case .player: TVShortDramaPlayerView(room: page.room) {}
-                            case .favorite:
+                            case .favorite, .favoritePushed, .favoriteRootTab:
                                 FavoriteMainView(streamTitles: .init(bookmarks: []))
                                     .environment(LiveViewModel(roomListType: .favorite, liveType: .placeholder,
                                                                appViewModel: appViewModel, shouldLoadData: false))

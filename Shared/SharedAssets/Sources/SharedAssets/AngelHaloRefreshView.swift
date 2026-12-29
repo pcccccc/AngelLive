@@ -22,7 +22,7 @@ public final class AngelHaloRefreshView: UIView {
         didSet {
             physics.overBrightContent = overBrightContent
             guard oldValue != overBrightContent else { return }
-            setNeedsDisplay()
+            if !isHidden { setNeedsDisplay() }
         }
     }
 
@@ -36,7 +36,7 @@ public final class AngelHaloRefreshView: UIView {
             } else {
                 reconcileDisplayLink()
                 updateGyroLifecycle()
-                setNeedsDisplay()
+                if !isHidden { setNeedsDisplay() }
             }
         }
     }
@@ -78,6 +78,7 @@ public final class AngelHaloRefreshView: UIView {
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
         contentMode = .redraw
+        isHidden = true
 
         NotificationCenter.default.addObserver(
             self,
@@ -98,7 +99,7 @@ public final class AngelHaloRefreshView: UIView {
             object: nil
         )
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: AngelHaloRefreshView, _) in
-            self.setNeedsDisplay()
+            if !self.isHidden { self.setNeedsDisplay() }
         }
     }
 
@@ -126,13 +127,14 @@ public final class AngelHaloRefreshView: UIView {
             reduceMotion = UIAccessibility.isReduceMotionEnabled
             reconcileDisplayLink()
             updateGyroLifecycle()
-            setNeedsDisplay()
+            if !isHidden { setNeedsDisplay() }
         }
     }
 
     // MARK: - Public Driving API (120Hz Synchronous)
 
     public func updatePull(distance: CGFloat, isDragging: Bool) {
+        if physics.phase == .idle, !isDragging || distance <= AngelHaloPhysicsState.deadzone { return }
         let now = CACurrentMediaTime()
         let dt: Double
         if lastPullTimestamp == 0 {
@@ -162,7 +164,7 @@ public final class AngelHaloRefreshView: UIView {
         }
         reconcileDisplayLink()
         updateGyroLifecycle()
-        setNeedsDisplay()
+        if !isHidden { setNeedsDisplay() }
     }
 
     public func beginSettling(travel: CGFloat, verticalVelocity: CGFloat = 0) {
@@ -177,7 +179,7 @@ public final class AngelHaloRefreshView: UIView {
         }
         reconcileDisplayLink()
         updateGyroLifecycle()
-        setNeedsDisplay()
+        if !isHidden { setNeedsDisplay() }
     }
 
     public func beginRefreshing() {
@@ -192,7 +194,7 @@ public final class AngelHaloRefreshView: UIView {
         }
         reconcileDisplayLink()
         updateGyroLifecycle()
-        setNeedsDisplay()
+        if !isHidden { setNeedsDisplay() }
     }
 
     public func endRefreshing(
@@ -213,7 +215,7 @@ public final class AngelHaloRefreshView: UIView {
         }
         fire(haptics)
         reconcileDisplayLink()
-        setNeedsDisplay()
+        if !isHidden { setNeedsDisplay() }
     }
 
     public func reset() {
@@ -221,8 +223,8 @@ public final class AngelHaloRefreshView: UIView {
         particles.removeAll()
         lastPullTimestamp = 0
         physics.resetToIdle()
+        isHidden = true
         stopDisplayLink()
-        setNeedsDisplay()
     }
 
     // MARK: - Notifications
@@ -234,7 +236,7 @@ public final class AngelHaloRefreshView: UIView {
             particles.removeAll()
         }
         reconcileDisplayLink()
-        setNeedsDisplay()
+        if !isHidden { setNeedsDisplay() }
     }
 
     @objc private func handleAppWillResignActive() {
@@ -262,6 +264,14 @@ public final class AngelHaloRefreshView: UIView {
     // MARK: - 120Hz CADisplayLink
 
     private func reconcileDisplayLink() {
+        if physics.phase == .idle {
+            isHidden = true
+            particles.removeAll(keepingCapacity: true)
+            stardustSpawnAccumulator = 0
+            stopDisplayLink()
+            return
+        }
+        isHidden = false
         guard window != nil, isActiveOnScreen else {
             stopDisplayLink()
             return
@@ -309,8 +319,9 @@ public final class AngelHaloRefreshView: UIView {
         if previousPhase != .refreshing && physics.phase == .refreshing {
             onHoverStarted?()
         }
-        if previousPhase == .completing && physics.phase == .idle {
-            particles.removeAll()
+        if physics.phase == .idle {
+            reconcileDisplayLink()
+            return
         }
         updateGyroLifecycle()
         stepParticles(dt: dt)
@@ -318,7 +329,7 @@ public final class AngelHaloRefreshView: UIView {
         if physics.isScrolledAwayDuringRefresh || (!physics.needsActiveDisplayLink && particles.isEmpty) {
             stopDisplayLink()
         }
-        setNeedsDisplay()
+        if !isHidden { setNeedsDisplay() }
     }
 
     // MARK: - CoreMotion 30Hz Gyro Easter Egg
@@ -427,7 +438,7 @@ public final class AngelHaloRefreshView: UIView {
     // MARK: - CoreGraphics 120Hz Drawing
 
     public override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        guard physics.phase != .idle, let ctx = UIGraphicsGetCurrentContext() else { return }
         let isDarkMode = traitCollection.userInterfaceStyle == .dark
         let palette = AngelHaloPalette.resolve(
             themeAccent: themeAccentProvider?(),

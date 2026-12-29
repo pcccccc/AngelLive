@@ -14,7 +14,38 @@ import AngelLiveDependencies
 class LiveRoomCollectionViewCell: UICollectionViewCell {
     static let reuseIdentifier = "LiveRoomCollectionViewCell"
 
-    private var hostingController: UIHostingController<AnyView>?
+    private enum Style: Equatable {
+        case live(ObjectIdentifier, ObjectIdentifier?, Namespace.ID?, LiveCheckMode, Bool, String?, CGFloat?)
+        case poster(Bool, Namespace.ID?, Bool, OnDemandFavoriteProgressSummary?)
+    }
+
+    @Observable fileprivate final class Presentation {
+        var content = AnyView(EmptyView())
+    }
+
+    private struct CardHost: View {
+        let presentation: Presentation
+
+        var body: some View {
+            presentation.content.arcLoadingStyle()
+        }
+    }
+
+    private let presentation = Presentation()
+    private var hostingController: UIHostingController<CardHost>?
+    private var lastRoom: LiveModel?
+    private var lastStyle: Style?
+    private var onDelete: (() -> Void)?
+
+    private func needsUpdate(_ room: LiveModel, style: Style) -> Bool {
+        let poster: Bool
+        if case .poster = style { poster = true } else { poster = false }
+        guard lastStyle != style || lastRoom?.matchesCardDisplay(room, poster: poster) != true else { return false }
+        onDelete = nil
+        lastRoom = room
+        lastStyle = style
+        return true
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -32,11 +63,12 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
 
     func configurePoster(_ room: LiveModel, metrics: PosterGridMetrics, namespace: Namespace.ID?,
                          showsSource: Bool = false, progress: OnDemandFavoriteProgressSummary? = nil) {
+        guard needsUpdate(room, style: .poster(metrics.compact, namespace, showsSource, progress)) else { return }
         let poster = PosterCardView(room: room, compact: metrics.compact, namespace: namespace,
                                     showsSource: showsSource, progress: progress, loadsProgress: !showsSource)
             .id(room.id)
             .frame(maxHeight: .infinity, alignment: .top)
-        applyRootView(AnyView(poster), interactive: false)
+        applyRootView(AnyView(poster))
     }
 
     /// 仅复用房间卡片外观，点击统一交给 UICollectionViewDelegate。
@@ -47,6 +79,8 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
         showsCoverBadge: Bool = false,
         cardWidth: CGFloat? = nil
     ) {
+        guard needsUpdate(room, style: .live(ObjectIdentifier(favoriteModel), nil, nil, liveCheckMode,
+                                             showsCoverBadge, nil, cardWidth)) else { return }
         var roomCard = LiveRoomCard(
             room: room,
             referenceWidth: cardWidth,
@@ -54,7 +88,7 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
             showsCoverBadge: showsCoverBadge
         )
         roomCard.disableTapGesture = true
-        applyRootView(AnyView(roomCard.environment(favoriteModel)), interactive: false)
+        applyRootView(AnyView(roomCard.environment(favoriteModel)))
     }
 
     /// 配置 cell（带外部导航状态和命名空间，用于解决 PiP 导航状态丢失问题）
@@ -70,6 +104,11 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
         subtitle: String? = nil,
         cardWidth: CGFloat? = nil
     ) {
+        let style = Style.live(ObjectIdentifier(favoriteModel), ObjectIdentifier(navigationState), namespace,
+                               liveCheckMode, showsCoverBadge, subtitle, cardWidth)
+        let changed = needsUpdate(room, style: style)
+        self.onDelete = onDelete
+        guard changed else { return }
         var roomCard = LiveRoomCard(
             room: room,
             referenceWidth: cardWidth,
@@ -77,30 +116,26 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
             showsCoverBadge: showsCoverBadge,
             subtitle: subtitle
         )
-        roomCard.onDelete = onDelete
+        roomCard.onDelete = { [weak self] in self?.onDelete?() }
         roomCard.disableTapGesture = true
         let cardView = roomCard
             .environment(favoriteModel)
             .environment(\.liveRoomNavigationState, navigationState)
             .environment(\.roomTransitionNamespace, namespace)
-        // interactive=false:hostingView 不收 touches,UICollectionView.didSelectItemAt 才能正常触发。
-        // 副作用:SwiftUI 的 contextMenu 失效(后面如需恢复用 UIContextMenuInteraction)。
-        applyRootView(AnyView(cardView), interactive: false)
+        // UIKit 列表代理同时处理点击和长按菜单，内容层不拦截触摸。
+        applyRootView(AnyView(cardView))
     }
 
     /// 复用已有 UIHostingController，避免滚动时反复创建/销毁的开销
-    private func applyRootView(_ rootView: AnyView, interactive: Bool) {
-        let rootView = AnyView(rootView.arcLoadingStyle())
-        if let hosting = hostingController {
-            hosting.rootView = rootView
-            hosting.view.isUserInteractionEnabled = interactive
-        } else {
-            let hosting = UIHostingController(rootView: rootView)
+    private func applyRootView(_ content: AnyView) {
+        presentation.content = content
+        if hostingController == nil {
+            let hosting = UIHostingController(rootView: CardHost(presentation: presentation))
             // Collection view 已处理安全区，避免右侧 cell 再次扣除 trailing inset。
             hosting.safeAreaRegions = []
             hosting.view.backgroundColor = .clear
             hosting.view.translatesAutoresizingMaskIntoConstraints = false
-            hosting.view.isUserInteractionEnabled = interactive
+            hosting.view.isUserInteractionEnabled = false
             contentView.addSubview(hosting.view)
             NSLayoutConstraint.activate([
                 hosting.view.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -110,11 +145,6 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
             ])
             hostingController = hosting
         }
-    }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        // 不销毁 hostingController，复用时直接更新 rootView
     }
 
     /// 把 cell 内部的 UIHostingController 作为子 VC 挂到指定 parent。

@@ -4,6 +4,45 @@ import Testing
 
 @Suite("Angel Halo v5 fluid polish physics, curves, and pacing")
 struct AngelHaloPhysicsTests {
+    @Test("非拖拽回弹、搜索栏和导航栏变化不会启动下拉或粒子动画")
+    func passiveOverscroll() {
+        var state = AngelHaloPhysicsState()
+        for distance in [0.0, 48, 60, 78, 110, 4, 0] {
+            #expect(state.updatePull(distance: distance, isDragging: false, reduceMotion: false).isEmpty)
+            #expect(state.phase == .idle)
+            #expect(state.normalizedProgress == 0)
+            #expect(state.overallAlpha(reduceMotion: false) == 0)
+            #expect(!state.needsActiveDisplayLink)
+        }
+        _ = state.updatePull(distance: 48, isDragging: true, reduceMotion: false)
+        #expect(state.phase == .pulling)
+        _ = state.updatePull(distance: 96, isDragging: false, reduceMotion: false)
+        #expect(state.phase == .idle)
+        #expect(!state.needsActiveDisplayLink)
+    }
+
+    @Test("只累计手指越过顶边后的位移，切换窗口尺寸、导航栏和手势都要重建基准")
+    func pullGestureOrigin() {
+        var gate = AngelHaloPullGesture()
+        func distance(_ finger: Double, _ slot: Double, inset: Double = 96, height: Double = 800,
+                      tracking: Bool = true) -> Double {
+            gate.distance(tracking: tracking, translation: finger, exposure: slot, topInset: inset,
+                          size: CGSize(width: 400, height: height))
+        }
+        #expect(distance(0, 0) == 0)
+        #expect(distance(260, 0) == 0)
+        #expect(distance(260, 60) == 0)
+        #expect(distance(260, 60, inset: 156) == 0)
+        #expect(distance(264, 64, inset: 156) == 4)
+        #expect(distance(264, 110, inset: 156, height: 740) == 0)
+        #expect(distance(300, 130, tracking: false) == 0)
+        #expect(distance(0, 44) == 0)
+        #expect(distance(-10, 50) == 0)
+        #expect(distance(0, 0) == 0)
+        #expect(distance(140, 80) == 80)
+        #expect(distance(0, 78, tracking: false) == 0)
+    }
+
 
     @Test("Scheme A Silk Orbit Weave 0->1 continuous reveal with zero jump, 78pt ignite, 70pt hysteresis, and overpull tension")
     func schemeAContinuousPullAndTension() {
@@ -188,6 +227,55 @@ struct AngelHaloPhysicsTests {
         #expect(timeoutState.phase == .refreshing)
     }
 
+    @Test("大标题收起前冻结真实顶位，正常帧原样通过，单帧或连续过冲都停在顶位")
+    func nativeRetractionAtLargeTitle() {
+        let size = CGSize(width: 400, height: 800)
+        for top: CGFloat in [166, 151.5] {
+            for slot: CGFloat in [44, 60] {
+                var guardrail = AngelHaloNativeRetraction()
+                guardrail.begin(restingTopInset: top, adjustedTopInset: top + slot, offsetY: -top - slot,
+                                size: size, isInteracting: false, now: 1)
+                #expect(guardrail.isActive)
+                for y in [-top - slot, -top - slot / 2, -top - 1, -top] {
+                    #expect(guardrail.correction(offsetY: y, size: size, isInteracting: false, now: 1.1) == nil)
+                }
+                for overshoot: CGFloat in [0.25, 50, 60] {
+                    let target = guardrail.correction(offsetY: -top + overshoot, size: size, isInteracting: false, now: 1.3)
+                    #expect(target == -top)
+                    #expect(guardrail.correction(offsetY: -top, size: size, isInteracting: false, now: 1.3) == nil)
+                }
+            }
+        }
+    }
+
+    @Test("收起限位不干预阅读中、手势接管、尺寸变化和窗口结束后的滚动")
+    func nativeRetractionRelease() {
+        let size = CGSize(width: 400, height: 800)
+        var guardrail = AngelHaloNativeRetraction()
+        func begin(_ y: CGFloat = -226, interacting: Bool = false, inset: CGFloat = 226) {
+            guardrail.begin(restingTopInset: 166, adjustedTopInset: inset, offsetY: y, size: size,
+                            isInteracting: interacting, now: 0)
+        }
+        for y: CGFloat in [-210, -166, 0, 370] {
+            begin(y)
+            #expect(!guardrail.isActive)
+        }
+        begin(-170, inset: 170)
+        #expect(!guardrail.isActive)
+        begin(interacting: true)
+        #expect(!guardrail.isActive)
+        begin()
+        #expect(guardrail.correction(offsetY: -106, size: size, isInteracting: true, now: 0.1) == nil)
+        #expect(guardrail.correction(offsetY: -96, size: size, isInteracting: false, now: 0.2) == nil)
+        begin()
+        let rotated = CGSize(width: size.height, height: size.width)
+        #expect(guardrail.correction(offsetY: -106, size: rotated, isInteracting: false, now: 0.1) == nil)
+        #expect(!guardrail.isActive)
+        begin()
+        #expect(guardrail.correction(offsetY: -106, size: size, isInteracting: false, now: 0.65) == nil)
+        #expect(!guardrail.isActive)
+    }
+
     @Test("Continuous baselineTopInset, C1 slotCenterOffsetFromTop, and retractGuard active swipe-up release")
     func layoutMathAndRetractGuardRelease() {
         // Across beginRefreshing() (+60pt added to adjustedContentInset.top), baselineTopInset has zero jump.
@@ -253,6 +341,13 @@ struct AngelHaloPhysicsTests {
 
         // retractGuard releases immediately on dragging, decelerating, or active upward swipe velocity.
         #expect(!AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: false, panVelocityY: 0, contentOffsetDeltaY: 0))
+        // 全幅收藏列表的静止、收起和系统回弹帧均不能启动旧位回写与二次弹簧动画。
+        for delta in [0.0, 0.5, 26, 60, -1] {
+            #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(
+                isDragging: false, isDecelerating: false, panVelocityY: 0,
+                contentOffsetDeltaY: delta, usesNativeRetraction: true
+            ))
+        }
         #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: true, isDecelerating: false, panVelocityY: 0, contentOffsetDeltaY: 0))
         #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: true, panVelocityY: 0, contentOffsetDeltaY: 0))
         #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: false, panVelocityY: -80, contentOffsetDeltaY: 0))
