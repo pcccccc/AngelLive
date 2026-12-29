@@ -625,7 +625,10 @@ class FavoriteListViewController: UIViewController {
             haloDecoration.cancelRefresh()
         }
         if let current { page.endManualRefresh(current.request) }
-        if refreshControl.isRefreshing { refreshControl.endRefreshing() }
+        if refreshControl.isRefreshing {
+            if !cancelled { haloDecoration.prepareForNativeRetraction() }
+            refreshControl.endRefreshing()
+        }
     }
 
     func cancelPendingRefresh() {

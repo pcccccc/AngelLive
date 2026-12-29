@@ -5,13 +5,16 @@ import Foundation
 public enum PosterDemoPage: String, Sendable, CaseIterable {
     case list, dramaList, detail, player, favorite, home, singleHome, search, vodSearch, history
     case favoritePushed = "favorite-pushed"
+    case favoriteRootTab = "favorite-root-tab"
     public static var current: Self? { UITestLaunchConfiguration.process?.posterPage }
+
+    var usesLiveFavorites: Bool { self == .favoritePushed || self == .favoriteRootTab }
 
     public static func localArtwork(for url: URL) -> URL? {
         guard current != nil, let root = UITestLaunchConfiguration.process?.directory,
               url.host == "posters.example.invalid",
               PosterDemoSource.artwork.contains(url.lastPathComponent)
-                || (current == .favoritePushed && PosterDemoSource.liveArtwork.contains(url.lastPathComponent))
+                || (current?.usesLiveFavorites == true && PosterDemoSource.liveArtwork.contains(url.lastPathComponent))
         else { return nil }
         return root.appendingPathComponent("Artwork").appendingPathComponent(url.lastPathComponent)
     }
@@ -33,7 +36,7 @@ enum PosterDemoSource: String, CaseIterable {
     static let artwork = ["series.jpg", "movie.jpg"] + (1...6).map { "still-\($0).jpg" }
     static let liveArtwork = (1...37).map { "cover-\($0).jpg" }
 
-    static var pushedFavorites: [LiveModel] {
+    static var liveFavorites: [LiveModel] {
         let sample = live.rooms[0]
         let base = URL(string: sample.roomCover)!.deletingLastPathComponent()
         let titles = ["沿海漫步", "晴日车站", "暮色港湾", "山城夜话", "林间日记", "旧城散步"]
@@ -175,8 +178,8 @@ public extension UITestHistoryContext {
         _ = try await VodDemoMedia.prepareCatalogArtwork(in: directory.appendingPathComponent("Artwork"))
         await pluginAvailability.checkAvailability()
         favorite.updateFavoriteRefreshCatalog(SandboxPluginCatalog.installedPluginMap())
-        if page == .favoritePushed {
-            _ = try await favorite.insertFavorites(PosterDemoSource.pushedFavorites + PosterDemoSource.drama.rooms.prefix(7))
+        if page.usesLiveFavorites {
+            _ = try await favorite.insertFavorites(PosterDemoSource.liveFavorites + PosterDemoSource.drama.rooms.prefix(7))
         } else if page != .singleHome && page != .detail && page != .player {
             let samples = PosterDemoSource.live.rooms.prefix(2) + PosterDemoSource.drama.rooms.prefix(7) + PosterDemoSource.vod.rooms.prefix(7)
             _ = try await favorite.insertFavorites(Array(samples))

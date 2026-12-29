@@ -194,13 +194,21 @@ struct RoomContentPresentationTests {
         }
     }
 
+    @Test("收藏根页的本地搜索避开系统标签栏，推入页即使继承标签上下文也保留底部搜索")
+    func favoriteSearchOwnership() {
+        #expect(FavoriteSearchPresentation(inTabView: true, pushed: false) == .topBarButton)
+        #expect(FavoriteSearchPresentation(inTabView: true, pushed: true) == .bottomBarField)
+        #expect(FavoriteSearchPresentation(inTabView: false, pushed: true) == .bottomBarField)
+        #expect(FavoriteSearchPresentation(inTabView: false, pushed: false) == .bottomBarField)
+    }
+
     #if DEBUG
     @Test("Demo arguments are explicit and cannot be combined with an existing history run")
     func launchIsolation() throws {
         #expect(try UITestLaunchConfiguration.current(arguments: ["App"]) == nil)
         #expect(PosterDemoPage.allCases.map(\.rawValue) == [
             "list", "dramaList", "detail", "player", "favorite", "home", "singleHome", "search", "vodSearch", "history",
-            "favorite-pushed"
+            "favorite-pushed", "favorite-root-tab"
         ])
         for page in PosterDemoPage.allCases {
             let arguments = ["App", "-AngelLivePosterDemo", page.rawValue]
@@ -217,9 +225,10 @@ struct RoomContentPresentationTests {
         #expect(PosterDemoPage.localArtwork(for: URL(string: "https://posters.example.invalid/series.jpg")!) == nil)
     }
 
-    @Test("推入收藏演示有 37 个独立在播成员和两个占位标题")
-    func pushedFavoriteFixture() {
-        let rooms = PosterDemoSource.pushedFavorites
+    @Test("推入和标签根页收藏演示共用 37 个独立在播成员和两个占位标题")
+    func liveFavoriteFixture() {
+        #expect(PosterDemoPage.allCases.filter(\.usesLiveFavorites) == [.favoritePushed, .favoriteRootTab])
+        let rooms = PosterDemoSource.liveFavorites
         #expect(rooms.count == 37)
         #expect(Set(rooms.map(\.id)).count == 37)
         #expect(rooms.allSatisfy { $0.liveState == LiveState.live.rawValue })

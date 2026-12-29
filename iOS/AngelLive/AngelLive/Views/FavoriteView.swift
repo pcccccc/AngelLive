@@ -14,6 +14,7 @@ import UIKit
 struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.tabBarSelectionContext) private var tab
     let embeddedInNavigationStack: Bool
     @State private var page = FavoritePageState(installedSourcesOnly: true)
     @State private var searchText = ""
@@ -60,15 +61,12 @@ struct FavoriteView: View {
             namespace: roomTransitionNamespace
         )
         .ignoresSafeArea(.container, edges: .vertical)
-        .searchable(text: $searchText, placement: searchPlacement,
-                    prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
+        .favoriteSearch(text: $searchText, inTabView: tab != nil, pushed: embeddedInNavigationStack,
+                        prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
         .favoriteNavigationBar()
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            if #available(iOS 26.0, *) {
-                DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            }
             if viewModel.cloudReturnError, !viewModel.roomList.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -113,11 +111,6 @@ struct FavoriteView: View {
         }
     }
 
-    private var searchPlacement: SearchFieldPlacement {
-        if #available(iOS 26.0, *) { return .automatic }
-        return .navigationBarDrawer(displayMode: .always)
-    }
-
     @ViewBuilder
     private func playerDestination(_ route: RoomPlayerRoute) -> some View {
         DetailPlayerView(route, entryRoomSource: .favorite)
@@ -134,6 +127,21 @@ struct FavoriteView: View {
 }
 
 private extension View {
+    @ViewBuilder
+    func favoriteSearch(text: Binding<String>, inTabView: Bool, pushed: Bool, prompt: LocalizedStringKey) -> some View {
+        if #available(iOS 26.0, *) {
+            let mode = FavoriteSearchPresentation(inTabView: inTabView, pushed: pushed)
+            let atTop = mode == .topBarButton
+            searchable(text: text, placement: atTop ? .toolbar : .automatic, prompt: prompt)
+                .searchToolbarBehavior(atTop ? .minimize : .automatic)
+                .toolbar {
+                    DefaultToolbarItem(kind: .search, placement: atTop ? .topBarLeading : .bottomBar)
+                }
+        } else {
+            searchable(text: text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+        }
+    }
+
     @ViewBuilder func favoriteNavigationBar() -> some View {
         if #available(iOS 27.0, *) {
             toolbarMinimizationBehavior(.never, for: .navigationBar)
@@ -156,7 +164,7 @@ private struct FavoriteRefreshToolbarButton: View {
         let refreshing = request != nil
         let spinning = refreshing && !reduceMotion
         let busy = isLive ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing
-        let icon = KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
+        let icon = KubaiMenuTemplateImages.shared.refreshToolbarImage(displayScale: displayScale)
         Button {
             Task { await page.refreshFromButton(viewModel) }
         } label: {

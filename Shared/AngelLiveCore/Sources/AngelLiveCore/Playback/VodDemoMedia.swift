@@ -272,7 +272,7 @@ nonisolated private enum DemoWriter {
         _ = try write(DemoArtwork.movieImage, name: "movie-hero.jpg")
         _ = try write(DemoArtwork.seriesPoster, name: "series.jpg")
         _ = try write(DemoArtwork.moviePoster, name: "movie.jpg")
-        if PosterDemoPage.current == .favoritePushed {
+        if PosterDemoPage.current?.usesLiveFavorites == true {
             for (index, file) in PosterDemoSource.liveArtwork.enumerated() {
                 _ = try write(liveCover(index), name: file)
             }

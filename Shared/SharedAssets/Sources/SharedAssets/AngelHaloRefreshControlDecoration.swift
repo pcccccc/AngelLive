@@ -56,7 +56,8 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
 
     public let haloView = AngelHaloRefreshView()
 
-    /// 全幅集合视图由系统独占槽位收起。保留原有 SwiftUI 列表的过冲保护。
+    private var nativeRetraction = AngelHaloNativeRetraction()
+    /// 全幅集合视图由系统收起槽位，仅限位。其他列表保留原有回弹策略。
     public var usesNativeRetraction = false
 
     /// 供 `AngelHaloRefreshPacing.run(scrollViewIDProvider:)` 按滚动视图隔离手势与落位计时。
@@ -88,6 +89,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
             guard oldValue != isActiveOnScreen else { return }
             haloView.isActiveOnScreen = isActiveOnScreen
             if !isActiveOnScreen {
+                nativeRetraction = .init()
                 pullGesture = .init()
                 setRegisteredActiveDrag(false)
                 wasDragging = false
@@ -202,6 +204,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
 
     /// 同步外部刷新态（如 `.refreshable` 或 `UIRefreshControl` 开始/结束刷新）。
     public func update(isRefreshing: Bool, hasNewlyLiveRooms: Bool? = nil) {
+        if isRefreshing { nativeRetraction = .init() }
         isExternalRefreshing = isRefreshing
         let controlRefreshing = refreshControl?.isRefreshing == true
         if !isRefreshing && !controlRefreshing && !isPendingProgrammaticTrigger {
@@ -272,6 +275,17 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         }
     }
 
+    /// 在调用 endRefreshing() 的同一主线程事务中，先保存不含刷新槽的静止顶位。
+    public func prepareForNativeRetraction() {
+        guard usesNativeRetraction, isActiveOnScreen, let scrollView, refreshControl?.isRefreshing == true else { return }
+        nativeRetraction.begin(
+            restingTopInset: lastNonRefreshingTopInset, adjustedTopInset: scrollView.adjustedContentInset.top,
+            offsetY: scrollView.contentOffset.y, size: scrollView.bounds.size,
+            isInteracting: scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating,
+            now: CACurrentMediaTime()
+        )
+    }
+
     /// 取消当前手势和反馈，保留绑定，避免切换分段后重装观察器。
     public func cancelRefresh() {
         isPendingProgrammaticTrigger = false
@@ -283,6 +297,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         pullGesture = .init()
         wasDragging = false
         setRegisteredActiveDrag(false)
+        nativeRetraction = .init()
         clearRetractGuard()
         haloView.reset()
     }
@@ -332,6 +347,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         didProgrammaticallyTrigger = false
         isPendingProgrammaticTrigger = false
         isAwaitingRefreshControlEnd = false
+        nativeRetraction = .init()
         clearRetractGuard()
     }
 
@@ -482,6 +498,19 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
         let isDragging = isScrollViewDragging(explicitPanState: explicitPanState)
         setRegisteredActiveDrag(isDragging)
 
+        // 即使光环已消失，系统仍可能继续回收槽位。沿用本帧的原生动画，只截断越界部分。
+        if nativeRetraction.isActive, !isClampingRetractOvershoot,
+           let target = nativeRetraction.correction(
+               offsetY: scrollView.contentOffset.y, size: scrollView.bounds.size,
+               isInteracting: scrollView.isTracking || scrollView.isDragging || panState == .began,
+               now: CACurrentMediaTime()
+           ) {
+            isClampingRetractOvershoot = true
+            scrollView.contentOffset.y = target
+            isClampingRetractOvershoot = false
+            return
+        }
+
         let controlIsRefreshing = control.isRefreshing
         if !controlIsRefreshing && !isPendingProgrammaticTrigger {
             nonRefreshingExtraInset = scrollView.adjustedContentInset.top - scrollView.safeAreaInsets.top
@@ -578,7 +607,7 @@ public final class AngelHaloRefreshControlDecoration: NSObject {
                 retractTopAnchorY = restingOffsetY
                 retractStartOffsetY = scrollView.contentOffset.y
                 retractStartTime = now
-                retractGuardUntil = now + 0.65
+                retractGuardUntil = now + AngelHaloPhysicsState.retractionWindow
                 didDriveSmoothRetract = false
             }
         }

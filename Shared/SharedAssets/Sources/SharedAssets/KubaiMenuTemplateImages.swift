@@ -30,6 +30,11 @@ public final class KubaiMenuTemplateImages {
 
     private init() {}
 
+    /// 两段圆弧关于画布中心对称，外层按请求进度旋转同一张静态模板。
+    public func refreshToolbarImage(displayScale: CGFloat) -> Image {
+        image(.sync, size: 20, canvasSide: 24, displayScale: displayScale)
+    }
+
     public func image(
         _ name: KubaiLineName,
         size: CGFloat? = nil,

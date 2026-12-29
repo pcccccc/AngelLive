@@ -227,6 +227,55 @@ struct AngelHaloPhysicsTests {
         #expect(timeoutState.phase == .refreshing)
     }
 
+    @Test("大标题收起前冻结真实顶位，正常帧原样通过，单帧或连续过冲都停在顶位")
+    func nativeRetractionAtLargeTitle() {
+        let size = CGSize(width: 400, height: 800)
+        for top: CGFloat in [166, 151.5] {
+            for slot: CGFloat in [44, 60] {
+                var guardrail = AngelHaloNativeRetraction()
+                guardrail.begin(restingTopInset: top, adjustedTopInset: top + slot, offsetY: -top - slot,
+                                size: size, isInteracting: false, now: 1)
+                #expect(guardrail.isActive)
+                for y in [-top - slot, -top - slot / 2, -top - 1, -top] {
+                    #expect(guardrail.correction(offsetY: y, size: size, isInteracting: false, now: 1.1) == nil)
+                }
+                for overshoot: CGFloat in [0.25, 50, 60] {
+                    let target = guardrail.correction(offsetY: -top + overshoot, size: size, isInteracting: false, now: 1.3)
+                    #expect(target == -top)
+                    #expect(guardrail.correction(offsetY: -top, size: size, isInteracting: false, now: 1.3) == nil)
+                }
+            }
+        }
+    }
+
+    @Test("收起限位不干预阅读中、手势接管、尺寸变化和窗口结束后的滚动")
+    func nativeRetractionRelease() {
+        let size = CGSize(width: 400, height: 800)
+        var guardrail = AngelHaloNativeRetraction()
+        func begin(_ y: CGFloat = -226, interacting: Bool = false, inset: CGFloat = 226) {
+            guardrail.begin(restingTopInset: 166, adjustedTopInset: inset, offsetY: y, size: size,
+                            isInteracting: interacting, now: 0)
+        }
+        for y: CGFloat in [-210, -166, 0, 370] {
+            begin(y)
+            #expect(!guardrail.isActive)
+        }
+        begin(-170, inset: 170)
+        #expect(!guardrail.isActive)
+        begin(interacting: true)
+        #expect(!guardrail.isActive)
+        begin()
+        #expect(guardrail.correction(offsetY: -106, size: size, isInteracting: true, now: 0.1) == nil)
+        #expect(guardrail.correction(offsetY: -96, size: size, isInteracting: false, now: 0.2) == nil)
+        begin()
+        let rotated = CGSize(width: size.height, height: size.width)
+        #expect(guardrail.correction(offsetY: -106, size: rotated, isInteracting: false, now: 0.1) == nil)
+        #expect(!guardrail.isActive)
+        begin()
+        #expect(guardrail.correction(offsetY: -106, size: size, isInteracting: false, now: 0.65) == nil)
+        #expect(!guardrail.isActive)
+    }
+
     @Test("Continuous baselineTopInset, C1 slotCenterOffsetFromTop, and retractGuard active swipe-up release")
     func layoutMathAndRetractGuardRelease() {
         // Across beginRefreshing() (+60pt added to adjustedContentInset.top), baselineTopInset has zero jump.
@@ -292,7 +341,7 @@ struct AngelHaloPhysicsTests {
 
         // retractGuard releases immediately on dragging, decelerating, or active upward swipe velocity.
         #expect(!AngelHaloPhysicsState.shouldReleaseRetractGuard(isDragging: false, isDecelerating: false, panVelocityY: 0, contentOffsetDeltaY: 0))
-        // 全幅收藏列表的静止、收起和系统回弹帧均不能建立顶锚或另起弹簧动画。
+        // 全幅收藏列表的静止、收起和系统回弹帧均不能启动旧位回写与二次弹簧动画。
         for delta in [0.0, 0.5, 26, 60, -1] {
             #expect(AngelHaloPhysicsState.shouldReleaseRetractGuard(
                 isDragging: false, isDecelerating: false, panVelocityY: 0,

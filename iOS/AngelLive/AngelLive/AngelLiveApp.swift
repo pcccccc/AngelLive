@@ -91,6 +91,7 @@ private struct HistoryInspectionRoot: View {
                     switch page {
                     case .home, .singleHome: HomeView()
                     case .favorite: FavoriteView()
+                    case .favoriteRootTab: FavoriteRootTabDemo()
                     case .favoritePushed:
                         NavigationStack(path: $favoritePath) {
                             NavigationLink("我的收藏", value: FavoriteContentSegment.live)
@@ -130,6 +131,63 @@ private struct HistoryInspectionRoot: View {
     private var history: some View {
         NavigationStack {
             HistoryListView(progressStore: context.progress, vodStore: context.vodProgress, migratesStandaloneHistory: false)
+        }
+    }
+}
+
+/// 使用主界面同款系统标签栏和独立搜索标签，数据仍取自本地演示环境。
+private struct FavoriteRootTabDemo: View {
+    @State private var selection: TabSelection = .home
+    @Environment(AppFavoriteModel.self) private var favorite
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let home = FavoriteView().tabBarSelection(tab: .home, selection: $selection)
+        let platforms = SandboxPluginCatalog.availablePlatforms()
+        let sources = NavigationStack {
+            List(platforms, id: \.pluginId) { platform in
+                NavigationLink(platform.displayName) {
+                    PlatformDetailViewControllerWrapper(platform: .init(
+                        title: platform.displayName, pluginId: platform.pluginId, bigPic: "", smallPic: "",
+                        descripiton: platform.platformDescription ?? "", liveType: platform.liveType
+                    ))
+                    .navigationTitle(platform.displayName)
+                }
+            }
+            .navigationTitle("配置")
+            .tabBarVisibilityRoot()
+        }
+        .tabBarSelection(tab: .allPlatforms, selection: $selection)
+        let search = SearchView(catalog: .init(platforms: platforms))
+            .tabBarSelection(tab: .search, selection: $selection)
+        let settings = NavigationStack { GeneralSettingView().tabBarVisibilityRoot() }
+            .tabBarSelection(tab: .settings, selection: $selection)
+        if #available(iOS 26.0, *) {
+            TabView(selection: $selection) {
+                Tab(value: TabSelection.home) { home } label: { label("收藏", .favorites(favorite.syncStatus), .home) }
+                Tab(value: TabSelection.allPlatforms) { sources } label: { label("配置", .allPlatforms, .allPlatforms) }
+                Tab(value: TabSelection.search, role: TabSelection.searchRole) { search } label: {
+                    label("搜索", .search, .search)
+                }
+                Tab(value: TabSelection.settings) { settings } label: { label("设置", .settings, .settings) }
+            }
+            .tabViewStyle(.sidebarAdaptable)
+            .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            TabView(selection: $selection) {
+                home.tabItem { label("收藏", .favorites(favorite.syncStatus), .home) }.tag(TabSelection.home)
+                sources.tabItem { label("配置", .allPlatforms, .allPlatforms) }.tag(TabSelection.allPlatforms)
+                search.tabItem { label("搜索", .search, .search) }.tag(TabSelection.search)
+                settings.tabItem { label("设置", .settings, .settings) }.tag(TabSelection.settings)
+            }
+        }
+    }
+
+    private func label(_ title: LocalizedStringKey, _ icon: TabBarIconKind, _ tab: TabSelection) -> Label<Text, SwiftUI.Image> {
+        Label { Text(title) } icon: {
+            TabBarKubaiIcons.shared.image(for: icon, isSelected: selection == tab, colorScheme: colorScheme,
+                                         displayScale: displayScale, isIPad: AppConstants.Device.isIPad)
         }
     }
 }

@@ -126,6 +126,15 @@ public extension View {
 }
 
 #if !os(tvOS)
+/// 标签根页把底部留给系统标签栏。推入页虽可继承标签上下文，但已隐藏标签栏。
+public enum FavoriteSearchPresentation: Equatable, Sendable {
+    case topBarButton, bottomBarField
+
+    public init(inTabView: Bool, pushed: Bool) {
+        self = inTabView && !pushed ? .topBarButton : .bottomBarField
+    }
+}
+
 public enum FavoritePosterHeaderMetrics {
     // 大标题已自带底距。只收回 JX 标题上方整点留白，保留原始行高和指示线坐标。
     public static let segmentTopTrim = floor((CategoryBarMetrics.height - CategoryBarMetrics.titleSize) / 2)

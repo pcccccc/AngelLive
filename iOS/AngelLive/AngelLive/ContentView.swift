@@ -20,6 +20,15 @@ enum TabSelection: Hashable {
     case platform(String)
     case settings
     case search
+
+    @available(iOS 26.0, *)
+    @MainActor static var searchRole: TabRole {
+        if #available(iOS 27.0, *), !AppConstants.Device.isIPad {
+            // Keep the search destination separate from the main tab group.
+            return .prominent
+        }
+        return .search
+    }
 }
 
 extension EnvironmentValues {
@@ -570,15 +579,6 @@ struct ContentView: View {
 
     // MARK: - iPhone TabView (iOS 18+)
 
-    @available(iOS 26.0, *)
-    private var iPhoneSearchTabRole: TabRole {
-        if #available(iOS 27.0, *) {
-            // Keep the search destination separate from the main tab group.
-            return .prominent
-        }
-        return .search
-    }
-
     @available(iOS 18.0, *)
     private var iPhoneTabView: some View {
         if #available(iOS 26.0, *) {
@@ -626,7 +626,7 @@ struct ContentView: View {
     private var searchTab: some TabContent<TabSelection> {
         if capabilities.supportsSearch {
             if #available(iOS 26.0, *) {
-                Tab(value: TabSelection.search, role: AppConstants.Device.isIPad ? .search : iPhoneSearchTabRole) {
+                Tab(value: TabSelection.search, role: TabSelection.searchRole) {
                     searchPage
                 } label: {
                     tabLabel(Text("搜索"), icon: .search, for: .search)
