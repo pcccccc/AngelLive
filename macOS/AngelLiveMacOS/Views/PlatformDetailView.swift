@@ -25,7 +25,6 @@ struct PlatformDetailView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(FullscreenPlayerManager.self) private var fullscreenPlayerManager
     @State private var showCategorySheet = false
-    @State private var isRefreshing = false
     @State private var showCapabilityPopover = false
     @State private var showPlatformSearch = false
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
@@ -178,12 +177,14 @@ struct PlatformDetailView: View {
                         .font(.body)
                         .frame(width: 16, height: 16)
                 }
-                .rotationEffect(.degrees(isRefreshing ? 360 : 0))
+                .rotationEffect(.degrees(viewModel.isManualRefreshing && !reduceMotion ? 360 : 0))
                 .animation(
-                    isRefreshing ? .linear(duration: 1).repeatForever(autoreverses: false) : .default,
-                    value: isRefreshing
+                    viewModel.isManualRefreshing && !reduceMotion
+                        ? .linear(duration: 1).repeatForever(autoreverses: false)
+                        : .default,
+                    value: viewModel.isManualRefreshing
                 )
-                .disabled(isRefreshing || viewModel.isLoadingRooms)
+                .disabled(viewModel.isManualRefreshing || viewModel.isLoadingRooms)
                 .accessibilityLabel("刷新当前分类")
                 .help("刷新当前分类 (⌘R)，右键可重新加载全部分类目录")
                 .buttonStyle(.plain)
@@ -472,31 +473,20 @@ struct PlatformDetailView: View {
                         .padding(.bottom, gridSpacing)
                 }
             }
+            .scrollBounceBehavior(.always, axes: .vertical)
             .refreshable {
-                await viewModel.loadRoomList()
+                await viewModel.refreshCurrentCategory()
             }
         }
     }
 
     // MARK: - Helper Functions
     private func refreshContent() {
-        guard !isRefreshing else { return }
-
-        Task {
-            isRefreshing = true
-            await viewModel.loadRoomList(refresh: true, force: true)
-            isRefreshing = false
-        }
+        viewModel.triggerCurrentCategoryRefresh()
     }
 
     private func refreshCategoriesAndRooms() {
-        guard !isRefreshing else { return }
-
-        Task {
-            isRefreshing = true
-            await viewModel.refreshAll()
-            isRefreshing = false
-        }
+        viewModel.triggerCategoriesAndRoomsRefresh()
     }
 
 }

@@ -42,6 +42,7 @@ struct ErrorView: View {
     let showRetry: Bool
     let showLoginButton: Bool
     let isRetrying: Bool
+    let showsBackground: Bool
     let onDismiss: (() -> Void)?
     let onRetry: (() -> Void)?
     let onLogin: (() -> Void)?
@@ -62,6 +63,7 @@ struct ErrorView: View {
         showRetry: Bool = true,
         showLoginButton: Bool = false,
         isRetrying: Bool = false,
+        showsBackground: Bool = true,
         onDismiss: (() -> Void)? = nil,
         onRetry: (() -> Void)? = nil,
         onLogin: (() -> Void)? = nil
@@ -77,6 +79,7 @@ struct ErrorView: View {
         self.showRetry = showRetry
         self.showLoginButton = showLoginButton
         self.isRetrying = isRetrying
+        self.showsBackground = showsBackground
         self.onDismiss = onDismiss
         self.onRetry = onRetry
         self.onLogin = onLogin
@@ -103,7 +106,7 @@ struct ErrorView: View {
                 switch layout {
                 case .fill:
                     emptyState(symbol, surface: .page)
-                        .background(AppConstants.Colors.primaryBackground)
+                        .background(showsBackground ? AppConstants.Colors.primaryBackground : Color.clear)
                 case .compact(let minHeight):
                     emptyState(symbol, surface: .overlay)
                         .frame(minHeight: minHeight)
@@ -156,7 +159,7 @@ struct ErrorView: View {
         .padding(.horizontal, 28)
         .padding(.vertical, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppConstants.Colors.primaryBackground)
+        .background(showsBackground ? AppConstants.Colors.primaryBackground : Color.clear)
     }
 
     private func compactLayout(minHeight: CGFloat) -> some View {
@@ -359,6 +362,7 @@ extension ErrorView {
         tint: Color = .accentColor,
         layout: ErrorViewLayout = .fill,
         isRetrying: Bool = false,
+        showsBackground: Bool = true,
         onRetry: (() -> Void)? = nil
     ) -> ErrorView {
         ErrorView(
@@ -370,6 +374,7 @@ extension ErrorView {
             showRetry: onRetry != nil,
             showLoginButton: false,
             isRetrying: isRetrying,
+            showsBackground: showsBackground,
             onRetry: onRetry
         )
     }

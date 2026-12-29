@@ -36,6 +36,7 @@ public struct RoomSearchRequest: Sendable, Equatable {
 public final class SearchRequestModel {
     public private(set) var rooms: [LiveModel] = []
     public private(set) var isLoading = false
+    public private(set) var isLoadingMore = false
     public private(set) var error: Error?
     public private(set) var hasSearched = false
     public private(set) var hasMore = false
@@ -146,6 +147,32 @@ public final class SearchRequestModel {
         )
     }
 
+    /// Refreshes the active search query from page 1 without clearing currently visible results.
+    /// Concurrent refreshes coalesce onto the in-flight page-1 task and survive transient
+    /// SwiftUI `.refreshable` task cancellation.
+    public func refresh() async {
+        guard let currentRequest else { return }
+        if isLoading, currentRequest.page == 1, let existingTask = task {
+            await existingTask.value
+            return
+        }
+        invalidateTask()
+        error = nil
+        hasSearched = true
+        start(
+            RoomSearchRequest(
+                input: currentRequest.input,
+                kind: currentRequest.kind,
+                page: 1,
+                pluginID: currentRequest.pluginID
+            ),
+            appending: false
+        )
+        if let activeTask = task {
+            await activeTask.value
+        }
+    }
+
     public func clear() {
         invalidateTask()
         rooms = []
@@ -161,6 +188,7 @@ public final class SearchRequestModel {
     public func cancel() {
         invalidateTask()
         isLoading = false
+        isLoadingMore = false
     }
 
     public func dismissError() {
@@ -176,12 +204,14 @@ public final class SearchRequestModel {
         let requestGeneration = generation
         currentRequest = request
         isLoading = true
+        isLoadingMore = appending
         error = nil
         let fetchOutcome = self.fetchOutcome
         task = Task { [weak self] in
             defer {
                 if let self, self.generation == requestGeneration {
                     self.isLoading = false
+                    self.isLoadingMore = false
                     self.task = nil
                 }
             }
@@ -225,5 +255,6 @@ public final class SearchRequestModel {
         task?.cancel()
         task = nil
         isLoading = false
+        isLoadingMore = false
     }
 }

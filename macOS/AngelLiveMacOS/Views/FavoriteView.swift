@@ -19,6 +19,7 @@ struct FavoriteView: View {
     @State private var isSearching = false
     @State private var contentWidth: CGFloat = 900
     @State private var clockTick = Date()
+    @State private var refreshCoordinator = ManualRefreshCoordinator()
 
     init(isSelected: Bool = true) {
         self.isSelected = isSelected
@@ -53,16 +54,22 @@ struct FavoriteView: View {
     var body: some View {
         VStack(spacing: 0) {
             FavoriteCategoryControls(page: page, favorites: viewModel)
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onTapGesture {
-                    if isSearching {
-                        withAnimation(.spring(duration: 0.25)) {
-                            isSearching = false
-                            searchText = ""
-                        }
+            ScrollView {
+                content
+            }
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .refreshable {
+                await performManualRefresh()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onTapGesture {
+                if isSearching {
+                    withAnimation(.spring(duration: 0.25)) {
+                        isSearching = false
+                        searchText = ""
                     }
                 }
+            }
         }
         .favoritePageUpdates(page, favorites: viewModel, isActive: isSelected)
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -77,7 +84,13 @@ struct FavoriteView: View {
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 MacLiveRoomDensityMenu()
-                FavoriteRefreshButton(viewModel: viewModel, page: page, referenceDate: clockTick)
+                FavoriteRefreshButton(
+                    viewModel: viewModel,
+                    page: page,
+                    referenceDate: clockTick,
+                    isManualRefreshing: refreshCoordinator.isRefreshing,
+                    onRefresh: triggerManualRefresh
+                )
             }
 
             if #available(macOS 26.0, *) {
@@ -124,9 +137,7 @@ struct FavoriteView: View {
         .modifier(
             MacPageRefreshRegistration(
                 isSelected: isSelected,
-                action: MacPageRefreshAction(id: ObjectIdentifier(viewModel)) {
-                    Task { await page.refresh(viewModel) }
-                }
+                action: MacPageRefreshAction(id: ObjectIdentifier(viewModel), perform: triggerManualRefresh)
             )
         )
         .task(id: isSelected ? page.segment : nil) {
@@ -146,17 +157,15 @@ struct FavoriteView: View {
     @ViewBuilder
     private var content: some View {
         if viewModel.isLoading && viewModel.roomList.isEmpty {
-            ScrollView {
-                if page.segment == .onDemand {
-                    MacPosterGrid {
-                        ForEach(0..<24, id: \.self) { _ in MacPosterSkeleton() }
-                    }
-                    .shimmering(active: !reduceMotion)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("正在加载")
-                } else {
-                    skeletonView()
+            if page.segment == .onDemand {
+                MacPosterGrid {
+                    ForEach(0..<24, id: \.self) { _ in MacPosterSkeleton() }
                 }
+                .shimmering(active: !reduceMotion)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("正在加载")
+            } else {
+                skeletonView()
             }
         } else if viewModel.shouldShowBlockingCloudError {
             cloudKitErrorView()
@@ -165,13 +174,11 @@ struct FavoriteView: View {
             if rooms.isEmpty {
                 emptyStateView()
             } else {
-                ScrollView {
-                    MacPosterGrid {
-                        ForEach(rooms) { room in
-                            LiveRoomCardButton(room: room) {
-                                MacPosterCard(room: room, showsSource: true, progress: page.progressByRoomID[room.id],
-                                              loadsProgress: false)
-                            }
+                MacPosterGrid {
+                    ForEach(rooms) { room in
+                        LiveRoomCardButton(room: room) {
+                            MacPosterCard(room: room, showsSource: true, progress: page.progressByRoomID[room.id],
+                                          loadsProgress: false)
                         }
                     }
                 }
@@ -179,7 +186,7 @@ struct FavoriteView: View {
         } else if filteredGroupedRoomList.isEmpty {
             emptyStateView()
         } else {
-            ScrollView { favoriteContentView() }
+            favoriteContentView()
         }
     }
 
@@ -205,23 +212,35 @@ struct FavoriteView: View {
             message: searching ? "试试其他关键词，或者清空搜索看看全部收藏内容。" : "在“全部配置”中打开来源，收藏喜欢的内容后，就能在这里找到。",
             symbolName: searching ? "magnifyingglass" : "star",
             tint: .secondary,
-            layout: .compact(minHeight: 0)
+            showsBackground: false
         )
+        .containerRelativeFrame([.horizontal, .vertical])
     }
 
     @ViewBuilder
     private func cloudKitErrorView() -> some View {
         ErrorView(
-            layout: .compact(minHeight: 0),
             title: "收藏同步不可用",
             message: viewModel.cloudKitStateString,
             showRetry: true,
-            onRetry: {
-                Task { await page.refresh(viewModel) }
-            }
+            showsBackground: false,
+            onRetry: triggerManualRefresh
         )
+        .containerRelativeFrame([.horizontal, .vertical])
     }
 
+    private func triggerManualRefresh() {
+        refreshCoordinator.trigger {
+            await page.refresh(viewModel)
+        }
+    }
+
+    @MainActor
+    private func performManualRefresh() async {
+        await refreshCoordinator.refresh {
+            await page.refresh(viewModel)
+        }
+    }
     @ViewBuilder
     private func skeletonView() -> some View {
         LazyVStack(spacing: 20) {
@@ -256,7 +275,6 @@ struct FavoriteView: View {
     @ViewBuilder
     private func favoriteContentView() -> some View {
         let displayList = mergedSections(filteredGroupedRoomList)
-
         let layout = gridLayout
         let elements = layout.elements(for: displayList)
 
@@ -481,17 +499,24 @@ private struct FavoriteRefreshButton: View {
     let viewModel: AppFavoriteModel
     let page: FavoritePageState
     let referenceDate: Date
-    @State private var isRefreshing = false
-    @State private var rotationAngle: Double = 0
+    let isManualRefreshing: Bool
+    let onRefresh: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isActiveRefreshing: Bool {
+        isManualRefreshing || (page.segment == .live ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing)
+    }
 
     private var showsStaleDot: Bool {
-        page.segment == .live && !isRefreshing && viewModel.shouldShowStaleRefreshIndicator(at: referenceDate)
+        page.segment == .live && !isActiveRefreshing && viewModel.shouldShowStaleRefreshIndicator(at: referenceDate)
     }
 
     private var tooltipText: String {
-        if page.segment == .onDemand { return "同步收藏并刷新观看进度 (⌘R)" }
-        if isRefreshing || viewModel.isFavoriteStatusRefreshing {
+        if isActiveRefreshing {
             return "正在刷新收藏…"
+        }
+        if page.segment == .onDemand {
+            return "同步收藏并刷新观看进度 (⌘R)"
         }
         if showsStaleDot, let relative = viewModel.relativeLastRefreshText(at: referenceDate) {
             return "上次更新：\(relative)，点击或按 ⌘R 刷新收藏"
@@ -500,12 +525,18 @@ private struct FavoriteRefreshButton: View {
     }
 
     var body: some View {
-        Button(action: refreshContent) {
+        Button(action: onRefresh) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "arrow.trianglehead.2.counterclockwise")
                     .font(.body)
                     .frame(width: 16, height: 16)
-                    .rotationEffect(.degrees(rotationAngle))
+                    .rotationEffect(.degrees(isManualRefreshing && !reduceMotion ? 360 : 0))
+                    .animation(
+                        isManualRefreshing && !reduceMotion
+                            ? .linear(duration: 1).repeatForever(autoreverses: false)
+                            : .default,
+                        value: isManualRefreshing
+                    )
 
                 if showsStaleDot {
                     Circle()
@@ -516,27 +547,11 @@ private struct FavoriteRefreshButton: View {
                 }
             }
         }
-        .disabled(isRefreshing || viewModel.isLoading || (page.segment == .live ? viewModel.isFavoriteStatusRefreshing : viewModel.isCloudSyncing))
+        .disabled(isActiveRefreshing || viewModel.isLoading)
         .buttonStyle(.plain)
         .frame(width: 36, height: 36)
         .help(tooltipText)
         .accessibilityLabel("刷新收藏")
-    }
-
-    private func refreshContent() {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-
-        Task {
-            withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
-                rotationAngle = 360
-            }
-            await page.refresh(viewModel)
-            withAnimation {
-                rotationAngle = 0
-            }
-            isRefreshing = false
-        }
     }
 }
 

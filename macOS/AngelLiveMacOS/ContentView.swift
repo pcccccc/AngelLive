@@ -183,7 +183,7 @@ struct ContentView: View {
 
                     TabSection("平台") {
                         Tab(value: TabSelection.allPlatforms) {
-                            PlatformView { selectedTab = .platform($0.pluginId) }
+                            PlatformView(isSelected: currentTab == .allPlatforms) { selectedTab = .platform($0.pluginId) }
                                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                                     themeGridMeasurement.width = $0
                                 }
@@ -215,7 +215,7 @@ struct ContentView: View {
 
                     if capabilities.supportsSearch {
                         Tab(value: TabSelection.search) {
-                            SearchView()
+                            SearchView(isSelected: currentTab == .search)
                                 .apiCredentialContentIdentity()
                         } label: {
                             Label("搜索", systemImage: "magnifyingglass")

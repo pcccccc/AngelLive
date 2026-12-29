@@ -32,6 +32,7 @@ struct SearchView: View {
     @Environment(StreamBookmarkService.self) private var bookmarkService
     @FocusState private var searchFieldFocused: Bool
     @State private var searchRequest = SearchRequestModel.makeLiveModel()
+    @State private var refreshCoordinator = ManualRefreshCoordinator()
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     private enum KindChangeBehavior {
         case normal
@@ -49,11 +50,13 @@ struct SearchView: View {
     private static var clipboardTracker = ClipboardPromptTracker()
     private var historyStore: SearchHistoryStore { SearchHistoryStore.shared }
     private let platform: Platformdescription?
+    private let isSelected: Bool
 
     private var searchKinds: [RoomSearchKind] { availableSearchKinds ?? [] }
 
-    init(platform: Platformdescription? = nil) {
+    init(platform: Platformdescription? = nil, isSelected: Bool = true) {
         self.platform = platform
+        self.isSelected = isSelected
         _searchKind = State(initialValue: platform == nil ? .share : .keyword)
     }
 
@@ -183,7 +186,16 @@ struct SearchView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             inspectPasteboardForShareLink()
         }
-        .onDisappear { searchRequest.cancel() }
+        .onDisappear {
+            refreshCoordinator.cancel()
+            searchRequest.cancel()
+        }
+        .modifier(
+            MacPageRefreshRegistration(
+                isSelected: platform == nil && isSelected && canRefreshSearchResults,
+                action: MacPageRefreshAction(id: ObjectIdentifier(searchRequest), perform: triggerSearchRefresh)
+            )
+        )
         .sheet(item: $authenticationRecoveryRequest) { request in
             NavigationStack {
                 MacAccountManagementView(recoveryPluginIDs: request.pluginIDs)
@@ -332,7 +344,9 @@ struct SearchView: View {
                 title: isShareSearch ? "解析分享链接或口令" : "搜索内容",
                 message: searchEmptyMessage,
                 symbolName: isShareSearch ? "link" : "magnifyingglass.circle",
-                tint: .secondary, layout: .compact(minHeight: 0)
+                tint: .secondary,
+                layout: .compact(minHeight: 0),
+                showsBackground: false
             )
         } else {
             ScrollView {
@@ -424,7 +438,9 @@ struct SearchView: View {
             title: isShareSearch ? "未找到直播间" : "暂无搜索结果",
             message: searchNoResultsMessage,
             symbolName: "magnifyingglass",
-            tint: .secondary, layout: .compact(minHeight: 0)
+            tint: .secondary,
+            layout: .compact(minHeight: 0),
+            showsBackground: false
         )
     }
 
@@ -491,14 +507,19 @@ struct SearchView: View {
                 }
 
                 if !searchRequest.rooms.isEmpty && searchRequest.hasMore {
-                    if searchRequest.isLoading {
+                    if searchRequest.isLoadingMore {
                         ProgressView("加载更多…")
                             .padding(.bottom, 16)
                     } else {
                         Button("加载更多", action: searchRequest.loadMore)
+                            .disabled(searchRequest.isLoading)
                             .padding(.bottom, 16)
                     }
                 }
+            }
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .refreshable {
+                await performSearchRefresh()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -530,6 +551,7 @@ struct SearchView: View {
             curlCommand: error.liveParseCurl,
             showRetry: true,
             showLoginButton: error.showsLoginAction,
+            showsBackground: false,
             onRetry: { performSearch() },
             onLogin: error.showsLoginAction ? {
                 authenticationRecoveryRequest = AuthenticationRecoveryRequest(
@@ -541,6 +563,25 @@ struct SearchView: View {
 
     private var searchInput: String {
         viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canRefreshSearchResults: Bool {
+        searchRequest.hasSearched && !searchRequest.rooms.isEmpty
+    }
+
+    private func triggerSearchRefresh() {
+        guard canRefreshSearchResults else { return }
+        refreshCoordinator.trigger {
+            await searchRequest.refresh()
+        }
+    }
+
+    @MainActor
+    private func performSearchRefresh() async {
+        guard canRefreshSearchResults else { return }
+        await refreshCoordinator.refresh {
+            await searchRequest.refresh()
+        }
     }
 
     private func performSearch() {
