@@ -19,7 +19,7 @@ struct PlayerBackSwipe: ViewModifier {
         case idle
         case awaitingRelease
         case dragging(origin: CGFloat, position: CGFloat)
-        case settling(spring: PortraitPlayerSpring, returns: Bool)
+        case settling(spring: PortraitPlayerSpring, target: RoomPlayerSwipeTarget)
         case dismissing(position: CGFloat)
     }
 
@@ -77,10 +77,9 @@ struct PlayerBackSwipe: ViewModifier {
                                 .frame(width: source.size.width, height: source.size.height)
                                 .offset(x: -direction * width * 0.3 * (1 - progress))
                         }
-                        if progress > 0, showsSource || exitsFullscreen {
-                            // Only a fullscreen exit needs an opaque backdrop. A disappearing
-                            // preview must never turn the revealed list black.
-                            Color.black.opacity(exitsFullscreen ? 1 : 0.1 * (1 - progress))
+                        if progress > 0, exitsFullscreen {
+                            // Rotation stays in the player. Never tint the revealed list or snapshot.
+                            Color.black
                         }
                     }
                     .ignoresSafeArea()
@@ -155,12 +154,14 @@ struct PlayerBackSwipe: ViewModifier {
 
     private func end(_ travel: CGFloat, _ velocity: CGFloat) {
         // Only this swipe counts when it interrupts a spring midway.
-        let returns = travel > width * 0.5 || velocity > 800
+        let target = RoomPlayerSwipeTarget(
+            travel: travel, velocity: velocity, width: width, exitsFullscreen: exitsFullscreen
+        )
         switch motion {
         case .awaitingRelease:
-            finish(returns: returns, position: 0)
+            finish(target, position: 0)
         case let .dragging(origin, _):
-            settle(from: clamped(origin + travel), velocity: velocity, returns: returns)
+            settle(from: clamped(origin + travel), velocity: velocity, target: target)
         default:
             break
         }
@@ -172,30 +173,30 @@ struct PlayerBackSwipe: ViewModifier {
             return
         }
         guard case let .dragging(_, position) = motion else { return }
-        settle(from: position, velocity: 0, returns: false)
+        settle(from: position, velocity: 0, target: .rebound)
     }
 
-    private func settle(from position: CGFloat, velocity: CGFloat, returns: Bool) {
+    private func settle(from position: CGFloat, velocity: CGFloat, target: RoomPlayerSwipeTarget) {
         if !tracksPage {
-            finish(returns: returns, position: 0)
+            finish(target, position: 0)
             return
         }
 
         // Fullscreen returns to the same player. Restore its position before rotating.
-        let target = returns && !exitsFullscreen ? width : 0
-        if reduceMotion || position == target {
-            finish(returns: returns, position: reduceMotion ? 0 : target)
+        let destination = target == .dismiss ? width : 0
+        if reduceMotion || position == destination {
+            finish(target, position: reduceMotion ? 0 : destination)
         } else {
             motion = .settling(
-                spring: PortraitPlayerSpring(from: position, to: target, velocity: velocity),
-                returns: returns
+                spring: PortraitPlayerSpring(from: position, to: destination, velocity: velocity),
+                target: target
             )
         }
     }
 
     private func finishSettlement() {
-        guard case let .settling(spring, returns) = motion, reachedTarget(spring, at: .now) else { return }
-        finish(returns: returns, position: spring.to)
+        guard case let .settling(spring, target) = motion, reachedTarget(spring, at: .now) else { return }
+        finish(target, position: spring.to)
     }
 
     private func reachedTarget(_ spring: PortraitPlayerSpring, at date: Date) -> Bool {
@@ -203,18 +204,12 @@ struct PlayerBackSwipe: ViewModifier {
         spring.isFinished(at: date) || (spring.to > 0 && spring.position(at: date) >= spring.to)
     }
 
-    private func finish(returns: Bool, position: CGFloat) {
-        motion = returns && !exitsFullscreen ? .dismissing(position: position) : .idle
+    private func finish(_ target: RoomPlayerSwipeTarget, position: CGFloat) {
+        motion = target == .dismiss ? .dismissing(position: position) : .idle
         #if DEBUG
-        PlayerPagePan.trace(returns ? (exitsFullscreen ? "exit fullscreen" : "return") : "rebound")
+        PlayerPagePan.trace(target == .dismiss ? "return" : target == .exitFullscreen ? "exit fullscreen" : "rebound")
         #endif
-        guard returns else { return }
-        if !exitsFullscreen, let dismissRoom {
-            // The presenting binding owns the pop or dismissal, including after a completed preview.
-            dismissRoom(afterPreview: position > 0)
-        } else {
-            onReturn()
-        }
+        target.finish(afterPreview: position > 0, dismissRoom: dismissRoom, onReturn: onReturn)
     }
 }
 

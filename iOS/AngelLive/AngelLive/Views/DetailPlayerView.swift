@@ -94,8 +94,7 @@ struct DetailPlayerView: View {
                 }
             }
         }
-        .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
+        .roomPlayerAppearance()
         .environment(\.usesPlayerSheets, true)
         .appWindowContext()
         .onDisappear {

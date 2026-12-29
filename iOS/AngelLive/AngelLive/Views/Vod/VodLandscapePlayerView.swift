@@ -107,7 +107,6 @@ struct VodLandscapePlayerView: View {
     var body: some View {
         keyboardAndPointerInput
             .environment(\.colorScheme, .dark)
-            .preferredColorScheme(.dark)
             .toolbar(.hidden, for: .navigationBar)
     }
 
