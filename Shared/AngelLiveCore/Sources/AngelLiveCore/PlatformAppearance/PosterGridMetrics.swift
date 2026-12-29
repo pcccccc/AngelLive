@@ -1,22 +1,49 @@
 import Foundation
 
-/// iOS 列表和收藏共用。宽度已经扣除容器左右安全区，分屏仍按实际可用宽度分档。
+public enum PlatformGridDensity: String, Codable, Sendable, CaseIterable, Hashable {
+    case comfortable, standard, compact
+}
+
+/// 固定列数的网格按整行分配物理像素，余量只分给列间距，两侧外边距保持不变。
+public struct RoomGridRowMetrics: Equatable, Sendable {
+    public let itemWidth: CGFloat
+    public let spacing: CGFloat
+
+    public init(containerWidth: CGFloat, horizontalPadding: CGFloat, columns: Int,
+                minimumSpacing: CGFloat, displayScale: CGFloat) {
+        precondition(columns > 0)
+        let reserved = 2 * horizontalPadding + CGFloat(columns - 1) * minimumSpacing
+        guard displayScale > 0 else {
+            itemWidth = max(0, containerWidth - reserved) / CGFloat(columns)
+            spacing = minimumSpacing
+            return
+        }
+        // 分屏宽度可能含 1/3 pt，先换算整行像素再整除，避免单卡先除后乘损失一个像素。
+        let pixels = max(0, (containerWidth * displayScale).rounded(.down) - reserved * displayScale)
+        itemWidth = (pixels / CGFloat(columns)).rounded(.down) / displayScale
+        let remainder = containerWidth - reserved - itemWidth * CGFloat(columns)
+        spacing = columns > 1 ? minimumSpacing + max(0, remainder) / CGFloat(columns - 1) : minimumSpacing
+    }
+}
+
+/// iOS 列表、收藏、历史、搜索和首页共用。传入宽度已扣除容器左右安全区。
 public struct PosterGridMetrics: Equatable, Sendable {
-    /// 与系统导航栏共用安全区内的可用宽度。密度只控制列数与列间距。
+    /// 与导航栏和分类栏共用外边距，密度只改变列数和纵向排版。
     public static func pageMargin(for containerWidth: CGFloat) -> CGFloat {
         containerWidth >= 414 ? 20 : 16
     }
 
     public let columns: Int
     public let horizontalPadding: CGFloat
-    public let interitemSpacing: CGFloat
+    public let interitemSpacing: CGFloat = 12
     public let lineSpacing: CGFloat
-    public let itemWidth: CGFloat
+    public let row: RoomGridRowMetrics
+    public var itemWidth: CGFloat { row.itemWidth }
     public let railWidth: CGFloat
     public let compact: Bool
 
     public init(containerWidth: CGFloat, isPad: Bool, isLandscape: Bool,
-                density: PlatformGridDensity, isAccessibilityCategory: Bool) {
+                density: PlatformGridDensity, isAccessibilityCategory: Bool, displayScale: CGFloat = 0) {
         let step = switch density {
         case .comfortable: 0
         case .standard: 1
@@ -27,29 +54,21 @@ public struct PosterGridMetrics: Equatable, Sendable {
         horizontalPadding = Self.pageMargin(for: containerWidth)
         if isPad && containerWidth >= 1100 {
             columns = 5 + step
-            interitemSpacing = 16
         } else if isPad && containerWidth >= 720 {
             columns = 4 + step
-            interitemSpacing = 16
         } else if isPad || isLandscape {
             columns = 3 + step
-            interitemSpacing = 12
         } else {
             columns = isAccessibilityCategory ? 2 : 2 + step
-            interitemSpacing = switch density {
-            case .comfortable: 14
-            case .standard: 12
-            case .compact: 8
-            }
         }
-        let gaps = interitemSpacing * CGFloat(columns - 1)
-        itemWidth = max(0, containerWidth - 2 * horizontalPadding - gaps) / CGFloat(columns)
+        row = RoomGridRowMetrics(containerWidth: containerWidth, horizontalPadding: horizontalPadding,
+                                columns: columns, minimumSpacing: interitemSpacing, displayScale: displayScale)
         let bounds: ClosedRange<CGFloat> = switch density {
         case .comfortable: 156...216
         case .standard: 132...184
         case .compact: 112...156
         }
-        railWidth = min(bounds.upperBound, max(bounds.lowerBound, itemWidth))
+        railWidth = min(bounds.upperBound, max(bounds.lowerBound, row.itemWidth))
     }
 }
 
@@ -121,6 +140,8 @@ public extension PlatformGridDensity {
 /// 封面、文字组和宿主测高共用。电视卡固定六列，副标题始终使用短版。
 public enum PosterCardMetrics: Sendable {
     case standard, television
+
+    public static let aspectRatio = 2.0 / 3.0
 
     public var infoSpacing: CGFloat { self == .television ? TVPosterLayout.posterInfoSpacing : 8 }
     public var metadataSpacing: CGFloat { self == .television ? 5 : 3 }

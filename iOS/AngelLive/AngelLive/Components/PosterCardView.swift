@@ -43,6 +43,7 @@ struct PosterCardSkeleton: View {
 }
 
 struct PosterGridEnvironment: DynamicProperty {
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var horizontal
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -51,14 +52,14 @@ struct PosterGridEnvironment: DynamicProperty {
         PosterGridMetrics(
             containerWidth: width, isPad: AppConstants.Device.isIPad, isLandscape: vertical == .compact,
             density: PlatformAppearanceStore.shared.liveRoomDensity(for: horizontal == .regular ? .pad : .phone),
-            isAccessibilityCategory: typeSize.isAccessibilitySize
+            isAccessibilityCategory: typeSize.isAccessibilitySize, displayScale: displayScale
         )
     }
 }
 
 extension PosterGridMetrics {
     var gridItems: [GridItem] {
-        Array(repeating: GridItem(.fixed(itemWidth), spacing: interitemSpacing, alignment: .top), count: columns)
+        Array(repeating: GridItem(.fixed(itemWidth), spacing: row.spacing, alignment: .top), count: columns)
     }
 
     @MainActor func skeletonRows(cornerRadius: CGFloat? = nil) -> some View {
@@ -69,18 +70,5 @@ extension PosterGridMetrics {
         }
         .padding(.horizontal, horizontalPadding)
         .safeShimmering()
-    }
-
-    static func metadataHeight(compact: Bool, traits: UITraitCollection) -> CGFloat {
-        let title = UIFont.preferredFont(forTextStyle: compact ? .caption1 : .subheadline, compatibleWith: traits)
-        let subtitle = UIFont.preferredFont(forTextStyle: compact ? .caption2 : .caption1, compatibleWith: traits)
-        return PosterCardMetrics.standard.metadataHeight(titleLineHeight: title.lineHeight, subtitleLineHeight: subtitle.lineHeight)
-    }
-
-    func itemSize(compatibleWith traits: UITraitCollection) -> CGSize {
-        guard itemWidth > 0 else { return .zero }
-        let captions = Self.metadataHeight(compact: compact, traits: traits)
-        return CGSize(width: itemWidth, height: ceil(itemWidth / OnDemandListProfile.posterAspectRatio
-                                                    + PosterCardMetrics.standard.infoSpacing + captions))
     }
 }

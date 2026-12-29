@@ -172,7 +172,7 @@ public enum OnDemandFavoriteSortOrder: String, CaseIterable, Identifiable, Codab
 /// 长视频与短剧共用的竖版海报展示配置与元数据提取策略。
 public struct OnDemandListProfile: Equatable, Hashable, Sendable {
     /// 经典电影/剧集竖版海报宽高比 (2:3)。
-    public static let posterAspectRatio: Double = 2.0 / 3.0
+    public static let posterAspectRatio = PosterCardMetrics.aspectRatio
     /// 竖版海报卡片主标题最大行数。
     public static let posterTitleLineLimit: Int = 2
     /// 竖版海报卡片副信息最大行数。

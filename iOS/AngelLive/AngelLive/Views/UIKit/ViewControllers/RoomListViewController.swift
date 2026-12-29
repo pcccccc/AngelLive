@@ -37,7 +37,11 @@ class RoomListViewController: UIViewController {
     var toastPresenter: ((ToastValue) -> Void)?
 
     private lazy var collectionView: UICollectionView = {
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: RoomListFlowLayout())
+        let layout = LiveRoomGridLayout.listLayout(usesPosters: profile.kind.usesPosterPresentation) { [weak self] in
+            guard let self else { return false }
+            return !usesStaticRooms && displayedLoadingMore
+        }
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.contentInsetAdjustmentBehavior = .automatic
         AppNavigationStyle.configure(cv)
         cv.backgroundColor = usesStaticRooms ? .clear : UIColor(AppConstants.Colors.primaryBackground)
@@ -352,10 +356,7 @@ class RoomListViewController: UIViewController {
             if contentChanged {
                 collectionView.reloadData()
             } else if footerChanged {
-                let context = UICollectionViewFlowLayoutInvalidationContext()
-                context.invalidateFlowLayoutDelegateMetrics = true
-                context.invalidateFlowLayoutAttributes = true
-                collectionView.collectionViewLayout.invalidateLayout(with: context)
+                collectionView.collectionViewLayout.invalidateLayout()
             }
         case .skeleton:
             rooms = []
@@ -651,8 +652,9 @@ extension RoomListViewController: UICollectionViewDataSource {
         }
         let room = currentRooms[indexPath.item]
         guard let favoriteModel else { return cell }
-        let cardWidth = gridLayout.metrics.itemWidth
-        if let poster = gridLayout.metrics.poster {
+        let metrics = gridLayout.metrics
+        let cardWidth = metrics.itemWidth
+        if let poster = metrics.poster {
             cell.configurePoster(room, metrics: poster, namespace: namespace)
         } else if let navigationState, let namespace {
             cell.configure(with: room, favoriteModel: favoriteModel, navigationState: navigationState,
@@ -663,6 +665,16 @@ extension RoomListViewController: UICollectionViewDataSource {
         cell.attachHostingController(to: self)
 
         return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
+        let footer = collectionView.dequeueReusableSupplementaryView(
+            ofKind: kind,
+            withReuseIdentifier: RoomListLoadMoreFooter.reuseIdentifier,
+            for: indexPath
+        )
+        (footer as? RoomListLoadMoreFooter)?.configure()
+        return footer
     }
 }
 
@@ -756,6 +768,12 @@ extension RoomListViewController: UICollectionViewDelegate {
 
 @MainActor
 final class LiveRoomGridLayout {
+    static func listLayout(usesPosters: Bool, showsFooter: @escaping () -> Bool = { false }) -> UICollectionViewLayout {
+        LiveRoomGridMetrics.listLayout(metrics: { width, traits in
+            LiveRoomGridMetrics(containerWidth: width, traitCollection: traits, usesPosters: usesPosters)
+        }, showsFooter: showsFooter)
+    }
+
     private let collectionView: UICollectionView
     private weak var containerView: UIView?
     private var appliedMetrics: LiveRoomGridMetrics?
@@ -771,8 +789,7 @@ final class LiveRoomGridLayout {
     }
 
     var metrics: LiveRoomGridMetrics {
-        let insets = collectionView.adjustedContentInset
-        let width = max(0, collectionView.bounds.width - insets.left - insets.right)
+        let width = LiveRoomGridMetrics.containerWidth(of: collectionView)
         return LiveRoomGridMetrics(containerWidth: width, traitCollection: collectionView.traitCollection, usesPosters: usesPosters)
     }
 
@@ -782,7 +799,8 @@ final class LiveRoomGridLayout {
         for name in [Notification.Name.platformAppearanceDidChange, UIContentSizeCategory.didChangeNotification] {
             center.addObserver(self, selector: #selector(requestLayout(_:)), name: name, object: nil)
         }
-        collectionView.registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self, UITraitPreferredContentSizeCategory.self]) {
+        collectionView.registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self,
+                                                UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) {
             [weak view] (_: UICollectionView, _: UITraitCollection) in
             view?.setNeedsLayout()
         }
@@ -809,27 +827,21 @@ final class LiveRoomGridLayout {
         guard current != appliedMetrics || category != appliedCategory else { return false }
         appliedMetrics = current
         appliedCategory = category
-        let layout = collectionView.collectionViewLayout
-        if let flow = layout as? UICollectionViewFlowLayout {
-            flow.minimumInteritemSpacing = current.interitemSpacing
-            flow.minimumLineSpacing = current.lineSpacing
-            flow.sectionInset = UIEdgeInsets(top: usesPosters ? CategoryBarMetrics.gridTopInset : 20,
-                                            left: current.horizontalPadding, bottom: CategoryBarMetrics.gridBottomInset,
-                                            right: current.horizontalPadding)
-        }
         guard current.itemWidth > 0 else { return false }
-        layout.invalidateLayout()
+        collectionView.collectionViewLayout.invalidateLayout()
         if reloadsDataOnChange { collectionView.reloadData() }
         return true
     }
 }
 
 extension LiveRoomGridMetrics {
-    func itemSize(compatibleWith traits: UITraitCollection, width: CGFloat? = nil) -> CGSize {
-        if let poster { return poster.itemSize(compatibleWith: traits) }
-        let width = width ?? itemWidth
-        guard width > 0 else { return .zero }
-        return CGSize(width: width, height: AppConstants.AspectRatio.cardHeight(width: width, traitCollection: traits))
+    init(containerWidth: CGFloat, traitCollection: UITraitCollection, usesPosters: Bool) {
+        let idiom: PlatformDeviceIdiom = traitCollection.horizontalSizeClass == .regular ? .pad : .phone
+        self.init(
+            containerWidth: containerWidth, traitCollection: traitCollection,
+            density: PlatformAppearanceStore.shared.liveRoomDensity(for: idiom),
+            isPad: AppConstants.Device.isIPad, usesPosters: usesPosters
+        )
     }
 
     func skeletonGrid(compatibleWith traits: UITraitCollection) -> RoomListSkeletonGrid {
@@ -837,53 +849,13 @@ extension LiveRoomGridMetrics {
             posterCompact: poster?.compact,
             cardSize: itemSize(compatibleWith: traits),
             columns: columns,
-            horizontalSpacing: interitemSpacing,
+            horizontalSpacing: gridItemSpacing,
             verticalSpacing: lineSpacing,
             horizontalPadding: horizontalPadding
         )
     }
 }
 
-/// A resized JX page must re-query item sizes, not just rearrange cached widths.
-final class RoomListFlowLayout: UICollectionViewFlowLayout {
-    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
-        collectionView?.bounds.width != newBounds.width
-            || super.shouldInvalidateLayout(forBoundsChange: newBounds)
-    }
-
-    override func invalidationContext(forBoundsChange newBounds: CGRect) -> UICollectionViewLayoutInvalidationContext {
-        let context = super.invalidationContext(forBoundsChange: newBounds)
-        if collectionView?.bounds.width != newBounds.width,
-           let flowContext = context as? UICollectionViewFlowLayoutInvalidationContext {
-            flowContext.invalidateFlowLayoutDelegateMetrics = true
-            flowContext.invalidateFlowLayoutAttributes = true
-        }
-        return context
-    }
-}
-
-// MARK: - UICollectionViewDelegateFlowLayout
-
-extension RoomListViewController: UICollectionViewDelegateFlowLayout {
-    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        gridLayout.metrics.itemSize(compatibleWith: collectionView.traitCollection)
-    }
-
-    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, referenceSizeForFooterInSection section: Int) -> CGSize {
-        guard !usesStaticRooms, displayedLoadingMore else { return .zero }
-        return CGSize(width: collectionView.bounds.width, height: 44)
-    }
-
-    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
-        let footer = collectionView.dequeueReusableSupplementaryView(
-            ofKind: kind,
-            withReuseIdentifier: RoomListLoadMoreFooter.reuseIdentifier,
-            for: indexPath
-        )
-        (footer as? RoomListLoadMoreFooter)?.configure()
-        return footer
-    }
-}
 
 extension RoomListViewController: JXSegmentedListContainerViewListDelegate {
     func listView() -> UIView {
