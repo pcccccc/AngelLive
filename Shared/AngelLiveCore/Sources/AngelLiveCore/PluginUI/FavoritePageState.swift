@@ -139,6 +139,26 @@ public enum FavoriteSearchPresentation: Equatable, Sendable {
     }
 }
 
+/// 只有编辑期间才挂载收藏根页的输入框。收起保留筛选词，取消恢复完整列表。
+public struct FavoriteSearchInput: Equatable, Sendable {
+    public var text = ""
+    public private(set) var isEditing = false
+
+    public init() {}
+
+    public mutating func toggleEditing() {
+        isEditing.toggle()
+    }
+
+    public mutating func endEditing() {
+        isEditing = false
+    }
+
+    public mutating func cancel() {
+        self = .init()
+    }
+}
+
 public enum FavoritePosterHeaderMetrics {
     // 大标题已自带底距。只收回 JX 标题上方整点留白，保留原始行高和指示线坐标。
     public static let segmentTopTrim = floor((CategoryBarMetrics.height - CategoryBarMetrics.titleSize) / 2)

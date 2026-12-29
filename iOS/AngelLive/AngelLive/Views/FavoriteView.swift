@@ -17,8 +17,7 @@ struct FavoriteView: View {
     @Environment(\.tabBarSelectionContext) private var tab
     let embeddedInNavigationStack: Bool
     @State private var page = FavoritePageState(installedSourcesOnly: true)
-    @State private var searchText = ""
-    @State private var isFilterPresented = false
+    @State private var searchInput = FavoriteSearchInput()
     @State private var showsCloudSyncDetails = false
     /// 共享导航状态 - 在 PiP 背景/前台切换时保持稳定
     @State private var navigationState = LiveRoomNavigationState()
@@ -58,12 +57,12 @@ struct FavoriteView: View {
         let search = FavoriteSearchPresentation(inTabView: tab != nil, pushed: embeddedInNavigationStack)
         return FavoriteListViewControllerWrapper(
             page: page,
-            searchText: searchText,
+            searchText: searchInput.text,
             navigationState: navigationState,
             namespace: roomTransitionNamespace
         )
         .ignoresSafeArea(.container, edges: .vertical)
-        .favoriteSearch(text: $searchText, isPresented: $isFilterPresented, presentation: search,
+        .favoriteSearch(input: $searchInput, presentation: search,
                         prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
         .favoriteNavigationBar()
         .navigationTitle("收藏")
@@ -83,9 +82,9 @@ struct FavoriteView: View {
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if #available(iOS 26.0, *), search == .trailingGroupFilter {
-                    let active = search.highlightsFilter(isPresented: isFilterPresented, text: searchText)
+                    let active = search.highlightsFilter(isPresented: searchInput.isEditing, text: searchInput.text)
                     Button {
-                        isFilterPresented = true
+                        searchInput.toggleEditing()
                     } label: {
                         Image(systemName: "line.3.horizontal.decrease")
                             .font(.system(size: 16, weight: .medium))
@@ -143,13 +142,16 @@ struct FavoriteView: View {
 
 private extension View {
     @ViewBuilder
-    func favoriteSearch(text: Binding<String>, isPresented: Binding<Bool>,
-                        presentation: FavoriteSearchPresentation, prompt: LocalizedStringKey) -> some View {
+    func favoriteSearch(input: Binding<FavoriteSearchInput>, presentation: FavoriteSearchPresentation,
+                        prompt: LocalizedStringKey) -> some View {
+        let text = input.text
         if #available(iOS 26.0, *) {
             switch presentation {
             case .trailingGroupFilter:
-                searchable(text: text, isPresented: isPresented, placement: .toolbarPrincipal, prompt: prompt)
-                    .toolbar(removing: isPresented.wrappedValue ? nil : .search)
+                // 根页挂载 searchable 会让系统在移除搜索按钮后仍保留顶部抽屉。
+                safeAreaInset(edge: .bottom, spacing: 0) {
+                    FavoriteFilterBar(input: input, prompt: prompt)
+                }
             case .bottomBarField:
                 searchable(text: text, placement: .automatic, prompt: prompt)
                     .searchToolbarBehavior(.automatic)
@@ -166,6 +168,72 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct FavoriteFilterBar: View {
+    @Binding var input: FavoriteSearchInput
+    let prompt: LocalizedStringKey
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if input.isEditing {
+                GlassEffectContainer(spacing: AppConstants.Spacing.sm) {
+                    HStack(spacing: AppConstants.Spacing.sm) {
+                        field
+                        Button("取消") { input.cancel() }
+                            .buttonStyle(.glass)
+                            .controlSize(.large)
+                            .fixedSize()
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier("favorite.filter.cancel")
+                    }
+                }
+                .containerRelativeFrame(.horizontal) { width, _ in
+                    max(0, width - 2 * PosterGridMetrics.pageMargin(for: width))
+                }
+                .padding(.vertical, AppConstants.Spacing.sm)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth, value: input.isEditing)
+    }
+
+    private var field: some View {
+        HStack(spacing: AppConstants.Spacing.sm) {
+            KubaiLineIcon(.search, progress: 0, size: 18, strokeWidth: 2.1,
+                          variant: .outline, color: .secondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $input.text)
+                .focused($focused)
+                .frame(minHeight: 44)
+                .onAppear { focused = true }
+                .onChange(of: focused) { _, focused in
+                    if !focused { input.endEditing() }
+                }
+                .submitLabel(.done)
+                .onSubmit { input.endEditing() }
+                .accessibilityIdentifier("favorite.filter.field")
+            if !input.text.isEmpty {
+                Button {
+                    input.text = ""
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("清除筛选内容")
+                .accessibilityIdentifier("favorite.filter.clear")
+            }
+        }
+        .padding(.leading, AppConstants.Spacing.md)
+        .padding(.trailing, input.text.isEmpty ? AppConstants.Spacing.md : 0)
+        .glassEffect(.regular, in: .capsule)
     }
 }
 

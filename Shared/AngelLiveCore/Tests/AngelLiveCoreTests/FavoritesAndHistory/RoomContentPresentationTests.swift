@@ -212,6 +212,40 @@ struct RoomContentPresentationTests {
         #expect(!FavoriteSearchPresentation.bottomBarField.highlightsFilter(isPresented: true, text: "直播"))
     }
 
+    @Test("根页默认无输入框，点击筛选后进入编辑，清空仍可继续输入，取消还原初始状态")
+    func favoriteFilterEditing() {
+        var input = FavoriteSearchInput()
+        #expect(!input.isEditing)
+        #expect(input.text.isEmpty)
+        input.toggleEditing()
+        #expect(input.isEditing)
+        input.text = "海岸"
+        input.text = ""
+        #expect(input.isEditing)
+        input.text = "夜景"
+        input.cancel()
+        #expect(input == FavoriteSearchInput())
+    }
+
+    @Test("收起空筛选释放焦点，提交非空筛选保留结果，再次打开可修改或取消")
+    func favoriteFilterDismissal() {
+        var input = FavoriteSearchInput()
+        input.toggleEditing()
+        input.toggleEditing()
+        #expect(input == FavoriteSearchInput())
+        input.toggleEditing()
+        input.text = "旅行"
+        input.endEditing()
+        #expect(!input.isEditing)
+        #expect(input.text == "旅行")
+        input.toggleEditing()
+        #expect(input.isEditing)
+        #expect(input.text == "旅行")
+        input.cancel()
+        #expect(input.text.isEmpty)
+        #expect(!input.isEditing)
+    }
+
     #if DEBUG
     @Test("Demo arguments are explicit and cannot be combined with an existing history run")
     func launchIsolation() throws {
