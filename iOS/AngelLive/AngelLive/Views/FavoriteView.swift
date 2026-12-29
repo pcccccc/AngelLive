@@ -18,6 +18,7 @@ struct FavoriteView: View {
     let embeddedInNavigationStack: Bool
     @State private var page = FavoritePageState(installedSourcesOnly: true)
     @State private var searchText = ""
+    @State private var isFilterPresented = false
     @State private var showsCloudSyncDetails = false
     /// 共享导航状态 - 在 PiP 背景/前台切换时保持稳定
     @State private var navigationState = LiveRoomNavigationState()
@@ -54,14 +55,15 @@ struct FavoriteView: View {
     }
 
     private var favoriteList: some View {
-        FavoriteListViewControllerWrapper(
+        let search = FavoriteSearchPresentation(inTabView: tab != nil, pushed: embeddedInNavigationStack)
+        return FavoriteListViewControllerWrapper(
             page: page,
             searchText: searchText,
             navigationState: navigationState,
             namespace: roomTransitionNamespace
         )
         .ignoresSafeArea(.container, edges: .vertical)
-        .favoriteSearch(text: $searchText, inTabView: tab != nil, pushed: embeddedInNavigationStack,
+        .favoriteSearch(text: $searchText, isPresented: $isFilterPresented, presentation: search,
                         prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
         .favoriteNavigationBar()
         .navigationTitle("收藏")
@@ -80,6 +82,19 @@ struct FavoriteView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if #available(iOS 26.0, *), search == .trailingGroupFilter {
+                    let active = search.highlightsFilter(isPresented: isFilterPresented, text: searchText)
+                    Button {
+                        isFilterPresented = true
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(active ? Color.accentColor : .primary)
+                    }
+                    .accessibilityLabel("筛选收藏")
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityIdentifier("favorite.toolbar.filter")
+                }
                 FavoriteRefreshToolbarButton(viewModel: viewModel, page: page)
                 LiveRoomDensityToolbarMenu()
             }
@@ -128,15 +143,18 @@ struct FavoriteView: View {
 
 private extension View {
     @ViewBuilder
-    func favoriteSearch(text: Binding<String>, inTabView: Bool, pushed: Bool, prompt: LocalizedStringKey) -> some View {
+    func favoriteSearch(text: Binding<String>, isPresented: Binding<Bool>,
+                        presentation: FavoriteSearchPresentation, prompt: LocalizedStringKey) -> some View {
         if #available(iOS 26.0, *) {
-            let mode = FavoriteSearchPresentation(inTabView: inTabView, pushed: pushed)
-            let atTop = mode == .topBarButton
-            searchable(text: text, placement: atTop ? .toolbar : .automatic, prompt: prompt)
-                .searchToolbarBehavior(atTop ? .minimize : .automatic)
-                .toolbar {
-                    DefaultToolbarItem(kind: .search, placement: atTop ? .topBarLeading : .bottomBar)
-                }
+            switch presentation {
+            case .trailingGroupFilter:
+                searchable(text: text, isPresented: isPresented, placement: .toolbarPrincipal, prompt: prompt)
+                    .toolbar(removing: isPresented.wrappedValue ? nil : .search)
+            case .bottomBarField:
+                searchable(text: text, placement: .automatic, prompt: prompt)
+                    .searchToolbarBehavior(.automatic)
+                    .toolbar { DefaultToolbarItem(kind: .search, placement: .bottomBar) }
+            }
         } else {
             searchable(text: text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
         }

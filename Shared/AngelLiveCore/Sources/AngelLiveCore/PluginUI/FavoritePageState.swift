@@ -128,10 +128,14 @@ public extension View {
 #if !os(tvOS)
 /// 标签根页把底部留给系统标签栏。推入页虽可继承标签上下文，但已隐藏标签栏。
 public enum FavoriteSearchPresentation: Equatable, Sendable {
-    case topBarButton, bottomBarField
+    case trailingGroupFilter, bottomBarField
 
     public init(inTabView: Bool, pushed: Bool) {
-        self = inTabView && !pushed ? .topBarButton : .bottomBarField
+        self = inTabView && !pushed ? .trailingGroupFilter : .bottomBarField
+    }
+
+    public func highlightsFilter(isPresented: Bool, text: String) -> Bool {
+        self == .trailingGroupFilter && (isPresented || !text.isEmpty)
     }
 }
 

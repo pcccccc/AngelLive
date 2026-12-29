@@ -194,12 +194,22 @@ struct RoomContentPresentationTests {
         }
     }
 
-    @Test("收藏根页的本地搜索避开系统标签栏，推入页即使继承标签上下文也保留底部搜索")
+    @Test("收藏根页的筛选放入右上工具组，推入页即使继承标签上下文也保留底部搜索")
     func favoriteSearchOwnership() {
-        #expect(FavoriteSearchPresentation(inTabView: true, pushed: false) == .topBarButton)
+        #expect(FavoriteSearchPresentation(inTabView: true, pushed: false) == .trailingGroupFilter)
         #expect(FavoriteSearchPresentation(inTabView: true, pushed: true) == .bottomBarField)
         #expect(FavoriteSearchPresentation(inTabView: false, pushed: true) == .bottomBarField)
         #expect(FavoriteSearchPresentation(inTabView: false, pushed: false) == .bottomBarField)
+    }
+
+    @Test("收藏根页打开输入或保留筛选词时高亮，清空并收起后恢复")
+    func favoriteFilterHighlight() {
+        let root = FavoriteSearchPresentation(inTabView: true, pushed: false)
+        #expect(!root.highlightsFilter(isPresented: false, text: ""))
+        #expect(root.highlightsFilter(isPresented: true, text: ""))
+        #expect(root.highlightsFilter(isPresented: true, text: "直播"))
+        #expect(root.highlightsFilter(isPresented: false, text: "直播"))
+        #expect(!FavoriteSearchPresentation.bottomBarField.highlightsFilter(isPresented: true, text: "直播"))
     }
 
     #if DEBUG
