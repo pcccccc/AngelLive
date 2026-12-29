@@ -260,6 +260,7 @@ class RoomListViewController: UIViewController {
 
     @objc private func handleRefresh() {
         guard let viewModel = viewModel else {
+            haloDecoration.prepareForNativeRetraction()
             refreshControl.endRefreshing()
             return
         }
@@ -268,6 +269,7 @@ class RoomListViewController: UIViewController {
         haloDecoration.update(isRefreshing: true)
         refreshTask = Task { @MainActor in
             defer {
+                haloDecoration.prepareForNativeRetraction()
                 refreshControl.endRefreshing()
                 refreshTask = nil
             }

@@ -276,6 +276,94 @@ struct AngelHaloPhysicsTests {
         #expect(!guardrail.isActive)
     }
 
+    @Test("首拉和后续刷新只在原生滚动停止且槽位撤销后接续剩余距离")
+    func resumeInterruptedRetraction() {
+        let size = CGSize(width: 400, height: 800)
+        var retraction = AngelHaloNativeRetraction()
+        for top: CGFloat in [166, 0, 151.5] {
+            let slot = top + 60
+            retraction.begin(restingTopInset: top, adjustedTopInset: slot, offsetY: -slot,
+                             size: size, isInteracting: false, now: 0)
+            func target(_ y: CGFloat, inset: CGFloat? = nil, touching: Bool = false,
+                        animating: Bool = false, width: CGFloat = 400) -> CGFloat? {
+                retraction.remainingTarget(offsetY: y, adjustedTopInset: inset ?? top,
+                                           size: CGSize(width: width, height: 800),
+                                           isInteracting: touching, isAnimating: animating)
+            }
+            #expect(target(-slot, inset: slot) == nil)
+            #expect(target(-slot, inset: top + 20) == nil)
+            #expect(target(-slot, touching: true) == nil)
+            #expect(target(-slot, animating: true) == nil)
+            #expect(target(-slot, width: 800) == nil)
+            #expect(target(-slot) == -top)
+            #expect(target(-top - 18) == -top)
+            #expect(target(-top - 0.25) == nil)
+            #expect(target(-top) == nil)
+            #expect(target(350) == nil)
+            #expect(retraction.correction(offsetY: -top + 20, size: size, isInteracting: false, now: 0.3) == -top)
+            #expect(retraction.correction(offsetY: -slot, size: size, isInteracting: true, now: 0.4) == nil)
+            #expect(target(-slot) == nil)
+        }
+    }
+
+    @Test("首拉阈值前取消不会点亮回弹帧，下一次越过阈值仍能正常收尾")
+    func cancelledFirstPull() {
+        var gesture = AngelHaloPullGesture()
+        var physics = AngelHaloPhysicsState()
+        func move(_ y: Double, finger: Bool) {
+            let distance = gesture.distance(tracking: finger, translation: y * 2, exposure: y,
+                                            topInset: 166, size: CGSize(width: 400, height: 800))
+            _ = physics.updatePull(distance: distance, isDragging: finger, reduceMotion: false)
+        }
+        move(0, finger: true)
+        move(77, finger: true)
+        #expect(physics.phase == .pulling)
+        for y in [77.0, 49, 10, 0] {
+            move(y, finger: false)
+            #expect(physics.phase == .idle)
+        }
+        move(0, finger: true)
+        move(82, finger: true)
+        #expect(physics.phase == .armed)
+        physics.beginSettling(travel: 82, verticalVelocity: 0, reduceMotion: false)
+        _ = physics.updateSettling(travel: 60, verticalVelocity: 0, reduceMotion: false)
+        #expect(physics.phase == .refreshing)
+        _ = physics.endRefreshing(outcome: .success, hasNewlyLiveRooms: false, reduceMotion: false)
+        for _ in 0..<18 { physics.advance(dt: 0.05, reduceMotion: false) }
+        #expect(physics.phase == .idle)
+        #expect(!physics.needsActiveDisplayLink)
+    }
+
+    @Test("静默完成时才附着的列表仍需等待松手，只完成一次")
+    @MainActor
+    func lateAttachmentAtCompletion() async {
+        let list = NSObject()
+        let id = ObjectIdentifier(list)
+        let coordinator = AngelHaloDragCoordinator.shared
+        defer { coordinator.unregister(scrollViewID: id) }
+        var attached = false
+        var completions = 0
+        var released = false
+        await AngelHaloRefreshPacing.run(
+            scrollViewIDProvider: { attached ? id : nil },
+            minimumHoverDuration: .zero, successCollapseDelay: .zero,
+            onWillComplete: { _ in
+                completions += 1
+                attached = true
+                coordinator.updateExposure(for: id, exposedSlot: 0, isActiveOnScreen: true)
+                coordinator.beginDrag(for: id)
+                Task { @MainActor in
+                    released = true
+                    coordinator.endDrag(for: id)
+                }
+            },
+            operation: { .success }
+        )
+        #expect(released)
+        #expect(completions == 1)
+        #expect(!coordinator.isDragging(for: id))
+    }
+
     @Test("Continuous baselineTopInset, C1 slotCenterOffsetFromTop, and retractGuard active swipe-up release")
     func layoutMathAndRetractGuardRelease() {
         // Across beginRefreshing() (+60pt added to adjustedContentInset.top), baselineTopInset has zero jump.
