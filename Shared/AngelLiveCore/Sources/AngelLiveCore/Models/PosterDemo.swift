@@ -6,6 +6,9 @@ public enum PosterDemoPage: String, Sendable, CaseIterable {
     case list, dramaList, detail, player, favorite, home, singleHome, search, vodSearch, history
     case favoritePushed = "favorite-pushed"
     case favoriteRootTab = "favorite-root-tab"
+    #if os(iOS)
+    case portraitLiveChat = "portrait-live-chat"
+    #endif
     public static var current: Self? { UITestLaunchConfiguration.process?.posterPage }
 
     var usesLiveFavorites: Bool { self == .favoritePushed || self == .favoriteRootTab }
@@ -25,7 +28,22 @@ public enum PosterDemoPage: String, Sendable, CaseIterable {
                                    descripiton: "", liveType: source.type)
     }
 
-    public var room: LiveModel { (self == .player ? PosterDemoSource.drama : .vod).rooms[0] }
+    public var room: LiveModel {
+        #if os(iOS)
+        if self == .portraitLiveChat { return PosterDemoSource.chatRoom }
+        #endif
+        return (self == .player ? PosterDemoSource.drama : .vod).rooms[0]
+    }
+
+    public static func chatPlayback(sample: URL) -> [LiveQualityModel] {
+        let room = PosterDemoSource.chatRoom
+        let quality = LiveQualityDetail(
+            roomId: room.roomId, title: "原画", qn: 1, url: sample.absoluteString,
+            liveCodeType: .flv, liveType: room.liveType,
+            playbackHints: .init(preferredEngines: [.mePlayer], isLive: true, selectionBehavior: .direct)
+        )
+        return [LiveQualityModel(cdn: "source-a", qualitys: [quality])]
+    }
 }
 
 enum PosterDemoSource: String, CaseIterable {
@@ -35,6 +53,14 @@ enum PosterDemoSource: String, CaseIterable {
 
     static let artwork = ["series.jpg", "movie.jpg"] + (1...6).map { "still-\($0).jpg" }
     static let liveArtwork = (1...37).map { "cover-\($0).jpg" }
+
+    static var chatRoom: LiveModel {
+        let sample = live.rooms[0]
+        return LiveModel(userName: sample.userName, roomTitle: sample.roomTitle,
+                         roomCover: sample.roomCover, userHeadImg: sample.roomCover,
+                         liveType: sample.liveType, liveState: sample.liveState, userId: sample.userId,
+                         roomId: sample.roomId, liveWatchedCount: "3560", contentCategory: .live)
+    }
 
     static var liveFavorites: [LiveModel] {
         let sample = live.rooms[0]
@@ -92,7 +118,14 @@ enum PosterDemoSource: String, CaseIterable {
                 "apiVersion": 1, "entry": "index.js", "liveTypes": [source.rawValue]
             ]
             switch source {
-            case .live: break
+            case .live:
+                #if os(iOS)
+                if PosterDemoPage.current == .portraitLiveChat {
+                    capabilities["danmaku"] = "available"
+                }
+                #else
+                break
+                #endif
             case .vod:
                 capabilities["vod"] = "available"
                 manifest["hostBehavior"] = ["contentKind": "vod", "vodSchema": VodProtocol.currentSchema] as [String: Any]

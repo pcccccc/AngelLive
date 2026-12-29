@@ -17,13 +17,14 @@ extension EnvironmentValues {
 
 struct LiveRoomChatList: View {
     let viewModel: RoomInfoViewModel
+    let safeBottom: CGFloat
     @Binding var showJumpToLatest: Bool
     @Binding var scrollToBottomRequest: Bool
 
     var body: some View {
         ChatTableView(
             messages: viewModel.danmuMessages,
-            topSpacing: 8,
+            safeBottom: safeBottom,
             showJumpToLatest: $showJumpToLatest,
             scrollToBottomRequest: $scrollToBottomRequest
         )

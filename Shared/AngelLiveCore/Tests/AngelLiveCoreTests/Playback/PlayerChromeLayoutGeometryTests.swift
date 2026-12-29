@@ -4,6 +4,42 @@ import Testing
 
 @Suite("PlayerChromeLayoutGeometry")
 struct PlayerChromeLayoutGeometryTests {
+    private typealias Chat = PlayerChromeLayoutGeometry.LiveChatViewport
+
+    @Test("短聊天把余量留给首行上方，末条距安全区一份行内间距", arguments: [CGFloat(0), 21, 34])
+    func shortChatFollowsLatest(safeBottom: CGFloat) {
+        let rows: CGFloat = 8 * 39
+        let viewport = Chat(height: 532, rowsHeight: rows, edgeInset: 4, safeBottom: safeBottom)
+        #expect(viewport.topInset + rows + viewport.bottomInset == 532)
+        #expect(viewport.bottomInset == safeBottom + 4)
+        #expect(viewport.latestOffset == -viewport.topInset)
+        #expect(viewport.isNearLatest(offset: -viewport.topInset))
+    }
+
+    @Test("多行消息跨越顶部时，跟底仍以末条为准，不能向上跳过整条消息")
+    func tallLeadingChatBubble() {
+        // 480pt 可读高度中，前一条高气泡仍有 216pt 可见，后面还有八条短消息。
+        let rows: CGFloat = 280 + 8 * 33
+        let viewport = Chat(height: 509, rowsHeight: rows, edgeInset: 4, safeBottom: 21)
+        #expect(viewport.topInset == 4)
+        #expect(viewport.bottomInset == 25)
+        #expect(viewport.latestOffset == 60)
+        #expect(rows - viewport.latestOffset == 509 - viewport.bottomInset)
+    }
+
+    @Test("清屏、文字或图片重排、窗口变化不保留旧的空白或跟底阈值")
+    func chatRelayoutAndFollowThreshold() {
+        let empty = Chat(height: 520, rowsHeight: 0, edgeInset: 4, safeBottom: 34)
+        #expect(empty.topInset == 4 && empty.bottomInset == 38)
+        let fits = Chat(height: 520, rowsHeight: 478, edgeInset: 4, safeBottom: 34)
+        #expect(fits.topInset == 4 && fits.latestOffset == -4)
+        let resized = Chat(height: 360, rowsHeight: 650, edgeInset: 4, safeBottom: 0)
+        #expect(resized.latestOffset == 294)
+        #expect(!resized.isNearLatest(offset: 213))
+        #expect(resized.isNearLatest(offset: 214))
+        #expect(resized.isNearLatest(offset: 310))
+    }
+
     @Test("短剧选集在横屏留出四边，竖屏和抽屉网格分别为五列和四列")
     func shortDramaEpisodePanel() {
         typealias Panel = PlayerChromeLayoutGeometry.ShortDramaPanelMetrics

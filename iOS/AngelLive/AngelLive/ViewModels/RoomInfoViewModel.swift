@@ -262,6 +262,15 @@ final class RoomInfoViewModel {
         KSOptions.canBackgroundPlay = PlayerSettingModel().enableBackgroundAudio
     }
 
+    #if DEBUG
+    convenience init(chatDemoRoom room: LiveModel, sample: URL) {
+        self.init(room: room)
+        // The local feed already owns this room. Do not open a transport on source assignment.
+        danmakuRoom = room
+        sourceSession.applyResolvedPlayArgs(PosterDemoPage.chatPlayback(sample: sample))
+    }
+    #endif
+
     private var isPlaybackRecovering: Bool {
         if case .recovering = recoveryCoordinator.phase { return true }
         return false

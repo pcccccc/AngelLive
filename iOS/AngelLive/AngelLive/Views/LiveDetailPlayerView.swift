@@ -433,7 +433,7 @@ struct LiveDetailPlayerView: View {
         return { clearChat() }
     }
 
-    var informationArea: some View {
+    func informationArea(chatBottomInset: CGFloat = 0) -> some View {
         VStack(spacing: 0) {
             StreamerInfoView()
                 .modifier(RoomHeaderSheetVisibility())
@@ -456,9 +456,11 @@ struct LiveDetailPlayerView: View {
             } else {
                 LiveRoomChatList(
                     viewModel: viewModel,
+                    safeBottom: chatBottomInset,
                     showJumpToLatest: $showJumpToLatest,
                     scrollToBottomRequest: $scrollToBottomRequest
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(viewModel.currentRoom.id)
             }
         }

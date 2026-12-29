@@ -3,6 +3,24 @@ import Foundation
 
 /// Pure layout and presentation rules shared by iOS and macOS player chrome.
 public enum PlayerChromeLayoutGeometry {
+    /// The table extends under the home indicator. Only the resting position of its last row
+    /// needs the safe area. Short histories use the spare space above the first row.
+    public struct LiveChatViewport: Equatable, Sendable {
+        public let topInset: CGFloat
+        public let bottomInset: CGFloat
+        public let latestOffset: CGFloat
+
+        public init(height: CGFloat, rowsHeight: CGFloat, edgeInset: CGFloat, safeBottom: CGFloat) {
+            bottomInset = safeBottom + edgeInset
+            topInset = rowsHeight > 0 ? max(edgeInset, height - rowsHeight - bottomInset) : edgeInset
+            latestOffset = max(-topInset, rowsHeight + bottomInset - height)
+        }
+
+        public func isNearLatest(offset: CGFloat) -> Bool {
+            offset >= latestOffset - 80
+        }
+    }
+
     public struct ShortDramaPanelMetrics: Equatable, Sendable {
         public static let contentInset: CGFloat = 20
         public static let drawerVerticalInset: CGFloat = 18
