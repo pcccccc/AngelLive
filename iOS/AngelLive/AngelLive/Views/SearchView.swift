@@ -407,9 +407,7 @@ struct SearchView: View {
             Button("填入解析") {
                 applyClipboardShareLink(changeCount: changeCount)
             }
-            .font(.subheadline.weight(.medium))
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact))
 
             Button {
                 dismissClipboardBanner(changeCount: changeCount)
@@ -580,9 +578,8 @@ struct SearchView: View {
                         platform == nil ? "部分平台需要登录" : "登录平台账号",
                         systemImage: "person.crop.circle.badge.exclamationmark"
                     )
-                        .font(.subheadline)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact, hasIcon: true))
                 .padding(.horizontal, horizontalPadding)
                 .padding(.top, AppConstants.Spacing.sm)
             }
@@ -632,7 +629,7 @@ struct SearchView: View {
                                 .accessibilityLabel("正在加载更多内容")
                         } else {
                             Button("加载更多") { searchRequest.loadMore() }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, size: .compact))
                         }
                     }
                     .padding(.bottom, AppConstants.Spacing.md)

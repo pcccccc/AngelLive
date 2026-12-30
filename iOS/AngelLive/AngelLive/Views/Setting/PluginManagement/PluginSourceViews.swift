@@ -924,12 +924,12 @@ private struct PluginSourceRemovalPanel: View {
     @ViewBuilder
     private var actionButtons: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 8) {
+            VStack(spacing: 12) {
                 deleteButton
                 cancelButton
             }
         } else {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 cancelButton
                 deleteButton
             }
@@ -937,37 +937,18 @@ private struct PluginSourceRemovalPanel: View {
     }
 
     private var cancelButton: some View {
-        Button(action: onCancel) {
-            Text("取消")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
-                .contentShape(.capsule)
-        }
-        .buttonStyle(PluginPressButtonStyle())
-        .disabled(controlsDisabled)
+        Button("取消", role: .cancel, action: onCancel)
+            .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, size: .sheet))
+            .disabled(controlsDisabled)
     }
 
     private var deleteButton: some View {
         Button(role: .destructive) {
             onConfirmDelete(removePlugins)
         } label: {
-            HStack(spacing: 6) {
-                if isRemoving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                }
-                Text(isRemoving ? "删除中…" : "删除")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color.red.opacity(isRemoving ? 0.78 : 1.0), in: .capsule)
-            .contentShape(.capsule)
+            Text(isRemoving ? "删除中…" : "删除")
         }
-        .buttonStyle(PluginPressButtonStyle())
+        .buttonStyle(AppCTAButtonStyle(.sheetConfirm, isLoading: isRemoving))
         .disabled(controlsDisabled)
     }
 }

@@ -155,7 +155,8 @@ struct PluginManagementStatusCard: View {
                     .accessibilityLabel(Text(progressLabel))
                     .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
             }.frame(maxWidth: .infinity, alignment: .leading)
-            PluginSummaryButton(title: "全部停止", color: .secondary, isSecondary: true, action: stop)
+            Button("全部停止", role: .destructive, action: stop)
+                .buttonStyle(AppCTAButtonStyle(.compactPrimary))
                 .disabled(!canStop)
         }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.4), value: manager.activeBatchCompletedCount)
@@ -215,7 +216,7 @@ struct PluginManagementStatusCard: View {
                         .contentTransition(.opacity)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            PluginSummaryAction(state: state, manager: manager,
+            PluginSummaryAction(state: state, manager: manager, hasSources: !activeSourceURLs.isEmpty,
                                 updateIDs: updates.map(\.pluginID), preparationFailed: preparationError != nil,
                                 retryUpdateIDs: retryUpdateIDs, canOperate: canOperate,
                                 update: update, retryInstall: retryInstall, check: check,
@@ -227,6 +228,7 @@ struct PluginManagementStatusCard: View {
 private struct PluginSummaryAction: View {
     let state: PluginManagementSummaryState
     let manager: PluginSourceManager
+    let hasSources: Bool
     let updateIDs: [String]
     let preparationFailed: Bool
     let retryUpdateIDs: [String]
@@ -235,52 +237,41 @@ private struct PluginSummaryAction: View {
     let retryInstall: () -> Void
     let check: () -> Void
     let retryPreparation: () -> Void
+
+    // The discovery card owns the primary action when there are no sources.
+    private var batchStyle: AppCTAButtonStyle {
+        AppCTAButtonStyle(hasSources ? .compactPrimary : .secondaryTinted, size: .compact)
+    }
+
     var body: some View {
         VStack {
             switch state {
             case .running: EmptyView()
             case .failed:
-                PluginSummaryButton(title: "重试", color: .red) {
+                Button("重试") {
                     if preparationFailed { retryPreparation() }
                     else if !manager.installBatch.failedPluginIds.isEmpty { retryInstall() }
                     else if !retryUpdateIDs.isEmpty { update(retryUpdateIDs) }
                     else { check() }
-                }.disabled(!canOperate)
+                }
+                .buttonStyle(batchStyle)
+                .disabled(!canOperate)
             case .updates:
-                PluginSummaryButton(title: "全部更新", color: PluginManagementLayout.primaryAction) { update(updateIDs) }
+                Button("全部更新") { update(updateIDs) }
+                    .buttonStyle(batchStyle)
                     .disabled(!canOperate)
                     .accessibilityIdentifier("plugins.updateAll")
                     .accessibilityLabel("全部更新，共 \(updateIDs.count) 个插件")
             case .checking: ProgressView().accessibilityLabel("正在检查更新")
             case .unchecked:
                 if !manager.sourceURLs.isEmpty {
-                    PluginSummaryButton(title: "检查", color: PluginManagementLayout.primaryAction, action: check)
+                    Button("检查", action: check)
+                        .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact))
                         .disabled(!canOperate)
                 }
             case .current: EmptyView()
             }
         }.frame(minHeight: PluginManagementLayout.minimumTarget)
-    }
-}
-
-private struct PluginSummaryButton: View {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let title: LocalizedStringKey
-    let color: Color
-    var isSecondary = false
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Text(title).font(.subheadline.weight(.semibold))
-                .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
-                .foregroundStyle(isSecondary ? PluginManagementLayout.primaryText : .white)
-                .padding(.horizontal, PluginManagementLayout.contentInset)
-                .padding(.vertical, 6)
-                .background(isSecondary ? Color(uiColor: .tertiarySystemFill) : color, in: Capsule())
-                .frame(minHeight: PluginManagementLayout.minimumTarget)
-                .contentShape(Rectangle())
-        }.buttonStyle(PluginPressButtonStyle()).opacity(isEnabled ? 1 : 0.45)
     }
 }
 

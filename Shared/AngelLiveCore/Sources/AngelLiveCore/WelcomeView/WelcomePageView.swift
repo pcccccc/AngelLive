@@ -113,6 +113,10 @@ struct WelcomePageView<Icon: View, Footer: View>: View {
         VStack(spacing: 12) {
             footer
 
+            #if os(iOS)
+            Button("开始使用", action: onContinue)
+                .buttonStyle(AppCTAButtonStyle(.sheetConfirm))
+            #else
             Button(action: onContinue) {
                 Text("开始使用")
                     .font(.title3)
@@ -127,6 +131,7 @@ struct WelcomePageView<Icon: View, Footer: View>: View {
             .tint(tint)
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
+            #endif
         }
         .blurSlide(animateFooter)
         // 仅 footer/按钮 受动画门控,scroll 区域始终可滚动

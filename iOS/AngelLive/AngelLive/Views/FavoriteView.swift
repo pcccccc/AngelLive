@@ -319,20 +319,16 @@ struct FavoriteCloudUnavailableView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 360)
-            Button {
-                if needsSignIn { showsSignInInstructions = true } else { onRetry() }
-            } label: {
-                Text(needsSignIn ? "查看登录方法" : "重新检查同步")
-                    .frame(minWidth: 128, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(AppConstants.Colors.accent)
-            .disabled(!needsSignIn && isRefreshing)
-            if needsSignIn {
-                Button("已登录，重新检查", action: onRetry)
-                    .frame(minHeight: 44)
+            AppCTAGroup {
+                if needsSignIn {
+                    Button("查看登录方法") { showsSignInInstructions = true }
+                        .buttonStyle(AppCTAButtonStyle(.primary))
+                }
+                Button(needsSignIn ? "已登录，重新检查" : "重新检查同步", action: onRetry)
+                    .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, isLoading: isRefreshing))
                     .disabled(isRefreshing)
+                    .accessibilityIdentifier("favorite.sync.check")
+                    .accessibilityValue(isRefreshing ? "正在检查同步" : "")
             }
         }
         .background(AppConstants.Colors.primaryBackground)

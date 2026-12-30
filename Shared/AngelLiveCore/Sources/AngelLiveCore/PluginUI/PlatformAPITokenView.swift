@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 
 /// Presented by the hosts' plugin account settings.
 public struct PlatformAPITokenView: View {
@@ -109,17 +110,29 @@ public struct PlatformAPITokenView: View {
         if let error = errorMessage ?? service.failures[entry.pluginId] {
             Text(error).foregroundStyle(.red)
         }
+        #if !os(iOS)
         if isWorking { ProgressView("正在校验…") }
+        #endif
         Button(saveButtonTitle) { save() }
+            #if os(iOS)
+            .buttonStyle(AppCTAButtonStyle(.sheetConfirm, isLoading: isWorking))
+            .accessibilityLabel(isWorking ? "正在校验…" : saveButtonTitle)
+            #else
             .buttonStyle(.borderedProminent)
+            #endif
             .disabled(isWorking || isInputEmpty)
         if service.statuses[entry.pluginId] != nil {
             Button("清除当前 API 配置", role: .destructive) { clear() }
+                #if os(iOS)
+                .buttonStyle(AppCTAButtonStyle(.primary))
+                #endif
                 .disabled(isWorking)
         }
         if !usesSettingsPresentation && !usesPlayerSheets {
             Button("关闭") { close() }
-                #if os(tvOS)
+                #if os(iOS)
+                .buttonStyle(AppCTAButtonStyle(.secondaryNeutral))
+                #elseif os(tvOS)
                 .disabled(tvBackNavigation && isWorking)
                 #endif
         }

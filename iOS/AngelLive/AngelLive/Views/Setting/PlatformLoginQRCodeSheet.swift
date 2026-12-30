@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SharedAssets
 import UIKit
 import AngelLiveCore
 
@@ -132,10 +133,8 @@ private struct PlatformLoginQRCodeSheet: View {
                         if let message = presentation.errorMessage {
                             Text(message).foregroundStyle(.secondary)
                         }
-                        Button("验证并继续") { submitVerificationCode(presentation) }
-                            .disabled(isWorking || verificationCode.trimmingCharacters(in: .whitespacesAndNewlines).count != presentation.codeLength)
+                        verificationButton(presentation, isWorking: isWorking)
                         resendButton(presentation, isWorking: isWorking)
-                        if isWorking { ProgressView() }
                     }
                 }
             } else {
@@ -166,18 +165,7 @@ private struct PlatformLoginQRCodeSheet: View {
                                 .multilineTextAlignment(.center)
                         }
 
-                        Button {
-                            submitVerificationCode(presentation)
-                        } label: {
-                            if isWorking {
-                                ProgressView()
-                            } else {
-                                Text("验证并继续")
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isWorking || verificationCode.trimmingCharacters(in: .whitespacesAndNewlines).count != presentation.codeLength)
-
+                        verificationButton(presentation, isWorking: isWorking)
                         resendButton(presentation, isWorking: isWorking)
                     }
                     .frame(maxWidth: .infinity)
@@ -186,6 +174,16 @@ private struct PlatformLoginQRCodeSheet: View {
             }
         }
         .onAppear { verificationFieldFocused = !isWorking }
+    }
+
+    private func verificationButton(
+        _ presentation: LoginChallengeVerificationPresentation,
+        isWorking: Bool
+    ) -> some View {
+        Button("验证并继续") { submitVerificationCode(presentation) }
+            .buttonStyle(AppCTAButtonStyle(.sheetConfirm, isLoading: isWorking))
+            .accessibilityValue(isWorking ? "正在验证" : "")
+            .disabled(isWorking || verificationCode.trimmingCharacters(in: .whitespacesAndNewlines).count != presentation.codeLength)
     }
 
     private func verificationField(_ presentation: LoginChallengeVerificationPresentation) -> some View {
@@ -211,6 +209,7 @@ private struct PlatformLoginQRCodeSheet: View {
                 Button(remaining > 0 ? "\(remaining) 秒后可重新发送" : "重新发送验证码") {
                     service.resendVerificationCode()
                 }
+                .buttonStyle(AppCTAButtonStyle(.secondaryNeutral))
                 .disabled(isWorking || remaining > 0)
             }
         }
@@ -273,7 +272,7 @@ private struct PlatformLoginQRCodeSheet: View {
             }
             if !usesPlayerSheets {
                 Button("完成") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppCTAButtonStyle(.sheetConfirm))
             }
         }
     }
@@ -292,11 +291,9 @@ private struct PlatformLoginQRCodeSheet: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 440)
 
-                HStack(spacing: 12) {
-                    if failure.canRetry {
-                        Button("重试") { service.retry() }
-                            .buttonStyle(.borderedProminent)
-                    }
+                if failure.canRetry {
+                    Button("重试") { service.retry() }
+                        .buttonStyle(AppCTAButtonStyle(.primary))
                 }
             }
             .frame(maxWidth: .infinity)

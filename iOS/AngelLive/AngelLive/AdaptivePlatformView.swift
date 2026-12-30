@@ -75,20 +75,9 @@ struct IOSPlatformPage: View {
                     title: "还没有内容来源",
                     message: "支持直接添加 m3u8 / flv 直播流链接、M3U 播放列表或订阅源。"
                 ) {
-                    Button(action: addContent) {
-                        Label {
-                            Text("添加来源或链接")
-                        } icon: {
-                            KubaiMenuTemplateImages.shared.image(
-                                .plus, size: 18, canvasSide: 20, strokeWidth: 2.2, displayScale: displayScale
-                            )
-                        }
-                        .frame(minHeight: PluginManagementLayout.minimumTarget)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .tint(AppConstants.Colors.accent)
-                    .accessibilityIdentifier("platform.empty.add")
+                    Button("添加来源或链接", systemImage: "plus", action: addContent)
+                        .buttonStyle(AppCTAButtonStyle(.primary, hasIcon: true))
+                        .accessibilityIdentifier("platform.empty.add")
                 }
             } else {
                 IOSPlatformGrid(platforms: viewModel.platformInfo, catalogRevision: pluginAvailability.catalogRevision) {
