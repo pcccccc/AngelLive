@@ -5,6 +5,7 @@ import UIKit
 
 /// Prepare the isolated launch before ContentView chooses its initial tab.
 struct PortraitLiveChatDemo: View {
+    @State private var welcomeManager = WelcomeManager()
     @State private var ready = false
     @State private var failed = false
     private(set) static var sample: URL?
@@ -12,6 +13,7 @@ struct PortraitLiveChatDemo: View {
     var body: some View {
         if ready {
             ContentView()
+                .environment(welcomeManager)
         } else if failed {
             Text("无法载入本地演示")
         } else {
@@ -24,6 +26,8 @@ struct PortraitLiveChatDemo: View {
                         UserDefaults.shared.set(HomePagePreference.favorites.rawValue, forKey: HomePagePreference.storageKey)
                         GeneralSettingModel().roomEntryAnimation =
                             ProcessInfo.processInfo.arguments.contains("-AngelLiveChatPush") ? .push : .zoom
+                        // Keep the user's first-launch preference untouched.
+                        welcomeManager.showWelcome = false
                         ready = true
                     } catch is CancellationError {
                         return

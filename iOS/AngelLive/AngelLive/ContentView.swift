@@ -221,9 +221,14 @@ struct ContentView: View {
     var body: some View {
         #if DEBUG
         if PosterDemoPage.current == .portraitLiveChat {
-            // HistoryInspectionRoot supplies the window and isolated stores. Don't run
-            // production launch tasks, cloud restore or plugin updates for a fixture.
+            // Keep the tab dependencies while skipping production launch and sync tasks.
             tabs
+                .environment(platformViewModel)
+                .environment(pluginSourceManager)
+                .environment(pluginInstallation)
+                .environment(consentService)
+                .environment(StreamBookmarkService.shared)
+                .environment(\.applicationCapabilities, capabilities)
         } else {
             application
         }
