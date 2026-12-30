@@ -211,14 +211,24 @@ public extension UITestHistoryContext {
         _ = try await VodDemoMedia.prepareCatalogArtwork(in: directory.appendingPathComponent("Artwork"))
         await pluginAvailability.checkAvailability()
         favorite.updateFavoriteRefreshCatalog(SandboxPluginCatalog.installedPluginMap())
+        try await prepareFavoritePosters(for: page)
+        await progress.loadHistoryAsync()
+        await vodProgress.loadHistoryAsync()
+    }
+
+    private func prepareFavoritePosters(for page: PosterDemoPage) async throws {
+        #if os(iOS)
+        if page == .portraitLiveChat {
+            _ = try await favorite.insertFavorites([PosterDemoSource.chatRoom])
+            return
+        }
+        #endif
         if page.usesLiveFavorites {
             _ = try await favorite.insertFavorites(PosterDemoSource.liveFavorites + PosterDemoSource.drama.rooms.prefix(7))
         } else if page != .singleHome && page != .detail && page != .player {
             let samples = PosterDemoSource.live.rooms.prefix(2) + PosterDemoSource.drama.rooms.prefix(7) + PosterDemoSource.vod.rooms.prefix(7)
             _ = try await favorite.insertFavorites(Array(samples))
         }
-        await progress.loadHistoryAsync()
-        await vodProgress.loadHistoryAsync()
     }
 }
 #endif

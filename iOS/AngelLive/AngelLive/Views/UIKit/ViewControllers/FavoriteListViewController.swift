@@ -125,6 +125,22 @@ class FavoriteListViewController: UIViewController {
         haloDecoration.isActiveOnScreen = true
     }
 
+    #if DEBUG
+    private var openedChatDemo = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Enter through a mounted card so zoom has the same source as a tap.
+        guard PosterDemoPage.current == .portraitLiveChat, !openedChatDemo,
+              !ProcessInfo.processInfo.arguments.contains("-AngelLiveChatManualEntry"),
+              let path = collectionView.indexPathsForVisibleItems.first(where: {
+                  room(at: $0) == PosterDemoPage.portraitLiveChat.room
+              }) else { return }
+        openedChatDemo = true
+        collectionView(collectionView, didSelectItemAt: path)
+    }
+    #endif
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         haloDecoration.isActiveOnScreen = false

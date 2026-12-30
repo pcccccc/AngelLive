@@ -104,7 +104,7 @@ private struct HistoryInspectionRoot: View {
                         }
                     case .detail: VodWorkDetailView(room: page.room, presentsOverSource: false)
                     case .player: ShortDramaPlayerView(room: page.room, presentsOverSource: false)
-                    case .portraitLiveChat: PortraitLiveChatDemo(room: page.room)
+                    case .portraitLiveChat: PortraitLiveChatDemo()
                     case .list, .dramaList:
                         NavigationStack { PlatformDetailViewControllerWrapper(platform: page.platform) }
                     case .search:

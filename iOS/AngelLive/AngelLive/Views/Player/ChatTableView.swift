@@ -86,6 +86,9 @@ struct ChatTableView: UIViewRepresentable {
         }
 
         func update(messages next: LiveChatHistory, safeBottom: CGFloat, tableView: UITableView) {
+            #if DEBUG
+            defer { trace(tableView) }
+            #endif
             if self.safeBottom != safeBottom {
                 self.safeBottom = safeBottom
                 restoreLatestPosition(afterLayout: tableView)
@@ -155,7 +158,26 @@ struct ChatTableView: UIViewRepresentable {
                                   at: .bottom, animated: isScrollingToLatest)
         }
 
+        #if DEBUG
+        private static let tracing = ProcessInfo.processInfo.arguments.contains("-AngelLiveChatTrace")
+
+        private func trace(_ table: UITableView) {
+            guard Self.tracing, let window = table.window else { return }
+            let frame = table.convert(table.bounds, to: window)
+            let last = table.indexPathsForVisibleRows?.max()
+            let cell = last.flatMap { table.cellForRow(at: $0) as? ChatBubbleCell }
+            let bottom = cell.map { $0.bubbleView.convert($0.bubbleView.bounds, to: window).maxY }
+            print("[LiveChat] received=\(pending?.endIndex ?? displayed.endIndex) rows=\(messages.count)" +
+                  " history=\(userHasScrolledUp) jumping=\(isScrollingToLatest) window=\(window.bounds.height)" +
+                  " table=\(frame.minY)...\(frame.maxY) safe=\(safeBottom) inset=\(table.contentInset.bottom)" +
+                  " lastRow=\(last?.row ?? -1) bubbleBottom=\(bottom ?? -1)")
+        }
+        #endif
+
         func restoreLatestPosition(afterLayout tableView: UITableView) {
+            #if DEBUG
+            defer { trace(tableView) }
+            #endif
             let traits = tableView.traitCollection
             let fontChanged = !resources.matches(traits)
             if fontChanged || tableView.bounds.width != lastTableWidth {
@@ -165,6 +187,15 @@ struct ChatTableView: UIViewRepresentable {
                     UIView.performWithoutAnimation {
                         tableView.reloadRows(at: visible, with: .none)
                     }
+                }
+            }
+            // A resize or attachment reflow can make the entire history fit again.
+            // There is then no scrollable distance left to trigger the drag-end callback.
+            if userHasScrolledUp, !tableView.isTracking, !tableView.isDragging, !tableView.isDecelerating {
+                let layout = viewport(in: tableView)
+                if layout.latestOffset == -layout.topInset {
+                    scrollToBottom(in: tableView, animated: false)
+                    return
                 }
             }
             programmaticScrollToBottom(in: tableView, animated: false)
@@ -378,7 +409,6 @@ private final class ChatBubbleCell: UITableViewCell {
         contentView.addSubview(bubbleView)
 
         stackView.axis = .horizontal
-        stackView.alignment = .firstBaseline
         stackView.spacing = 8
         stackView.translatesAutoresizingMaskIntoConstraints = false
         bubbleView.addSubview(stackView)
@@ -415,6 +445,9 @@ private final class ChatBubbleCell: UITableViewCell {
     }
     
     func configure(with message: ChatMessage, resources: ChatBubbleResources) {
+        // A hidden leading image still supplies a zero first baseline. Let ordinary
+        // messages size the stack to the entire paragraph, including attachments.
+        stackView.alignment = message.isSystemMessage ? .firstBaseline : .center
         iconView.isHidden = !message.isSystemMessage
 
         if message.isSystemMessage {

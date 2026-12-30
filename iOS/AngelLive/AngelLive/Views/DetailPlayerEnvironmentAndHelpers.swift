@@ -16,6 +16,9 @@ extension EnvironmentValues {
 }
 
 struct LiveRoomChatList: View {
+    #if DEBUG
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
     let viewModel: RoomInfoViewModel
     let safeBottom: CGFloat
     @Binding var showJumpToLatest: Bool
@@ -28,6 +31,12 @@ struct LiveRoomChatList: View {
             showJumpToLatest: $showJumpToLatest,
             scrollToBottomRequest: $scrollToBottomRequest
         )
+        #if DEBUG
+        .task(id: scenePhase) {
+            guard scenePhase == .active, PosterDemoPage.current == .portraitLiveChat else { return }
+            await PortraitLiveChatDemo.stream(into: viewModel)
+        }
+        #endif
     }
 }
 
