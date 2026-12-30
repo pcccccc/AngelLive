@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import SharedAssets
 
 #if !os(tvOS)
 struct SupportDiagnosticsCapturePhase: View {
@@ -224,6 +225,23 @@ private struct SupportDiagnosticsRecordingPanel: View {
     }
 
     private var recordingControlButton: some View {
+        Group {
+            #if os(iOS)
+            Button(role: isRecording ? .destructive : nil, action: isRecording ? onStop : onStart) {
+                Label { Text(actionTitle) } icon: { recordingSymbol }
+            }
+            .buttonStyle(AppCTAButtonStyle(.compactPrimary, hasIcon: true))
+            #else
+            recordingControlWithSymbol
+            #endif
+        }
+        .accessibilityLabel(isRecording ? "结束记录" : "开始记录")
+        .accessibilityHint(isRecording ? "结束诊断记录并生成报告" : "开始诊断记录")
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isRecording)
+    }
+
+    #if !os(iOS)
+    private var recordingControlWithSymbol: some View {
         Button(action: isRecording ? onStop : onStart) {
             VStack(spacing: 4) {
                 recordingSymbol
@@ -247,10 +265,8 @@ private struct SupportDiagnosticsRecordingPanel: View {
         #endif
         .frame(width: controlWidth)
         .frame(minHeight: controlMinHeight)
-        .accessibilityLabel(isRecording ? "结束记录" : "开始记录")
-        .accessibilityHint(isRecording ? "结束诊断记录并生成报告" : "开始诊断记录")
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isRecording)
     }
+    #endif
 
     @ViewBuilder
     private var recordingSymbol: some View {
@@ -282,14 +298,17 @@ private struct SupportDiagnosticsReturnButton: View {
     var body: some View {
         Button(action: onReturn) {
             Label("返回并复现", systemImage: "arrow.uturn.backward")
+                #if os(macOS)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(Color.black)
                 .frame(minHeight: 44)
-                #if !os(macOS)
-                .frame(maxWidth: .infinity)
                 #endif
         }
+        #if os(iOS)
+        .buttonStyle(AppCTAButtonStyle(.sheetConfirm, hasIcon: true))
+        #else
         .buttonStyle(.borderedProminent)
+        #endif
         .accessibilityHint("返回刚才的页面，诊断记录会继续")
         #if os(macOS)
         .frame(minWidth: 160, alignment: .leading)

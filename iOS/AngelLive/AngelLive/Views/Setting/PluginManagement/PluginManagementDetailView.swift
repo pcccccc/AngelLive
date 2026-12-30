@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 struct PluginManagementDetailView: View {
@@ -255,15 +256,11 @@ private struct PluginDetailVersionManagement: View {
                     Spacer(minLength: 8)
                     if info.isPinned {
                         Button("解除锁定", action: onUnpin)
-                            .font(.subheadline.weight(.medium))
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
+                            .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact))
                             .disabled(!canOperate)
                     } else if info.canPinActiveVersion {
                         Button("锁定当前版本", action: onPinCurrent)
-                            .font(.subheadline.weight(.medium))
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
+                            .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact))
                             .disabled(!canOperate)
                     }
                 }
@@ -283,9 +280,7 @@ private struct PluginDetailVersionManagement: View {
                         }
                         Spacer(minLength: 8)
                         Button("回滚至此版本") { onSwitchVersion(candidate) }
-                            .font(.subheadline.weight(.medium))
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
+                            .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact))
                             .disabled(!canOperate)
                     }
                     .frame(minHeight: 44)
@@ -409,18 +404,14 @@ struct PluginInlineRemoval: View {
             if confirming {
                 Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if offersAssociatedRemoval { Toggle("同时卸载仅由此来源提供的插件", isOn: $includesAssociated).font(.subheadline) }
-                HStack(spacing: 8) {
-                    Button { confirming = false } label: {
-                        Text("取消").frame(maxWidth: .infinity, minHeight: 44)
-                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                    }.foregroundStyle(.primary)
-                    Button(role: .destructive) {
+                AppCTAGroup {
+                    Button("取消", role: .cancel) { confirming = false }
+                        .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, size: .sheet))
+                    Button(confirmationTitle, role: .destructive) {
                         if let removeAssociated { removeAssociated(includesAssociated) } else { remove() }
-                    } label: {
-                        Text(confirmationTitle).frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(.white).background(Color.red, in: Capsule())
                     }
-                }.font(.body.weight(.semibold)).buttonStyle(PluginPressButtonStyle())
+                    .buttonStyle(AppCTAButtonStyle(.sheetConfirm))
+                }
             } else {
                 Button(title, role: .destructive) { confirming = true }.frame(maxWidth: .infinity, minHeight: 44)
             }

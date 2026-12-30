@@ -147,7 +147,7 @@ struct PluginSourceAddView: View {
             }
 
             sourceSubmitButton("添加", processing: processing, completed: completed, action: add)
-                .opacity(inputIsEmpty && !processing ? 0.45 : 1)
+                .accessibilityIdentifier("source.add.submit")
                 .disabled(inputIsEmpty || processing || completed || manager.isManagementBusy)
                 .accessibilityLabel(completed ? "来源已添加" : processing ? "正在读取来源" : "添加来源")
                 .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.42), value: processing)
@@ -254,22 +254,13 @@ private func sourceSubmitButton(
     _ title: LocalizedStringKey, processing: Bool, completed: Bool = false, action: @escaping () -> Void
 ) -> some View {
     Button(action: action) {
-        Text(title).font(.headline).foregroundStyle(.white)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 24).padding(.vertical, 14)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(PluginManagementLayout.primaryAction, in: Capsule())
-            .opacity(processing || completed ? 0 : 1)
-            .overlay {
-                if completed {
-                    Image(systemName: "checkmark").font(.title2.bold()).foregroundStyle(.green)
-                } else if processing {
-                    ProgressView().controlSize(.large).tint(PluginManagementLayout.primaryAction)
-                }
-            }
-            .contentShape(Rectangle())
+        if completed {
+            Image(systemName: "checkmark").font(.body.bold())
+        } else {
+            Text(title)
+        }
     }
-    .buttonStyle(PluginPressButtonStyle())
+    .buttonStyle(AppCTAButtonStyle(.sheetConfirm, isLoading: processing && !completed))
 }
 
 /// Only the editable address field needs the original link, including its query.
@@ -362,21 +353,18 @@ private struct DirectStreamConfirmView: View {
                         save(play: true)
                     }
                     .disabled(!canSave)
-                    .opacity(completed || (!canSave && !busy) ? 0.45 : 1)
+                    .accessibilityIdentifier("source.direct.play")
                     Button {
                         save(play: false)
                     } label: {
-                        Group {
-                            if completed {
-                                Label("已添加到我的直链", systemImage: "checkmark").foregroundStyle(.green)
-                            } else {
-                                Text("仅添加到我的直链")
-                            }
+                        if completed {
+                            Label("已添加到我的直链", systemImage: "checkmark")
+                        } else {
+                            Text("仅添加到我的直链")
                         }
-                        .frame(maxWidth: .infinity, minHeight: PluginManagementLayout.minimumTarget)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, size: .sheet, hasIcon: completed))
+                    .accessibilityIdentifier("source.direct.save")
                     .disabled(!canSave)
                 }
             }

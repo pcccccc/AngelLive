@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import AngelLiveCore
 
 struct PluginActionButton: View {
@@ -79,9 +80,20 @@ struct PluginActionButton: View {
         if feedback.consentOrigin?.buttonID == buttonID { feedback.consentOrigin = nil }
     }
 
-    private var visibleButton: some View {
-        let shouldReduceMotion = reduceMotion
-        return Button {
+    @ViewBuilder
+    private var actionButton: some View {
+        if large && !busy && phase != .success {
+            Button { action(buttonID) } label: {
+                Text(label).contentTransition(.opacity)
+            }
+            .buttonStyle(AppCTAButtonStyle(.sheetConfirm))
+        } else {
+            statusButton
+        }
+    }
+
+    private var statusButton: some View {
+        Button {
             if busy { manager.cancelInstallation(pluginId: item.pluginID) }
             else { action(buttonID) }
         } label: {
@@ -95,37 +107,42 @@ struct PluginActionButton: View {
                     }
                 } else {
                     Text(label).font(large ? .headline : .subheadline.weight(.semibold))
-                        .foregroundStyle(phase == .success ? Color.secondary : large ? .white : failed ? .red : .accentColor)
-                        .padding(.horizontal, large ? 24 : phase == .success ? 8 : 16).padding(.vertical, large ? 14 : 6)
+                        .foregroundStyle(phase == .success ? Color.secondary : failed ? .red : .accentColor)
+                        .padding(.horizontal, phase == .success ? 8 : 16).padding(.vertical, 6)
                         .fixedSize(horizontal: !large, vertical: true)
                         .multilineTextAlignment(.center)
                         .contentTransition(.opacity)
                 }
             }
-            .frame(minWidth: large ? nil : 68, minHeight: large ? 50 : 30)
+            .frame(minWidth: large ? nil : 68, minHeight: large ? AppCTAButtonStyle.Size.sheet.height : 30)
             .fixedSize(horizontal: !large, vertical: false)
             .frame(maxWidth: large ? .infinity : nil)
             .background {
                 if !busy && phase != .success {
-                    Capsule().fill(failed ? Color.red.opacity(large ? 1 : 0.12) : PluginManagementLayout.primaryAction.opacity(large ? 1 : 0.12))
+                    Capsule().fill(failed ? Color.red.opacity(0.12) : PluginManagementLayout.primaryAction.opacity(0.12))
                 }
             }
             .frame(minWidth: PluginManagementLayout.minimumTarget, minHeight: PluginManagementLayout.minimumTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(PluginPressButtonStyle())
-        .disabled(phase == .success || (busy ? !pending : !canOperate))
-        .accessibilityLabel(Text("\(String(localized: label)) \(item.name)"))
-        .accessibilityValue(progressDescription)
-        .keyframeAnimator(initialValue: CGFloat.zero, trigger: shakeTrigger) { content, x in
-            content.offset(x: shouldReduceMotion ? 0 : x)
-        } keyframes: { _ in
-            LinearKeyframe(-4, duration: 0.08)
-            LinearKeyframe(4, duration: 0.08)
-            LinearKeyframe(-3, duration: 0.08)
-            LinearKeyframe(2, duration: 0.08)
-            LinearKeyframe(0, duration: 0.08)
-        }
+    }
+
+    private var visibleButton: some View {
+        let shouldReduceMotion = reduceMotion
+        return actionButton
+            .disabled(phase == .success || (busy ? !pending : !canOperate))
+            .accessibilityLabel(Text("\(String(localized: label)) \(item.name)"))
+            .accessibilityValue(progressDescription)
+            .keyframeAnimator(initialValue: CGFloat.zero, trigger: shakeTrigger) { content, x in
+                content.offset(x: shouldReduceMotion ? 0 : x)
+            } keyframes: { _ in
+                LinearKeyframe(-4, duration: 0.08)
+                LinearKeyframe(4, duration: 0.08)
+                LinearKeyframe(-3, duration: 0.08)
+                LinearKeyframe(2, duration: 0.08)
+                LinearKeyframe(0, duration: 0.08)
+            }
     }
 }
 

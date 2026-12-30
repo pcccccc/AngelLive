@@ -274,11 +274,16 @@ private extension ErrorView {
         return false
     }
 
-    var hasVisibleActions: Bool {
+    var hasVisibleActions: Bool { hasRecoveryActions || hasDetailActions }
+
+    var hasRecoveryActions: Bool {
         (showDismiss && onDismiss != nil)
-            || (supportDiagnosticsEnabled && isErrorStyle)
             || (showLoginButton && onLogin != nil)
             || (showRetry && onRetry != nil)
+    }
+
+    var hasDetailActions: Bool {
+        (supportDiagnosticsEnabled && isErrorStyle)
             || (showDetailButton && detailMessage?.isEmpty == false)
     }
 
@@ -312,129 +317,44 @@ private extension ErrorView {
     }
 
     var actionButtons: some View {
-        return VStack(spacing: 12) {
-            actionButtonItems
-        }
-    }
-
-    @ViewBuilder
-    private var actionButtonItems: some View {
-        if showDismiss, let onDismiss = onDismiss {
-            Button(action: onDismiss) {
-                HStack(spacing: 6) {
-                    KubaiLineIcon(.arrowLeft, progress: 0, size: 16, strokeWidth: 2.2, color: .primary)
-                        .accessibilityHidden(true)
-                    Text("返回")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                )
-            }
-            .buttonStyle(.plain)
-        }
-
-        if showLoginButton, let onLogin {
-            Button(action: onLogin) {
-                HStack(spacing: 6) {
-                    KubaiLineIcon(.userRoundCheck, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
-                        .accessibilityHidden(true)
-                    Text("管理账号")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    Capsule()
-                        .fill(Color.green)
-                )
-            }
-            .buttonStyle(.plain)
-        }
-
-        if supportDiagnosticsEnabled, isErrorStyle {
-            Button(action: openSupportDiagnostics) {
-                HStack(spacing: 6) {
-                    KubaiLineIcon(.activity, progress: 0, size: 16, strokeWidth: 2.2, color: .primary)
-                        .accessibilityHidden(true)
-                    Text("诊断与反馈")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("诊断与反馈")
-            .accessibilityHint("记录并预览当前错误信息")
-        }
-
-        if showRetry, let onRetry = onRetry {
-            Button(action: {
-                guard !isRetrying else { return }
-                onRetry()
-            }) {
-                Group {
-                    if isRetrying {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                    } else {
-                        HStack(spacing: 6) {
-                            KubaiLineIcon(.rotateCw, progress: 0, size: 16, strokeWidth: 2.2, color: .white)
-                                .accessibilityHidden(true)
-                            Text("重试")
-                                .font(.system(size: 16, weight: .semibold))
+        VStack(spacing: 12) {
+            if hasRecoveryActions {
+                AppCTAGroup {
+                    if showDismiss, let onDismiss {
+                        Button("返回", systemImage: "arrow.left", action: onDismiss)
+                            .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, hasIcon: true))
+                    }
+                    if showLoginButton, let onLogin {
+                        Button("管理账号", systemImage: "person.crop.circle.badge.checkmark", action: onLogin)
+                            .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, hasIcon: true))
+                    }
+                    if showRetry, let onRetry {
+                        Button("重试", systemImage: "arrow.clockwise") {
+                            guard !isRetrying else { return }
+                            onRetry()
                         }
+                        .buttonStyle(AppCTAButtonStyle(.primary, hasIcon: true, isLoading: isRetrying))
+                        .disabled(isRetrying)
+                        .accessibilityIdentifier("error.retry")
+                        .accessibilityLabel(isRetrying ? "正在加载" : "重试")
                     }
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    Capsule()
-                        .fill(Color.accentColor)
-                )
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isRetrying ? "正在加载" : "重试")
-        }
 
-        if showDetailButton, detailMessage?.isEmpty == false {
-            Button(action: {
-                showingDetailSheet = true
-            }) {
-                HStack(spacing: 6) {
-                    KubaiLineIcon(.scanText, progress: 0, size: 16, strokeWidth: 2.2, color: .primary)
-                        .accessibilityHidden(true)
-                    Text("查看详情")
-                        .font(.system(size: 16, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+            if hasDetailActions {
+                AppCTAGroup {
+                    if supportDiagnosticsEnabled, isErrorStyle {
+                        Button("诊断与反馈", systemImage: "waveform.path.ecg", action: openSupportDiagnostics)
+                            .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, hasIcon: true))
+                            .accessibilityLabel("诊断与反馈")
+                            .accessibilityHint("记录并预览当前错误信息")
+                    }
+                    if showDetailButton, detailMessage?.isEmpty == false {
+                        Button("查看详情", systemImage: "text.viewfinder") { showingDetailSheet = true }
+                            .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, hasIcon: true))
+                    }
                 }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                )
             }
-            .buttonStyle(.plain)
         }
     }
 

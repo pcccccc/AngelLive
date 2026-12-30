@@ -307,9 +307,8 @@ struct DLNADevicePickerSheet: View {
                             }
                         }
                         Spacer()
-                        Button("停止") { coordinator.stopCasting() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
+                        Button("停止", role: .destructive) { coordinator.stopCasting() }
+                            .buttonStyle(AppCTAButtonStyle(.compactPrimary))
                     }
                     .padding()
                     .background(.thinMaterial)
@@ -350,7 +349,7 @@ struct DLNADevicePickerSheet: View {
                 Button(coordinator.devices.isEmpty ? "重新搜索" : "选择其他设备") {
                     coordinator.recoverFromFailure()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(AppCTAButtonStyle(.compactPrimary))
             }
         } else if coordinator.devices.isEmpty {
             AppEmptyStateView(
@@ -358,8 +357,7 @@ struct DLNADevicePickerSheet: View {
                 message: "请确认手机和电视连接到同一个 Wi‑Fi，并在设置中允许 AngelLive 访问本地网络。"
             ) {
                 Button("重新搜索") { coordinator.discover() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppConstants.Colors.accent)
+                    .buttonStyle(AppCTAButtonStyle(.compactPrimary))
             }
         }
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedAssets
 import CoreImage.CIFilterBuiltins
 
 private actor DeviceLoginQRCodeRenderer {
@@ -93,15 +94,25 @@ public struct PlatformDeviceLoginView: View {
                                     qrImage = nil
                                     finished = false
                                     loginId = UUID().uuidString
-                                }.buttonStyle(.borderedProminent)
+                                }
+                                #if os(iOS)
+                                .buttonStyle(AppCTAButtonStyle(.primary))
+                                #else
+                                .buttonStyle(.borderedProminent)
+                                #endif
                             }
                             if account.statuses[entry.pluginId] != nil {
                                 Button("退出 API 登录", role: .destructive, action: clearAccount)
+                                    #if os(iOS)
+                                    .buttonStyle(AppCTAButtonStyle(.primary))
+                                    #endif
                                     .disabled(clearing)
                             }
                             if !usesSettingsPresentation && !usesPlayerSheets {
                                 Button(connected ? "完成" : "关闭") { close() }
-                                    #if os(tvOS)
+                                    #if os(iOS)
+                                    .buttonStyle(AppCTAButtonStyle(.secondaryNeutral))
+                                    #elseif os(tvOS)
                                     .disabled(tvBackNavigation && clearing)
                                     #endif
                             }
@@ -253,11 +264,18 @@ private struct DeviceLoginSuccessContent: View {
                 VStack(spacing: 12) {
                     if !usesSettingsPresentation && !usesPlayerSheets {
                         Button(action: onDone) {
-                            Text("完成").fontWeight(.semibold)
+                            Text("完成")
+                                #if !os(iOS)
+                                .fontWeight(.semibold)
                                 .frame(maxWidth: .infinity, minHeight: 32)
+                                #endif
                         }
+                        #if os(iOS)
+                        .buttonStyle(AppCTAButtonStyle(.sheetConfirm))
+                        #else
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
+                        #endif
                         .disabled(clearing)
                     }
                     Menu {

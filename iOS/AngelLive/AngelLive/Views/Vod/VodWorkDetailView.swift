@@ -64,11 +64,9 @@ struct VodWorkDetailView: View {
                 AppEmptyStateView(
                     icon: .film, tone: .neutral, surface: .page, title: String(localized: "无法加载作品"), message: error
                 ) {
-                    Button { reload += 1 } label: {
-                        Text("重试").frame(minWidth: 128, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
+                    Button("重试") { reload += 1 }
+                        .buttonStyle(AppCTAButtonStyle(.primary))
+                        .accessibilityIdentifier("vod.detail.retry")
                 }
             } else {
                 ProgressView("正在加载作品")

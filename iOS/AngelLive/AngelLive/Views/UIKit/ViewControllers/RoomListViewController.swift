@@ -480,21 +480,14 @@ class RoomListViewController: UIViewController {
             title: direct ? "暂无直链" : profile.emptyTitle,
             message: direct ? "添加直链后，即可在这里播放。" : profile.emptyMessage
         ) {
-            Button {
+            Button("重试") {
                 guard !isRetrying else { return }
                 self.retryCurrentCategory()
-            } label: {
-                Group {
-                    if isRetrying {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text("重试")
-                    }
-                }
-                .frame(minWidth: 128, minHeight: 44)
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
+            .buttonStyle(AppCTAButtonStyle(.primary, isLoading: isRetrying))
+            .disabled(isRetrying)
+            .accessibilityIdentifier("rooms.empty.retry")
+            .accessibilityLabel(isRetrying ? "正在加载" : "重试")
         }
     }
 

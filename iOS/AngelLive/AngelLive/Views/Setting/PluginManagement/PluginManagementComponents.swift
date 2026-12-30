@@ -420,12 +420,9 @@ struct PluginManagementEmptyState: View {
             title: title, message: message, isLoading: isLoading
         ) {
             if let actionTitle, let action {
-                Button(action: action) {
-                    Text(actionTitle).frame(minWidth: 128, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(AppConstants.Colors.accent)
+                Button(actionTitle, action: action)
+                    .buttonStyle(AppCTAButtonStyle(.primary))
+                    .accessibilityIdentifier("plugins.empty.add")
             }
         }
         card.usesGroupedCardBackground = true

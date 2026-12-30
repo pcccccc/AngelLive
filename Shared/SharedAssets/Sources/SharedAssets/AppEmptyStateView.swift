@@ -146,8 +146,16 @@ public enum AppEmptySurface: Sendable, Equatable {
     case page, overlay, card, cardCompact, darkMedia
 }
 
+struct IOSPageEmptyLayout {
+    let regularWidth: Bool
+    var iconSize: CGFloat { regularWidth ? 56 : 52 }
+    var textWidth: CGFloat { regularWidth ? 340 : 300 }
+    var titleFont: Font { regularWidth ? .title3.weight(.semibold) : .headline }
+    static let spacing: (iconToTitle: CGFloat, titleToMessage: CGFloat, textToActions: CGFloat) = (16, 6, 22)
+}
+
 private extension AppEmptySurface {
-    var iconSize: CGFloat? {
+    func iconSize(page: IOSPageEmptyLayout) -> CGFloat? {
         #if os(tvOS)
         switch self {
         case .page: 76
@@ -165,7 +173,8 @@ private extension AppEmptySurface {
         }
         #else
         switch self {
-        case .page, .darkMedia: 56
+        case .page: page.iconSize
+        case .darkMedia: 56
         case .overlay: 44
         case .card: 40
         case .cardCompact: nil
@@ -179,7 +188,11 @@ private extension AppEmptySurface {
         case .page, .darkMedia: (18, 10, 28)
         case .overlay: (14, 4, 14)
         #else
+        #if os(iOS)
+        case .page: IOSPageEmptyLayout.spacing
+        #else
         case .page: (12, 6, 20)
+        #endif
         case .darkMedia: (12, 6, 22)
         case .overlay: (8, 4, 14)
         #endif
@@ -188,14 +201,16 @@ private extension AppEmptySurface {
         }
     }
 
-    var titleFont: Font {
+    func titleFont(page: IOSPageEmptyLayout) -> Font {
         switch self {
-        case .page, .darkMedia:
-            #if os(tvOS)
-            .title2.bold()
-            #else
-            .title3.weight(.semibold)
-            #endif
+        #if os(tvOS)
+        case .page, .darkMedia: .title2.bold()
+        #elseif os(iOS)
+        case .page: page.titleFont
+        case .darkMedia: .title3.weight(.semibold)
+        #else
+        case .page, .darkMedia: .title3.weight(.semibold)
+        #endif
         case .overlay, .card: .headline
         case .cardCompact: .subheadline.weight(.semibold)
         }
@@ -437,6 +452,10 @@ public struct AppEmptyStateView<Actions: View>: View {
             }
     }
 
+    private var pageLayout: IOSPageEmptyLayout {
+        IOSPageEmptyLayout(regularWidth: horizontalSizeClass == .regular)
+    }
+
     private var textWidth: CGFloat {
         switch surface {
         #if os(tvOS)
@@ -448,7 +467,7 @@ public struct AppEmptyStateView<Actions: View>: View {
             #if os(macOS)
             360
             #else
-            horizontalSizeClass == .compact ? 300 : 360
+            pageLayout.textWidth
             #endif
         case .overlay: 260
         case .darkMedia: 300
@@ -480,8 +499,12 @@ public struct AppEmptyStateView<Actions: View>: View {
             VStack(spacing: spacing.iconToTitle) {
                 if isLoading {
                     ProgressView().accessibilityHidden(true)
-                } else if let size = surface.iconSize {
+                } else if let size = surface.iconSize(page: pageLayout) {
                     AngelLiveKubaiBadgeIcon(icon, tone: tone, surface: surface, size: size, triggerKey: triggerKey)
+                        #if os(iOS)
+                        // Keep the badge's animation padding out of the page's icon-to-title gap.
+                        .frame(height: surface == .page ? size : nil)
+                        #endif
                 }
                 textBlock
             }
@@ -495,7 +518,7 @@ public struct AppEmptyStateView<Actions: View>: View {
         let limits = surface.lineLimits
         return VStack(spacing: surface.spacing.titleToMessage) {
             title
-                .font(surface.titleFont)
+                .font(surface.titleFont(page: pageLayout))
                 .foregroundStyle(surface == .darkMedia ? Color.white : .primary)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : limits.title)
                 .accessibilityAddTraits(.isHeader)

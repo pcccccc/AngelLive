@@ -504,26 +504,12 @@ struct SyncView: View {
     }
 
     private var clearCloudLoginInfoButton: some View {
-        Button {
+        Button(role: .destructive) {
             showClearCloudConfirm = true
         } label: {
-            HStack {
-                if isClearingCloudLoginInfo {
-                    ProgressView()
-                        .tint(.white)
-                } else {
-                    KubaiLineIcon(.trash, progress: 0, size: 18, strokeWidth: 2.1, color: .white)
-                        .accessibilityHidden(true)
-                }
-                Text(isClearingCloudLoginInfo ? "正在清理..." : "清理云端登录信息")
-            }
-            .font(.headline)
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding()
-            .background(AppConstants.Colors.error.gradient)
-            .cornerRadius(AppConstants.CornerRadius.md)
+            Label(isClearingCloudLoginInfo ? "正在清理..." : "清理云端登录信息", systemImage: "trash")
         }
+        .buttonStyle(AppCTAButtonStyle(.sheetConfirm, hasIcon: true, isLoading: isClearingCloudLoginInfo))
         .disabled(isClearingCloudLoginInfo)
     }
 
@@ -597,22 +583,10 @@ struct SyncView: View {
                     .padding(.vertical, AppConstants.Spacing.sm)
             }
 
-            Button {
-                toggleSearch()
-            } label: {
-                HStack {
-                    KubaiLineIcon(isSearching ? .stop : .search, progress: 0, size: 18, strokeWidth: 2.1,
-                                  variant: isSearching ? .fill : .outline, color: .white)
-                        .accessibilityHidden(true)
-                    Text(isSearching ? "停止搜索" : "搜索 tvOS 设备")
-                }
-                .font(.headline)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(isSearching ? Color.gray.gradient : AppConstants.Colors.link.gradient)
-                .cornerRadius(AppConstants.CornerRadius.md)
+            Button(action: toggleSearch) {
+                Label(isSearching ? "停止搜索" : "搜索 tvOS 设备", systemImage: isSearching ? "stop.fill" : "magnifyingglass")
             }
+            .buttonStyle(AppCTAButtonStyle(isSearching ? .secondaryNeutral : .sheetConfirm, size: .sheet, hasIcon: true))
         }
         .padding()
         .background(AppConstants.Colors.materialBackground)

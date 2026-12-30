@@ -1,6 +1,7 @@
 import AngelLiveCore
 import Foundation
 import SwiftUI
+import SharedAssets
 
 #if os(iOS)
 import UIKit
@@ -297,7 +298,13 @@ private struct SupportDiagnosticsPreviewActions: View {
     let onRetryExport: () -> Void
 
     var body: some View {
-        #if os(iOS) || os(macOS)
+        #if os(iOS)
+        VStack(spacing: 12) {
+            shareButton
+            AppCTAGroup { otherActions }
+            exportError
+        }
+        #elseif os(macOS)
         VStack(alignment: .leading, spacing: 12) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
@@ -321,6 +328,11 @@ private struct SupportDiagnosticsPreviewActions: View {
     #if os(iOS) || os(macOS)
     @ViewBuilder
     private var actions: some View {
+        shareButton
+        otherActions
+    }
+
+    private var shareButton: some View {
         Group {
             if preparedExport.totalByteCount > 64 * 1_024, let exportedFileURL = preparedExport.fileURL {
                 ShareLink(item: exportedFileURL) {
@@ -332,7 +344,15 @@ private struct SupportDiagnosticsPreviewActions: View {
                 }
             }
         }
+        #if os(iOS)
+        .buttonStyle(AppCTAButtonStyle(.sheetConfirm, hasIcon: true))
+        #else
         .buttonStyle(.borderedProminent)
+        #endif
+    }
+
+    @ViewBuilder
+    private var otherActions: some View {
         copyButton
         if let exportedFileURL = preparedExport.fileURL {
             shareFileButton(exportedFileURL)
@@ -341,23 +361,37 @@ private struct SupportDiagnosticsPreviewActions: View {
 
     private var shareLabel: some View {
         Label("分享报告", systemImage: "square.and.arrow.up")
+            #if os(macOS)
             .frame(minHeight: 44)
+            #endif
     }
 
     private var copyButton: some View {
         Button(action: onCopy) {
             Label("复制", systemImage: "doc.on.doc")
+                #if os(macOS)
                 .frame(minHeight: 44)
+                #endif
         }
+        #if os(iOS)
+        .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, hasIcon: true))
+        #else
         .buttonStyle(.bordered)
+        #endif
     }
 
     private func shareFileButton(_ url: URL) -> some View {
         ShareLink(item: url) {
             Label("分享文件", systemImage: "doc.fill")
+                #if os(macOS)
                 .frame(minHeight: 44)
+                #endif
         }
+        #if os(iOS)
+        .buttonStyle(AppCTAButtonStyle(.secondaryNeutral, hasIcon: true))
+        #else
         .buttonStyle(.bordered)
+        #endif
     }
 
     @ViewBuilder
@@ -370,8 +404,12 @@ private struct SupportDiagnosticsPreviewActions: View {
                     .font(.callout)
                     .foregroundStyle(.red)
                 Button("重试导出", action: onRetryExport)
+                    #if os(iOS)
+                    .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact))
+                    #else
                     .frame(minHeight: 44)
                     .buttonStyle(.bordered)
+                    #endif
             }
             .fixedSize(horizontal: false, vertical: true)
         }

@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import SharedAssets
 import UniformTypeIdentifiers
 
 // MARK: - Presentation
@@ -452,8 +453,15 @@ private struct PlatformAppearanceThemeExportSheet: View {
                         ProgressView("正在生成主题…").frame(maxWidth: .infinity)
                     }
                 }
+                #if os(iOS)
+                .buttonStyle(AppCTAButtonStyle(.sheetConfirm, hasIcon: true))
+                #else
                 .buttonStyle(.borderedProminent)
+                #endif
                 Button("保存到文件…") { fileToSave = file }
+                    #if os(iOS)
+                    .buttonStyle(AppCTAButtonStyle(.secondaryNeutral))
+                    #endif
                     .disabled(file == nil)
             }
         }
@@ -540,6 +548,9 @@ private struct PlatformAppearanceThemeImportSheet: View {
                         .id(displayedOptions?.assetsRevision)
                 } else if previewFailed {
                     Button("重新载入预览", systemImage: "arrow.clockwise") { retry += 1 }
+                        #if os(iOS)
+                        .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact, hasIcon: true))
+                        #endif
                 } else {
                     ProgressView("正在载入预览…").frame(maxWidth: .infinity)
                 }
@@ -561,6 +572,12 @@ private struct PlatformAppearanceThemeImportSheet: View {
                 }
             }
         } actions: {
+            #if os(iOS)
+            Button("应用此外观") { application = input }
+                .buttonStyle(AppCTAButtonStyle(.sheetConfirm, isLoading: application != nil))
+                .accessibilityLabel(application == nil ? "应用此外观" : "正在应用外观")
+                .disabled(application != nil || displayedOptions != input)
+            #else
             Button { application = input } label: {
                 Group {
                     if application == nil {
@@ -576,6 +593,7 @@ private struct PlatformAppearanceThemeImportSheet: View {
             .keyboardShortcut(.defaultAction)
             #endif
             .disabled(application != nil || displayedOptions != input)
+            #endif
         }
         .task(id: input) { await loadPreview(input) }
         .task(id: application) {

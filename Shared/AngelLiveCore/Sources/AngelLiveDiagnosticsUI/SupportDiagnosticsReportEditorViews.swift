@@ -1,6 +1,7 @@
 import AngelLiveCore
 import Foundation
 import SwiftUI
+import SharedAssets
 
 private struct SupportDiagnosticsSummaryView: View {
     let startedAt: Date
@@ -175,16 +176,12 @@ private struct SupportDiagnosticsDescriptionEditor: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Button(action: onSave) {
                     Label("保存补充", systemImage: "checkmark")
-                        #if os(iOS)
-                        .font(.subheadline)
-                        #endif
+                        #if !os(iOS)
                         .frame(minHeight: 44)
-                        #if os(iOS)
-                        .contentShape(Rectangle())
                         #endif
                 }
                 #if os(iOS)
-                .buttonStyle(.plain)
+                .buttonStyle(AppCTAButtonStyle(.secondaryTinted, size: .compact, hasIcon: true))
                 #else
                 .buttonStyle(.bordered)
                 #endif
@@ -239,36 +236,26 @@ struct SupportDiagnosticsReportPhase: View {
 
             Button(action: onOpenPreview) {
                 Label("检查并分享报告", systemImage: "doc.text.magnifyingglass")
-                    #if os(iOS)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.black)
-                    .frame(maxWidth: .infinity)
-                    #else
+                    #if !os(iOS)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     #endif
             }
+            #if os(iOS)
+            .buttonStyle(AppCTAButtonStyle(.sheetConfirm, hasIcon: true))
+            #else
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            #endif
 
+            #if os(iOS)
+            AppCTAGroup {
+                Button("重新记录", action: onRestart)
+                    .buttonStyle(AppCTAButtonStyle(.secondaryNeutral))
+                Button("清除报告", role: .destructive, action: onClear)
+                    .buttonStyle(AppCTAButtonStyle(.primary))
+            }
+            #else
             HStack(spacing: 12) {
-                #if os(iOS)
-                Button(action: onRestart) {
-                    Text("重新记录")
-                        .font(.subheadline)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Button(role: .destructive, action: onClear) {
-                    Text("清除报告")
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                #else
                 Button("重新记录", action: onRestart)
                     .frame(minHeight: 44)
                     .buttonStyle(.bordered)
@@ -276,8 +263,8 @@ struct SupportDiagnosticsReportPhase: View {
                 Button("清除报告", role: .destructive, action: onClear)
                     .frame(minHeight: 44)
                     .buttonStyle(.bordered)
-                #endif
             }
+            #endif
         }
         .frame(maxWidth: 680, alignment: .leading)
     }
