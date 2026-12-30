@@ -3,24 +3,17 @@ import AngelLiveCore
 import SwiftUI
 import UIKit
 
-/// Uses the real room layout, media surface, message batching, and attachment renderer.
+/// Prepare the isolated launch before ContentView chooses its initial tab.
 struct PortraitLiveChatDemo: View {
-    let room: LiveModel
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var model: RoomInfoViewModel?
+    @State private var welcomeManager = WelcomeManager()
+    @State private var ready = false
     @State private var failed = false
+    private(set) static var sample: URL?
 
     var body: some View {
-        if let model {
-            DetailPlayerView(viewModel: model)
-                .task(id: scenePhase) {
-                    guard scenePhase == .active, ProcessInfo.processInfo.arguments.contains("-AngelLiveChatUpdates") else { return }
-                    while !Task.isCancelled {
-                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                        let number = model.danmuMessages.endIndex + 1
-                        model.addDanmuMessage(text: "🌊 第 \(number) 次浪花", userName: "观众")
-                    }
-                }
+        if ready {
+            ContentView()
+                .environment(welcomeManager)
         } else if failed {
             Text("无法载入本地演示")
         } else {
@@ -29,10 +22,13 @@ struct PortraitLiveChatDemo: View {
                     do {
                         let media = try await VodDemoMedia.shared.prepare()
                         try Task.checkCancellation()
-                        let sample = media.directory.appendingPathComponent("sample.mp4")
-                        let roomModel = RoomInfoViewModel(chatDemoRoom: room, sample: sample)
-                        seed(roomModel)
-                        model = roomModel
+                        Self.sample = media.directory.appendingPathComponent("sample.mp4")
+                        UserDefaults.shared.set(HomePagePreference.favorites.rawValue, forKey: HomePagePreference.storageKey)
+                        GeneralSettingModel().roomEntryAnimation =
+                            ProcessInfo.processInfo.arguments.contains("-AngelLiveChatPush") ? .push : .zoom
+                        // Keep the user's first-launch preference untouched.
+                        welcomeManager.showWelcome = false
+                        ready = true
                     } catch is CancellationError {
                         return
                     } catch {
@@ -42,7 +38,9 @@ struct PortraitLiveChatDemo: View {
         }
     }
 
-    private func seed(_ model: RoomInfoViewModel) {
+    /// Start only once the list is mounted. Deliver through the same callback and
+    /// 120 ms batching path as a live connection, including the flying overlay.
+    static func stream(into model: RoomInfoViewModel) async {
         let texts = [
             "风声很轻", "海边的傍晚 🌅", "这里的栈道一直通往远处的灯塔，沿途能看见停在岸边的小船。下次也想在落日之前慢慢走一遍。",
             "听见浪声了", "👋", "从码头走过来大概要多久？", "天空开始变色了", "晚霞真好看 ✨",
@@ -51,16 +49,24 @@ struct PortraitLiveChatDemo: View {
             "🌊", "想听一会儿海风", "刚刚还在下小雨，现在云散了，水面上能看到一整片橘红色的倒影。",
             "好漂亮", "路灯亮啦", "🌙 第一颗星星也出来了", "明天还来吗？", "一起看日落 ✨"
         ]
-        let count = ProcessInfo.processInfo.arguments.contains("-AngelLiveChatSparse") ? 8 : texts.count
+        let arguments = ProcessInfo.processInfo.arguments
+        let count = arguments.contains("-AngelLiveChatSparse") ? 8 : 50
+        let continuous = arguments.contains("-AngelLiveChatUpdates")
         let badge = Self.badge
-        for (index, text) in texts.prefix(count).enumerated() {
+        var index = model.danmuMessages.endIndex
+        while index < count || continuous {
+            do { try await Task.sleep(for: index < count ? .milliseconds(400) : .seconds(2)) }
+            catch { return }
+            guard !Task.isCancelled, model.currentRoom == PosterDemoPage.portraitLiveChat.room else { return }
+            let text = texts[index % texts.count]
             let segments: [DanmakuDisplaySegment] = if let badge, index.isMultiple(of: 3) {
                 [.image(badge), .text(" " + text)]
             } else {
                 [.text(text)]
             }
             let name = index == 15 ? "沿着海岸散步的旅行者" : "观众 \(index + 1)"
-            model.addDanmuMessage(text: text, userName: name, segments: segments)
+            model.webSocketDidReceiveMessage(.init(text: text, nickname: name, color: 0xFFFFFF, segments: segments))
+            index += 1
         }
     }
 

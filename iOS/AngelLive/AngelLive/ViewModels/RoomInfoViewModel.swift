@@ -262,15 +262,6 @@ final class RoomInfoViewModel {
         KSOptions.canBackgroundPlay = PlayerSettingModel().enableBackgroundAudio
     }
 
-    #if DEBUG
-    convenience init(chatDemoRoom room: LiveModel, sample: URL) {
-        self.init(room: room)
-        // The local feed already owns this room. Do not open a transport on source assignment.
-        danmakuRoom = room
-        sourceSession.applyResolvedPlayArgs(PosterDemoPage.chatPlayback(sample: sample))
-    }
-    #endif
-
     private var isPlaybackRecovering: Bool {
         if case .recovering = recoveryCoordinator.phase { return true }
         return false
@@ -280,6 +271,14 @@ final class RoomInfoViewModel {
 
     func loadPlayURL() async {
         guard !Task.isCancelled, !playbackDiagnosticsEnded, currentPlayURL == nil else { return }
+        #if DEBUG
+        if let sample = PortraitLiveChatDemo.sample, currentRoom == PosterDemoPage.portraitLiveChat.room {
+            // The local feed owns this room. Do not open a transport on source assignment.
+            danmakuRoom = currentRoom
+            sourceSession.applyResolvedPlayArgs(PosterDemoPage.chatPlayback(sample: sample))
+            return
+        }
+        #endif
         guard let task = requestSource(.initial) else { return }
         await withTaskCancellationHandler {
             await task.value

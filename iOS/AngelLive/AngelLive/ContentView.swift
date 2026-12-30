@@ -130,7 +130,11 @@ struct ContentView: View {
     }
 
     private var tabSelection: Binding<TabSelection> {
-        Binding(get: { resolvedTab }, set: { selectedTab = $0 })
+        #if DEBUG
+        // The isolated chat fixture supplies only the favorites tab's dependencies.
+        if PosterDemoPage.current == .portraitLiveChat { return .constant(resolvedTab) }
+        #endif
+        return Binding(get: { resolvedTab }, set: { selectedTab = $0 })
     }
 
     // 动态获取 TabSection 标题
@@ -215,10 +219,25 @@ struct ContentView: View {
     }
 
     var body: some View {
-        @Bindable var manager = welcomeManager
-        @Bindable var installation = pluginInstallation
-        let themeIdiom: PlatformDeviceIdiom = horizontalSizeClass == .regular ? .pad : .phone
+        #if DEBUG
+        if PosterDemoPage.current == .portraitLiveChat {
+            // Keep the tab dependencies while skipping production launch and sync tasks.
+            tabs
+                .environment(platformViewModel)
+                .environment(pluginSourceManager)
+                .environment(pluginInstallation)
+                .environment(consentService)
+                .environment(StreamBookmarkService.shared)
+                .environment(\.applicationCapabilities, capabilities)
+        } else {
+            application
+        }
+        #else
+        application
+        #endif
+    }
 
+    private var tabs: some View {
         Group {
             if #available(iOS 18.0, *) {
                 if AppConstants.Device.isIPad {
@@ -238,6 +257,14 @@ struct ContentView: View {
                     }
             }
         }
+    }
+
+    private var application: some View {
+        @Bindable var manager = welcomeManager
+        @Bindable var installation = pluginInstallation
+        let themeIdiom: PlatformDeviceIdiom = horizontalSizeClass == .regular ? .pad : .phone
+
+        return tabs
         .appWindowContext()
         .environment(pluginAvailability)
         .platformAPICredentialLifecycle(enabled: capabilities.supportsPluginAPICredentials)
