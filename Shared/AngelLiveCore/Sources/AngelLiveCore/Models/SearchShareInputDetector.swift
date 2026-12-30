@@ -144,6 +144,17 @@ public struct ClipboardPromptTracker: Sendable, Equatable {
 
     public init() {}
 
+    /// Pattern detection may complete on a private queue. Only the match flag
+    /// crosses to the main actor, never the platform's pattern set or error.
+    public nonisolated static func detectionHandler<Pattern: Hashable & SendableMetatype>(
+        _ update: @escaping @MainActor @Sendable (Bool) -> Void
+    ) -> @Sendable (Result<Set<Pattern>, any Error>) -> Void {
+        { result in
+            let matched = (try? result.get())?.isEmpty == false
+            Task { @MainActor in update(matched) }
+        }
+    }
+
     public func shouldPrompt(changeCount: Int, content: String? = nil) -> Bool {
         if handledChangeCount == changeCount {
             return false

@@ -776,23 +776,18 @@ struct SearchView: View {
             clipboardBannerChangeCount = nil
             return
         }
-        // 使用 detectPatterns 避免进入搜索页时触发系统剪贴板权限弹窗。
-        pasteboard.detectPatterns(for: [.probableWebURL]) { result in
-            let hasURL: Bool
-            switch result {
-            case .success(let patterns):
-                hasURL = patterns.contains(.probableWebURL)
-            case .failure:
-                hasURL = false
-            }
-            Task { @MainActor in
+        // 只检测网址模式，用户点击提示后才读取剪贴板内容。
+        pasteboard.detectPatterns(
+            for: [\.probableWebURL],
+            completionHandler: ClipboardPromptTracker.detectionHandler { hasURL in
                 guard UIPasteboard.general.changeCount == changeCount,
+                      searchKinds.contains(.share),
                       Self.clipboardTracker.shouldPrompt(changeCount: changeCount) else {
                     return
                 }
                 clipboardBannerChangeCount = hasURL ? changeCount : nil
             }
-        }
+        )
     }
 
     private func applyClipboardShareLink(changeCount: Int) {

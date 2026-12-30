@@ -139,6 +139,30 @@ struct SearchHistoryAndShareDetectionTests {
         ))
     }
 
+    @Test("Pasteboard detection returns to the main actor from a background queue",
+          arguments: [true, false, nil] as [Bool?])
+    @MainActor
+    func backgroundPasteboardCompletion(match: Bool?) async {
+        struct Patterns { let url: String }
+
+        let received: Bool = await withCheckedContinuation { continuation in
+            let completion: @Sendable (Result<Set<PartialKeyPath<Patterns>>, any Error>) -> Void =
+                ClipboardPromptTracker.detectionHandler { matched in
+                    MainActor.preconditionIsolated()
+                    continuation.resume(returning: matched)
+                }
+            DispatchQueue.global().async {
+                dispatchPrecondition(condition: .notOnQueue(.main))
+                if let match {
+                    completion(.success(match ? [\.url] : []))
+                } else {
+                    completion(.failure(CancellationError()))
+                }
+            }
+        }
+        #expect(received == (match == true))
+    }
+
     @Test("ClipboardPromptTracker suppresses repeated prompts for same changeCount or content")
     func clipboardPromptSuppression() {
         var tracker = ClipboardPromptTracker()
