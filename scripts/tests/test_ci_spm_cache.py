@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import io
 import json
+import netrc
 import os
 import re
 import shlex
@@ -258,7 +259,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--scratch-path") + 1], "$RUNNER_TEMP/DerivedData/dependencies")
                 self.assertEqual(command[-4:], ["rm", "-rf", "--", "${RUNNER_TEMP:?}/DerivedData/dependencies"])
         order = ["Prepare public", "Install Metal", "Identify SwiftPM", "Restore encrypted",
-                 "Authenticate", "Test AngelLiveDependencies", "Build Debug", "Encrypt SwiftPM", "Save encrypted"]
+                 "Authenticate", "Configure in-memory", "Test AngelLiveDependencies", "Build Debug",
+                 "Forget temporary", "Encrypt SwiftPM", "Save encrypted"]
         positions = [self.steps.index(self.step(fragment)) for fragment in order]
         self.assertEqual(positions, sorted(positions))
 
@@ -311,7 +313,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(MAINTAINER, step["if"])
                 self.assertEqual(step["env"], {"FFMPEGKIT_TOKEN": "${{ secrets.FFMPEGKIT_TOKEN }}"})
                 self.assertNotIn("secrets.", step["run"])
-        self.assertNotIn(".netrc", self.text)
+        self.assertEqual([s for s in self.core + self.steps if ".netrc" in json.dumps(s)],
+                         [self.step("Configure in-memory"), self.step("Forget temporary")])
         self.assertNotIn("ffmpegkit_git_credentials", self.text)
         self.assertNotIn("store --file", self.text)
 
@@ -330,11 +333,16 @@ class WorkflowTests(unittest.TestCase):
         for step in self.steps + self.core:
             self.assertNotIn("TOKEN", json.dumps(step.get("with", {})))
 
-    def test_in_memory_credential_is_scoped_and_forgotten(self):
+    def test_player_credentials_are_scoped_and_forgotten(self):
         # Use a short path for the Unix socket and an isolated Git configuration.
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-            env = dict(HOME=tmp, RUNNER_TEMP=tmp, PATH=os.environ["PATH"],
+            home = Path(tmp) / "home"
+            home.mkdir()
+            auth_file = home / ".netrc"
+            env = dict(HOME=str(home), RUNNER_TEMP=tmp, PATH=os.environ["PATH"],
                        GIT_CONFIG_GLOBAL=tmp + "/gitconfig", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+            private = (b"TracyPlayer/KSPlayer", b"TracyPlayer/KSPlayer.git",
+                       b"TracyPlayer/FFmpegKit.git", b"TracyPlayer/FFmpegKit")
 
             def fill(path):
                 return subprocess.run(
@@ -347,16 +355,51 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(setup["if"], MAINTAINER)
             self.assertEqual(cleanup["if"], "always() && " + MAINTAINER)
             try:
-                subprocess.run(["bash", "-eo", "pipefail", "-c", setup["run"]], cwd=tmp,
-                               env=dict(env, FFMPEGKIT_TOKEN=TOKEN.decode()), check=True)
-                self.assertIn(b"password=" + TOKEN, fill(b"TracyPlayer/FFmpegKit.git").stdout)
-                self.assertNotEqual(fill(b"fixture/other.git").returncode, 0)
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", setup["run"]], cwd=tmp, umask=0o022,
+                    env=dict(env, FFMPEGKIT_TOKEN=TOKEN.decode()), check=True, capture_output=True,
+                )
+                self.assertNotIn(TOKEN, result.stdout + result.stderr)
+                for path in private:
+                    with self.subTest(path=path):
+                        result = fill(path)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(b"username=x-access-token", result.stdout.splitlines())
+                        self.assertIn(b"password=" + TOKEN, result.stdout.splitlines())
+                for path in (b"fixture/other.git", b"TracyPlayer/other"):
+                    self.assertNotEqual(fill(path).returncode, 0)
+                self.assertEqual(stat.S_IMODE(auth_file.stat().st_mode), 0o600)
+                credentials = netrc.netrc(str(auth_file))
+                self.assertEqual(set(credentials.hosts), {"github.com"})
+                login, _, password = credentials.authenticators("github.com")
+                self.assertEqual((login, password), ("x-access-token", TOKEN.decode()))
                 for file in Path(tmp).rglob("*"):
-                    if file.is_file():
+                    if file.is_file() and file != auth_file:
                         self.assertNotIn(TOKEN, file.read_bytes())
             finally:
                 subprocess.run(["bash", "-ec", cleanup["run"]], cwd=tmp, env=env, check=True)
-            self.assertNotEqual(fill(b"TracyPlayer/FFmpegKit.git").returncode, 0)
+            self.assertFalse(auth_file.exists())
+            self.assertFalse((Path(tmp) / "git-auth").exists())
+            for path in private:
+                with self.subTest(path=path, phase="after cleanup"):
+                    self.assertNotEqual(fill(path).returncode, 0)
+
+    def test_cleanup_removes_files_and_reports_cache_shutdown_failure(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            auth_dir = Path(tmp) / "git-auth"
+            auth_dir.mkdir()
+            auth_file = Path(tmp) / ".netrc"
+            auth_file.write_bytes(TOKEN)
+            fake_git = Path(tmp) / "git"
+            fake_git.write_text('#!/bin/sh\n[ "$1" = credential-cache ] && [ "$3" = exit ] || exit 1\nexit 37\n')
+            fake_git.chmod(0o700)
+            result = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", self.step("Forget temporary")["run"]],
+                cwd=tmp, env=dict(HOME=tmp, RUNNER_TEMP=tmp, PATH=tmp + ":" + os.environ["PATH"]), capture_output=True,
+            )
+            self.assertEqual(result.returncode, 37)
+            self.assertFalse(auth_file.exists())
+            self.assertFalse(auth_dir.exists())
 
     def test_build_order_destinations_incremental_reuse_cleanup_and_failure(self):
         script = self.step("Build Debug")["run"]
@@ -403,8 +446,11 @@ if args[args.index("-scheme")+1] == os.environ["FAIL"]:
                     for flag, value in options.items():
                         self.assertEqual(args[args.index(flag) + 1], value)
                     self.assertEqual("-packageAuthorizationProvider" in args, private)
+                    if private:
+                        self.assertEqual(args[args.index("-packageAuthorizationProvider") + 1], "netrc")
                     self.assertIn("-onlyUsePackageVersionsFromResolvedFile", args)
                     self.assertIn("-skipPackageUpdates", args)
+                    self.assertIn("-skipPackagePluginValidation", args)
                     self.assertIn("CODE_SIGNING_ALLOWED=NO", args)
                     self.assertEqual(args[-1], "build")
 

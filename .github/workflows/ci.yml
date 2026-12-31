@@ -69,7 +69,7 @@ jobs:
     name: Test dependencies and build all hosts
     # Run after core-tests so at most one xcode-27 preview runner is requested at a time.
     needs: [core-tests]
-    # The maintainer checkout uses a private dependency. Forks use the public pins.
+    # The maintainer checkout uses private player dependencies. Forks use the public pins.
     if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: xcode-27
     timeout-minutes: 90
@@ -161,7 +161,7 @@ jobs:
           FFMPEGKIT_TOKEN: ${{ secrets.FFMPEGKIT_TOKEN }}
         run: python3 scripts/ci_spm_cache.py restore --cache-dir "$RUNNER_TEMP/SwiftPMCache" --archive "$RUNNER_TEMP/spm.enc"
 
-      - name: Configure in-memory Git access for FFmpegKit
+      - name: Configure in-memory Git access for private player packages
         if: github.repository == 'pcccccc/AngelLive'
         env:
           FFMPEGKIT_TOKEN: ${{ secrets.FFMPEGKIT_TOKEN }}
@@ -171,13 +171,19 @@ jobs:
           umask 077
           mkdir "$RUNNER_TEMP/git-auth"
           socket="$RUNNER_TEMP/git-auth/socket"
-          remote="https://github.com/TracyPlayer/FFmpegKit.git"
           git config --global --replace-all credential.helper ''
           git config --global credential.useHttpPath true
-          git config --global "credential.$remote.helper" "cache --timeout=5400 --socket=$socket"
           git config --global url."https://github.com/".insteadOf "git@github.com:"
-          printf 'url=%s\nusername=x-access-token\npassword=%s\n\n' "$remote" "$token" |
-            git credential-cache --timeout=5400 --socket="$socket" store
+          # With useHttpPath, Git distinguishes the two spellings of each repository.
+          for remote in https://github.com/TracyPlayer/{KSPlayer,FFmpegKit}{,.git}; do
+            git config --global "credential.$remote.helper" "cache --timeout=5400 --socket=$socket"
+            printf 'url=%s\nusername=x-access-token\npassword=%s\n\n' "$remote" "$token" |
+              git credential-cache --timeout=5400 --socket="$socket" store
+          done
+
+          # Xcode's netrc provider uses a host entry separate from the Git helper.
+          printf 'machine github.com\nlogin x-access-token\npassword %s\n' "$token" > "$RUNNER_TEMP/git-auth/.netrc"
+          mv -f "$RUNNER_TEMP/git-auth/.netrc" "$HOME/.netrc"
 
       # Shared bare repositories and downloaded artifacts, separate working copies:
       # the package and workspace lock some dependencies at different revisions.
@@ -241,7 +247,12 @@ jobs:
 
       - name: Forget temporary Git credentials
         if: always() && github.repository == 'pcccccc/AngelLive'
-        run: git credential-cache --socket="$RUNNER_TEMP/git-auth/socket" exit
+        run: |
+          cleanup_status=0
+          git credential-cache --socket="$RUNNER_TEMP/git-auth/socket" exit || cleanup_status=$?
+          rm -rf -- "${RUNNER_TEMP:?}/git-auth" || cleanup_status=$?
+          rm -f -- "${HOME:?}/.netrc" || cleanup_status=$?
+          exit "$cleanup_status"
 
       - name: Encrypt SwiftPM repositories
         if: success() && github.repository == 'pcccccc/AngelLive' && steps.restore.outputs.cache_hit == 'false'

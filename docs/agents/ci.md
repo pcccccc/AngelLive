@@ -26,7 +26,9 @@ swift test --package-path Shared/AngelLiveDependencies
 
 - `.github/workflows/ci.yml` 先执行 `core-tests`（包锁检查、Python 脚本单元测试与 `AngelLiveCore` 测试），通过后执行 `dependencies-and-builds`。后者在同一台 `xcode-27` runner 准备一次 Metal 工具链，运行 `AngelLiveDependencies` 测试，再依次构建 iOS、macOS、tvOS 的 5 个 Debug scheme。同平台共用 DerivedData，完成该平台后立即清理。单个 scheme 失败时继续收集其余构建结果，最终返回失败。当前 workflow 不执行 UI 测试或设备视觉验收。
 - 官方仓库的 `core-tests` 先运行 `python3 scripts/prepare_fork_package_locks.py --check-maintainer`，校验 workspace 和 Dependencies 都锁定同一组 TracyPlayer 版本。来自 fork 的 PR 也执行这项检查，无需私有凭证。官方仓库的 LGPL 依赖构建使用私有访问凭证，fork 自身的构建使用公开 GPL 依赖。不得为获取 secrets 改用 `pull_request_target` 执行不受信任代码，不将私有依赖、凭证或日志中的敏感数据放入公共缓存或产物。
-- 外部 fork 向官方仓库提交的 PR 仅运行公开的 `core-tests`。fork 自身先改写公开包锁，再使用独立的公开缓存。官方仓库第二个 job 通过 Git 内存凭据助手访问私有仓库。SwiftPM 的 `--cache-path` 和 Xcode 的 `-packageCachePath` 共用 runner 临时目录内的 `SwiftPMCache`，两套包锁分别检出，5 个 scheme 共用 `SourcePackages`。
+- 外部 fork 向官方仓库提交的 PR 仅运行公开的 `core-tests`。fork 自身先改写公开包锁，再使用独立的公开缓存。SwiftPM 的 `--cache-path` 和 Xcode 的 `-packageCachePath` 共用 runner 临时目录内的 `SwiftPMCache`，两套包锁分别检出，5 个 scheme 共用 `SourcePackages`。
+- 官方仓库第二个 job 使用 `FFMPEGKIT_TOKEN` 访问 `TracyPlayer/KSPlayer` 和 `TracyPlayer/FFmpegKit.git`。Git 内存助手开启 `credential.useHttpPath`，每个仓库都登记带和不带 `.git` 的 HTTPS 路径。CI #174 中仅登记 FFmpegKit 导致 KSPlayer 克隆失败。变更私有依赖时核对全部 `Package.resolved`，同步更新授权范围和 `scripts/tests/test_ci_spm_cache.py` 的 `git credential fill` 回归用例。
+- Xcode 的 `-packageAuthorizationProvider netrc` 使用临时 `$HOME/.netrc`，以 `umask 077` 创建，仅包含 `github.com` 主机条目。官方仓库的 `Forget temporary Git credentials` 在加密前通过 `always()` 执行，退出 Git 凭据缓存并删除 `$RUNNER_TEMP/git-auth` 和 `$HOME/.netrc`。任一清理操作失败时仍执行其余清理，返回失败并阻止加密和保存。
 - 官方仓库仅向缓存服务交付 `scripts/ci_spm_cache.py` 生成的 `spm.enc`。依赖清单、锁文件、系统、架构、工具链或格式版本变化时使用新的缓存前缀。检查脚本输出的 `cache_hit` 判断实际命中。令牌轮换或校验失败时丢弃密文并重新解析，全部测试和构建通过后再用新的运行编号及尝试次数保存。不得将私有依赖目录、构建产物、凭据或密钥加入公开缓存或缓存键。
 - 验证实际 Xcode/Swift 版本、runner、依赖锁定和播放器内核；runner 标签不代表实际版本。调整 CI 时核对 runner 可用工具链与 workflow 显式配置，不从本机版本推断远端环境；配置不符须在获授权范围修正，不靠放宽检查掩盖。
 - 工具版本检查先完整捕获命令输出，再匹配版本；不要把 `xcodebuild -version` 直接管道到 `head` 等提前退出的消费者。CI 已出现写入端 `Broken pipe` 崩溃，应保留原命令失败退出码，不能用忽略错误来处理。
