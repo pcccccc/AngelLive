@@ -6,25 +6,24 @@ import AngelLiveDependencies
 import KSPlayer
 import KSPlayerUI
 import AppKit
-import Kingfisher
 import SharedAssets
 internal import AVFoundation
 
 /// Desktop controls follow the existing player; episode resolution is shared with the other hosts.
 struct MacShortDramaPlayerView: View {
     let room: LiveModel
-    @Environment(AppFavoriteModel.self) private var favorites
+    @Environment(AppFavoriteModel.self) var favorites
     let onClose: (@MainActor () -> Void)?
     let onExitFullscreen: (@MainActor () -> Bool)?
     @Environment(\.macPlayerWindowAspectController) private var windowAspectController
-    @State private var model: ShortDramaPlaybackModel
+    @State private(set) var model: ShortDramaPlaybackModel
     @State private var controller = KSShortDramaPlayerController()
     @StateObject private var playbackSession = KSPlayerPlaybackSession(role: .primary, supportedGlobalCapabilities: [.audioFocus])
-    @State private var playerWindow: NSWindow?
-    @State private var isPlaying = false
-    @State private var isReady = false
+    @State private(set) var playerWindow: NSWindow?
+    @State private(set) var isPlaying = false
+    @State private(set) var isReady = false
     @State private var timeline = MacPlayerTimeline()
-    @State private var timelineStatus = TimelineStatus.unavailable
+    @State private(set) var timelineStatus = TimelineStatus.unavailable
     @State private var controlsIdleWait = PlayerIdleWait()
     @State private var seek: (id: UUID, resume: Bool)?
     @State private var seekTask: Task<Void, Never>?
@@ -32,8 +31,8 @@ struct MacShortDramaPlayerView: View {
     @State private var feedbackToast: ToastMessage?
     @State private var feedbackTask: Task<Void, Never>?
     @State private var playbackRate: Float = 1
-    @State private var volume: Float = 1
-    @State private var showsEpisodes = false
+    @State var volume: Float = 1
+    @State private(set) var showsEpisodes = false
     @State private var resumeAfterPanel = false
     @State private var operation: Task<Void, Never>?
     @State private var panelHoldTask: Task<Void, Never>?
@@ -41,18 +40,18 @@ struct MacShortDramaPlayerView: View {
     @State private var sleepActivity: NSObjectProtocol?
     @State private var controlsRevealed = true
     @State private var volumeExpanded = false
-    @State private var isFullscreen = false
-    @State private var isPinned = false
-    @State private var showVideoInfo = false
-    @State private var showAirPlay = false
-    @State private var closeDeadline: ContinuousClock.Instant?
-    @State private var preMuteVolume: Float = 1
+    @State private(set) var isFullscreen = false
+    @State var isPinned = false
+    @State var showVideoInfo = false
+    @State var showAirPlay = false
+    @State private(set) var closeDeadline: ContinuousClock.Instant?
+    @State var preMuteVolume: Float = 1
     @State private var menuTrackingCount = 0
     @State private var pointerOverControls = false
     @State private var bottomControlsFrame = CGRect.null
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) var dismiss
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
     @Environment(\.scenePhase) private var scenePhase
 
@@ -63,40 +62,14 @@ struct MacShortDramaPlayerView: View {
         _model = State(initialValue: ShortDramaPlaybackModel(room: room))
     }
 
-    private var title: String { room.roomTitle.isEmpty ? room.userName.orDash : room.roomTitle }
-    private var episodeText: String { model.selectedEpisode?.title.orDash ?? "分集播放" }
-    private var episodeSubtitle: LocalizedStringResource? {
-        guard let episode = model.selectedEpisode else { return nil }
-        let number = episode.number
-        let separator = " · "
-        var titleComponents = episode.quality.title
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: separator)[...]
-        if titleComponents.first == "选集" {
-            titleComponents = titleComponents.dropFirst()
-        }
-        if titleComponents.first == "第\(number)集" || titleComponents.first == "第 \(number) 集" {
-            titleComponents = titleComponents.dropFirst()
-        }
-        let name = titleComponents.joined(separator: separator).trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty { return "第 \(number) 集" }
-        return "第 \(number) 集 · \(name)"
-    }
-
     private var isSeekable: Bool { controller.isSeekable(for: model.playback?.id) }
-    private var isSeeking: Bool { seek != nil }
-    private var isScrubbing: Bool { timeline.scrub.isScrubbing }
+    var isSeeking: Bool { seek != nil }
+    var isScrubbing: Bool { timeline.scrub.isScrubbing }
     private var seekCommitInFlight: Bool { isSeeking && !isScrubbing }
     private var inset: CGFloat { MacPlayerChrome.inset }
     private var chromeVisible: Bool { controlsVisible && !isScrubbing }
-    private var playerLayer: KSPlayerLayer? { controller.coordinator?.playerLayer }
-    private var airPlayPlayer: AVPlayer? {
-        guard let quality = model.playback?.quality, RoomPlaybackResolver.isHLSQuality(quality),
-              let source = playerLayer?.player as? KSAVPlayer, source.player.allowsExternalPlayback else {
-            return nil
-        }
-        return source.player
-    }
+    var playerLayer: KSPlayerLayer? { controller.coordinator?.playerLayer }
+
     private var isPaused: Bool { isReady && playerLayer?.state == .paused }
 
     private var controlsHeld: Bool {
@@ -106,7 +79,7 @@ struct MacShortDramaPlayerView: View {
     }
     private var controlsVisible: Bool { controlsRevealed || controlsHeld }
 
-    private enum TimelineStatus { case unavailable, readOnly, seekable }
+    enum TimelineStatus { case unavailable, readOnly, seekable }
 
     var body: some View {
         GeometryReader { geometry in
@@ -278,111 +251,8 @@ struct MacShortDramaPlayerView: View {
         .macPlayerEscapeKey(isEnabled: acceptsCommands && menuTrackingCount == 0, action: handleEscape)
     }
 
-    private var commandActions: MacPlayerCommandActions {
-        let canControlPlayback = !showsEpisodes && !showVideoInfo && !showAirPlay && !isSeeking
-        let canSeek = timelineStatus == .seekable
-        let seek: ((Double) -> Void)? = canSeek ? { offset in seekBy(offset) } : nil
-        return MacPlayerCommandActions(
-            isPlaying: isPlaying, isMuted: volume == 0, isFullscreen: isFullscreen,
-            togglePlayback: togglePlayback, toggleMute: toggleMute, toggleFullscreen: toggleFullscreen,
-            changeVolume: { volume = min(1, max(0, volume + $0)); revealControls() },
-            seek: seek, escape: handleEscape, canControlPlayback: canControlPlayback
-        )
-    }
-
     private var chromeAnimation: Animation {
         MacPlayerChrome.visibilityAnimation(reduceMotion: reduceMotion)
-    }
-
-    private func topControls(width: CGFloat) -> some View {
-        HStack(alignment: .center, spacing: MacPlayerChrome.topControlSpacing) {
-            MacPlayerCloseButton(action: closePlayer)
-            MacPlayerTitle(
-                title: title,
-                subtitle: episodeSubtitle,
-                maximumWidth: width * MacPlayerChrome.titleWidthFraction
-            )
-            Spacer(minLength: 0)
-            MacPlayerGlassGroup {
-                if let playerLayer { MacPlayerSubtitlesMenu(layer: playerLayer) }
-                if width >= 480 {
-                    OnDemandFavoriteButton(room: room, favorites: favorites) { title, symbol in
-                        macPlayerIcon(symbol).help(title)
-                    }
-                }
-                settingsMenu(includesFavorite: width < 480)
-                Button {
-                    guard let playerWindow else { return }
-                    isPinned.toggle()
-                    playerWindow.level = isPinned ? .floating : .normal
-                } label: { macPlayerIcon(isPinned ? "pin.fill" : "pin") }
-                    .accessibilityLabel(isPinned ? "取消置顶" : "置顶")
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-        }
-        .foregroundStyle(.white)
-        .frame(height: MacPlayerChrome.controlSize)
-    }
-
-    private func settingsMenu(includesFavorite: Bool) -> some View {
-        Menu {
-            Section("常用") {
-                if includesFavorite {
-                    OnDemandFavoriteButton(room: room, favorites: favorites) { title, symbol in
-                        Label(title, systemImage: symbol)
-                    }
-                }
-                MacPlayerSleepTimerMenu(deadline: $closeDeadline)
-            }
-            if airPlayPlayer != nil {
-                Section("投屏") {
-                    Button { showAirPlay = true } label: { Label("投屏", systemImage: "airplay.video") }
-                }
-            }
-            Section("更多") {
-                Menu {
-                    Toggle("自动连播", isOn: Binding(get: { model.autoplay }, set: { model.autoplay = $0 }))
-                } label: {
-                    Label("播放设置", systemImage: "slider.horizontal.3")
-                }
-                Button("视频信息") { showVideoInfo = true }.disabled(playerLayer == nil)
-            }
-        } label: { macPlayerIcon("gearshape") }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .accessibilityLabel("播放设置")
-        .help("播放设置")
-    }
-
-    @ViewBuilder private var statusContent: some View {
-        if let error = model.errorMessage {
-            let failure = AppEmptyStateView(icon: .triangleAlert, tone: .warning, surface: .darkMedia,
-                                               title: String(localized: "播放失败"), message: error) {
-                Button("重试", action: retry).buttonStyle(.borderedProminent)
-            }
-            ViewThatFits(in: .vertical) {
-                failure.fixedSize(horizontal: false, vertical: true)
-                failure
-            }
-            .frame(maxWidth: 480)
-            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
-            .padding(.vertical, MacPlayerChrome.inset + MacPlayerChrome.controlSize)
-        } else if model.isLoading || (model.playback != nil && !isReady && !model.hasFinished) {
-            VStack(spacing: 12) {
-                ProgressView().arcLoadingStyle(size: 34, lineWidth: 1.5).tint(.white)
-                Text("正在加载\(episodeText)…").font(.body)
-            }
-            .foregroundStyle(.white)
-        } else if model.episodes.isEmpty {
-            AppEmptyStateView(icon: .film, tone: .neutral, surface: .overlay,
-                                 title: "暂无可播放剧集", message: "可返回选择其他剧目。")
-                .environment(\.colorScheme, .dark)
-                .allowsHitTesting(false)
-        } else if !isPlaying {
-            MacPlayerCenterPlayButton(title: model.hasFinished ? "重播本集" : "继续播放", action: togglePlayback)
-        }
     }
 
     private func bottomControls(availableWidth: CGFloat) -> some View {
@@ -457,17 +327,6 @@ struct MacShortDramaPlayerView: View {
         .foregroundStyle(.white)
     }
 
-    private func episodeOverlay(size: CGSize) -> some View {
-        ZStack(alignment: .trailing) {
-            Color.black.opacity(0.35)
-                .contentShape(Rectangle())
-                .onTapGesture { closeEpisodes() }
-                .accessibilityHidden(true)
-            MacShortDramaEpisodesPanel(room: room, model: model, onSelect: selectEpisode, onClose: closeEpisodes)
-                .macPlayerDrawerPlacement(in: size)
-        }
-    }
-
     private func updateTimeline(_ sample: (current: Double, duration: Double)) {
         timeline.update(sample)
         let status: TimelineStatus = timeline.clock.hasDuration ? (isSeekable ? .seekable : .readOnly) : .unavailable
@@ -489,7 +348,7 @@ struct MacShortDramaPlayerView: View {
         }
     }
 
-    private func revealControls() {
+    func revealControls() {
         if !controlsRevealed {
             if !isSeeking, let sample = controller.timeSample(for: model.playback?.id) {
                 updateTimeline(sample)
@@ -514,31 +373,6 @@ struct MacShortDramaPlayerView: View {
         } else { revealControls() }
     }
 
-    private func toggleFullscreen() {
-        playerWindow?.toggleFullScreen(nil)
-        revealControls()
-    }
-
-    private func handleEscape() {
-        if showAirPlay { showAirPlay = false }
-        else if showVideoInfo { showVideoInfo = false }
-        else if showsEpisodes { closeEpisodes() }
-        else if isScrubbing { finishSeek(commit: false) }
-        else if onExitFullscreen?() == true { return }
-        else if isFullscreen { toggleFullscreen() }
-        else { closePlayer() }
-    }
-
-    private func toggleMute() {
-        if volume > 0 {
-            preMuteVolume = volume
-            volume = 0
-        } else {
-            volume = preMuteVolume
-        }
-        revealControls()
-    }
-
     private func run(_ action: @escaping @MainActor () async -> Void) {
         operation?.cancel()
         operation = Task { @MainActor in
@@ -547,7 +381,7 @@ struct MacShortDramaPlayerView: View {
         }
     }
 
-    private func togglePlayback() {
+    func togglePlayback() {
         guard !showsEpisodes, !isSeeking else { return }
         revealControls()
         if model.hasFinished, let id = model.selectedEpisodeID {
@@ -558,7 +392,7 @@ struct MacShortDramaPlayerView: View {
         }
     }
 
-    private func retry() {
+    func retry() {
         controller.setDesiredPlayback(true)
         run {
             if let id = model.selectedEpisodeID { await model.selectEpisode(id: id) }
@@ -574,7 +408,7 @@ struct MacShortDramaPlayerView: View {
         updatePanelHold(true)
     }
 
-    private func closeEpisodes() {
+    func closeEpisodes() {
         guard showsEpisodes else { return }
         showsEpisodes = false
         let willAdvance = model.selectedEpisodeID.flatMap {
@@ -587,7 +421,7 @@ struct MacShortDramaPlayerView: View {
         updatePanelHold(false)
     }
 
-    private func selectEpisode(_ id: String) {
+    func selectEpisode(_ id: String) {
         persistCurrentProgress()
         let changesPlayback = id != model.selectedEpisodeID || model.hasFinished || model.playback == nil
         showsEpisodes = false
@@ -645,7 +479,7 @@ struct MacShortDramaPlayerView: View {
         }
     }
 
-    private func seekBy(_ offset: Double) {
+    func seekBy(_ offset: Double) {
         guard !isSeeking else { return }
         if !controlsVisible, let sample = controller.timeSample(for: model.playback?.id) {
             updateTimeline(sample)
@@ -659,7 +493,7 @@ struct MacShortDramaPlayerView: View {
         seekEditingChanged(false)
     }
 
-    private func finishSeek(commit: Bool) {
+    func finishSeek(commit: Bool) {
         guard let seek, isScrubbing, model.playback?.id == seek.id else { return }
         let sample = timeline.sample
         let target: Double?
@@ -719,11 +553,6 @@ struct MacShortDramaPlayerView: View {
         }
     }
 
-    private func closePlayer() {
-        // Release only after the owning destination or window actually leaves the screen.
-        if let onClose { onClose() } else { dismiss() }
-    }
-
     private func cleanup() {
         guard !isLeaving else { return }
         persistCurrentProgress()
@@ -757,269 +586,6 @@ struct MacShortDramaPlayerView: View {
             if let activity = sleepActivity { ProcessInfo.processInfo.endActivity(activity) }
             sleepActivity = nil
         }
-    }
-
-}
-
-private struct MacShortDramaInteractionArea: NSViewRepresentable {
-    let onActivity: () -> Void
-    let onClick: () -> Void
-
-    func makeNSView(context: Context) -> MacShortDramaInteractionNSView {
-        MacShortDramaInteractionNSView()
-    }
-
-    func updateNSView(_ view: MacShortDramaInteractionNSView, context: Context) {
-        view.onActivity = onActivity
-        view.onClick = onClick
-    }
-}
-
-private final class MacShortDramaInteractionNSView: NSView {
-    var onActivity: (() -> Void)?
-    var onClick: (() -> Void)?
-    private var mouseDownLocation: NSPoint?
-    private var pointerDragged = false
-    override var mouseDownCanMoveWindow: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        mouseDownLocation = event.locationInWindow
-        pointerDragged = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let origin = mouseDownLocation, !pointerDragged else { return }
-        let point = event.locationInWindow
-        guard hypot(point.x - origin.x, point.y - origin.y) >= 3 else { return }
-        pointerDragged = true
-        onActivity?()
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        defer { mouseDownLocation = nil; pointerDragged = false }
-        guard mouseDownLocation != nil, !pointerDragged else { return }
-        onClick?()
-    }
-}
-
-private struct MacShortDramaEpisodesPanel: View {
-    @Environment(\.displayScale) private var displayScale
-    let room: LiveModel
-    let model: ShortDramaPlaybackModel
-    let onSelect: (String) -> Void
-    let onClose: () -> Void
-    @State private var browseGroupID: String?
-
-    private struct GridPosition: Equatable {
-        let groupID: String?
-        let episodeIDs: [String]
-        let width: CGFloat
-    }
-
-    init(room: LiveModel, model: ShortDramaPlaybackModel,
-         onSelect: @escaping (String) -> Void, onClose: @escaping () -> Void) {
-        self.room = room
-        self.model = model
-        self.onSelect = onSelect
-        self.onClose = onClose
-        let groups = ShortDramaEpisodeGroup.make(from: model.episodes)
-        _browseGroupID = State(initialValue: groups.first { $0.contains(episodeID: model.selectedEpisodeID) }?.id
-            ?? groups.first?.id)
-    }
-
-    private var groups: [ShortDramaEpisodeGroup] { ShortDramaEpisodeGroup.make(from: model.episodes) }
-    private var selectedGroup: ShortDramaEpisodeGroup? {
-        groups.first { $0.id == browseGroupID }
-            ?? groups.first { $0.contains(episodeID: model.selectedEpisodeID) }
-            ?? groups.first
-    }
-    private var visibleEpisodes: [ShortDramaEpisode] { selectedGroup?.episodes ?? [] }
-    private var poster: KFImage {
-        let url = URL(string: room.roomCover)
-        return .downsampled(
-            url,
-            size: CGSize(width: 75, height: 105),
-            displayScale: displayScale,
-            liveType: room.liveType
-        )
-    }
-
-    private var scrollEpisodeID: String? {
-        selectedGroup?.contains(episodeID: model.selectedEpisodeID) == true
-            ? model.selectedEpisodeID : visibleEpisodes.first?.id
-    }
-
-    var body: some View {
-        MacPlayerDrawer(title: "选集", onClose: onClose) {
-            Text("可播 \(model.episodes.count) 集")
-        } content: {
-            if groups.count > 1 {
-                HStack(spacing: 8) {
-                    Text("剧集区间").accessibilityHidden(true)
-                    MacShortDramaGroupPicker(groups: groups, selection: Binding(
-                        get: { selectedGroup?.id ?? "" },
-                        set: { browseGroupID = $0 }
-                    ))
-                    .fixedSize()
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white)
-            }
-            GeometryReader { geometry in
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 24) {
-                            HStack(alignment: .top, spacing: 12) {
-                                poster.resizable().scaledToFill()
-                                    .frame(width: 60, height: 84).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(room.roomTitle.isEmpty ? room.userName.orDash : room.roomTitle)
-                                        .font(.headline).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
-                                    if let name = model.selectedEpisode?.cdn.displayName, !name.isEmpty {
-                                        Text(name).font(.caption).foregroundStyle(.white.opacity(0.72)).fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                            }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 8)], spacing: 8) {
-                                ForEach(visibleEpisodes) { episode in
-                                    let selected = episode.id == model.selectedEpisodeID
-                                    Button { onSelect(episode.id) } label: {
-                                        ZStack(alignment: .topTrailing) {
-                                            Text("\(episode.number)")
-                                                .font(.body.weight(selected ? .semibold : .regular))
-                                                .frame(maxWidth: .infinity, minHeight: 48)
-                                            if selected {
-                                                Image(systemName: "play.fill").font(.system(size: 10)).padding(5)
-                                            }
-                                        }
-                                        .foregroundStyle(.white)
-                                        .background(.white.opacity(selected ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 10))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? .white : .white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .id(episode.id)
-                                    .accessibilityLabel("第 \(episode.number) 集\(selected ? "，当前集" : "")")
-                                    .accessibilityAddTraits(selected ? .isSelected : [])
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .task(id: GridPosition(groupID: selectedGroup?.id,
-                                           episodeIDs: visibleEpisodes.map(\.id), width: geometry.size.width)) {
-                        // Browsing ranges and resizing reveal current or first within this range.
-                        // Playback sampling and manual scrolling never change this key.
-                        guard let id = scrollEpisodeID else { return }
-                        await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        proxy.scrollTo(id, anchor: .center)
-                    }
-                }
-            }
-        }
-        .onChange(of: model.episodes.map(\.id)) { _, _ in
-            guard !groups.contains(where: { $0.id == browseGroupID }) else { return }
-            browseGroupID = groups.first { $0.contains(episodeID: model.selectedEpisodeID) }?.id
-                ?? groups.first?.id
-        }
-    }
-}
-
-/// Keep the native popup's intrinsic bezel while making its surrounding row a 44pt target.
-private struct MacShortDramaGroupPicker: NSViewRepresentable {
-    let groups: [ShortDramaEpisodeGroup]
-    @Binding var selection: String
-
-    func makeNSView(context: Context) -> MacShortDramaGroupPickerView {
-        MacShortDramaGroupPickerView()
-    }
-
-    func updateNSView(_ view: MacShortDramaGroupPickerView, context: Context) {
-        view.onSelect = { selection = $0 }
-        view.update(groups: groups, selectedID: selection)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacShortDramaGroupPickerView, context: Context) -> CGSize? {
-        nsView.intrinsicContentSize
-    }
-}
-
-private final class MacShortDramaGroupPickerView: NSView {
-    private let popup = MacShortDramaGroupPopUpButton(frame: .zero, pullsDown: false)
-    var onSelect: ((String) -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        let darkAqua = NSAppearance(named: .darkAqua)
-        appearance = darkAqua
-        setAccessibilityElement(false)
-        popup.appearance = darkAqua
-        popup.font = .systemFont(ofSize: 15, weight: .medium)
-        popup.controlSize = .regular
-        popup.autoenablesItems = false
-        popup.setAccessibilityLabel("剧集区间")
-        popup.target = self
-        popup.action = #selector(selectionChanged)
-        addSubview(popup)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: popup.intrinsicContentSize.width, height: 44)
-    }
-
-    override func layout() {
-        super.layout()
-        let height = popup.intrinsicContentSize.height
-        popup.frame = NSRect(x: 0, y: (bounds.height - height) / 2, width: bounds.width, height: height)
-    }
-
-    func update(groups: [ShortDramaEpisodeGroup], selectedID: String) {
-        let items = popup.itemArray
-        if items.count != groups.count || zip(items, groups).contains(where: {
-            $0.0.representedObject as? String != $0.1.id || $0.0.title != $0.1.title
-        }) {
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            menu.font = popup.font
-            for group in groups {
-                let item = NSMenuItem(title: group.title, action: nil, keyEquivalent: "")
-                item.representedObject = group.id
-                menu.addItem(item)
-            }
-            popup.menu = menu
-            invalidateIntrinsicContentSize()
-            needsLayout = true
-        }
-        if popup.selectedItem?.representedObject as? String != selectedID {
-            popup.select(popup.itemArray.first { $0.representedObject as? String == selectedID })
-        }
-    }
-
-    // The child handles its normal bezel. Only clicks in this view's own padding
-    // arrive here; NSView's hit testing confines the extension to the 44pt bounds.
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(popup)
-        popup.performClick(nil)
-    }
-
-    @objc private func selectionChanged() {
-        guard let id = popup.selectedItem?.representedObject as? String else { return }
-        onSelect?(id)
-    }
-}
-
-private final class MacShortDramaGroupPopUpButton: NSPopUpButton {
-    override func accessibilityFrame() -> NSRect {
-        guard let superview, let window else { return super.accessibilityFrame() }
-        return window.convertToScreen(superview.convert(superview.bounds, to: nil))
     }
 }
 #endif
