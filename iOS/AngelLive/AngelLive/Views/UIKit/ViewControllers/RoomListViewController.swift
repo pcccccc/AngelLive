@@ -12,24 +12,23 @@ import Observation
 import AngelLiveCore
 import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
-import JXSegmentedView
 
 class RoomListViewController: UIViewController {
 
     // MARK: - Properties
 
-    private weak var viewModel: PlatformDetailViewModel?
-    private let mainCategoryIndex: Int
-    private let subCategoryIndex: Int
-    private let navigationState: LiveRoomNavigationState?
-    private let namespace: Namespace.ID?
-    private weak var favoriteModel: AppFavoriteModel?
+    private(set) weak var viewModel: PlatformDetailViewModel?
+    let mainCategoryIndex: Int
+    let subCategoryIndex: Int
+    let navigationState: LiveRoomNavigationState?
+    let namespace: Namespace.ID?
+    private(set) weak var favoriteModel: AppFavoriteModel?
     private let pluginAvailability: PluginAvailabilityService?
-    private var rooms: [LiveModel] = []
-    private let usesStaticRooms: Bool
-    private let canLoadMoreStaticRooms: (() -> Bool)?
-    private let onLoadMoreStaticRooms: (() async -> [LiveModel])?
-    private var onSelectRoom: ((LiveModel) -> Void)?
+    private(set) var rooms: [LiveModel] = []
+    let usesStaticRooms: Bool
+    let canLoadMoreStaticRooms: (() -> Bool)?
+    let onLoadMoreStaticRooms: (() async -> [LiveModel])?
+    private(set) var onSelectRoom: ((LiveModel) -> Void)?
     private let emptyTitle: String
     private let emptyMessage: String
     private let emptySymbolName: String
@@ -71,7 +70,7 @@ class RoomListViewController: UIViewController {
         rc.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
         return rc
     }()
-    private let haloDecoration = AngelHaloRefreshControlDecoration()
+    let haloDecoration = AngelHaloRefreshControlDecoration()
     private var refreshTask: Task<Void, Never>?
 
     private var errorHostingController: UIHostingController<AnyView>?
@@ -80,12 +79,12 @@ class RoomListViewController: UIViewController {
     private var displayedLoadingMore = false
     private var displayedEmptyRetrying: Bool?
     private var displayedErrorSignature: String?
-    private var isLoadingMore = false
-    private var isLoadingMoreStaticRooms = false
+    var isLoadingMore = false
+    var isLoadingMoreStaticRooms = false
     private lazy var profile = OnDemandListProfile.profile(for: viewModel.map {
         PlatformHostBehavior.presentationKind(for: $0.platform.liveType)
     } ?? .live)
-    private lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView, usesPosters: profile.kind.usesPosterPresentation)
+    private(set) lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView, usesPosters: profile.kind.usesPosterPresentation)
 
     // MARK: - Initialization
 
@@ -301,38 +300,6 @@ class RoomListViewController: UIViewController {
             if Task.isCancelled {
                 haloDecoration.update(isRefreshing: false, hasNewlyLiveRooms: false)
             }
-        }
-    }
-
-    private func loadMore() {
-        guard !usesStaticRooms, !isLoadingMore, let viewModel = viewModel else { return }
-        guard viewModel.canLoadMoreRooms(mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex) else { return }
-
-        isLoadingMore = true
-
-        Task { @MainActor in
-            await viewModel.loadMoreRooms(
-                mainCategoryIndex: mainCategoryIndex,
-                subCategoryIndex: subCategoryIndex
-            )
-
-            updateRooms()
-            isLoadingMore = false
-        }
-    }
-
-    private func loadMoreStaticRooms() {
-        guard usesStaticRooms,
-              !isLoadingMoreStaticRooms,
-              canLoadMoreStaticRooms?() == true,
-              let onLoadMoreStaticRooms else { return }
-
-        isLoadingMoreStaticRooms = true
-
-        Task { @MainActor in
-            let updatedRooms = await onLoadMoreStaticRooms()
-            updateStaticRooms(updatedRooms)
-            isLoadingMoreStaticRooms = false
         }
     }
 
@@ -624,293 +591,5 @@ class RoomListViewController: UIViewController {
 
         // 显示 collectionView
         collectionView.isHidden = false
-    }
-}
-
-// MARK: - UICollectionViewDataSource
-
-extension RoomListViewController: UICollectionViewDataSource {
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        let currentRooms = rooms
-        return currentRooms.count
-    }
-
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        guard let cell = collectionView.dequeueReusableCell(withReuseIdentifier: LiveRoomCollectionViewCell.reuseIdentifier, for: indexPath) as? LiveRoomCollectionViewCell else {
-            return UICollectionViewCell()
-        }
-
-        // 使用局部快照避免数据竞争导致的崩溃
-        let currentRooms = rooms
-        guard indexPath.item < currentRooms.count else {
-            return cell
-        }
-        let room = currentRooms[indexPath.item]
-        guard let favoriteModel else { return cell }
-        let metrics = gridLayout.metrics
-        let cardWidth = metrics.itemWidth
-        if let poster = metrics.poster {
-            cell.configurePoster(room, metrics: poster, namespace: namespace)
-        } else if let navigationState, let namespace {
-            cell.configure(with: room, favoriteModel: favoriteModel, navigationState: navigationState,
-                           namespace: namespace, liveCheckMode: .none, cardWidth: cardWidth)
-        } else {
-            cell.configureForSelection(with: room, favoriteModel: favoriteModel, liveCheckMode: .none, cardWidth: cardWidth)
-        }
-        cell.attachHostingController(to: self)
-
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
-        let footer = collectionView.dequeueReusableSupplementaryView(
-            ofKind: kind,
-            withReuseIdentifier: RoomListLoadMoreFooter.reuseIdentifier,
-            for: indexPath
-        )
-        (footer as? RoomListLoadMoreFooter)?.configure()
-        return footer
-    }
-}
-
-// MARK: - UICollectionViewDelegate
-
-extension RoomListViewController: UICollectionViewDelegate {
-    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        // 加载更多逻辑
-        let count = rooms.count
-        if count > 0, indexPath.item == count - 1 {
-            if usesStaticRooms {
-                loadMoreStaticRooms()
-            } else {
-                loadMore()
-            }
-        }
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        defer { collectionView.deselectItem(at: indexPath, animated: true) }
-        let currentRooms = rooms
-        guard indexPath.item < currentRooms.count else { return }
-        let room = currentRooms[indexPath.item]
-        if let onSelectRoom {
-            onSelectRoom(room)
-            return
-        }
-        // mode = .none(房间列表):直接进入,不判断在播状态
-        let category = viewModel?.switcherCategory(
-            mainCategoryIndex: mainCategoryIndex, subCategoryIndex: subCategoryIndex, rooms: currentRooms
-        ) ?? RoomSwitcherCategory(rooms: currentRooms)
-        navigationState?.navigate(to: room, category: category)
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        contextMenuConfigurationForItemAt indexPath: IndexPath,
-        point: CGPoint
-    ) -> UIContextMenuConfiguration? {
-        let menu = RoomOriginalLinkMenu(displayScale: collectionView.traitCollection.displayScale)
-        let currentRooms = rooms
-        guard indexPath.item < currentRooms.count else { return nil }
-        let room = currentRooms[indexPath.item]
-
-        return menu.configuration(for: room, toastPresenter: toastPresenter) { [weak self] in
-            guard let favoriteModel = self?.favoriteModel else { return [] }
-            let action: UIAction
-            if favoriteModel.isFavorited(room: room) {
-                action = UIAction(
-                    title: "取消收藏",
-                    image: menu.actionImage(.heart),
-                    attributes: .destructive
-                ) { [weak self] _ in
-                    let toastPresenter = self?.toastPresenter
-                    Task { @MainActor in
-                        do {
-                            try await favoriteModel.removeFavoriteRoom(room: room)
-                            toastPresenter?(menu.toast(.heart, message: "已取消收藏"))
-                        } catch {
-                            let detail = FavoriteService.formatErrorCode(error: error)
-                            toastPresenter?(menu.toast(.circleAlert, message: "取消收藏失败:\(detail)"))
-                            Logger.warning("取消收藏失败: \(error)", category: .favorite)
-                        }
-                    }
-                }
-            } else {
-                action = UIAction(
-                    title: "收藏",
-                    image: menu.actionImage(.heart, variant: .fill)
-                ) { [weak self] _ in
-                    let toastPresenter = self?.toastPresenter
-                    Task { @MainActor in
-                        do {
-                            try await favoriteModel.addFavorite(room: room)
-                            toastPresenter?(menu.toast(.heart, variant: .fill, message: "收藏成功"))
-                        } catch {
-                            let detail = FavoriteService.formatErrorCode(error: error)
-                            toastPresenter?(menu.toast(.circleAlert, message: "收藏失败:\(detail)"))
-                            Logger.warning("收藏失败: \(error)", category: .favorite)
-                        }
-                    }
-                }
-            }
-            return menu.addingDirectStreamActions(to: [action], for: room, presenter: self, toast: self?.toastPresenter)
-        }
-    }
-
-}
-
-// MARK: - 房间、历史与收藏共用的网格布局
-
-@MainActor
-final class LiveRoomGridLayout {
-    static func listLayout(usesPosters: Bool, showsFooter: @escaping () -> Bool = { false }) -> UICollectionViewLayout {
-        LiveRoomGridMetrics.listLayout(metrics: { width, traits in
-            LiveRoomGridMetrics(containerWidth: width, traitCollection: traits, usesPosters: usesPosters)
-        }, showsFooter: showsFooter)
-    }
-
-    private let collectionView: UICollectionView
-    private weak var containerView: UIView?
-    private var appliedMetrics: LiveRoomGridMetrics?
-    private var appliedCategory: UIContentSizeCategory?
-
-    var usesPosters: Bool
-    private let reloadsDataOnChange: Bool
-
-    init(collectionView: UICollectionView, usesPosters: Bool = false, reloadsDataOnChange: Bool = true) {
-        self.reloadsDataOnChange = reloadsDataOnChange
-        self.collectionView = collectionView
-        self.usesPosters = usesPosters
-    }
-
-    var metrics: LiveRoomGridMetrics {
-        let width = LiveRoomGridMetrics.containerWidth(of: collectionView)
-        return LiveRoomGridMetrics(containerWidth: width, traitCollection: collectionView.traitCollection, usesPosters: usesPosters)
-    }
-
-    func observeChanges(in view: UIView) {
-        containerView = view
-        let center = NotificationCenter.default
-        for name in [Notification.Name.platformAppearanceDidChange, UIContentSizeCategory.didChangeNotification] {
-            center.addObserver(self, selector: #selector(requestLayout(_:)), name: name, object: nil)
-        }
-        collectionView.registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self,
-                                                UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) {
-            [weak view] (_: UICollectionView, _: UITraitCollection) in
-            view?.setNeedsLayout()
-        }
-        // 首次从磁盘读入密度只更新镜像，可能没有外观变更通知。
-        let store = PlatformAppearanceStore.shared
-        if !store.isReady {
-            Task { @MainActor [weak view] in
-                await store.ready()
-                view?.setNeedsLayout()
-            }
-        }
-        updateIfNeeded()
-    }
-
-    @objc private func requestLayout(_ notification: Notification) {
-        // 等下一次布局再读取新 traits，避免用通知到达时尚未更新的字号重排。
-        containerView?.setNeedsLayout()
-    }
-
-    @discardableResult
-    func updateIfNeeded() -> Bool {
-        let current = metrics
-        let category = collectionView.traitCollection.preferredContentSizeCategory
-        guard current != appliedMetrics || category != appliedCategory else { return false }
-        appliedMetrics = current
-        appliedCategory = category
-        guard current.itemWidth > 0 else { return false }
-        collectionView.collectionViewLayout.invalidateLayout()
-        if reloadsDataOnChange { collectionView.reloadData() }
-        return true
-    }
-}
-
-extension LiveRoomGridMetrics {
-    init(containerWidth: CGFloat, traitCollection: UITraitCollection, usesPosters: Bool) {
-        let idiom: PlatformDeviceIdiom = traitCollection.horizontalSizeClass == .regular ? .pad : .phone
-        self.init(
-            containerWidth: containerWidth, traitCollection: traitCollection,
-            density: PlatformAppearanceStore.shared.liveRoomDensity(for: idiom),
-            isPad: AppConstants.Device.isIPad, usesPosters: usesPosters
-        )
-    }
-
-    func skeletonGrid(compatibleWith traits: UITraitCollection) -> RoomListSkeletonGrid {
-        RoomListSkeletonGrid(
-            posterCompact: poster?.compact,
-            cardSize: itemSize(compatibleWith: traits),
-            columns: columns,
-            horizontalSpacing: gridItemSpacing,
-            verticalSpacing: lineSpacing,
-            horizontalPadding: horizontalPadding
-        )
-    }
-}
-
-
-extension RoomListViewController: JXSegmentedListContainerViewListDelegate {
-    func listView() -> UIView {
-        return view
-    }
-
-    /// 关键修复:JX 在 scrollView 模式下让 listVC.view 进入 page 后,不会主动触发 cv 的 layout closeloop。
-    /// 表现:cells 已经 dequeue 进 subviews 且 frame 正确,但 cv.visibleCells = 0,
-    /// 导致 didSelectItemAt 永远不派发(场次少时点不动的真凶)。
-    /// 在 listDidAppear / listWillAppear 用当前 bounds 重算布局并注册 visibleCells。
-    func listWillAppear() {
-        if !usesStaticRooms {
-            haloDecoration.isActiveOnScreen = true
-        }
-        refreshLayoutForCurrentBounds()
-    }
-
-    func listDidAppear() {
-        if !usesStaticRooms {
-            haloDecoration.isActiveOnScreen = true
-        }
-        refreshLayoutForCurrentBounds()
-        guard !usesStaticRooms, let viewModel else { return }
-        Task { @MainActor in
-            await viewModel.activateCategory(
-                mainCategoryIndex: mainCategoryIndex,
-                subCategoryIndex: subCategoryIndex
-            )
-        }
-    }
-
-    func listDidDisappear() {
-        if !usesStaticRooms {
-            haloDecoration.isActiveOnScreen = false
-        }
-    }
-}
-
-private final class RoomListLoadMoreFooter: UICollectionReusableView {
-    static let reuseIdentifier = "RoomListLoadMoreFooter"
-    private var host: UIHostingController<AnyView>?
-
-    func configure() {
-        guard host == nil else { return }
-        let root = AnyView(
-            ProgressView()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .arcLoadingStyle()
-        )
-        let host = UIHostingController(rootView: root)
-        host.view.backgroundColor = .clear
-        host.view.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(host.view)
-        NSLayoutConstraint.activate([
-            host.view.topAnchor.constraint(equalTo: topAnchor),
-            host.view.bottomAnchor.constraint(equalTo: bottomAnchor),
-            host.view.leadingAnchor.constraint(equalTo: leadingAnchor),
-            host.view.trailingAnchor.constraint(equalTo: trailingAnchor)
-        ])
-        self.host = host
     }
 }
