@@ -60,6 +60,7 @@ jobs:
         run: |
           swift test \
             --package-path Shared/AngelLiveCore \
+            --no-parallel \
             --disable-automatic-resolution
 
   dependency-tests:
@@ -135,6 +136,7 @@ jobs:
         run: |
           swift test \
             --package-path Shared/AngelLiveDependencies \
+            --no-parallel \
             --disable-automatic-resolution
 
   platform-builds:

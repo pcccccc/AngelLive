@@ -1582,10 +1582,32 @@ public enum AngelHaloRefreshPacing {
         onWillComplete: (@MainActor (AngelHaloRefreshOutcome) -> Void)? = nil,
         operation: @escaping @MainActor () async -> AngelHaloRefreshOutcome
     ) async {
+        await run(
+            scrollViewIDProvider: scrollViewIDProvider,
+            minimumHoverDuration: minimumHoverDuration,
+            successCollapseDelay: successCollapseDelay,
+            failureCollapseDelay: failureCollapseDelay,
+            now: { .now },
+            sleep: { try? await Task.sleep(for: $0) },
+            onWillComplete: onWillComplete,
+            operation: operation
+        )
+    }
+
+    @MainActor
+    static func run(
+        scrollViewIDProvider: (@MainActor () -> ObjectIdentifier?)?,
+        minimumHoverDuration: Duration,
+        successCollapseDelay: Duration,
+        failureCollapseDelay: Duration,
+        now: @escaping @MainActor () -> ContinuousClock.Instant,
+        sleep: @escaping @MainActor (Duration) async -> Void,
+        onWillComplete: (@MainActor (AngelHaloRefreshOutcome) -> Void)?,
+        operation: @escaping @MainActor () async -> AngelHaloRefreshOutcome
+    ) async {
         // 用独立非取消 Task 承接单次刷新节奏，防止 SwiftUI `.refreshable` 在布局变化时误取消外层 Task。
         let work = Task { @MainActor in
-            let clock = ContinuousClock()
-            let start = clock.now
+            let start = now()
             let outcome = await operation()
 
             let coordinator = AngelHaloDragCoordinator.shared
@@ -1612,17 +1634,17 @@ public enum AngelHaloRefreshPacing {
                     hoverStart = start
                 }
 
-                let elapsed = hoverStart.duration(to: clock.now)
+                let elapsed = hoverStart.duration(to: now())
                 if elapsed < minimumHoverDuration {
                     let targetEnd = hoverStart.advanced(by: minimumHoverDuration)
-                    while clock.now < targetEnd {
+                    while now() < targetEnd {
                         if let svID, coordinator.shouldCompleteSilently(for: svID) {
                             break
                         }
-                        let remaining = clock.now.duration(to: targetEnd)
+                        let remaining = now().duration(to: targetEnd)
                         let step = remaining < .milliseconds(40) ? remaining : .milliseconds(40)
                         if step > .zero {
-                            try? await Task.sleep(for: step)
+                            await sleep(step)
                         }
                     }
                 }
@@ -1634,17 +1656,17 @@ public enum AngelHaloRefreshPacing {
             if !isSilent {
                 let collapseDelay = (outcome == .success) ? successCollapseDelay : failureCollapseDelay
                 if collapseDelay > .zero {
-                    let deadline = clock.now.advanced(by: collapseDelay)
-                    while clock.now < deadline {
+                    let deadline = now().advanced(by: collapseDelay)
+                    while now() < deadline {
                         if let svID, !coordinator.isDragging(for: svID),
                            coordinator.exposedSlot(for: svID) < 10.0 {
                             // 用户在收尾前半段已主动完全滑离顶部：提前放行收起槽位，不卡手。
                             break
                         }
-                        let remaining = clock.now.duration(to: deadline)
+                        let remaining = now().duration(to: deadline)
                         let step = remaining < .milliseconds(25) ? remaining : .milliseconds(25)
                         if step > .zero {
-                            try? await Task.sleep(for: step)
+                            await sleep(step)
                         }
                     }
                 }

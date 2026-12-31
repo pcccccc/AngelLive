@@ -200,10 +200,23 @@ public final class KSShortDramaPlayerController {
         }
         let fps = Double(player.nominalFrameRate)
         let finalFrameInterval = renderer != nil && fps.isFinite && fps > 0 && target > player.duration - 1 / fps
-        if finalFrameInterval, let renderer, renderer.pixelBuffer == nil, player.loadState == .playable {
-            // There may be no frame at or after the bookmark. Let a real decoded
-            // frame establish the video clock's timescale before seeking to EOF.
-            renderer.readNextFrame()
+        #if os(iOS)
+        let timeout = PlaybackTuning.startupTimeoutPhone
+        #else
+        let timeout = PlaybackTuning.startupTimeoutDesktopTV
+        #endif
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        let bufferedToEndBeforeSeek = renderer != nil && player.playableTime >= player.duration
+        if let renderer, finalFrameInterval || bufferedToEndBeforeSeek {
+            // Demux EOF makes a short clip playable before its first frame is decoded.
+            // Seeking then flushes the decoder and uses the unprimed, whole-second clock.
+            while renderer.pixelBuffer == nil {
+                guard ownsSeek(), player.isReadyToPlay, ContinuousClock.now < deadline else { return false }
+                if player.loadState == .playable { renderer.readNextFrame() }
+                if renderer.pixelBuffer != nil { break }
+                do { try await Task.sleep(for: .seconds(layer.options.playbackTimeInterval)) } catch { return false }
+            }
+            guard ownsSeek() else { return false }
         }
         let previousFrame = renderer?.pixelBuffer
         let succeeded = await withCheckedContinuation { continuation in
@@ -215,12 +228,6 @@ public final class KSShortDramaPlayerController {
             // Accurate KSME seeks confirm demuxing before the decoder can present the
             // target frame. Keep the restore hold until the paused renderer catches up.
             layer.pause()
-            #if os(iOS)
-            let timeout = PlaybackTuning.startupTimeoutPhone
-            #else
-            let timeout = PlaybackTuning.startupTimeoutDesktopTV
-            #endif
-            let deadline = ContinuousClock.now + .seconds(timeout)
             while ownsSeek(), player.isReadyToPlay, ContinuousClock.now < deadline {
                 if player.loadState == .playable {
                     if renderer.pixelBuffer == nil || renderer.pixelBuffer === previousFrame {
@@ -228,15 +235,17 @@ public final class KSShortDramaPlayerController {
                     }
                     if let frame = renderer.pixelBuffer, frame !== previousFrame { return ownsSeek() }
                 }
-                // EOF can stop load-state updates without supplying another picture.
-                // Confirm only the measured clock of the completed seek.
-                if finalFrameInterval, player.playableTime >= player.duration {
+                if finalFrameInterval {
                     let reachedTarget = abs(player.currentPlaybackTime - target) <= 1 / fps
-                    if layer.state == .playedToTheEnd {
+                    let bufferedToEnd = player.playableTime >= player.duration
+                    // At EOF the capacity timer can stop with playableTime reset to
+                    // the bookmark. Only this seek's own prior full buffer counts.
+                    if layer.state == .playedToTheEnd,
+                       bufferedToEnd || (bufferedToEndBeforeSeek && player.playableTime >= target) {
                         pendingRestore?.reachedEnd = reachedTarget
                         return reachedTarget
                     }
-                    if player.loadState == .playable && reachedTarget { return true }
+                    if player.loadState == .playable && bufferedToEnd && reachedTarget { return true }
                 }
                 do { try await Task.sleep(for: .seconds(layer.options.playbackTimeInterval)) } catch { return false }
             }

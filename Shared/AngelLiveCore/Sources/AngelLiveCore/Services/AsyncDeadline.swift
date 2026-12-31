@@ -20,6 +20,20 @@ public enum AsyncDeadline {
         timeoutError: @autoclosure @escaping @Sendable () -> any Error = URLError(.timedOut),
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
+        try await run(
+            timeout: timeout,
+            timeoutError: timeoutError,
+            sleepUntil: { try await Task.sleep(until: $0, clock: .continuous) },
+            operation: operation
+        )
+    }
+
+    static func run<Value: Sendable>(
+        timeout: Duration,
+        timeoutError: @escaping @Sendable () -> any Error,
+        sleepUntil: @escaping @Sendable (ContinuousClock.Instant) async throws -> Void,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
         try Task.checkCancellation()
         let gate = AsyncDeadlineGate<Value>()
         let deadline = ContinuousClock.now + timeout
@@ -35,7 +49,7 @@ public enum AsyncDeadline {
 
         let timer = Task {
             do {
-                try await Task.sleep(until: deadline, clock: .continuous)
+                try await sleepUntil(deadline)
                 // 先锁定超时结果再取消 work，防止 work 因取消抛出的 CancellationError 抢先覆盖 timeoutError。
                 await gate.resolve(.failure(timeoutError()))
                 work.cancel()

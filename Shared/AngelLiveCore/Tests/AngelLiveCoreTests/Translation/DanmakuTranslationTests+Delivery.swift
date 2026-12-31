@@ -74,7 +74,7 @@ extension DanmakuTranslationTests {
     }
 
     @Test @MainActor
-    func timeoutPreservesArrivalOrderAndRetiredRateLimitFailureDoesNotSuppressNewWork() async {
+    func timeoutPreservesArrivalOrderAndRetiredRateLimitFailureDoesNotSuppressNewWork() async throws {
         let fixture = DanmakuSettingsFixture()
         fixture.settings.isDanmakuEnabled = true
         let provider = DanmakuControlledProvider(
@@ -84,9 +84,17 @@ extension DanmakuTranslationTests {
                 "Third message": .value("第三条译文")
             ]
         )
+        let timers = AsyncStream.makeStream(of: AsyncStream<Void>.Continuation.self)
         let broker = DanmakuTranslationBroker(
             nativeMaximumConcurrent: 2,
-            cloudMinimumRequestInterval: .zero
+            cloudMinimumRequestInterval: .zero,
+            timeoutSleep: { duration in
+                #expect(duration > .zero && duration <= .milliseconds(40))
+                let timer = AsyncStream.makeStream(of: Void.self)
+                timers.continuation.yield(timer.continuation)
+                for await _ in timer.stream {}
+                try Task.checkCancellation()
+            }
         )
         let pipeline = makePipeline(
             fixture: fixture,
@@ -99,15 +107,20 @@ extension DanmakuTranslationTests {
         let first = message("First message")
         let second = message("Second message")
         pipeline.enqueue(first, onNativeTranslationFailure: { failures.append($0) }) { log.messages.append($0) }
+        var timerIterator = timers.stream.makeAsyncIterator()
+        let firstTimer = try #require(await timerIterator.next())
         pipeline.enqueue(second) { log.messages.append($0) }
 
         await provider.waitForCallCount(2)
+        await pipeline.waitForLatestTranslationForTesting()
+        #expect(log.messages.isEmpty)
+        firstTimer.finish()
         await waitForDeliveryCount(2, in: log)
         #expect(log.messages == [first, message("第二条译文")])
         #expect(failures.isEmpty)
 
         await provider.resume("First message", throwing: RoomTranslationError.rateLimited)
-        try? await Task.sleep(for: .milliseconds(10))
+        await broker.waitForCurrentProvidersForTesting()
         let third = await deliveredMessage(from: pipeline, message: message("Third message"))
         #expect(third.text == "第三条译文")
         #expect(await provider.callCount == 3)
@@ -125,13 +138,15 @@ extension DanmakuTranslationTests {
                 "Three message": .hold
             ]
         )
+        let broker = DanmakuTranslationBroker(
+            nativeMaximumConcurrent: 2,
+            cloudMinimumRequestInterval: .zero,
+            timeoutSleep: DanmakuSuspendedTimeoutGate().sleep
+        )
         let pipeline = makePipeline(
             fixture: fixture,
             provider: provider,
-            broker: DanmakuTranslationBroker(
-                nativeMaximumConcurrent: 2,
-                cloudMinimumRequestInterval: .zero
-            ),
+            broker: broker,
             maximumPending: 2,
             messageTimeout: .seconds(1)
         )
@@ -145,7 +160,7 @@ extension DanmakuTranslationTests {
         #expect(log.messages == [first])
         pipeline.reset()
         await provider.resumeAll(returning: "late")
-        try? await Task.sleep(for: .milliseconds(20))
+        await broker.waitForCurrentProvidersForTesting()
         #expect(log.messages == [first])
     }
 
@@ -156,13 +171,15 @@ extension DanmakuTranslationTests {
         let provider = DanmakuControlledProvider(
             behaviors: ["Delayed message": .hold, "Reset message": .hold]
         )
+        let broker = DanmakuTranslationBroker(
+            nativeMaximumConcurrent: 2,
+            cloudMinimumRequestInterval: .zero,
+            timeoutSleep: DanmakuSuspendedTimeoutGate().sleep
+        )
         let pipeline = makePipeline(
             fixture: fixture,
             provider: provider,
-            broker: DanmakuTranslationBroker(
-                nativeMaximumConcurrent: 2,
-                cloudMinimumRequestInterval: .zero
-            ),
+            broker: broker,
             messageTimeout: .seconds(1)
         )
         let log = DanmakuDeliveryLog()
@@ -182,7 +199,7 @@ extension DanmakuTranslationTests {
         await provider.waitForCallCount(2)
         pipeline.reset()
         await provider.resume("Reset message", throwing: RoomTranslationError.languageResourcesRequired)
-        try? await Task.sleep(for: .milliseconds(20))
+        await broker.waitForCurrentProvidersForTesting()
         #expect(log.messages == [delayed])
         #expect(failures.isEmpty)
     }
@@ -192,10 +209,14 @@ extension DanmakuTranslationTests {
         let fixture = DanmakuSettingsFixture()
         fixture.settings.isDanmakuEnabled = true
         let provider = DanmakuControlledProvider(behaviors: ["Pending message": .hold])
+        let broker = DanmakuTranslationBroker(
+            cloudMinimumRequestInterval: .zero,
+            timeoutSleep: DanmakuSuspendedTimeoutGate().sleep
+        )
         let pipeline = makePipeline(
             fixture: fixture,
             provider: provider,
-            broker: DanmakuTranslationBroker(cloudMinimumRequestInterval: .zero)
+            broker: broker
         )
         let log = DanmakuDeliveryLog()
         let pending = message("Pending message")
@@ -208,7 +229,7 @@ extension DanmakuTranslationTests {
         #expect(log.messages == [pending, disabled])
 
         await provider.resume("Pending message", returning: "late")
-        try? await Task.sleep(for: .milliseconds(10))
+        await broker.waitForCurrentProvidersForTesting()
         #expect(log.messages == [pending, disabled])
     }
 
@@ -223,9 +244,12 @@ extension DanmakuTranslationTests {
         )
         fixture.settings.engine = .llm
         let provider = DanmakuControlledProvider(behaviors: ["Shared message": .hold])
+        let instant = ContinuousClock.now
         let broker = DanmakuTranslationBroker(
             cloudMaximumConcurrent: 2,
-            cloudMinimumRequestInterval: .seconds(1)
+            cloudMinimumRequestInterval: .seconds(1),
+            now: { instant },
+            timeoutSleep: DanmakuSuspendedTimeoutGate().sleep
         )
         let pipeline = makePipeline(fixture: fixture, provider: provider, broker: broker)
         let log = DanmakuDeliveryLog()
@@ -253,7 +277,8 @@ extension DanmakuTranslationTests {
             provider: concurrencyProvider,
             broker: DanmakuTranslationBroker(
                 cloudMaximumConcurrent: 2,
-                cloudMinimumRequestInterval: .zero
+                cloudMinimumRequestInterval: .zero,
+                timeoutSleep: DanmakuSuspendedTimeoutGate().sleep
             )
         )
         let concurrencyLog = DanmakuDeliveryLog()
@@ -261,7 +286,7 @@ extension DanmakuTranslationTests {
         concurrencyPipeline.enqueue(message("Bravo message")) { concurrencyLog.messages.append($0) }
         await concurrencyProvider.waitForCallCount(2)
         concurrencyPipeline.enqueue(message("Charlie message")) { concurrencyLog.messages.append($0) }
-        try? await Task.sleep(for: .milliseconds(10))
+        await concurrencyPipeline.waitForLatestTranslationForTesting()
         #expect(await concurrencyProvider.callCount == 2)
         await concurrencyProvider.resume("Alpha message", returning: "A译文")
         await concurrencyProvider.resume("Bravo message", returning: "B译文")

@@ -75,7 +75,8 @@ extension FavoriteRefreshSessionTests {
         let harness = FavoriteSessionOperationHarness([
             "r1": [.gatedSuccess("1")]
         ])
-        let session = makeSession(harness: harness, foregroundBudget: .seconds(2))
+        let timing = GatedForegroundTiming()
+        let session = makeSession(harness: harness, timing: timing, foregroundBudget: .seconds(2))
         let fixture = try FavoriteModelFixture()
         defer { fixture.cleanUp() }
         let model = fixture.makeModel(refreshSession: session)
@@ -87,15 +88,18 @@ extension FavoriteRefreshSessionTests {
         }
         await harness.waitUntilStarted(1)
         let generationID = model.currentFavoriteGenerationID
-        let second = Task {
+        let (entered, signal) = AsyncStream.makeStream(of: Void.self)
+        let second = Task { @MainActor in
+            signal.finish()
             await model.refreshStatesAndApply(members: [room], trigger: .automatic)
         }
 
-        try await Task.sleep(for: .milliseconds(30))
+        for await _ in entered {}
         #expect(await harness.callCount("r1") == 1)
         #expect(model.currentFavoriteGenerationID == generationID)
 
         await harness.release("r1")
+        await timing.releaseSleep()
         await first.value
         await second.value
         #expect(await harness.callCount("r1") == 1)

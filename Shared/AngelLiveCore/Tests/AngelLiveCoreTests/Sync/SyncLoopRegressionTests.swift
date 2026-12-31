@@ -267,19 +267,21 @@ struct SyncLoopRegressionTests {
 
     // MARK: - Item 2: PlaylistSyncService launch double-sync & empty save
 
-    @Test("PlaylistSyncService coalesces foreground active notification during launch and skips empty cloud write")
+    @Test("PlaylistSyncService coalesces foreground active notification during launch and skips empty cloud write",
+          .timeLimit(.minutes(1)))
     func playlistSyncCoalescesForegroundAndSkipsEmptyWrite() async {
         let store = PlaylistInstanceStore(persistence: PlaylistInstanceMemoryPersistence())
         let cloud = CountingPlaylistCloud()
         let center = NotificationCenter()
         let clock = MutableTestClock(Date(timeIntervalSince1970: 1_750_000_000))
+        var readings = clock.samples.stream.makeAsyncIterator()
 
         let service = PlaylistSyncService(
             store: store,
             cloud: cloud,
             isEnabled: { true },
             notificationCenter: center,
-            now: { clock.now },
+            now: clock.sample,
             foregroundCooldown: 30
         )
 
@@ -290,16 +292,16 @@ struct SyncLoopRegressionTests {
 
         // iOS posts UIApplicationDidBecomeActiveNotification right after launch while start's sync is in flight.
         center.post(name: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil)
-        try? await Task.sleep(for: .milliseconds(30))
         await gate.release()
-        try? await Task.sleep(for: .milliseconds(60))
+        // A successful sync records its completion before the next foreground cooldown check.
+        #expect(await readings.next() == clock.now)
 
         #expect(await cloud.fetches == 1)
         #expect(await cloud.saves == 0)
 
         // Another foreground activation within cooldown should not hit CloudKit again.
         center.post(name: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil)
-        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await readings.next() == clock.now)
         #expect(await cloud.fetches == 1)
 
         // After cooldown elapses, foreground activation fetches once.
@@ -314,7 +316,8 @@ struct SyncLoopRegressionTests {
 
     // MARK: - Item 2: PlatformAppearanceSyncService foreground coalescing
 
-    @Test("PlatformAppearanceSyncService coalesces foreground active notification during launch and within cooldown")
+    @Test("PlatformAppearanceSyncService coalesces foreground active notification during launch and within cooldown",
+          .timeLimit(.minutes(1)))
     func appearanceSyncCoalescesForeground() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("appearance-fg-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -324,6 +327,7 @@ struct SyncLoopRegressionTests {
         let cloud = CountingAppearanceCloud()
         let center = NotificationCenter()
         let clock = MutableTestClock(Date(timeIntervalSince1970: 1_750_000_000))
+        var readings = clock.samples.stream.makeAsyncIterator()
 
         let service = PlatformAppearanceSyncService(
             store: store,
@@ -332,7 +336,7 @@ struct SyncLoopRegressionTests {
             syncAvailable: false,
             isEnabled: { true },
             notificationCenter: center,
-            now: { clock.now },
+            now: clock.sample,
             foregroundCooldown: 30
         )
 
@@ -343,16 +347,15 @@ struct SyncLoopRegressionTests {
         await gate.waitUntilEntered()
 
         center.post(name: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil)
-        try? await Task.sleep(for: .milliseconds(30))
         await gate.release()
         await enableTask.value
-        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await readings.next() == clock.now)
 
         #expect(await cloud.fetches == 1)
 
         // Immediate foreground return within cooldown does not re-fetch.
         center.post(name: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil)
-        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await readings.next() == clock.now)
         #expect(await cloud.fetches == 1)
 
         // Explicit manual sync still runs immediately.
@@ -467,8 +470,14 @@ struct SyncLoopRegressionTests {
 
 private final class MutableTestClock: Sendable {
     private let state: OSAllocatedUnfairLock<Date>
+    let samples = AsyncStream.makeStream(of: Date.self)
     init(_ initial: Date) { state = OSAllocatedUnfairLock(initialState: initial) }
     var now: Date { state.withLock { $0 } }
+    func sample() -> Date {
+        let value = now
+        samples.continuation.yield(value)
+        return value
+    }
     func advance(by seconds: TimeInterval) { state.withLock { $0 = $0.addingTimeInterval(seconds) } }
 }
 

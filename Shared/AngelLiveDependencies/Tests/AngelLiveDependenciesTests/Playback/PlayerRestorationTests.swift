@@ -306,8 +306,10 @@ struct PlayerRestorationTests {
         var confirmed: [Bool] = []
         var ready: [UUID] = []
         var failure: Error?
+        var furthestPlayableTime: TimeInterval = 0
         coordinator.onFinish = { _, error in failure = error }
         coordinator.onStateChanged = { layer, state in
+            furthestPlayableTime = max(furthestPlayableTime, layer.player.playableTime)
             controller.synchronize(layer: layer, state: state)
             controller.restoreIfPossible(matchesPlayback: { $0 == id }, finishRestoration: { restoredID, position, duration, succeeded, resume in
                 #expect(restoredID == id && duration > target && resume == wantsPlayback)
@@ -326,9 +328,15 @@ struct PlayerRestorationTests {
                 if media == .transportStreamAfterLastVideoFrame {
                     #expect(duration == 2 && layer.player.nominalFrameRate == 12)
                     #expect(target > duration - 1.0 / 12.0)
-                    #expect(layer.player.playableTime >= duration)
-                    // No picture has a presentation timestamp at or beyond this bookmark.
-                    #expect(layer.player.loadState == .playable || layer.state == .playedToTheEnd)
+                    // The last picture precedes the bookmark. EOF can stop capacity
+                    // sampling after the seek resets playableTime to the bookmark.
+                    if layer.state == .playedToTheEnd {
+                        #expect(max(furthestPlayableTime, layer.player.playableTime) >= duration)
+                        #expect(layer.player.playableTime >= target)
+                    } else {
+                        #expect(layer.player.playableTime >= duration)
+                        #expect(layer.player.loadState == .playable)
+                    }
                 } else if media == .hls || media == .pausedHLSWithPacketCache {
                     #expect((layer.player.view as? MetalPlayView)?.pixelBuffer != nil)
                 }
@@ -336,7 +344,7 @@ struct PlayerRestorationTests {
             }, hasFinished: { false }, onReady: { ready.append($0) })
         }
         controller.attach(coordinator, playbackID: id, url: url, resumePosition: target, desiredPlayback: wantsPlayback)
-        try await waitUntil { !ready.isEmpty || confirmed == [false] || failure != nil }
+        try await waitUntil("Seek confirmation") { !ready.isEmpty || confirmed == [false] || failure != nil }
         try #require(failure == nil)
         if media == .rejectedHLSTail {
             #expect(confirmed == [false])
@@ -351,7 +359,7 @@ struct PlayerRestorationTests {
             #expect(controller.timeSample(for: id)?.current == layer.player.currentPlaybackTime)
             controller.play()
         }
-        try await waitUntil {
+        try await waitUntil("Playback progress after seek") {
             guard let sample = controller.timeSample(for: id) else { return false }
             return layer.player.isPlaying && sample.current > target + 0.08
         }
@@ -574,12 +582,17 @@ struct PlayerRestorationTests {
         return (model, key, try #require(episodes.first))
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+    private func waitUntil(
+        _ phase: String = "Pending restoration",
+        sourceLocation: SourceLocation = #_sourceLocation,
+        _ condition: @MainActor () -> Bool
+    ) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !condition() && ContinuousClock.now < deadline {
+        while ContinuousClock.now < deadline {
+            if condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        try #require(condition(), "The pending restoration never settled")
+        try #require(condition(), "\(phase) did not settle", sourceLocation: sourceLocation)
     }
 
     @MainActor private struct Surface {

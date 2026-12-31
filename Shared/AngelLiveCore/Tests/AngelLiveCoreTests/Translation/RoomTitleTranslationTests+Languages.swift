@@ -162,11 +162,12 @@ extension RoomTitleTranslationTests {
         )
         let pairs = service.nativeLanguagePairs
         let task = Task { @MainActor in await service.refreshNativeLanguageStatuses() }
-        await provider.waitUntilCalled()
+        await provider.firstCall.waitUntilEntered()
         task.cancel()
-        provider.resume()
+        await provider.firstCall.release()
         await task.value
 
+        #expect(provider.callCount == 1)
         #expect(pairs.allSatisfy { service.nativeLanguageStatus(for: $0) == .checking })
     }
 
@@ -182,13 +183,13 @@ extension RoomTitleTranslationTests {
         )
         let pairs = service.nativeLanguagePairs
         let task = Task { @MainActor in await service.refreshNativeLanguageStatuses() }
-        await provider.waitUntilCalled()
+        await provider.firstCall.waitUntilEntered()
 
         fixture.settings.isEnabled.toggle()
-        provider.resume()
-        await provider.resumeEachSubsequentCall(until: pairs.count)
+        await provider.firstCall.release()
         await task.value
 
+        #expect(provider.callCount == pairs.count)
         #expect(pairs.allSatisfy { service.nativeLanguageStatus(for: $0) == .installed })
     }
 
@@ -257,7 +258,7 @@ private final class SuspendingNativeLanguageProvider:
     RoomTranslationProvider,
     RoomTranslationLanguagePreparing
 {
-    private var continuation: CheckedContinuation<Void, Never>?
+    let firstCall = AsyncTestGate()
     private(set) var callCount = 0
 
     func translate(_ request: RoomTranslationRequest) async throws -> String {
@@ -270,37 +271,7 @@ private final class SuspendingNativeLanguageProvider:
         for pair: NativeTranslationLanguagePair
     ) async -> NativeTranslationLanguageStatus {
         callCount += 1
-        await withCheckedContinuation { continuation = $0 }
+        if callCount == 1 { await firstCall.wait() }
         return .installed
-    }
-
-    func waitUntilCalled() async {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        while callCount == 0, clock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        #expect(callCount == 1)
-    }
-
-    func resume() {
-        continuation?.resume()
-        continuation = nil
-    }
-
-    func resumeEachSubsequentCall(until expected: Int) async {
-        while callCount < expected {
-            await waitForCallCount(callCount + 1)
-            resume()
-        }
-    }
-
-    private func waitForCallCount(_ expected: Int) async {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        while callCount < expected, clock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        #expect(callCount >= expected)
     }
 }

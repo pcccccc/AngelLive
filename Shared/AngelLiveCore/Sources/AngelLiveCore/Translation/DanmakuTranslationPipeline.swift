@@ -33,7 +33,7 @@ actor DanmakuTranslationBroker {
     private let cloudMaximumConcurrent: Int
     private let cloudMinimumRequestInterval: Duration
     private let timeoutSleep: @Sendable (Duration) async throws -> Void
-    private let clock = ContinuousClock()
+    private let now: @Sendable () -> ContinuousClock.Instant
     private var cache: [RoomTranslationCacheKey: String] = [:]
     private var cacheOrder: [RoomTranslationCacheKey] = []
     private var flights: [RoomTranslationCacheKey: Flight] = [:]
@@ -46,6 +46,7 @@ actor DanmakuTranslationBroker {
         nativeMaximumConcurrent: Int = 64,
         cloudMaximumConcurrent: Int = 2,
         cloudMinimumRequestInterval: Duration = .seconds(1),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         timeoutSleep: @escaping @Sendable (Duration) async throws -> Void = {
             try await Task.sleep(for: $0)
         }
@@ -54,7 +55,13 @@ actor DanmakuTranslationBroker {
         self.nativeMaximumConcurrent = max(1, nativeMaximumConcurrent)
         self.cloudMaximumConcurrent = max(1, cloudMaximumConcurrent)
         self.cloudMinimumRequestInterval = cloudMinimumRequestInterval
+        self.now = now
         self.timeoutSleep = timeoutSleep
+    }
+
+    func waitForCurrentProvidersForTesting() async {
+        let tasks = flights.values.compactMap(\.task)
+        for task in tasks { await task.value }
     }
 
     func translate(
@@ -133,8 +140,8 @@ actor DanmakuTranslationBroker {
             return
         }
 
-        let now = clock.now
         if key.engine == .llm {
+            let now = now()
             if let lastCloudProviderStart,
                lastCloudProviderStart.duration(to: now) < cloudMinimumRequestInterval {
                 continuation.resume(throwing: RoomTranslationError.rateLimited)
@@ -523,6 +530,13 @@ public final class DanmakuTranslationPipeline {
             }
         }
         pending[sequence]?.task = planningTail
+    }
+
+    // A later result can be ready but queued behind an earlier, deliberately held message.
+    func waitForLatestTranslationForTesting() async {
+        guard let sequence = order.last else { return }
+        await planningTail?.value
+        await pending[sequence]?.task?.value
     }
 
     public func reset() {

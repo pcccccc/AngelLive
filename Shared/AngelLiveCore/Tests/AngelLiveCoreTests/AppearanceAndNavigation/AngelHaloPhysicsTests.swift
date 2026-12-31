@@ -1,5 +1,5 @@
 import Foundation
-import SharedAssets
+@testable import SharedAssets
 import Testing
 
 @Suite("Angel Halo v5 fluid polish physics, curves, and pacing")
@@ -672,55 +672,51 @@ struct AngelHaloPhysicsTests {
         #expect(coordinator.isDragging(for: bannerID))
         #expect(!coordinator.isDragging(for: verticalID))
 
-        // Success pacing waits minimumHoverDuration + successCollapseDelay.
+        // Advance virtual time only when the operation runs or pacing requests a wait.
+        func checkPacing(
+            _ outcome: AngelHaloRefreshOutcome, operationDuration: Duration = .zero,
+            expectedHover: Duration, expectedCollapse: Duration
+        ) async {
+            let start = ContinuousClock.now
+            var now = start
+            var waits: [Duration] = []
+            var completions: [AngelHaloRefreshOutcome] = []
+            await AngelHaloRefreshPacing.run(
+                scrollViewIDProvider: { verticalID },
+                minimumHoverDuration: .milliseconds(90),
+                successCollapseDelay: .milliseconds(70),
+                failureCollapseDelay: .milliseconds(30),
+                now: { now },
+                sleep: { step in
+                    waits.append(step)
+                    now += step
+                },
+                onWillComplete: { result in
+                    completions.append(result)
+                    #expect(start.duration(to: now) == operationDuration + expectedHover)
+                },
+                operation: {
+                    now += operationDuration
+                    return outcome
+                }
+            )
+            #expect(completions == [outcome])
+            #expect(waits.reduce(.zero, +) == expectedHover + expectedCollapse)
+            if expectedHover == .zero && expectedCollapse == .zero {
+                #expect(waits.isEmpty)
+            }
+        }
+
         coordinator.updateExposure(for: verticalID, exposedSlot: 60, isActiveOnScreen: true)
-        let clock = ContinuousClock()
-        let start = clock.now
-        var observedOutcomes: [AngelHaloRefreshOutcome] = []
+        await checkPacing(.success, expectedHover: .milliseconds(90), expectedCollapse: .milliseconds(70))
+        await checkPacing(.failure, operationDuration: .milliseconds(30),
+                          expectedHover: .milliseconds(60), expectedCollapse: .milliseconds(30))
+        await checkPacing(.success, operationDuration: .milliseconds(120),
+                          expectedHover: .zero, expectedCollapse: .milliseconds(70))
 
-        await AngelHaloRefreshPacing.run(
-            scrollViewIDProvider: { verticalID },
-            minimumHoverDuration: .milliseconds(90),
-            successCollapseDelay: .milliseconds(70),
-            failureCollapseDelay: .milliseconds(30),
-            onWillComplete: { outcome in
-                observedOutcomes.append(outcome)
-            },
-            operation: { .success }
-        )
-        let successElapsed = start.duration(to: clock.now)
-        #expect(observedOutcomes == [.success])
-        #expect(successElapsed >= .milliseconds(140))
-
-        // Failure pacing propagates .failure and uses shorter failureCollapseDelay.
-        let failStart = clock.now
-        await AngelHaloRefreshPacing.run(
-            scrollViewIDProvider: { verticalID },
-            minimumHoverDuration: .milliseconds(60),
-            successCollapseDelay: .milliseconds(200),
-            failureCollapseDelay: .milliseconds(30),
-            onWillComplete: { outcome in
-                observedOutcomes.append(outcome)
-            },
-            operation: { .failure }
-        )
-        let failElapsed = failStart.duration(to: clock.now)
-        #expect(observedOutcomes == [.success, .failure])
-        #expect(failElapsed < .milliseconds(180))
-
-        // Scrolled away (< 14pt): completes silently with zero hover/collapse wait!
         coordinator.updateExposure(for: verticalID, exposedSlot: 4, isActiveOnScreen: true)
-        let silentStart = clock.now
-        await AngelHaloRefreshPacing.run(
-            scrollViewIDProvider: { verticalID },
-            minimumHoverDuration: .milliseconds(500),
-            successCollapseDelay: .milliseconds(480),
-            onWillComplete: { outcome in
-                observedOutcomes.append(outcome)
-            },
-            operation: { .success }
-        )
-        let silentElapsed = silentStart.duration(to: clock.now)
-        #expect(silentElapsed < .milliseconds(120))
+        await checkPacing(.success, expectedHover: .zero, expectedCollapse: .zero)
+        coordinator.updateExposure(for: verticalID, exposedSlot: 60, isActiveOnScreen: false)
+        await checkPacing(.failure, expectedHover: .zero, expectedCollapse: .zero)
     }
 }
