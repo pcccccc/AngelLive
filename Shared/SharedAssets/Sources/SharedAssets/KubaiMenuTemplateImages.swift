@@ -113,3 +113,29 @@ public extension Label where Title == Text, Icon == Image {
         self.init { Text(title) } icon: { image }
     }
 }
+
+/// 在固定正方形画布内绕两段圆弧的公共圆心旋转。离开前台、停止刷新或减少动态效果时暂停时钟。
+public struct KubaiRefreshIcon: View {
+    private let active: Bool
+    @Environment(\.displayScale) private var scale
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(active: Bool) { self.active = active }
+
+    public var body: some View {
+        let rotate = active && !reduceMotion && phase == .active
+        let template = KubaiMenuTemplateImages.shared.refreshToolbarImage(displayScale: scale)
+        #if os(tvOS)
+        let side: CGFloat = 30
+        #else
+        let side: CGFloat = 18
+        #endif
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !rotate)) { tick in
+            let turn = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+            template.resizable().frame(width: side, height: side)
+                .rotationEffect(.degrees(rotate ? 360 * turn : 0), anchor: .center)
+        }
+        .frame(width: side, height: side)
+    }
+}

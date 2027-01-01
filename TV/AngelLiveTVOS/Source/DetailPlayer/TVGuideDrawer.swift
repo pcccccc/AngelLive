@@ -42,8 +42,9 @@ struct TVGuideDrawer: View {
         case .unconfigured, .empty: return .action
         case .loading: return .close
         case .ready:
-            if let current = model.programmes.first(where: { $0.progress(at: model.now) != nil }) {
-                return .programme(current.id)
+            let layout = PlaylistGuideLayout(programmes: model.programmes, day: model.day, now: model.now)
+            if let current = layout.current {
+                return .programme(current)
             }
             return .day(model.day)
         }

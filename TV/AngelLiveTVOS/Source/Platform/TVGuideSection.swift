@@ -1,5 +1,6 @@
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 import SwiftUI
 
 struct TVGuideSection: View {
@@ -174,11 +175,14 @@ private struct TVGuideSourceAction: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(TVTypography.cardTitle)
+            Group {
+                if symbol == "arrow.clockwise" {
+                    KubaiRefreshIcon(active: busy)
+                } else {
+                    Image(systemName: symbol).font(TVTypography.cardTitle)
+                }
+            }
                 .frame(width: 56, height: 56)
-                .rotationEffect(.degrees(busy && !reduceMotion ? 360 : 0))
-                .animation(busy && !reduceMotion ? .linear(duration: 1).repeatForever(autoreverses: false) : nil,
-                           value: busy)
                 .foregroundStyle(focused ? TVSurface.focusForeground : .white)
                 .background(focused ? .white : TVSurface.cardFill, in: .rect(cornerRadius: 18, style: .continuous))
                 .scaleEffect(focused && !reduceMotion ? 1.03 : 1)

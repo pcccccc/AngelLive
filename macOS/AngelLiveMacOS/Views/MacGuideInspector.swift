@@ -1,5 +1,6 @@
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 import SwiftUI
 
 struct MacPlayerGuideInspector: View {
@@ -231,15 +232,17 @@ struct MacGuideIcon: View {
     var busy = false
     let action: () -> Void
     @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+            Group {
+                if symbol == "arrow.clockwise" {
+                    KubaiRefreshIcon(active: busy)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+                }
+            }
                 .frame(width: 24, height: 24)
-                .rotationEffect(.degrees(busy && !reduceMotion ? 360 : 0))
-                .animation(busy && !reduceMotion ? .linear(duration: 1).repeatForever(autoreverses: false) : nil,
-                           value: busy)
                 .background(Color.primary.opacity(hovered ? 0.08 : 0), in: .rect(cornerRadius: 6, style: .continuous))
                 .contentShape(.rect)
         }

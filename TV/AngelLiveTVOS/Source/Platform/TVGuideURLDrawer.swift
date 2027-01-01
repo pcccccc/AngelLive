@@ -32,7 +32,7 @@ struct TVGuideURLDrawer: View {
                 if let error = draft.error {
                     Text(error).font(TVTypography.cardMeta).foregroundStyle(Color.guideRGB(0xFF958B))
                 }
-                TVGuideAction(draft.editor == "" ? "添加" : "完成", symbol: "checkmark", primary: true) {
+                TVGuideAction(draft.editor == "" ? "添加" : "完成", symbol: "checkmark") {
                     draft.applyAddress()
                     if draft.editor == nil { close() } else { field = .input }
                 }
