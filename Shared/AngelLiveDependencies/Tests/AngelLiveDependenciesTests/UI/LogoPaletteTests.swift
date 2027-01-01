@@ -27,7 +27,7 @@ struct LogoPaletteTests {
         }
         if let foreground {
             canvas.setFillColor(foreground)
-            canvas.fill(rect.insetBy(dx: rect.width / 4, dy: rect.height / 4))
+            canvas.fillEllipse(in: rect.insetBy(dx: rect.width / 4, dy: rect.height / 4))
         }
         return try #require(canvas.makeImage())
     }
@@ -49,6 +49,10 @@ struct LogoPaletteTests {
         for dark in [false, true] {
             for high in [false, true] {
                 let color = try #require(palette.backdrop(dark: dark, increasedContrast: high).color)
+                let pair = light ? (high ? [0x1E222B, 0x14171E] : [0x272B36, 0x1C2029])
+                                 : (high ? [0xF7F8FA, 0xE4E8EF] : [0xF2F4F8, 0xD8DDE6])
+                #expect(color == LogoColor(rgb: pair[dark ? 1 : 0]))
+                #expect(palette.isAchromatic && palette.edgeOpacity < 0.85)
                 #expect((color.luminance < 0.5) == light)
                 #expect(foreground.contrast(with: color) >= (high ? 7 : 4.5))
             }
@@ -72,10 +76,94 @@ struct LogoPaletteTests {
                     Issue.record("Opaque mark requires a neutral backdrop")
                     continue
                 }
-                #expect(color.red == color.green && color.luminance > 0.65)
+                #expect(color == LogoColor(rgb: dark ? 0x20242E : 0xFFFFFF))
+                #expect(white.edgeOpacity == 1 && white.edgeDeviation < 0.001)
+                #expect(white.backdrop(dark: dark, increasedContrast: high).surfaceLuminance == color.luminance)
                 let backdrop = try #require(colorful.backdrop(dark: dark, increasedContrast: high).color)
-                #expect(foreground.contrast(with: backdrop) >= 4.5)
+                #expect(!colorful.isAchromatic && colorful.chromaFraction > 0.8)
+                if high { #expect(backdrop == LogoColor(rgb: dark ? 0xE4E8EF : 0xF7F8FA)) }
+                else {
+                    #expect(abs(backdrop.hsv.brightness - (dark ? 0.85 : 0.96)) < 0.001)
+                    #expect(abs(backdrop.hsv.saturation - (dark ? 0.08 : 0.06)) < 0.001)
+                }
             }
+        }
+    }
+
+    @Test func matteWithTransparentPaddingAndTrimThreshold() throws {
+        let canvas = try #require(CGContext(data: nil, width: 201, height: 100, bitsPerComponent: 8, bytesPerRow: 804,
+                                            space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.setFillColor(gray: 1, alpha: 0.03)
+        canvas.fill(CGRect(x: 0, y: 0, width: 201, height: 100))
+        canvas.setFillColor(gray: 1, alpha: 1)
+        canvas.fill(CGRect(x: 36, y: 12, width: 120, height: 30))
+        canvas.setFillColor(gray: 0, alpha: 1)
+        canvas.fill(CGRect(x: 72, y: 20, width: 20, height: 10))
+        let mark = try PlaylistArtwork(image: #require(canvas.makeImage()))
+        #expect(mark.trimmed?.width == 120 && mark.trimmed?.height == 30)
+        #expect(mark.palette.trimmedAspectRatio == 4)
+        #expect(mark.palette.hasWhiteBackground && mark.palette.edgeOpacity == 1)
+        let cropped = try #require(mark.trimmed)
+        #expect(LogoPalette.sample(cropped).hasWhiteBackground)
+        canvas.setFillColor(gray: 1, alpha: 0.05)
+        canvas.fill(CGRect(x: 0, y: 80, width: 1, height: 1))
+        let mark2 = try PlaylistArtwork(image: #require(canvas.makeImage()))
+        #expect(mark2.trimmed?.width == 156 && mark2.trimmed?.height == 69)
+    }
+
+    @Test func midToneAndLuminousInk() throws {
+        for light in [false, true] {
+            let ink = CGColor(red: light ? 1 : 0.05, green: light ? 0.95 : 0.75, blue: 0.14, alpha: 1)
+            let p = try LogoPalette.sample(image(width: 350, height: 80, foreground: ink))
+            #expect(!p.isAchromatic && !p.hasWhiteBackground && p.trimmedAspectRatio > 2.60)
+            #expect((p.foregroundLuminance > 0.68) == light)
+            for dark in [false, true] {
+                for high in [false, true] {
+                    let value = try #require(p.backdrop(dark: dark, increasedContrast: high).color)
+                    let expected = light ? (dark ? 0.18 : 0.24) - (high ? 0.05 : 0)
+                                         : (dark ? (high ? 0.13 : 0.18) : (high ? 0.97 : 0.95))
+                    #expect(abs(value.hsv.brightness - expected) < 0.001)
+                    let dominant = try #require(p.dominant)
+                    #expect(abs(value.hsv.hue - dominant.hsv.hue) < 0.001)
+                    let s = dominant.hsv.saturation
+                    let saturation = light ? min(s * (dark ? 0.30 : 0.42), dark ? 0.24 : 0.36)
+                        : min(s * (dark ? 0.22 : 0.10), dark ? 0.20 : 0.10) * (high ? 0.5 : 1)
+                    #expect(abs(value.hsv.saturation - saturation) < 0.001)
+                }
+            }
+        }
+    }
+
+    @Test func marksAndGeometry() {
+        var indices = Set<Int>()
+        for dark in [false, true] {
+            for high in [false, true] {
+                for (name, text) in [("纪实频道高清 HD", "纪"), ("abcd 4K", "ABCD"), ("sample", "S"), (" ", "?")] {
+                    let mark = PlaylistMonogram(name: name, dark: dark, increasedContrast: high)
+                    #expect(mark.text == text)
+                    #expect(mark.foreground.contrast(with: mark.surface) >= (high ? 5.5 : 4.5))
+                }
+                for n in 0..<40 {
+                    let mark = PlaylistMonogram(name: "频道 \(n)", dark: dark, increasedContrast: high)
+                    indices.insert(mark.index)
+                    #expect(mark.foreground.contrast(with: mark.disc) >= (high ? 5.5 : 4.5))
+                }
+            }
+        }
+        #expect(indices == Set(0..<6))
+        let box = CGSize(width: 160, height: 90)
+        for (aspect, height) in [(1.0, 54.0), (1.35, 50.4), (2.6, 108.8 / 2.6), (4.0, 32.0)] {
+            let frame = PlaylistCoverSize.standard.inkFrame(in: box, aspect: aspect, progress: true)
+            #expect(abs(frame.height - height) < 0.001)
+            #expect(abs(frame.midY - 43) < 0.001)
+        }
+        for (size, values) in zip(PlaylistCoverSize.allCases, [[8.0, 6, 2.5], [6, 5, 2], [7, 5, 2.5],
+                                                               [12, 10, 4], [5, 4, 2], [10, 8, 3.5]]) {
+            let m = size.metrics
+            #expect([m.horizontal, m.bottom, m.height] == values.map { CGFloat($0) })
+            let frame = size.inkFrame(in: box, aspect: 2, progress: true)
+            #expect(abs(frame.midY - (size.televisionSize ? 41 : 43)) < 0.001)
         }
     }
 

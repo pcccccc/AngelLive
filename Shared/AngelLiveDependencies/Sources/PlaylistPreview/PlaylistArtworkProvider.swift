@@ -8,6 +8,14 @@ import UniformTypeIdentifiers
 public struct PlaylistArtwork: Sendable, CacheCostCalculable {
     public let image: CGImage
     public let palette: LogoPalette
+    public let trimmed: CGImage?
+
+    public init(image: CGImage) {
+        self.image = image
+        palette = .sample(image)
+        trimmed = palette.cropped(image)
+    }
+
     public var cacheCost: Int { image.bytesPerRow * image.height }
 }
 
@@ -174,6 +182,6 @@ public actor PlaylistArtworkProvider {
             kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true
         ] as CFDictionary) else { throw Failure.invalidImage }
-        return .init(image: image, palette: .sample(image))
+        return .init(image: image)
     }
 }

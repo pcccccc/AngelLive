@@ -6,6 +6,34 @@ public struct LogoColor: Sendable, Equatable {
     public let green: Double
     public let blue: Double
 
+    public init(rgb: Int) {
+        self.init(red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    init(red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    init(hue: Double, saturation: Double, brightness: Double) {
+        func component(_ offset: Double) -> Double {
+            let k = (hue * 6 + offset).truncatingRemainder(dividingBy: 6)
+            return brightness * (1 - saturation * max(0, min(1, k, 4 - k)))
+        }
+        self.init(red: component(5), green: component(3), blue: component(1))
+    }
+
+    var hsv: (hue: Double, saturation: Double, brightness: Double) {
+        let high = max(red, green, blue), range = high - min(red, green, blue)
+        guard range > 0 else { return (0, 0, high) }
+        let sector: Double
+        if high == red { sector = (green - blue) / range }
+        else if high == green { sector = (blue - red) / range + 2 }
+        else { sector = (red - green) / range + 4 }
+        return ((sector < 0 ? sector + 6 : sector) / 6, range / high, high)
+    }
+
     public var luminance: Double {
         func linear(_ value: Double) -> Double {
             value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
@@ -18,9 +46,9 @@ public struct LogoColor: Sendable, Equatable {
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
-    func tint(_ base: Double, amount: Double) -> Self {
-        let neutral = (1 - amount) * base
-        return Self(red: neutral + amount * red, green: neutral + amount * green, blue: neutral + amount * blue)
+    func mixed(over base: Self, opacity: Double) -> Self {
+        Self(red: red * opacity + base.red * (1 - opacity), green: green * opacity + base.green * (1 - opacity),
+             blue: blue * opacity + base.blue * (1 - opacity))
     }
 }
 
@@ -36,99 +64,157 @@ public struct LogoPalette: Equatable, Sendable {
             case .neutral(let color), .tinted(let color): color
             }
         }
+
+        public var surfaceLuminance: Double? { color?.luminance }
     }
 
-    public let dominant: LogoColor?
-    public let transparentFraction: Double
-    public let hasWhiteBackground: Bool
-    public let contentBounds: CGRect
+    public private(set) var dominant: LogoColor?
+    public private(set) var transparentFraction = 1.0
+    public private(set) var contentBounds: CGRect = .zero
+    public private(set) var trimmedAspectRatio = 0.0
+    public private(set) var edgeOpacity = 0.0
+    public private(set) var edgeDeviation = 0.0
+    public private(set) var matte: LogoColor?
+    public private(set) var foregroundLuminance = 0.0
+    public private(set) var chromaFraction = 0.0
+    public var isAchromatic: Bool { chromaFraction < 0.12 }
+    public var hasWhiteBackground: Bool { (matte?.luminance ?? 0) >= 0.82 }
     public var luminance: Double? { dominant?.luminance }
+    public static let empty = Self()
 
-    public static let empty = Self(dominant: nil, transparentFraction: 1, hasWhiteBackground: false,
-                                   contentBounds: .zero)
-
-    private struct Bin {
-        var weight = 0.0
-        var red = 0.0, green = 0.0, blue = 0.0
-
-        mutating func add(_ r: Int, _ g: Int, _ b: Int, weight w: Double) {
-            weight += w
-            red += Double(r) * w
-            green += Double(g) * w
-            blue += Double(b) * w
-        }
-
-        var color: LogoColor {
-            .init(red: red / weight / 255, green: green / weight / 255, blue: blue / weight / 255)
+    /// 在有界缩略图上取原像素包围盒。仅保存归一化坐标，缓存重解码也沿用同一取样规则。
+    private static func bounds(_ image: CGImage) -> CGRect? {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0, w <= 12_000_000 / h,
+              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let area = CGRect(x: 0, y: 0, width: w, height: h)
+        context.setBlendMode(.copy)
+        context.draw(image, in: area)
+        return withExtendedLifetime(context) {
+            var left = w, right = -1, top = h, bottom = -1
+            for y in 0..<h {
+                for x in 0..<w where data[(y * w + x) * 4 + 3] >= 11 {
+                    left = min(left, x)
+                    right = max(right, x)
+                    top = min(top, y)
+                    bottom = y
+                }
+            }
+            guard right >= left else { return nil }
+            return CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
         }
     }
 
-    /// 采样只用于颜色和边界统计，向宿主返回的图像仍保留原始比例和透明通道。
+    private struct Samples {
+        var count = 0
+        var weight = 0.0
+        var sum = SIMD3<Double>.zero
+        var squares = SIMD3<Double>.zero
+        var light = 0.0
+
+        mutating func append(_ color: LogoColor, weight value: Double) {
+            let vector = SIMD3(color.red, color.green, color.blue)
+            count += 1
+            weight += value
+            sum += vector * value
+            squares += vector * vector * value
+            light += color.luminance * value
+        }
+
+        var mean: LogoColor {
+            let rgb = sum / weight
+            return .init(red: rgb.x, green: rgb.y, blue: rgb.z)
+        }
+
+        var deviation: Double {
+            let rgb = sum / weight
+            return sqrt(max(0, (squares / weight - rgb * rgb).sum() / 3))
+        }
+    }
+
     public static func sample(_ image: CGImage) -> Self {
-        let side = 32
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(data: buffer.baseAddress, width: side, height: side,
-                                          bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+        guard let box = bounds(image), let cropped = image.cropping(to: box),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return .empty }
+        var rgba = [UInt8](repeating: 0, count: 32 * 32 * 4)
+        let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: 32, height: 32,
+                                          bitsPerComponent: 8, bytesPerRow: 128, space: space,
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
                                             CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
             context.interpolationQuality = .medium
-            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: 32, height: 32))
             return true
         }
         guard drawn else { return .empty }
-        var bins: [Int: Bin] = [:]
-        var transparent = 0, whiteBorder = 0, border = 0, opaque = 0
-        var left = side, right = 0, top = side, bottom = 0
-        for offset in 0..<(side * side) {
-            let x = offset % side, y = offset / side
-            let edge = min(x, y, side - 1 - x, side - 1 - y) < 3
-            if edge { border += 1 }
-            let i = offset * 4
-            let alpha = Int(pixels[i + 3])
-            if alpha < 32 { transparent += 1; continue }
-            if alpha > 242 { opaque += 1 }
-            left = min(left, x)
-            right = max(right, x)
-            top = min(top, y)
-            bottom = max(bottom, y)
-            let r = min(255, Int(pixels[i]) * 255 / alpha)
-            let g = min(255, Int(pixels[i + 1]) * 255 / alpha)
-            let b = min(255, Int(pixels[i + 2]) * 255 / alpha)
-            let white = min(r, g, b) > 236
-            if edge && white && alpha > 242 { whiteBorder += 1 }
-            let neutral = white || max(r, g, b) < 20
-            let weight = Double(alpha) / 255 * (neutral ? (edge ? 0.04 : 0.35) : 1)
-            let key = (r >> 5) << 6 | (g >> 5) << 3 | (b >> 5)
-            bins[key, default: Bin()].add(r, g, b, weight: weight)
+        var edge = Samples(), ink = Samples()
+        var hues = [Samples](repeating: Samples(), count: 36)
+        var opaque = 0, chromatic = 0
+        for offset in 0..<1024 {
+            let x = offset % 32, y = offset / 32, i = offset * 4
+            let alpha = Double(rgba[i + 3])
+            guard alpha >= 51 else { continue }
+            let color = LogoColor(red: min(1, Double(rgba[i]) / alpha), green: min(1, Double(rgba[i + 1]) / alpha),
+                                  blue: min(1, Double(rgba[i + 2]) / alpha))
+            if min(x, y, 31 - x, 31 - y) < 2 {
+                if alpha >= 235 { opaque += 1 }
+                edge.append(color, weight: 1)
+            }
+            ink.append(color, weight: alpha)
+            let hsv = color.hsv
+            if hsv.saturation >= 0.22, (0.12...0.88).contains(color.luminance) {
+                hues[Int((hsv.hue * 36).rounded()) % 36].append(color, weight: alpha)
+                chromatic += 1
+            }
         }
-        guard let winner = bins.max(by: { ($0.value.weight, $0.key) < ($1.value.weight, $1.key) }) else { return .empty }
-        let scale = 1.0 / CGFloat(side)
-        return Self(dominant: winner.value.color, transparentFraction: Double(transparent) / Double(side * side),
-                    hasWhiteBackground: whiteBorder * 4 >= border * 3 && opaque * 10 >= side * side * 9,
-                    contentBounds: CGRect(x: CGFloat(left) * scale, y: CGFloat(top) * scale,
-                                          width: CGFloat(right - left + 1) * scale, height: CGFloat(bottom - top + 1) * scale))
+        guard ink.count > 0 else { return .empty }
+        var palette = Self()
+        palette.contentBounds = box.applying(.init(scaleX: 1 / CGFloat(image.width), y: 1 / CGFloat(image.height)))
+        palette.trimmedAspectRatio = box.width / box.height
+        palette.transparentFraction = 1 - Double(ink.count) / 1024 * palette.contentBounds.width * palette.contentBounds.height
+        palette.edgeOpacity = Double(opaque) / 240
+        palette.edgeDeviation = edge.count == 0 ? 0 : edge.deviation
+        if palette.edgeOpacity >= 0.85, palette.edgeDeviation <= 0.06 { palette.matte = edge.mean }
+        palette.foregroundLuminance = ink.light / ink.weight
+        palette.chromaFraction = Double(chromatic) / Double(ink.count)
+        palette.dominant = palette.isAchromatic ? ink.mean : hues.max { $0.weight < $1.weight }?.mean
+        return palette
     }
 
-    public func backdrop(dark: Bool, increasedContrast: Bool, reduceTransparency: Bool = false) -> Backdrop {
+    public func cropped(_ image: CGImage) -> CGImage? {
+        guard !contentBounds.isEmpty else { return nil }
+        let pixels = contentBounds.applying(.init(scaleX: CGFloat(image.width), y: CGFloat(image.height)))
+        return image.cropping(to: CGRect(x: pixels.minX.rounded(), y: pixels.minY.rounded(),
+                                         width: pixels.width.rounded(), height: pixels.height.rounded()))
+    }
+
+    public func backdrop(dark: Bool, increasedContrast high: Bool, reduceTransparency: Bool = false) -> Backdrop {
         guard let dominant else { return .secondary }
-        if hasWhiteBackground {
-            let base = increasedContrast ? 1 : (dark ? 0.88 : 0.965)
-            return .neutral(dominant.tint(base, amount: 0))
+        if let matte, hasWhiteBackground {
+            if dark { return .neutral(.init(rgb: 0x20242E)) }
+            return .neutral(matte.luminance > 0.96 ? .init(rgb: 0xFFFFFF) : matte)
         }
-        let amount = increasedContrast ? 0 : (reduceTransparency ? 0.035 : 0.085)
-        let light = dominant.tint(increasedContrast ? 1 : (dark ? 0.90 : 0.98), amount: amount)
-        let deep = dominant.tint(increasedContrast ? 0 : (dark ? 0.075 : 0.15), amount: amount)
-        let preferred = dark ? deep : light
-        if !increasedContrast && dominant.contrast(with: preferred) >= 4.5 { return .tinted(preferred) }
-        let chooseLight = dominant.contrast(with: light) >= dominant.contrast(with: deep)
-        let chosen = chooseLight ? light : deep
-        if dominant.contrast(with: chosen) < 4.5 {
-            let black = dominant.tint(0, amount: 0)
-            let white = dominant.tint(1, amount: 0)
-            return .neutral(dominant.contrast(with: white) > dominant.contrast(with: black) ? white : black)
+        let hsv = dominant.hsv
+        func neutral(_ lightColor: Int, _ darkColor: Int) -> Backdrop {
+            .neutral(.init(rgb: dark ? darkColor : lightColor))
         }
-        return .tinted(chosen)
+        func tinted(_ s: Double, _ b: Double) -> Backdrop {
+            .tinted(.init(hue: hsv.hue, saturation: s, brightness: b))
+        }
+        if foregroundLuminance > 0.68 {
+            if isAchromatic { return high ? neutral(0x1E222B, 0x14171E) : neutral(0x272B36, 0x1C2029) }
+            let s = dark ? min(hsv.saturation * 0.30, 0.24) : min(hsv.saturation * 0.42, 0.36)
+            return tinted(s, (dark ? 0.18 : 0.24) - (high ? 0.05 : 0))
+        }
+        if foregroundLuminance < 0.26 {
+            if high { return neutral(0xF7F8FA, 0xE4E8EF) }
+            if isAchromatic { return neutral(0xF2F4F8, 0xD8DDE6) }
+            return dark ? tinted(0.08, 0.85) : tinted(0.06, 0.96)
+        }
+        if isAchromatic { return neutral(0xF2F4F8, 0x1D2028) }
+        let s = dark ? max(0.08, min(0.20, hsv.saturation * 0.22)) : max(0.04, min(0.10, hsv.saturation * 0.10))
+        return tinted(s * (high ? 0.5 : 1), dark ? (high ? 0.13 : 0.18) : (high ? 0.97 : 0.95))
     }
 }
