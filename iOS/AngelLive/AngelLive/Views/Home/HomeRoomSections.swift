@@ -236,6 +236,17 @@ private struct HomeRoomCardButton: View {
     let onSelect: (HomeRoomPresentation) -> Void
 
     var body: some View {
+        Group {
+            if item.room.playlistChannel != nil {
+                cardButton
+            } else {
+                cardButton.accessibilityLabel("\(RoomTitleTranslationService.shared.displayTitle(for: item.room.roomTitle))，\(item.room.userName)")
+            }
+        }
+        .accessibilityHint("打开播放页")
+    }
+
+    private var cardButton: some View {
         Button {
             onSelect(item)
         } label: {
@@ -258,8 +269,6 @@ private struct HomeRoomCardButton: View {
         }
         .buttonStyle(HomeCardButtonStyle())
         .liveRoomCardContextMenu(for: item.room)
-        .accessibilityLabel("\(RoomTitleTranslationService.shared.displayTitle(for: item.room.roomTitle))，\(item.room.userName)")
-        .accessibilityHint("打开播放页")
     }
 }
 

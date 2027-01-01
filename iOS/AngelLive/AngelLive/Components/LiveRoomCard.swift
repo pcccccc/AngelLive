@@ -249,9 +249,21 @@ struct LiveRoomCard: View {
 
     @ViewBuilder
     private var cardContent: some View {
-        let content = VStack(alignment: .leading, spacing: LiveRoomCardMetrics.infoSpacing) {
-            cardCover
-            roomInfo
+        let content = Group {
+            if let channel = room.playlistChannel {
+                let resolvedWidth = referenceWidth ?? width ?? 200
+                PlaylistChannelContent(channel: channel, logo: room.roomCover, width: resolvedWidth) { guide, artwork in
+                    PlaylistRoomCard(name: room.roomTitle, group: room.userName, guide: guide, artwork: artwork,
+                                     compact: resolvedWidth < 136, badge: isLive ? "直播中" : nil,
+                                     transitionID: resolvedTransitionSourceID, namespace: namespace)
+                }
+                .id(channel)
+            } else {
+                VStack(alignment: .leading, spacing: LiveRoomCardMetrics.infoSpacing) {
+                    cardCover
+                    roomInfo
+                }
+            }
         }
         if presentation == .home {
             content.frame(width: width, alignment: .topLeading)
