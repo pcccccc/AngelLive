@@ -30,6 +30,8 @@ struct PlaylistGuideDemo: View {
     @State private var showGuide = true
     @State private var data = Fixtures()
     @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Group {
@@ -41,26 +43,34 @@ struct PlaylistGuideDemo: View {
             default: grid
             }
         }
-        .sheet(isPresented: $editing) { DemoEditor(now: data.now) }
+        .sheet(isPresented: $editing) { DemoEditor(now: data.now).playlistEditorPresentation() }
         .preferredColorScheme(appearance)
     }
 
     private var grid: some View {
         NavigationStack {
             GeometryReader { bounds in
-                let columns = scene == "compact" ? 3 : max(2, Int(bounds.size.width / 192))
-                let margin: CGFloat = widthClass == .regular ? 20 : 16
-                let width = (bounds.size.width - 2 * margin - CGFloat(columns - 1) * 12) / CGFloat(columns)
+                let traits = UITraitCollection {
+                    $0.displayScale = displayScale
+                    $0.horizontalSizeClass = UIUserInterfaceSizeClass(widthClass)
+                    $0.preferredContentSizeCategory = UIContentSizeCategory(dynamicTypeSize)
+                }
+                let metrics = LiveRoomGridMetrics(
+                    containerWidth: bounds.size.width, traitCollection: traits,
+                    density: scene == "compact" ? .compact : scene == "comfortable" ? .comfortable : .standard,
+                    isPad: AppConstants.Device.isIPad, usesPosters: false, isPlaylist: true
+                )
+                let item = GridItem(.fixed(metrics.itemWidth), spacing: metrics.gridItemSpacing)
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns),
-                              alignment: .leading, spacing: 20) {
+                    LazyVGrid(columns: Array(repeating: item, count: metrics.columns),
+                              alignment: .leading, spacing: metrics.lineSpacing) {
                         ForEach(data.channels.indices, id: \.self) { index in
                             let item = data.channels[index]
                             PlaylistRoomCard(name: item.name, group: item.group, guide: item.guide, artwork: item.artwork,
-                                             compact: width < 136, badge: "直播中")
+                                             compact: metrics.itemWidth < 136)
                         }
                     }
-                    .padding(.horizontal, margin)
+                    .padding(.horizontal, metrics.horizontalPadding)
                     .padding(.vertical, 12)
                 }
             }
@@ -79,11 +89,9 @@ struct PlaylistGuideDemo: View {
                                 PlaylistSwitcherRow(name: item.name, group: item.group, guide: item.guide,
                                                     artwork: item.artwork, showTime: proxy.size.width >= 320,
                                                     current: selected == index)
-                                    .padding(8)
-                                    .background(Color.primary.opacity(selected == index ? 0.08 : 0),
-                                                in: .rect(cornerRadius: 15, style: .continuous))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected == index ? .isSelected : [])
                         }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 8)
@@ -106,7 +114,7 @@ struct PlaylistGuideDemo: View {
 
     private var landscape: some View {
         ZStack {
-            video
+            video.accessibilityHidden(showGuide)
             if showGuide {
                 PlaylistGuideDrawer(model: model, configure: { editing = true }, close: { showGuide = false })
             } else {
@@ -117,12 +125,13 @@ struct PlaylistGuideDemo: View {
 
     private var player: some View {
         GeometryReader { bounds in
-            let panel = PlaylistGuidePanel(model: model, chat: scene == "chat", configure: { editing = true }) {
+            let width = PlaylistGuideLayout.sidebarWidth
+            let sidebar = widthClass == .regular && bounds.size.width >= width + 320
+            let panel = PlaylistGuidePanel(model: model, chat: scene == "chat", sidebar: sidebar, configure: { editing = true }) {
                 Text(scene == "chat" ? "聊天" : data.channels[0].name)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            let width = min(360, max(340, bounds.size.width * 0.34))
-            if widthClass == .regular && bounds.size.width >= width + 320 {
+            if sidebar {
                 HStack(spacing: 0) { video; panel.frame(width: width) }
             } else {
                 VStack(spacing: 0) {
@@ -159,9 +168,7 @@ private struct DemoEditor: View {
             Form { PlaylistGuideSection(draft: draft, previewOnly: true) }
                 .navigationTitle("播放列表详情")
                 .navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge: .bottom) {
-                    PlaylistSaveButton(enabled: draft.editor == nil) { saved = true }
-                }
+                .playlistEditorColumn(canSave: draft.editor == nil) { saved = true }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 }
@@ -236,8 +243,18 @@ private struct Fixtures {
                 UIColor.white.setFill()
                 context.fill(CGRect(origin: .zero, size: size))
             }
-            let text = ["综合 1", "体育 2", "影 3", "纪实 • 自然 4", "", "6"][index] as NSString
-            let color: UIColor = [.white, .black, .systemBlue, .systemTeal, .clear, .systemOrange][index]
+            if index == 5 {
+                let canvas = context.cgContext
+                canvas.setFillColor(UIColor(red: 0.10, green: 0.67, blue: 0.70, alpha: 1).cgColor)
+                canvas.fillEllipse(in: CGRect(x: 144, y: 24, width: 192, height: 192))
+                canvas.setFillColor(UIColor.white.cgColor)
+                for (x, height) in [(186, 52), (228, 112), (270, 82)] {
+                    canvas.fill(CGRect(x: x, y: 120 - height / 2, width: 24, height: height))
+                }
+                return
+            }
+            let text = ["综合 1", "体育 2", "影 3", "纪实 • 自然 4"][index] as NSString
+            let color: UIColor = [.white, .black, .systemBlue, .systemTeal][index]
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: index == 3 ? 52 : 84, weight: .heavy), .foregroundColor: color
             ]
