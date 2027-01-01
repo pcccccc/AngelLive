@@ -18,7 +18,14 @@ public enum PlaylistCoverSize: Sendable, CaseIterable {
     }
 
     public var progressLift: CGFloat { televisionSize ? 4 : 3 }
-    public var monogramFontSize: CGFloat { switcher ? 20 : 26 }
+    public var monogramFontSize: CGFloat {
+        switch self {
+        case .television: 52
+        case .televisionSwitcher: 40
+        case .switcher: 20
+        default: 26
+        }
+    }
 
     public func inkFrame(in size: CGSize, aspect: CGFloat, progress: Bool) -> CGRect {
         guard aspect > 0, aspect.isFinite, size.width > 0, size.height > 0 else { return .zero }

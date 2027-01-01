@@ -185,7 +185,11 @@ struct LogoPaletteTests {
         }
         for (size, values) in zip(PlaylistCoverSize.allCases, [[8.0, 6, 2.5], [6, 5, 2], [7, 5, 2.5],
                                                                [12, 10, 4], [5, 4, 2], [10, 8, 3.5]]) {
-            #expect(size.monogramFontSize == (size.switcher ? 20 : 26))
+            if size.televisionSize {
+                #expect(size.monogramFontSize == (size.switcher ? 40 : 52))
+            } else {
+                #expect(size.monogramFontSize == (size.switcher ? 20 : 26))
+            }
             for (ar, width, height) in [(1.34, 0.60, 0.54), (1.35, 0.66, 0.50), (2.60, 0.66, 0.50), (2.61, 0.78, 0.38)] {
                 for bounds in [CGSize(width: 104, height: 58.5), CGSize(width: 60, height: 120), CGSize(width: 360, height: 80)] {
                     let rect = size.inkFrame(in: bounds, aspect: ar, progress: false)

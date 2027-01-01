@@ -30,15 +30,15 @@ public struct PlaylistGuideLayout: Equatable, Sendable {
     }
 
     /// 用普通行最小高度估算可滚动范围。首档或末档是现播时也为锚点留出空间。
-    public func topInset(viewportHeight: CGFloat, drawer: Bool) -> CGFloat {
+    public func topInset(viewportHeight: CGFloat, drawer: Bool, rowHeight: CGFloat = 52) -> CGFloat {
         let minimum: CGFloat = drawer ? 12 : 2
         guard current != nil else { return minimum }
-        return max(minimum, viewportHeight * Self.anchorY - CGFloat(precedingCount) * 52)
+        return max(minimum, viewportHeight * Self.anchorY - CGFloat(precedingCount) * rowHeight)
     }
 
-    public func bottomInset(viewportHeight: CGFloat) -> CGFloat {
+    public func bottomInset(viewportHeight: CGFloat, rowHeight: CGFloat = 52) -> CGFloat {
         guard current != nil else { return 20 }
-        return max(20, viewportHeight * (1 - Self.anchorY) - CGFloat(followingCount) * 52)
+        return max(20, viewportHeight * (1 - Self.anchorY) - CGFloat(followingCount) * rowHeight)
     }
 
     /// 坐标原点在安全区左上，按可用宽度补足尾距，纵向仅保留一次物理边距。

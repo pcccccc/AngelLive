@@ -4,9 +4,6 @@ import SwiftUI
 
 struct PlaylistGuideSection: View {
     @Bindable var draft: PlaylistGuideDraft
-    #if DEBUG
-    var previewOnly = false
-    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @State private var refreshTask: Task<Void, Never>?
@@ -84,7 +81,7 @@ struct PlaylistGuideSection: View {
             Text("节目单")
         } footer: {
             VStack(alignment: .leading, spacing: 0) {
-                Text("节目源地址、启停开关与优先级排序将随 iCloud 自动同步；下载的节目单缓存仅保存在本机。")
+                Text(PlaylistGuideDraft.syncNote)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -146,14 +143,11 @@ struct PlaylistGuideSection: View {
     }
 
     private var coverage: some View {
-        let stats = draft.displayedCoverage
-        let updated = stats.updated.map { " · 上次更新 " + PlaylistProgramme.time($0) } ?? ""
-        let total = draft.channelCount > 0 ? draft.channelCount : stats.total
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("有效覆盖 \(stats.matched) / \(total) 个频道")
+                Text(draft.coverageTitle)
                     .font(.system(size: 14, weight: .medium))
-                Text("共 \(stats.programmes.formatted()) 条有效节目\(updated)")
+                Text(draft.coverageDetail)
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -174,15 +168,6 @@ struct PlaylistGuideSection: View {
     private func refresh(_ source: PlaylistGuideDraft.Source?) {
         guard draft.refreshing.isEmpty else { return }
         refreshTask = Task {
-            #if DEBUG
-            if previewOnly {
-                let rows = source.map { [$0] } ?? (draft.automaticRows + draft.customRows)
-                draft.refreshing = Set(rows.filter { draft.selected($0) }.map(\.id))
-                defer { draft.refreshing.removeAll() }
-                try? await Task.sleep(for: .seconds(2))
-                return
-            }
-            #endif
             await draft.refresh(source)
         }
     }

@@ -1,5 +1,6 @@
 import SwiftUI
 import AngelLiveCore
+import AngelLiveDependencies
 
 // MARK: - m3u playlists
 
