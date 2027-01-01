@@ -15,6 +15,7 @@ public struct ManualGuideSource: Codable, Sendable, Equatable, CustomStringConve
         self.enabled = enabled
     }
 
+    public var candidate: PlaylistGuideCandidate { PlaylistGuideCandidate(address) }
     public var reference: String { PlaylistGuideCandidate(address).reference }
     public var description: String { PlaylistGuideCandidate(address).description }
 }

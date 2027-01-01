@@ -147,8 +147,23 @@ actor GuideReader {
     }
 
     func status(instanceID: UUID, sources: [GuideSource]) throws -> [GuideSourceStatus] {
-        let db = try database()
-        var statuses: [GuideSourceStatus] = []
+        try summary(instanceID: instanceID, sources: sources).sources
+    }
+
+    /// 来源按优先级排列。与批读一致，匹配级别优先、同级取首个来源。
+    func summary(instanceID: UUID, sources: [GuideSource]) throws -> GuideSummary {
+        guard let db = try database() else { return try collect(nil, instanceID, sources) }
+        return try db.transaction { try collect(db, instanceID, sources) }
+    }
+
+    private func collect(_ db: GuideDatabase?, _ instanceID: UUID, _ sources: [GuideSource]) throws -> GuideSummary {
+        struct Binding: Hashable {
+            let source: String
+            let channel: Int64
+        }
+        var summary = GuideSummary()
+        var best: [String: (grade: Int64, binding: Binding)] = [:]
+        var counts: [Binding: Int] = [:]
         for source in sources {
             guard let member = source.members[instanceID] else { continue }
             var status = GuideSourceStatus(sourceKey: source.key,
@@ -156,33 +171,38 @@ actor GuideReader {
                                            host: source.url.host ?? "",
                                            shared: source.members.count > 1, channelCount: member.catalog.channels.count)
             if let db {
-                try db.transaction {
-                    let args: [Value] = [.string(source.key), .string(instanceID.uuidString),
-                                         .string(member.catalog.sourceRevision)]
-                    var channels = Set<Int64>()
-                    try db.statement("""
-                        SELECT a.checked_at,a.succeeded_at,a.active_g,b.room_id,b.c,b.confidence,b.fingerprint
-                        FROM source_state a LEFT JOIN channel_binding b ON b.s=a.s AND b.g=a.active_g
-                        AND b.instance_id=?2 AND b.origin=?3 WHERE a.s=?1
-                        """).each(args) { row in
-                            status.checkedAt = Date(timeIntervalSince1970: Double(row.int(0)))
-                            status.succeededAt = Date(timeIntervalSince1970: Double(row.int(1)))
-                            status.phase = .ready
-                            guard let room = row.string(3), member.fingerprints[room] == row.string(6) else { return }
-                            if let c = row.optionalInt(4), let g = row.string(2) {
-                                status.matched += 1
-                                if channels.insert(c).inserted {
-                                    status.programmeCount += Int(try db.scalar(
-                                        "SELECT count(*) FROM programme WHERE s=? AND g=? AND c=?",
-                                        [.string(source.key), .string(g), .number(c)]
-                                    ))
-                                }
-                            } else if row.int(5) == GuideMatch.ambiguous.rawValue { status.ambiguous += 1 }
-                        }
-                }
+                let args: [Value] = [.string(source.key), .string(instanceID.uuidString),
+                                     .string(member.catalog.sourceRevision)]
+                var channels = Set<Int64>()
+                try db.statement("""
+                    SELECT a.checked_at,a.succeeded_at,a.active_g,b.room_id,b.c,b.confidence,b.fingerprint
+                    FROM source_state a LEFT JOIN channel_binding b ON b.s=a.s AND b.g=a.active_g
+                    AND b.instance_id=?2 AND b.origin=?3 WHERE a.s=?1
+                    """).each(args) { row in
+                        status.checkedAt = Date(timeIntervalSince1970: Double(row.int(0)))
+                        status.succeededAt = Date(timeIntervalSince1970: Double(row.int(1)))
+                        status.phase = .ready
+                        guard let room = row.string(3), member.fingerprints[room] == row.string(6) else { return }
+                        if let c = row.optionalInt(4), let g = row.string(2) {
+                            status.matched += 1
+                            if channels.insert(c).inserted {
+                                let count = Int(try db.scalar(
+                                    "SELECT count(*) FROM programme WHERE s=? AND g=? AND c=?",
+                                    [.string(source.key), .string(g), .number(c)]
+                                ))
+                                counts[Binding(source: source.key, channel: c)] = count
+                                status.programmeCount += count
+                            }
+                            if row.int(5) < (best[room]?.grade ?? .max) {
+                                best[room] = (row.int(5), Binding(source: source.key, channel: c))
+                            }
+                        } else if row.int(5) == GuideMatch.ambiguous.rawValue { status.ambiguous += 1 }
+                    }
             }
-            statuses.append(status)
+            summary.sources.append(status)
         }
-        return statuses
+        summary.matched = best.count
+        summary.programmes = Set(best.values.map { $0.binding }).reduce(0) { $0 + (counts[$1] ?? 0) }
+        return summary
     }
 }

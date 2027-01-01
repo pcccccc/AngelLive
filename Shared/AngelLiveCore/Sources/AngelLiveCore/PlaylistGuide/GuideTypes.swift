@@ -92,6 +92,14 @@ public struct GuideSourceStatus: Equatable, Sendable {
     public var phase: Phase = .waiting
 }
 
+public struct GuideSummary: Sendable, Equatable {
+    public internal(set) var sources: [GuideSourceStatus] = []
+    public internal(set) var matched = 0
+    public internal(set) var programmes = 0
+    public var channelCount: Int { sources.first?.channelCount ?? 0 }
+    public var lastUpdate: Date? { sources.compactMap(\.succeededAt).max() }
+}
+
 public enum GuideChange: Sendable, Equatable {
     case published(sourceKey: String, generation: String)
     case status(sourceKey: String)

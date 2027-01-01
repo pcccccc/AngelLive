@@ -126,6 +126,10 @@ public actor GuideRepository: GuideReading {
         return ChannelKey(scope: source.privacy.scope, instanceID: instanceID, roomID: roomID)
     }
 
+    public func channelKeys(for rooms: [UUID: Set<String>]) -> [ChannelKey] {
+        rooms.flatMap { id, roomIDs in roomIDs.compactMap { channelKey(instanceID: id, roomID: $0) } }
+    }
+
     public func refreshIfDue(at date: Date = .now) {
         guard active, !paused else { return }
         let keys = Array(sources.keys)
@@ -201,6 +205,14 @@ public actor GuideRepository: GuideReading {
         let states = try await readers[1].status(instanceID: instanceID, sources: eligible(instanceID))
         let result = await coordinator.annotate(states)
         return stamp == revision && !paused ? result : []
+    }
+
+    public func summary(instanceID: UUID) async throws -> GuideSummary {
+        guard !paused else { return GuideSummary() }
+        let stamp = revision
+        var result = try await readers[1].summary(instanceID: instanceID, sources: eligible(instanceID))
+        result.sources = await coordinator.annotate(result.sources)
+        return stamp == revision && !paused ? result : GuideSummary()
     }
 
     public func cacheBytes() -> Int64 { CacheMaintenanceService.directorySize(at: directory) }
