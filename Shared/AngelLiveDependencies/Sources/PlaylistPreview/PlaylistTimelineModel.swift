@@ -23,7 +23,18 @@ public final class PlaylistTimelineModel {
     public private(set) var refreshing = false
     public private(set) var sources: [GuideSourceStatus] = []
     public private(set) var hasCurrent = false
-    public var day = 0
+    public var day = 0 {
+        didSet {
+            guard oldValue != day else { return }
+            requestID = UUID()
+            loadedDay = nil
+            if let snapshot { display(snapshot) }
+            else {
+                programmes = []
+                phase = .loading
+            }
+        }
+    }
     private let channel: PlaylistChannelID?
     private let snapshot: Snapshot?
     private var requestID = UUID()
@@ -37,27 +48,30 @@ public final class PlaylistTimelineModel {
         self.snapshot = snapshot
         channel = nil
         now = snapshot.now
-        phase = snapshot.phase
-        programmes = snapshot.programmes
+        display(snapshot)
+    }
+
+    // 首帧和切日必须直接交付单日数据，避免同一个现播 ID 在布局后大幅移位。
+    private func display(_ snapshot: Snapshot) {
+        guard let date = Calendar.current.date(byAdding: .day, value: day, to: snapshot.now),
+              let interval = GuideWindow.day(containing: date) else {
+            phase = .empty
+            programmes = []
+            return
+        }
+        programmes = snapshot.programmes.filter { item in
+            item.start < interval.end && (item.end.map { $0 > interval.start } ?? (item.start >= interval.start))
+        }
+        phase = snapshot.phase == .ready && programmes.isEmpty ? .empty : snapshot.phase
         hasCurrent = snapshot.programmes.contains { $0.progress(at: snapshot.now) != nil }
     }
 
     /// 每个日期或前台周期只持有一份事件订阅。未切换日期时更新数据不重置滚动位置。
     public func observe() async {
-        let today = snapshot?.now ?? .now
+        guard let channel else { return }
         let selected = day
         let id = UUID()
         requestID = id
-        if let snapshot {
-            programmes = snapshot.programmes.filter { item in
-                guard let date = Calendar.current.date(byAdding: .day, value: selected, to: today),
-                      let interval = GuideWindow.day(containing: date) else { return false }
-                return item.start < interval.end && (item.end ?? item.start) >= interval.start
-            }
-            phase = snapshot.phase == .ready && programmes.isEmpty ? .empty : snapshot.phase
-            return
-        }
-        guard let channel else { return }
         let events = await GuideRepository.shared.changes()
         guard !Task.isCancelled, id == requestID else { return }
         if selected != loadedDay { phase = .loading }
@@ -74,6 +88,7 @@ public final class PlaylistTimelineModel {
     private var revision = UUID()
 
     private func read(_ channel: PlaylistChannelID, id: UUID) async {
+        guard id == requestID, !Task.isCancelled else { return }
         let stamp = UUID()
         revision = stamp
         let date = Date.now

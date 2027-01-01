@@ -99,7 +99,7 @@ extension LiveDetailPlayerView {
         let allowsDrawerSwipe = allowsPlayerSwipe && isFullscreen && !usesVerticalMode && !viewModel.isOnDemand
             && !showsEntryCover && !playback.hasFailed && viewModel.displayState != .streamerOffline
         let guideChannel = viewModel.currentRoom.playlistChannel
-        let infoWidth: CGFloat = guideChannel == nil ? 400 : min(360, max(340, geometry.size.width * 0.34))
+        let infoWidth: CGFloat = guideChannel == nil ? 400 : PlaylistGuideLayout.sidebarWidth
         let showsSidePanel = showInfoPanel && usesExpandedLayout && (isLandscape || guideChannel != nil)
             && geometry.size.width >= infoWidth + 320
 
@@ -235,7 +235,7 @@ extension LiveDetailPlayerView {
                 if showInfoPanel {
                     if showsSidePanel {
                         // iPad 横屏：右侧面板
-                        informationArea()
+                        informationArea(sidebar: true)
                         .frame(width: infoWidth)
                         .frame(maxHeight: .infinity, alignment: .topLeading)
                         .offset(x: geometry.size.width - infoWidth, y: 0)

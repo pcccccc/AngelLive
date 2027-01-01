@@ -41,9 +41,10 @@ extension LiveDetailPlayerView {
         editingGuide = PlaylistInstanceStore.shared.instance(for: viewModel.currentRoom.liveType)
     }
 
-    @ViewBuilder func informationArea(chatBottomInset: CGFloat = 0) -> some View {
+    @ViewBuilder func informationArea(chatBottomInset: CGFloat = 0, sidebar: Bool = false) -> some View {
         if let channel = viewModel.currentRoom.playlistChannel {
-            PlaylistGuidePanel(model: .init(channel: channel), chat: viewModel.supportsDanmu, configure: configureGuide) {
+            PlaylistGuidePanel(model: .init(channel: channel), chat: viewModel.supportsDanmu,
+                               sidebar: sidebar, configure: configureGuide) {
                 existingInformation(chatBottomInset: chatBottomInset)
                     .background(Color.black)
             }

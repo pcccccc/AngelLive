@@ -11,6 +11,8 @@ extension EnvironmentValues {
 struct PlaylistGuidePanel<Alternate: View>: View {
     let model: PlaylistTimelineModel
     let chat: Bool
+    var sidebar = false
+    @Environment(\.displayScale) private var displayScale
     let configure: () -> Void
     @ViewBuilder let alternate: () -> Alternate
     @State private var selection = 0
@@ -34,6 +36,12 @@ struct PlaylistGuidePanel<Alternate: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(uiColor: .systemBackground))
+        .overlay(alignment: .leading) {
+            if sidebar {
+                Color(uiColor: .separator).frame(width: 1 / displayScale)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
     }
 
     private func segment(_ text: String, index: Int) -> some View {
@@ -61,13 +69,13 @@ struct PlaylistGuideDrawer: View {
     let model: PlaylistTimelineModel
     let configure: () -> Void
     let close: () -> Void
-    @Environment(\.horizontalSizeClass) private var widthClass
 
     var body: some View {
         GeometryReader { geometry in
-            let margin = PlayerDetailChrome.drawerMargin
-            let width = widthClass == .regular ? 380 : min(380, max(360, geometry.size.width * 0.44))
-            ZStack(alignment: .trailing) {
+            let insets = geometry.safeAreaInsets
+            let frame = PlaylistGuideLayout.drawerFrame(safeSize: geometry.size, top: insets.top,
+                                                         bottom: insets.bottom, trailing: insets.trailing)
+            ZStack {
                 Color.black.opacity(0.46).ignoresSafeArea()
                     .contentShape(.rect).onTapGesture(perform: close)
                     .accessibilityHidden(true)
@@ -84,17 +92,20 @@ struct PlaylistGuideDrawer: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("关闭节目单")
+                        .accessibilityIdentifier("playlist.guide.close")
                         .keyboardShortcut(.cancelAction)
                     }
                     .foregroundStyle(.white)
+                    .accessibilityElement(children: .contain)
                     .padding(.leading, 20).padding(.trailing, 15)
                     PlaylistTimeline(model: model, drawer: true, configure: configure)
                 }
-                .frame(width: min(width, max(0, geometry.size.width - 2 * margin)))
                 .playerDrawerSurface()
-                .padding([.vertical, .trailing], margin)
+                .frame(width: frame.width, height: frame.height)
+                .accessibilityElement(children: .contain)
                 .accessibilityAddTraits(.isModal)
                 .accessibilityAction(.escape, close)
+                .position(x: frame.midX, y: frame.midY)
             }
         }
     }
@@ -113,6 +124,7 @@ struct PlaylistGuideEditorSheet: View {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 }
         }
+        .playlistEditorPresentation()
         .environment(inheritedManager ?? PluginSourceManager())
         .environment(\.colorScheme, originalScheme)
     }

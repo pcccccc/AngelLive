@@ -6,7 +6,7 @@ struct PlaylistGuideRow: View {
     let now: Date
     let drawer: Bool
     let expanded: Bool
-    let last: Bool
+    let showsSeparator: Bool
     let toggle: () -> Void
 
     @Environment(\.displayScale) private var scale
@@ -52,7 +52,7 @@ struct PlaylistGuideRow: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .overlay(alignment: .bottom) {
-                if !last { Color(uiColor: .separator).frame(height: 1 / scale).padding(.leading, 68) }
+                if showsSeparator { Color(uiColor: .separator).frame(height: 1 / scale).padding(.leading, 68) }
             }
         }
     }

@@ -329,7 +329,15 @@ public struct AppEmptyStateView<Actions: View>: View {
     /// Use the inset-grouped iOS card fill when the host supplies a grouped background.
     public var usesGroupedCardBackground = false
 
-    /// Overrides the automatic vertical offset of centered pages on iOS and macOS.
+    private var customIconSize: CGFloat?
+
+    public func emptyIconSize(_ size: CGFloat?) -> Self {
+        var view = self
+        view.customIconSize = size
+        return view
+    }
+
+    /// Overrides the automatic vertical offset of centered pages and overlays on iOS and macOS.
     public var verticalOpticalOffset: CGFloat? = nil
 
     private let icon: KubaiIconName
@@ -407,7 +415,7 @@ public struct AppEmptyStateView<Actions: View>: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { containerHeight = $0 }
                 #endif
             case .overlay:
-                centeredContent()
+                centeredContent(offset: verticalOpticalOffset ?? 0)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             case .darkMedia:
                 centeredContent()
@@ -499,7 +507,7 @@ public struct AppEmptyStateView<Actions: View>: View {
             VStack(spacing: spacing.iconToTitle) {
                 if isLoading {
                     ProgressView().accessibilityHidden(true)
-                } else if let size = surface.iconSize(page: pageLayout) {
+                } else if let size = customIconSize ?? surface.iconSize(page: pageLayout) {
                     AngelLiveKubaiBadgeIcon(icon, tone: tone, surface: surface, size: size, triggerKey: triggerKey)
                         #if os(iOS)
                         // Keep the badge's animation padding out of the page's icon-to-title gap.

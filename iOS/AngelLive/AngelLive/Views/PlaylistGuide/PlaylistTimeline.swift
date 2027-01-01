@@ -8,7 +8,8 @@ struct PlaylistTimeline: View {
     let configure: () -> Void
     @State private var expanded: Date?
     @State private var visible = true
-    @State private var located = false
+    @State private var measured: Measurement?
+    @State private var positionedViewport: CGSize?
     @State private var returning = false
     @State private var refreshTask: Task<Void, Never>?
     @Namespace private var viewport
@@ -19,15 +20,23 @@ struct PlaylistTimeline: View {
 
     private var margin: CGFloat { drawer || widthClass == .regular ? 20 : 16 }
     private var dark: Bool { scheme == .dark }
-    private var live: Date? {
-        guard model.day == 0 else { return nil }
-        return model.programmes.first { $0.progress(at: model.now) != nil }?.id
+    private var layout: PlaylistGuideLayout {
+        PlaylistGuideLayout(programmes: model.programmes, day: model.day, now: model.now)
+    }
+    private var anchor: UnitPoint { UnitPoint(x: 0.5, y: PlaylistGuideLayout.anchorY) }
+
+    private nonisolated struct Measurement: Equatable, Sendable {
+        let current: Date?
+        let viewport: CGSize
+        let content: CGSize
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                dates(proxy).padding(.horizontal, margin)
+                if model.phase != .unconfigured {
+                    dates(proxy).padding(.horizontal, margin)
+                }
                 switch model.phase {
                 case .loading:
                     PlaylistTimelineSkeleton().padding(.horizontal, margin)
@@ -35,7 +44,7 @@ struct PlaylistTimeline: View {
                     placeholder
                 case .ready:
                     GeometryReader { bounds in
-                        let scroll = rows(height: bounds.size.height)
+                        let scroll = rows(viewportSize: bounds.size, layout: layout)
                         if drawer && !model.programmes.isEmpty {
                             scroll.mask {
                                 VStack(spacing: 0) {
@@ -48,15 +57,23 @@ struct PlaylistTimeline: View {
                             }
                         } else { scroll }
                     }
-                    .task(id: live) {
-                        guard let live, !located || returning else { return }
+                    .task(id: measured) {
+                        guard let measured, let live = measured.current, live == layout.current,
+                              measured.viewport.width > 0, measured.viewport.height > 0,
+                              measured.content.width > 0, measured.content.height > 0,
+                              positionedViewport != measured.viewport else { return }
+                        // 只有当日内容与视口都完成布局后才定位。简介展开、时钟推进不抢走用户的滚动位置。
                         await Task.yield()
-                        guard !Task.isCancelled else { return }
+                        guard !Task.isCancelled, self.measured == measured, live == layout.current else { return }
                         withAnimation(reduceMotion || !returning ? nil : .snappy(duration: 0.24)) {
-                            proxy.scrollTo(live, anchor: .center)
+                            proxy.scrollTo(live, anchor: anchor)
                         }
-                        located = true
+                        positionedViewport = measured.viewport
                         returning = false
+                    }
+                    .onDisappear {
+                        measured = nil
+                        positionedViewport = nil
                     }
                 }
             }
@@ -72,34 +89,36 @@ struct PlaylistTimeline: View {
         let active: Bool
     }
 
-    private func rows(height: CGFloat) -> some View {
+    private func rows(viewportSize: CGSize, layout: PlaylistGuideLayout) -> some View {
         let coordinate = viewport
-        let nowPlayingID = live
         return ScrollView {
-            LazyVStack(spacing: 0) {
+            VStack(spacing: 0) {
                 ForEach(model.programmes) { item in
-                    let current = item.id == nowPlayingID
+                    let current = item.id == layout.current
                     PlaylistGuideRow(programme: item, now: model.now, drawer: drawer,
-                                     expanded: expanded == item.id, last: model.programmes.last?.id == item.id) {
+                                     expanded: expanded == item.id, showsSeparator: layout.showsSeparator(after: item.id)) {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
                             expanded = expanded == item.id ? nil : item.id
                         }
                     }
-                    .id(item.id)
                     .background {
                         if current {
                             Color.clear.onGeometryChange(for: Bool.self) { proxy in
                                 let frame = proxy.frame(in: .named(coordinate))
-                                return frame.minY < height && frame.maxY > 0
+                                return frame.minY < viewportSize.height && frame.maxY > 0
                             } action: { visible = $0 }
-                            .onDisappear { visible = false }
                         }
                     }
+                    .padding(.vertical, current ? 6 : 0)
+                    .id(item.id)
                 }
             }
             .padding(.horizontal, margin)
-            .padding(.top, drawer ? 12 : 2)
-            .padding(.bottom, 20)
+            .padding(.top, layout.topInset(viewportHeight: viewportSize.height, drawer: drawer))
+            .padding(.bottom, layout.bottomInset(viewportHeight: viewportSize.height))
+            .onGeometryChange(for: Measurement.self) { geometry in
+                Measurement(current: layout.current, viewport: viewportSize, content: geometry.size)
+            } action: { measured = $0 }
         }
         .coordinateSpace(name: viewport)
         .id(model.day)
@@ -121,8 +140,8 @@ struct PlaylistTimeline: View {
                     Text(unconfigured ? "配置节目单" : "刷新节目源")
                 }
                 .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 16)
-                .frame(minHeight: 34)
+                .padding(.horizontal, unconfigured ? 20 : 16)
+                .frame(minHeight: unconfigured ? 38 : 34)
                 .foregroundStyle(unconfigured ? Color.white : .primary)
                 .background(fill, in: Capsule(style: .continuous))
                 .frame(minHeight: 44)
@@ -131,32 +150,37 @@ struct PlaylistTimeline: View {
             .buttonStyle(.plain)
             .disabled(model.refreshing)
         }
+        .emptyIconSize(unconfigured ? 48 : nil)
+        .verticalOpticalOffset(unconfigured ? -16 : nil)
     }
 
     private func dates(_ proxy: ScrollViewProxy) -> some View {
-        let locate = model.hasCurrent && (model.day != 0 || !visible)
+        let locate = model.hasCurrent && (model.day != 0 || (positionedViewport != nil && !visible))
         return HStack(spacing: 8) {
             ForEach(-1...1, id: \.self) { offset in
                 let selected = model.day == offset
+                let title = ["昨天", "今天", "明天"][offset + 1]
                 Button {
                     guard !selected else { return }
                     changeDay(offset)
                 } label: {
-                    Text(["昨天", "今天", "明天"][offset + 1])
+                    Text(title)
                         .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
                         .padding(.horizontal, 12).frame(minWidth: 44, minHeight: drawer ? 30 : 32)
                         .background(dayFill(selected), in: Capsule(style: .continuous))
                         .foregroundStyle(dayInk(selected))
                         .frame(minHeight: 44).contentShape(.rect)
                 }
+                .accessibilityLabel(Text(title))
+                .accessibilityIdentifier("playlist.guide.day.\(offset)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 0)
             if locate {
                 Button {
-                    if let live {
+                    if let live = layout.current {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
-                            proxy.scrollTo(live, anchor: .center)
+                            proxy.scrollTo(live, anchor: anchor)
                         }
                     } else {
                         returning = true
@@ -170,9 +194,12 @@ struct PlaylistTimeline: View {
                                     in: Capsule(style: .continuous))
                         .frame(minHeight: 44).contentShape(.rect)
                 }
+                .accessibilityLabel("定位现播")
+                .accessibilityIdentifier("playlist.guide.locate")
                 .transition(.opacity)
             }
         }
+        .accessibilityElement(children: .contain)
         .lineLimit(1).minimumScaleFactor(0.85)
         .buttonStyle(.plain)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: locate)
@@ -182,18 +209,19 @@ struct PlaylistTimeline: View {
         model.day = offset
         expanded = nil
         visible = true
-        located = false
+        measured = nil
+        positionedViewport = nil
     }
 
     private func dayFill(_ selected: Bool) -> Color {
-        if drawer { return .white.opacity(selected ? 0.22 : 0.08) }
-        if selected { return .guideRGB(dark ? 0xF2F2F7 : 0x1C1C1E) }
+        if selected { return .guideRGB(dark || drawer ? 0xF2F2F7 : 0x1C1C1E) }
+        if drawer { return .white.opacity(0.08) }
         return .guideRGB(dark ? 0x25262B : 0xF2F3F7)
     }
 
     private func dayInk(_ selected: Bool) -> Color {
-        if drawer { return .white.opacity(selected ? 1 : 0.72) }
-        if selected { return dark ? .guideRGB(0x1C1C1E) : .white }
+        if selected { return dark || drawer ? .guideRGB(0x1C1C1E) : .white }
+        if drawer { return .white.opacity(0.72) }
         return .guideRGB(dark ? 0xAEAEB2 : 0x636366)
     }
 }
