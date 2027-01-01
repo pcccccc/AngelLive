@@ -51,6 +51,8 @@ public struct PlaylistPreview: Equatable, Sendable {
     public let channelCount: Int
     public let groupCount: Int
     public let title: String?
+    public let guideCandidates: [PlaylistGuideCandidate]
+    let sourceRevision: String
     let data: Data
 }
 
@@ -78,6 +80,7 @@ public actor PlaylistPlatformService {
     private static let probeTimeout: TimeInterval = 6
 
     private struct CacheEntry {
+        let revision = UUID()
         let playlist: M3UPlaylist
         let fetchedAt: Date
         let sourceURL: String
@@ -89,7 +92,37 @@ public actor PlaylistPlatformService {
     private let now: @Sendable () -> Date
 
     private var memory: [UUID: CacheEntry] = [:]
-    private var inflight: [UUID: Task<M3UPlaylist, Error>] = [:]
+    private struct Fetch {
+        let id: UUID
+        let source: String
+        let task: Task<(M3UPlaylist, Data), Error>
+    }
+    private var inflight: [UUID: Fetch] = [:]
+    private var catalogs = PlaylistCatalogObservers()
+
+    public func catalogChanges() -> AsyncStream<PlaylistCatalogChange> {
+        catalogs.stream { [weak self] id in await self?.unsubscribe(id) }
+    }
+
+    private func unsubscribe(_ id: UUID) { catalogs.streams[id] = nil }
+
+    /// 只读已核验原文。启动补齐目录不发起播放列表请求，也不常驻所有列表原文。
+    public func cachedCatalog(instanceID: UUID) -> PlaylistCatalogSnapshot? {
+        guard let instance = store.instance(id: instanceID) else { return nil }
+        let cached = memory[instanceID]
+        let valid = cached?.sourceURL == instance.sourceURL
+        guard let entry = valid ? cached : readDisk(for: instance) else { return nil }
+        let snapshot = PlaylistCatalogSnapshot(instance: instance, playlist: entry.playlist, revision: entry.revision)
+        if !valid { catalogs.publish(.published(snapshot)) }
+        return snapshot
+    }
+
+    private func install(_ entry: CacheEntry, for instance: PlaylistInstance) {
+        memory[instance.id] = entry
+        if !catalogs.streams.isEmpty {
+            catalogs.publish(.published(.init(instance: instance, playlist: entry.playlist, revision: entry.revision)))
+        }
+    }
     private var lastErrors: [UUID: String] = [:]
 
     init(
@@ -123,15 +156,20 @@ public actor PlaylistPlatformService {
             channelCount: playlist.channels.count,
             groupCount: playlist.groups.count,
             title: playlist.title,
+            guideCandidates: playlist.guideCandidates,
+            sourceRevision: PlaylistGuideCandidate.digest(validated),
             data: result.data
         )
     }
 
     /// 用预检结果作为新实例的首份缓存，避免保存后再拉一次。
     public func seed(_ preview: PlaylistPreview, for instance: PlaylistInstance) {
-        guard let playlist = try? M3UPlaylistParser.parse(preview.data) else { return }
+        guard preview.sourceRevision == PlaylistGuideCandidate.digest(instance.sourceURL),
+              store.instance(id: instance.id)?.sourceURL == instance.sourceURL,
+              let playlist = try? M3UPlaylistParser.parse(preview.data) else { return }
+        inflight.removeValue(forKey: instance.id)?.task.cancel()
         let fetchedAt = now()
-        memory[instance.id] = CacheEntry(playlist: playlist, fetchedAt: fetchedAt, sourceURL: instance.sourceURL)
+        install(CacheEntry(playlist: playlist, fetchedAt: fetchedAt, sourceURL: instance.sourceURL), for: instance)
         lastErrors[instance.id] = nil
         writeDisk(preview.data, id: instance.id, sourceURL: instance.sourceURL)
     }
@@ -147,8 +185,9 @@ public actor PlaylistPlatformService {
     }
 
     public func status(instanceID: UUID) -> PlaylistRefreshStatus {
-        if memory[instanceID] == nil, let instance = store.instance(id: instanceID), let disk = readDisk(for: instance) {
-            memory[instanceID] = disk
+        if let instance = store.instance(id: instanceID), memory[instanceID]?.sourceURL != instance.sourceURL {
+            memory[instanceID] = nil
+            if let disk = readDisk(for: instance) { install(disk, for: instance) }
         }
         let entry = memory[instanceID]
         return PlaylistRefreshStatus(
@@ -160,7 +199,8 @@ public actor PlaylistPlatformService {
 
     public func removeCache(instanceID: UUID) {
         memory[instanceID] = nil
-        inflight[instanceID]?.cancel()
+        catalogs.publish(.removed(instanceID))
+        inflight[instanceID]?.task.cancel()
         inflight[instanceID] = nil
         lastErrors[instanceID] = nil
         if let fileURL = diskURL(id: instanceID) {
@@ -239,7 +279,7 @@ public actor PlaylistPlatformService {
             return entry.playlist
         }
         if let disk = readDisk(for: instance) {
-            memory[instance.id] = disk
+            install(disk, for: instance)
             if now().timeIntervalSince(disk.fetchedAt) >= Self.cacheTTL {
                 refreshInBackground(instance)
             }
@@ -255,8 +295,14 @@ public actor PlaylistPlatformService {
     }
 
     private func fetchAndCache(_ instance: PlaylistInstance) async throws -> M3UPlaylist {
-        if let task = inflight[instance.id] {
-            return try await task.value
+        if let pending = inflight[instance.id] {
+            if pending.source == instance.sourceURL {
+                let result = try await pending.task.value
+                guard store.instance(id: instance.id)?.sourceURL == pending.source,
+                      !pending.task.isCancelled else { throw CancellationError() }
+                return result.0
+            }
+            pending.task.cancel()
         }
         let fetcher = self.fetcher
         let sourceURL = instance.sourceURL
@@ -272,22 +318,24 @@ public actor PlaylistPlatformService {
             )
             return (try M3UPlaylistParser.parse(result.data), result.data)
         }
-        let playlistTask = Task<M3UPlaylist, Error> { try await task.value.0 }
-        inflight[instance.id] = playlistTask
-        defer { inflight[instance.id] = nil }
+        let id = UUID()
+        inflight[instance.id] = Fetch(id: id, source: sourceURL, task: task)
+        defer { if inflight[instance.id]?.id == id { inflight[instance.id] = nil } }
 
         do {
             let (playlist, data) = try await task.value
             // 等待期间实例可能已被删除或改了地址，旧请求不回写。
-            guard let current = store.instance(id: instance.id), current.sourceURL == sourceURL else {
-                return playlist
+            guard inflight[instance.id]?.id == id, store.instance(id: instance.id)?.sourceURL == sourceURL else {
+                throw CancellationError()
             }
-            memory[instance.id] = CacheEntry(playlist: playlist, fetchedAt: now(), sourceURL: sourceURL)
+            install(CacheEntry(playlist: playlist, fetchedAt: now(), sourceURL: sourceURL), for: instance)
             lastErrors[instance.id] = nil
             writeDisk(data, id: instance.id, sourceURL: sourceURL)
             return playlist
         } catch {
-            lastErrors[instance.id] = Self.userMessage(for: error)
+            if inflight[instance.id]?.id == id, store.instance(id: instance.id)?.sourceURL == sourceURL {
+                lastErrors[instance.id] = Self.userMessage(for: error)
+            }
             throw Self.presentable(error)
         }
     }
