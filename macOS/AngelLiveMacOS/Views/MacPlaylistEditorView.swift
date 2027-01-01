@@ -2,6 +2,7 @@ import AppKit
 import SharedAssets
 import SwiftUI
 import AngelLiveCore
+import AngelLiveDependencies
 
 /// 添加或编辑播放列表。添加前必须解析成功；名称必填，图标可选。
 @MainActor
@@ -21,6 +22,9 @@ struct MacPlaylistEditorView: View {
     enum IconState: Equatable { case none, loading, loaded, failed }
 
     let mode: Mode
+    let focusGuide: Bool
+    @State private var draft = PlaylistGuideDraft()
+    @State private var committedInstance: PlaylistInstance?
 
     @Environment(\.dismiss) var dismiss
 
@@ -34,7 +38,8 @@ struct MacPlaylistEditorView: View {
     @State var isSaving = false
     @State var saveError: String?
 
-    init(mode: Mode) {
+    init(mode: Mode, focusGuide: Bool = false) {
+        self.focusGuide = focusGuide
         self.mode = mode
         switch mode {
         case .add(let url, let preview):
@@ -49,6 +54,7 @@ struct MacPlaylistEditorView: View {
     }
 
     var editingInstance: PlaylistInstance? {
+        if let committedInstance { return committedInstance }
         if case .edit(let instance) = mode { return instance }
         return nil
     }
@@ -78,11 +84,29 @@ struct MacPlaylistEditorView: View {
     }
 
     var canSave: Bool {
-        !trimmedName.isEmpty && hasChanges && !isSaving && !isLoadingPreview
+        !trimmedName.isEmpty && (hasChanges || draft.changed) && draft.loaded && draft.editor == nil && !isSaving && !isLoadingPreview
             && (!sourceChanged || preview != nil)
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            settingsForm
+                .task {
+                    await draft.load(editingInstance)
+                    guard !Task.isCancelled else { return }
+                    draft.sourceDidChange(sourceChanged, preview: preview)
+                    if focusGuide {
+                        await Task.yield()
+                        proxy.scrollTo("playlist.guide.toggle", anchor: .top)
+                    }
+                }
+                .task(id: editingInstance?.id) {
+                    if let instance = editingInstance { await draft.observe(instance.id) }
+                }
+        }
+    }
+
+    private var settingsForm: some View {
         Form {
             Section {
                 HStack(spacing: 12) {
@@ -134,6 +158,7 @@ struct MacPlaylistEditorView: View {
                 }
             }
 
+            MacGuideSection(draft: draft)
             if let saveError {
                 Section {
                     PluginSourceErrorCard(title: "无法保存", message: saveError)
@@ -141,6 +166,7 @@ struct MacPlaylistEditorView: View {
             }
         }
         .formStyle(.grouped)
+        .frame(maxWidth: 640)
         .disabled(isSaving)
         .interactiveDismissDisabled(isSaving)
         .navigationTitle(editingInstance == nil ? "添加播放列表" : "编辑播放列表")
@@ -150,14 +176,13 @@ struct MacPlaylistEditorView: View {
             closeDisabled: isSaving,
             placesActionsAfterClose: true
         ) {
-            Button(editingInstance == nil ? "添加" : "保存") { save() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canSave)
+            MacPlaylistSaveButton(enabled: canSave, save: save)
         }
         .task(id: trimmedIcon) { await loadIcon() }
         .onChange(of: trimmedSource) { _, _ in
             cancelPreview()
             fetchedPreview = nil
+            draft.sourceDidChange(sourceChanged, preview: nil)
             previewError = nil
             saveError = nil
         }
@@ -194,6 +219,7 @@ struct MacPlaylistEditorView: View {
                 let result = try await PlaylistPlatformService.shared.preview(sourceURL: source)
                 guard !Task.isCancelled, source == trimmedSource else { return }
                 fetchedPreview = (source, result)
+                draft.sourceDidChange(sourceChanged, preview: result)
             } catch {
                 guard !Task.isCancelled, source == trimmedSource else { return }
                 previewError = PlaylistPlatformService.userMessage(for: error)
@@ -238,6 +264,7 @@ struct MacPlaylistEditorView: View {
         let iconURL = trimmedIcon
         let sourceURL = trimmedSource
         let seed = sourceChanged ? preview : nil
+        let updateInstance = hasChanges
         saveError = nil
         isSaving = true
         let saveTask = Task { @MainActor in
@@ -249,7 +276,9 @@ struct MacPlaylistEditorView: View {
                 let store = PlaylistInstanceStore.shared
                 let reserved = await Self.reservedPlatformNames()
                 let instance: PlaylistInstance
-                if let editingInstance {
+                if let editingInstance, !updateInstance {
+                    instance = editingInstance
+                } else if let editingInstance {
                     instance = try await store.updateAsync(
                         id: editingInstance.id, name: name, iconURL: iconURL,
                         sourceURL: sourceURL, reservedNames: reserved
@@ -262,6 +291,12 @@ struct MacPlaylistEditorView: View {
                 }
                 if let seed {
                     await PlaylistPlatformService.shared.seed(seed, for: instance)
+                }
+                committedInstance = instance
+                do { try await draft.save(for: instance) }
+                catch {
+                    saveError = "节目单设置保存失败。请检查账户后重试。"
+                    return
                 }
                 dismiss()
             } catch {

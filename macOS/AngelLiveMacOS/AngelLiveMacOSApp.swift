@@ -59,7 +59,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
         PluginImageLoadingSupport.registerHostCapability()
-        Task { await PlaylistSyncService.shared.start() }
+        Task {
+            await PlaylistSyncService.shared.start()
+            do { try await GuideRepository.shared.start() }
+            catch { Logger.warning("节目单将在目录变更或恢复前台时重试", category: .app) }
+        }
         Task {
             await PlatformAppearanceSyncService.shared.start()
             await PlatformAppearanceSyncService.shared.setSyncAvailable(true)
@@ -139,6 +143,10 @@ private struct MacUpdateButton: View {
 @MainActor
 private enum AngelLiveMacOSAppLauncher {
     static func main() {
+        if PlaylistGuideDemoFixtures.enabled {
+            MacGuideDemoApp.main()
+            return
+        }
         if PosterDemoPage.current != nil {
             MacPosterDemoApp.main()
             return

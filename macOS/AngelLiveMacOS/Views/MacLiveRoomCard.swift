@@ -66,62 +66,16 @@ struct LiveRoomCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            coverView
-                .clipShape(RoundedRectangle(cornerRadius: AppConstants.CornerRadius.lg))
-
-            HStack(spacing: 8) {
-                if isPlaylistRoom || isDirectStream {
-                    ZStack {
-                        Circle().fill(Color(nsColor: .quaternarySystemFill))
-                        if isDirectStream {
-                            directStreamIcon(size: 13)
-                        } else if let url = URL(string: room.userHeadImg), !room.userHeadImg.isEmpty {
-                            cardImage(url)
-                                .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
-                                .placeholder { logoMonogram(size: 13) }
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .padding(5)
-                        } else {
-                            logoMonogram(size: 13)
-                        }
-                    }
-                    .frame(width: 32, height: 32)
-                    .clipShape(Circle())
-                } else {
-                    RemoteAvatarView(url: URL(string: room.userHeadImg), size: 32, liveType: room.liveType) {
-                        Circle()
-                            .fill(Color.gray.opacity(0.3))
-                            .overlay(
-                                Image(systemName: "person.fill")
-                                    .resizable()
-                                    .scaledToFit()
-                                    .foregroundStyle(.white.opacity(0.8))
-                                    .padding(4)
-                            )
-                    }
+        Group {
+            if let channel = room.playlistChannel {
+                PlaylistChannelContent(channel: channel, logo: room.roomCover, width: maximumCardWidth) { guide, artwork in
+                    MacPlaylistCard(name: room.roomTitle, group: room.userName, guide: guide, artwork: artwork,
+                                    badge: PlaylistCardGuide.badge(quality: room.badgeText,
+                                                                   offline: room.liveState == LiveState.close.rawValue))
                 }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Group {
-                        if isPlaylistRoom || isDirectStream {
-                            Text(verbatim: room.roomTitle.orDash)
-                        } else {
-                            TranslatedRoomTitle(room.roomTitle.orDash)
-                        }
-                    }
-                    .font(.subheadline.bold())
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-
-                    Text(subtitle ?? (isDirectStream ? DirectStreamPlatformIdentity.displayName : room.userName.orDash))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
+                .id(channel)
+            } else {
+                standardCard
             }
         }
         .overlay {
@@ -187,6 +141,67 @@ struct LiveRoomCard: View {
     }
 
     /// 播放列表（IPTV）频道没有直播截图：台标按比例完整显示在中性底色上，无台标时显示首字。
+    private var standardCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            coverView
+                .clipShape(RoundedRectangle(cornerRadius: AppConstants.CornerRadius.lg))
+
+            HStack(spacing: 8) {
+                if isPlaylistRoom || isDirectStream {
+                    ZStack {
+                        Circle().fill(Color(nsColor: .quaternarySystemFill))
+                        if isDirectStream {
+                            directStreamIcon(size: 13)
+                        } else if let url = URL(string: room.userHeadImg), !room.userHeadImg.isEmpty {
+                            cardImage(url)
+                                .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 48, height: 48)))
+                                .placeholder { logoMonogram(size: 13) }
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .padding(5)
+                        } else {
+                            logoMonogram(size: 13)
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .clipShape(Circle())
+                } else {
+                    RemoteAvatarView(url: URL(string: room.userHeadImg), size: 32, liveType: room.liveType) {
+                        Circle()
+                            .fill(Color.gray.opacity(0.3))
+                            .overlay(
+                                Image(systemName: "person.fill")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .foregroundStyle(.white.opacity(0.8))
+                                    .padding(4)
+                            )
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Group {
+                        if isPlaylistRoom || isDirectStream {
+                            Text(verbatim: room.roomTitle.orDash)
+                        } else {
+                            TranslatedRoomTitle(room.roomTitle.orDash)
+                        }
+                    }
+                    .font(.subheadline.bold())
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+
+                    Text(subtitle ?? (isDirectStream ? DirectStreamPlatformIdentity.displayName : room.userName.orDash))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+            }
+        }
+    }
+
     var isPlaylistRoom: Bool {
         PlaylistPlatformIdentity.isPlaylist(room.liveType)
     }

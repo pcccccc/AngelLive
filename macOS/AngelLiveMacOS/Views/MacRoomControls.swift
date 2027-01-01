@@ -36,6 +36,7 @@ struct MacRoomControls: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
     @Environment(ToastManager.self) var toastManager: ToastManager?
+    @State private var guideVisible = false
     @State var controlsVisible = true
     @State private var controlsIdleWait = PlayerIdleWait()
     @State private var pointerOverControls = false
@@ -102,7 +103,7 @@ struct MacRoomControls: View {
     }
     private var chromeVisible: Bool { controlsVisible && !isScrubbing }
     private var holdsControls: Bool {
-        panel != nil || showStreamer || showDanmakuIssue || roomSwitcherVisible || showVideoInfo
+        panel != nil || showStreamer || showDanmakuIssue || guideVisible || roomSwitcherVisible || showVideoInfo
             || volumeExpanded || menusTracking > 0 || voiceOverEnabled || activeSeek != nil
             || (viewModel.displayState == .playing && coordinator.state == .paused)
     }
@@ -187,6 +188,14 @@ struct MacRoomControls: View {
                     MacPlayerTimelinePreview(scrub: timeline.scrub, seekPreview: seekPreview)
                 }
                 #endif
+                if guideVisible, let channel = room.playlistChannel {
+                    MacPlayerGuideInspector(channel: channel) { guideVisible = false }
+                        .id(channel)
+                        .foregroundStyle(Color.primary)
+                        .environment(\.colorScheme, hostColorScheme)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .transition(reduceMotion ? .identity : .move(edge: .trailing))
+                }
                 if showVideoInfo {
                     MacPlayerVideoInfoDrawer(
                         coordinator: coordinator, qualityTitle: qualityTitle,
@@ -219,6 +228,7 @@ struct MacRoomControls: View {
         }
         .focusedSceneValue(\.macPlayerCommands, acceptsCommands && panel == nil ? commandActions : nil)
         .macPlayerEscapeKey(isEnabled: acceptsCommands && menusTracking == 0, action: handleEscape)
+        .onChange(of: room.playlistChannel) { guideVisible = false }
         .onAppear { revealControls() }
         .onDisappear {
             controlsIdleWait.cancel()
@@ -263,7 +273,7 @@ struct MacRoomControls: View {
     }
 
     private var commandActions: MacPlayerCommandActions {
-        let canControlPlayback = !roomSwitcherVisible && !showVideoInfo && !showStreamer && !showDanmakuIssue
+        let canControlPlayback = !guideVisible && !roomSwitcherVisible && !showVideoInfo && !showStreamer && !showDanmakuIssue
             && panel == nil && activeSeek == nil
         let seek: ((Double) -> Void)? = canSeek ? { offset in seekBy(offset) } : nil
         return MacPlayerCommandActions(
@@ -279,7 +289,7 @@ struct MacRoomControls: View {
     }
 
     private func topRow(width: CGFloat, usableWidth: CGFloat) -> some View {
-        let rightButtonCount = isOnDemand ? 3 : 4
+        let rightButtonCount = isOnDemand ? 3 : (room.playlistChannel == nil ? 4 : 5)
         let reservedWidth = MacPlayerChrome.controlSize
             + CGFloat(rightButtonCount) * MacPlayerChrome.controlSize
             + 2 * MacPlayerChrome.topControlSpacing
@@ -320,6 +330,14 @@ struct MacRoomControls: View {
                     #endif
                     settingsMenu
                 } else {
+                    if room.playlistChannel != nil {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { guideVisible.toggle() }
+                        } label: { macPlayerIcon("calendar.badge.clock") }
+                        .keyboardShortcut("i", modifiers: [.control, .command])
+                        .accessibilityLabel(guideVisible ? "收起节目单" : "节目单")
+                        .help("节目单")
+                    }
                     Button { roomSwitcherVisible = true } label: { macPlayerIcon("rectangle.stack") }
                         .accessibilityLabel("快速换台")
                         .help("快速换台")
@@ -509,6 +527,7 @@ struct MacRoomControls: View {
         if panel != nil { panel = nil }
         else if showStreamer { showStreamer = false }
         else if showDanmakuIssue { showDanmakuIssue = false }
+        else if guideVisible { guideVisible = false }
         else if roomSwitcherVisible { roomSwitcherVisible = false }
         else if showVideoInfo { showVideoInfo = false }
         else if isScrubbing { cancelScrubbing() }
