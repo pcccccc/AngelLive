@@ -40,28 +40,7 @@ class RoomListViewController: UIViewController {
             guard let self else { return false }
             return !usesStaticRooms && displayedLoadingMore
         }
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        cv.contentInsetAdjustmentBehavior = .automatic
-        AppNavigationStyle.configure(cv)
-        cv.backgroundColor = usesStaticRooms ? .clear : UIColor(AppConstants.Colors.primaryBackground)
-        cv.delegate = self
-        cv.dataSource = self
-        cv.register(LiveRoomCollectionViewCell.self, forCellWithReuseIdentifier: LiveRoomCollectionViewCell.reuseIdentifier)
-        cv.register(
-            RoomListLoadMoreFooter.self,
-            forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
-            withReuseIdentifier: RoomListLoadMoreFooter.reuseIdentifier
-        )
-        cv.refreshControl = usesStaticRooms ? nil : refreshControl
-        cv.translatesAutoresizingMaskIntoConstraints = false
-        // iOS UIScrollView 默认 delaysContentTouches=true 会让 SwiftUI Button 的 gesture 卡 150ms,
-        // 在 UIHostingController-in-cell 这种场景下会导致 tap 经常被吞。macOS Catalyst 不存在这个机制,所以那边都正常。
-        cv.delaysContentTouches = false
-        cv.panGestureRecognizer.delaysTouchesBegan = false
-        // 关键修复:内容不足时强制可垂直滚,锁定 gesture 优先级。
-        // 否则当 contentSize.height <= bounds.height,JX 外层横向 pan 会把内层 tap 吞掉(场次少时点不动的根因)。
-        cv.alwaysBounceVertical = true
-        return cv
+        return makeRoomCollectionView(layout: layout, refresh: usesStaticRooms ? nil : refreshControl)
     }()
 
     private lazy var refreshControl: UIRefreshControl = {
