@@ -25,6 +25,13 @@ private struct ObservePlaylistSchedule: ViewModifier {
     }
 }
 
+// 布局测量回调只传递时间和尺寸，不捕获泛型行视图的元类型。
+private struct ScheduleMeasurement: Equatable, Sendable {
+    let live: Date?
+    let viewport: CGSize
+    let content: CGSize
+}
+
 /// 桌面和电视沿用相同的单日锚点。聚焦和展开由宿主处理，内容高度变化不重复夺取位置。
 public struct PlaylistScheduleList<Row: View>: View {
     private let model: PlaylistTimelineModel
@@ -36,14 +43,8 @@ public struct PlaylistScheduleList<Row: View>: View {
     private let row: (PlaylistProgramme, Bool, Bool) -> Row
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var viewport
-    @State private var measurement: Measurement?
+    @State private var measurement: ScheduleMeasurement?
     @State private var positioned: Int?
-
-    private struct Measurement: Equatable, Sendable {
-        let live: Date?
-        let viewport: CGSize
-        let content: CGSize
-    }
 
     public init(model: PlaylistTimelineModel, rowHeight: CGFloat, spacing: CGFloat = 0,
                 locate: Int, visible: Binding<Bool>, positionFocus: @escaping (Date) -> Void = { _ in },
@@ -83,8 +84,8 @@ public struct PlaylistScheduleList<Row: View>: View {
                     .padding(.top, layout.topInset(viewportHeight: size.height, drawer: spacing > 0,
                                                     rowHeight: rowHeight + spacing))
                     .padding(.bottom, layout.bottomInset(viewportHeight: size.height, rowHeight: rowHeight + spacing))
-                    .onGeometryChange(for: Measurement.self) { proxy in
-                        Measurement(live: live, viewport: size, content: proxy.size)
+                    .onGeometryChange(for: ScheduleMeasurement.self) { proxy in
+                        ScheduleMeasurement(live: live, viewport: size, content: proxy.size)
                     } action: { measurement = $0 }
                 }
                 .coordinateSpace(name: viewport)
