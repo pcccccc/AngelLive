@@ -76,7 +76,9 @@ struct LogoPaletteTests {
                     Issue.record("Opaque mark requires a neutral backdrop")
                     continue
                 }
-                #expect(color == LogoColor(rgb: dark ? 0x20242E : 0xFFFFFF))
+                #expect(color == LogoColor(rgb: dark ? 0x20242E : 0xF3F5F9))
+                #expect(white.logoMultiply(dark: dark) == LogoColor(rgb: dark ? 0xDCE0E8 : 0xF3F5F9))
+                #expect(colorful.logoMultiply(dark: dark) == LogoColor(rgb: 0xFFFFFF))
                 #expect(white.edgeOpacity == 1 && white.edgeDeviation < 0.001)
                 #expect(white.backdrop(dark: dark, increasedContrast: high).surfaceLuminance == color.luminance)
                 let backdrop = try #require(colorful.backdrop(dark: dark, increasedContrast: high).color)
@@ -135,17 +137,40 @@ struct LogoPaletteTests {
         }
     }
 
+    @Test func avatarAndNearWhiteMatte() throws {
+        let ink = CGColor(red: 0.07, green: 0.65, blue: 0.7, alpha: 1)
+        let matte = try PlaylistArtwork(image: image(width: 64, base: 0.97, foreground: ink))
+        #expect(matte.palette.blendsLightMatte)
+        #expect(matte.palette.usesAvatarMonogram)
+        #expect(matte.palette.backdrop(dark: false, increasedContrast: true).color == LogoColor(rgb: 0xF3F5F9))
+        let corrected = try #require(matte.lightMatte)
+        #expect(try #require(LogoPalette.sample(corrected).matte).luminance > 0.995)
+        let white = try PlaylistArtwork(image: image(base: 1, foreground: ink))
+        #expect(white.lightMatte == nil)
+        let gray = try LogoPalette.sample(image(base: 0.93, foreground: ink))
+        #expect(!gray.blendsLightMatte)
+        #expect(gray.logoMultiply(dark: false) == LogoColor(rgb: 0xFFFFFF))
+        for width in [200, 368, 370, 372, 650] {
+            let palette = try LogoPalette.sample(image(width: width * 2, height: 400, foreground: ink))
+            #expect(palette.trimmedAspectRatio == Double(width) / 200)
+            #expect(palette.usesAvatarMonogram == (width > 370))
+        }
+        #expect(LogoPalette.empty.usesAvatarMonogram)
+    }
+
     @Test func marksAndGeometry() {
         var indices = Set<Int>()
         for dark in [false, true] {
             for high in [false, true] {
-                for (name, text) in [("纪实频道高清 HD", "纪"), ("abcd 4K", "ABCD"), ("sample", "S"), (" ", "?")] {
+                for (name, text) in [("纪实频道高清 HD", "纪"), ("abcd 4K", "ABCD"), ("sample", "SAMP"), (" ", "?"),
+                                     ("新闻频道 6", "新"), ("文艺频道 5", "文"), ("25 - 测试频道_高清", "测"),
+                                     ("abc FHD-4K_13", "ABC"), ("ab 综合 频道 6", "AB"), ("xY-超清_1", "XY")] {
                     let mark = PlaylistMonogram(name: name, dark: dark, increasedContrast: high)
                     #expect(mark.text == text)
                     #expect(mark.foreground.contrast(with: mark.surface) >= (high ? 5.5 : 4.5))
                 }
                 for n in 0..<40 {
-                    let mark = PlaylistMonogram(name: "频道 \(n)", dark: dark, increasedContrast: high)
+                    let mark = PlaylistMonogram(name: String(UnicodeScalar(0x4E00 + n)!), dark: dark, increasedContrast: high)
                     indices.insert(mark.index)
                     #expect(mark.foreground.contrast(with: mark.disc) >= (high ? 5.5 : 4.5))
                 }
@@ -153,17 +178,26 @@ struct LogoPaletteTests {
         }
         #expect(indices == Set(0..<6))
         let box = CGSize(width: 160, height: 90)
-        for (aspect, height) in [(1.0, 54.0), (1.35, 50.4), (2.6, 108.8 / 2.6), (4.0, 32.0)] {
+        for (aspect, height) in [(1.0, 48.6), (1.35, 45.0), (2.6, 105.6 / 2.6), (4.0, 31.2)] {
             let frame = PlaylistCoverSize.standard.inkFrame(in: box, aspect: aspect, progress: true)
             #expect(abs(frame.height - height) < 0.001)
-            #expect(abs(frame.midY - 43) < 0.001)
+            #expect(abs(frame.midY - 42) < 0.001)
         }
         for (size, values) in zip(PlaylistCoverSize.allCases, [[8.0, 6, 2.5], [6, 5, 2], [7, 5, 2.5],
                                                                [12, 10, 4], [5, 4, 2], [10, 8, 3.5]]) {
+            #expect(size.monogramFontSize == (size.switcher ? 20 : 26))
+            for (ar, width, height) in [(1.34, 0.60, 0.54), (1.35, 0.66, 0.50), (2.60, 0.66, 0.50), (2.61, 0.78, 0.38)] {
+                for bounds in [CGSize(width: 104, height: 58.5), CGSize(width: 60, height: 120), CGSize(width: 360, height: 80)] {
+                    let rect = size.inkFrame(in: bounds, aspect: ar, progress: false)
+                    #expect(abs(rect.midY - bounds.height / 2) < 0.001)
+                    #expect(abs(rect.height - min(bounds.width * width / ar, bounds.height * height)) < 0.001)
+                    #expect(abs(rect.width - rect.height * ar) < 0.001)
+                }
+            }
             let m = size.metrics
             #expect([m.horizontal, m.bottom, m.height] == values.map { CGFloat($0) })
             let frame = size.inkFrame(in: box, aspect: 2, progress: true)
-            #expect(abs(frame.midY - (size.televisionSize ? 41 : 43)) < 0.001)
+            #expect(abs(frame.midY - (size.televisionSize ? 41 : 42)) < 0.001)
         }
     }
 

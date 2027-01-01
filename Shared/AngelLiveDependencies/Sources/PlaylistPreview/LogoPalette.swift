@@ -79,7 +79,14 @@ public struct LogoPalette: Equatable, Sendable {
     public private(set) var chromaFraction = 0.0
     public var isAchromatic: Bool { chromaFraction < 0.12 }
     public var hasWhiteBackground: Bool { (matte?.luminance ?? 0) >= 0.82 }
+    public var blendsLightMatte: Bool { (matte?.luminance ?? 0) >= 0.88 }
+    public var usesAvatarMonogram: Bool { dominant == nil || trimmedAspectRatio > 1.85 || hasWhiteBackground }
     public var luminance: Double? { dominant?.luminance }
+
+    public func logoMultiply(dark: Bool) -> LogoColor {
+        if dark && hasWhiteBackground { return .init(rgb: 0xDCE0E8) }
+        return .init(rgb: !dark && blendsLightMatte ? 0xF3F5F9 : 0xFFFFFF)
+    }
     public static let empty = Self()
 
     /// 在有界缩略图上取原像素包围盒。仅保存归一化坐标，缓存重解码也沿用同一取样规则。
@@ -194,7 +201,7 @@ public struct LogoPalette: Equatable, Sendable {
         guard let dominant else { return .secondary }
         if let matte, hasWhiteBackground {
             if dark { return .neutral(.init(rgb: 0x20242E)) }
-            return .neutral(matte.luminance > 0.96 ? .init(rgb: 0xFFFFFF) : matte)
+            return .neutral(blendsLightMatte ? logoMultiply(dark: false) : matte)
         }
         let hsv = dominant.hsv
         func neutral(_ lightColor: Int, _ darkColor: Int) -> Backdrop {

@@ -17,23 +17,26 @@ public enum PlaylistCoverSize: Sendable, CaseIterable {
         }
     }
 
+    public var progressLift: CGFloat { televisionSize ? 4 : 3 }
+    public var monogramFontSize: CGFloat { switcher ? 20 : 26 }
+
     public func inkFrame(in size: CGSize, aspect: CGFloat, progress: Bool) -> CGRect {
         guard aspect > 0, aspect.isFinite, size.width > 0, size.height > 0 else { return .zero }
         let maxWidth: CGFloat
         let maxHeight: CGFloat
         if aspect < 1.35 {
-            maxWidth = size.width * 0.64
-            maxHeight = size.height * 0.60
+            maxWidth = size.width * 0.60
+            maxHeight = size.height * 0.54
         } else if aspect <= 2.60 {
-            maxWidth = size.width * 0.68
-            maxHeight = size.height * 0.56
+            maxWidth = size.width * 0.66
+            maxHeight = size.height * 0.50
         } else {
-            maxWidth = size.width * 0.80
-            maxHeight = size.height * 0.48
+            maxWidth = size.width * 0.78
+            maxHeight = size.height * 0.38
         }
         // 用完整安全框能容纳的最大等比尺寸。极长字标不截字、不改变纵横比。
         let height = min(maxWidth / aspect, maxHeight)
-        let lift: CGFloat = progress ? (televisionSize ? 4 : 2) : 0
+        let lift: CGFloat = progress ? progressLift : 0
         return CGRect(x: (size.width - height * aspect) / 2, y: (size.height - height) / 2 - lift,
                       width: height * aspect, height: height)
     }
@@ -46,14 +49,37 @@ public struct PlaylistMonogram: Sendable, Equatable {
     public let disc: LogoColor
     public let index: Int
 
-    public init(name: String, dark: Bool, increasedContrast: Bool) {
-        var key = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        while let suffix = ["HD", "4K", "高清", "频道"].first(where: { key.uppercased().hasSuffix($0) && key.count > $0.count }) {
-            key.removeLast(suffix.count)
-            key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func core(_ name: String) -> String {
+        let separators = CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "-_"))
+        var key = name.trimmingCharacters(in: separators).uppercased()
+        let suffixes = ["FHD", "UHD", "HD", "4K", "8K", "高清", "超清", "标清", "综合", "频道"]
+        while !key.isEmpty {
+            let previous = key
+            if let suffix = suffixes.first(where: key.hasSuffix) {
+                key.removeLast(suffix.count)
+            } else if key.last?.isNumber == true {
+                while key.last?.isNumber == true { key.removeLast() }
+            } else {
+                break
+            }
+            key = key.trimmingCharacters(in: separators)
+            if key.isEmpty { return previous }
         }
-        let short = key.count <= 4 && key.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
-        text = key.isEmpty ? "?" : short ? key.uppercased() : String(key.prefix(1)).uppercased()
+        return key
+    }
+
+    public init(name: String, dark: Bool, increasedContrast: Bool) {
+        let key = Self.core(name)
+        if let han = key.unicodeScalars.first(where: { $0.properties.isIdeographic }) {
+            text = String(han)
+        } else {
+            let letters = key.utf8.filter { (65...90).contains($0) }
+            if !letters.isEmpty {
+                text = String(decoding: letters.prefix(4), as: UTF8.self)
+            } else {
+                text = key.first.map(String.init) ?? "?"
+            }
+        }
         let hash = key.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
         let colors = [0x3B6FD4, 0x1D8A7E, 0xC95134, 0x6D56C1, 0xB8731E, 0x4A627A]
         index = Int(hash % 6)

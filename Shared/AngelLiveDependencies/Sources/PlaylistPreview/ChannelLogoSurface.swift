@@ -63,45 +63,86 @@ public struct ChannelLogoSurface: View {
         let subdued = dark && palette.hasWhiteBackground
         let fallback = PlaylistMonogram(name: name, dark: dark, increasedContrast: high)
         let background = palette.backdrop(dark: dark, increasedContrast: high).color ?? fallback.surface
-        let shape = RoundedRectangle(cornerRadius: avatar ? 100 : size.metrics.radius, style: .continuous)
-        background.swiftUIColor
-            .overlay {
-                GeometryReader { proxy in
-                    let bounds = proxy.size
-                    let visible = progress.map { (0...1).contains($0) } == true
-                    let frame = size.inkFrame(in: bounds, aspect: palette.trimmedAspectRatio, progress: visible)
-                    if let image = artwork?.trimmed {
-                        Image(decorative: image, scale: 1)
-                            .resizable().interpolation(.high).scaledToFit()
-                            .frame(width: frame.width, height: frame.height)
-                            .colorMultiply(subdued ? LogoColor(rgb: 0xDCE0E8).swiftUIColor : .white)
-                            .clipShape(.rect(cornerRadius: subdued ? (size.switcher ? 4 : 6) : 0, style: .continuous))
-                            .position(x: frame.midX, y: frame.midY)
-                    } else {
-                        let diameter = bounds.height * (avatar ? 0.95 : 0.58)
-                        Text(verbatim: fallback.text)
-                            .font(.system(size: diameter * 0.54, weight: .semibold, design: .rounded))
-                            .foregroundStyle(fallback.foreground.swiftUIColor)
-                            .lineLimit(1).minimumScaleFactor(0.48)
-                            .frame(width: diameter * (size.switcher ? 1.6 : 0.86), height: diameter)
-                            .background {
-                                if !avatar && !size.switcher { Circle().fill(fallback.disc.swiftUIColor).frame(width: diameter) }
-                            }
-                            .position(x: bounds.width / 2, y: bounds.height / 2 - (visible ? size.televisionSize ? 4 : 2 : 0))
+        if avatar {
+            ChannelAvatarView(artwork: artwork, background: background, fallback: fallback, dark: dark)
+                .accessibilityHidden(true)
+        } else {
+            let shape = RoundedRectangle(cornerRadius: size.metrics.radius, style: .continuous)
+            shape.fill(background.swiftUIColor)
+                .overlay {
+                    GeometryReader { proxy in
+                        let bounds = proxy.size
+                        let visible = progress.map { (0...1).contains($0) } == true
+                        if let image = (dark ? nil : artwork?.lightMatte) ?? artwork?.trimmed {
+                            let frame = size.inkFrame(in: bounds, aspect: palette.trimmedAspectRatio, progress: visible)
+                            Image(decorative: image, scale: 1)
+                                .resizable().interpolation(.high).scaledToFit()
+                                .frame(width: frame.width, height: frame.height)
+                                .colorMultiply(palette.logoMultiply(dark: dark).swiftUIColor)
+                                .clipShape(.rect(cornerRadius: subdued ? (size.switcher ? 4 : 6) : 0, style: .continuous))
+                                .position(x: frame.midX, y: frame.midY)
+                        } else {
+                            let diameter = bounds.height * 0.52
+                            Text(verbatim: fallback.text)
+                                .font(.system(size: size.monogramFontSize, weight: .semibold))
+                                .foregroundStyle(fallback.foreground.swiftUIColor)
+                                .lineLimit(1).minimumScaleFactor(0.4)
+                                .frame(width: size.switcher ? bounds.width * 0.78 : diameter * 0.86, height: diameter)
+                                .background {
+                                    if !size.switcher { Circle().fill(fallback.disc.swiftUIColor).frame(width: diameter) }
+                                }
+                                .position(x: bounds.width / 2, y: bounds.height / 2 - (visible ? size.progressLift : 0))
+                        }
                     }
                 }
-            }
-            .overlay(alignment: .bottom) {
-                PlaylistCoverProgressBar(progress: progress, size: size, surfaceLuminance: background.luminance)
-            }
-            .clipShape(shape)
-            .overlay {
-                #if !os(tvOS)
-                if subdued && !avatar && !size.switcher {
-                    shape.strokeBorder(.white.opacity(0.08), lineWidth: 1 / scale)
+                .overlay(alignment: .bottom) {
+                    PlaylistCoverProgressBar(progress: progress, size: size, surfaceLuminance: background.luminance)
                 }
-                #endif
+                .overlay {
+                    #if !os(tvOS)
+                    if subdued && !size.switcher {
+                        shape.strokeBorder(.white.opacity(0.08), lineWidth: 1 / scale)
+                    }
+                    #endif
+                }
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct ChannelAvatarView: View {
+    @Environment(\.displayScale) private var displayScale
+    let artwork: PlaylistArtwork?
+    let background: LogoColor
+    let fallback: PlaylistMonogram
+    let dark: Bool
+
+    private var ink: LogoColor {
+        guard let dominant = artwork?.palette.dominant else { return fallback.foreground }
+        let neutral = LogoColor(rgb: background.luminance < 0.18 ? 0xFFFFFF : 0x1C2029)
+        return dominant.contrast(with: background) >= 4.5 ? dominant : neutral
+    }
+
+    var body: some View {
+        Circle().fill(background.swiftUIColor)
+            .overlay {
+                if let artwork, !artwork.palette.usesAvatarMonogram, let image = artwork.trimmed {
+                    GeometryReader { proxy in
+                        Image(decorative: image, scale: 1)
+                            .resizable().interpolation(.high).scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(min(proxy.size.width, proxy.size.height) * 0.18)
+                    }
+                } else {
+                    Text(verbatim: String(fallback.text.prefix(1)))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(ink.swiftUIColor)
+                }
             }
-            .accessibilityHidden(true)
+            .overlay {
+                if !dark && background.luminance >= 0.88 {
+                    Circle().strokeBorder(.black.opacity(0.06), lineWidth: 1 / displayScale)
+                }
+            }
     }
 }

@@ -9,14 +9,40 @@ public struct PlaylistArtwork: Sendable, CacheCostCalculable {
     public let image: CGImage
     public let palette: LogoPalette
     public let trimmed: CGImage?
+    let lightMatte: CGImage?
 
     public init(image: CGImage) {
         self.image = image
         palette = .sample(image)
         trimmed = palette.cropped(image)
+        lightMatte = trimmed.flatMap { [palette] in palette.normalizingLightMatte($0) }
     }
 
-    public var cacheCost: Int { image.bytesPerRow * image.height }
+    public var cacheCost: Int {
+        image.bytesPerRow * image.height + (lightMatte.map { $0.bytesPerRow * $0.height } ?? 0)
+    }
+}
+
+private extension LogoPalette {
+    /// 极浅色边缘先按各通道白点归一，避免乘底色后留下较暗的矩形。纯白台标复用原图。
+    func normalizingLightMatte(_ image: CGImage) -> CGImage? {
+        guard blendsLightMatte, let matte else { return nil }
+        let white = [matte.red, matte.green, matte.blue].map { max(1, Int(($0 * 255).rounded())) }
+        guard white.contains(where: { $0 < 255 }),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: image.width, height: image.height,
+                                      bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        for offset in stride(from: 0, to: image.height * context.bytesPerRow, by: 4) {
+            for component in 0..<3 {
+                let scaled = (Int(pixels[offset + component]) * 255 + white[component] / 2) / white[component]
+                pixels[offset + component] = min(pixels[offset + 3], UInt8(clamping: scaled))
+            }
+        }
+        return context.makeImage()
+    }
 }
 
 public actor PlaylistArtworkProvider {
