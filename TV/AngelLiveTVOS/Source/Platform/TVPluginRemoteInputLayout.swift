@@ -2,6 +2,7 @@ import SwiftUI
 import AngelLiveCore
 
 struct TVPluginRemoteInputLayout<Form: View>: View {
+    var showingGuideInput = false
     @ViewBuilder let form: () -> Form
 
     var body: some View {
@@ -15,6 +16,8 @@ struct TVPluginRemoteInputLayout<Form: View>: View {
                 .scrollClipDisabled()
             }
             TVPluginRemoteInputPanel()
+                .opacity(showingGuideInput ? 0 : 1)
+                .accessibilityHidden(showingGuideInput)
         }
         .frame(maxWidth: 1440)
         .padding(.horizontal, TVPluginLayout.pageMargin)

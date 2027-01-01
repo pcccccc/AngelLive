@@ -22,6 +22,7 @@ struct PlayerControlView: View {
     @State var relatedRoomsRequest: UUID?
     @State var showStatisticsPanel = false
     @State var showQualityPanel = false
+    @State var showGuidePanel = false
     @State var qualityLoginReturnTarget: TVQualitySelectionPanel.QualityIdentity?
     @State var settingsPage: TVLivePlayerSettingsPanel.Page?
     @State var settingsReturnFocus: TVLivePlayerSettingsPanel.Item?
@@ -82,6 +83,7 @@ struct PlayerControlView: View {
         .onChange(of: timeline.target != nil) { _, _ in hideGeneration = UUID() }
         .onChange(of: roomInfoViewModel.currentPlayURL) { timeline.reset() }
         .onChange(of: roomInfoViewModel.currentRoom.id) {
+            showGuidePanel = false
             relatedRoomsRequest = nil
             timeline.reset()
         }
@@ -160,7 +162,7 @@ struct PlayerControlView: View {
             if !roomInfoViewModel.onceTips { roomInfoViewModel.showTips = true }
         }
         .modifier(TVPlayPauseModifier(enabled: !accountRecoveryIsActive, action: togglePlayback))
-        .tvBackCommand(enabled: !accountRecoveryIsActive, perform: handleBackCommand)
+        .tvBackCommand(enabled: !accountRecoveryIsActive && !showGuidePanel, perform: handleBackCommand)
     }
 
     private var canAutoHide: Bool {
@@ -212,6 +214,11 @@ struct PlayerControlView: View {
                     }
                     Spacer(minLength: 0)
                     TVPlayerControlGroup {
+                        if roomInfoViewModel.currentRoom.playlistChannel != nil {
+                            liveControl("节目单", focus: .guide, action: openGuide) {
+                                Image(systemName: "calendar.badge.clock")
+                            }
+                        }
                         if roomInfoViewModel.supportsDanmu {
                             danmakuButton
                         }

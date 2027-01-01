@@ -88,6 +88,11 @@ struct LiveCardView: View {
                             .accessibilityLabel(room.roomTitle)
                             .accessibilityValue(posterProgress?.displayText ?? "")
                     }
+                } else if let channel = room.playlistChannel {
+                    PlaylistChannelContent(channel: channel, logo: room.roomCover, width: cardWidth) { guide, artwork in
+                        coverSection(currentLiveModel: room, playlist: (guide, artwork))
+                    }
+                    .id(channel)
                 } else {
                     VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
                         coverSection(currentLiveModel: room)
@@ -144,9 +149,51 @@ struct LiveCardView: View {
 
     // MARK: - 封面区域
     @ViewBuilder
-    private func coverSection(currentLiveModel: LiveModel, poster: OnDemandPosterArtwork? = nil) -> some View {
+    private func coverSection(currentLiveModel: LiveModel, poster: OnDemandPosterArtwork? = nil,
+                              playlist: (PlaylistCardGuide, PlaylistArtwork?)? = nil) -> some View {
+        Group {
+            if let (guide, artwork) = playlist {
+                TVPlaylistCard(name: currentLiveModel.roomTitle, group: currentLiveModel.userName,
+                               guide: guide, artwork: artwork, width: cardWidth,
+                               badge: PlaylistCardGuide.badge(quality: currentLiveModel.badgeText,
+                                                             offline: currentLiveModel.liveState == LiveState.close.rawValue),
+                               checking: isCheckingPlayback, onFocus: { coverFocusChanged($0, room: currentLiveModel) }) {
+                    enterDetailRoom(currentLiveModel)
+                }
+            } else {
+                standardCover(currentLiveModel: currentLiveModel, poster: poster)
+            }
+        }
+        .accessibilityIdentifier(historyFocusID.map { "history.card.\($0)" } ?? "live.card.\(currentLiveModel.id)")
+        .focused(externalFocusState ?? $internalFocusState, equals: focusValue)
+        .onMoveCommand { direction in
+            Logger.debug("LiveCardView onMoveCommand index=\(index) direction=\(direction)", category: .ui)
+            onMoveCommand?(direction)
+        }
+        .contextMenu { contextMenuContent(for: currentLiveModel) }
+        .accessibilityActions { directStreamActions(for: currentLiveModel) }
+        .fullScreenCover(isPresented: $isLive, onDismiss: {
+            onCoverPresentationChange?(false)
+            restoreOnDemandCardFocus()
+            guard !usesPoster else { return }
+            let exitedRoom = liveViewModel.roomInfoViewModel?.currentRoom ?? currentLiveModel
+            Task { @MainActor in
+                await appViewModel.favoriteViewModel.refreshRoomAfterPlaybackExit(exitedRoom)
+            }
+        }) {
+            playerFullScreenContent
+        }
+    }
+
+    private func coverFocusChanged(_ focused: Bool, room: LiveModel) {
+        coverIsFocused = focused
+        if !focused { cancelPlaybackCheck() }
+        if focused && !parentHandlesRoomFocus { handleRoomFocus(room) }
+    }
+
+    private func standardCover(currentLiveModel: LiveModel, poster: OnDemandPosterArtwork?) -> some View {
         let shape = RoundedRectangle(cornerRadius: TVLayout.roomCoverRadius, style: .continuous)
-        Button {
+        return Button {
             enterDetailRoom(currentLiveModel)
         } label: {
             Group {
@@ -175,33 +222,10 @@ struct LiveCardView: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .modifier(CardCoverFocusObserver { focused in
-                    coverIsFocused = focused
-                    if !focused { cancelPlaybackCheck() }
-                    if focused && !parentHandlesRoomFocus { handleRoomFocus(currentLiveModel) }
-                })
+                .modifier(CardCoverFocusObserver { coverFocusChanged($0, room: currentLiveModel) })
         }
         .buttonStyle(.card)
         .focusEffectDisabled(reduceMotion)
-        .accessibilityIdentifier(historyFocusID.map { "history.card.\($0)" } ?? "live.card.\(currentLiveModel.id)")
-        .focused(externalFocusState ?? $internalFocusState, equals: focusValue)
-        .onMoveCommand { direction in
-            Logger.debug("LiveCardView onMoveCommand index=\(index) direction=\(direction)", category: .ui)
-            onMoveCommand?(direction)
-        }
-        .contextMenu { contextMenuContent(for: currentLiveModel) }
-        .accessibilityActions { directStreamActions(for: currentLiveModel) }
-        .fullScreenCover(isPresented: $isLive, onDismiss: {
-            onCoverPresentationChange?(false)
-            restoreOnDemandCardFocus()
-            guard !usesPoster else { return }
-            let exitedRoom = liveViewModel.roomInfoViewModel?.currentRoom ?? currentLiveModel
-            Task { @MainActor in
-                await appViewModel.favoriteViewModel.refreshRoomAfterPlaybackExit(exitedRoom)
-            }
-        }) {
-            playerFullScreenContent
-        }
     }
 
     @ViewBuilder

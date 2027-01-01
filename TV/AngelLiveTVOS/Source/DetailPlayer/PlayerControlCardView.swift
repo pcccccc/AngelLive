@@ -27,6 +27,22 @@ struct TVRelatedRoomCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let channel = room.playlistChannel {
+            PlaylistChannelContent(channel: channel, logo: room.roomCover, width: 336) { guide, artwork in
+                TVPlaylistCard(name: room.roomTitle, group: room.userName, guide: guide, artwork: artwork,
+                               width: 336, switcher: true) { changeRoom(room) }
+                    .focused(drawerFocus, equals: .list(index))
+                    .onMoveCommand { direction in
+                        if direction == .up { drawerFocus.wrappedValue = .section(section) }
+                    }
+            }
+            .id(channel)
+        } else {
+            standardCard
+        }
+    }
+
+    private var standardCard: some View {
         let room = drawerRoom
         let direct = DirectStreamPlatformIdentity.isDirectStream(room.liveType)
         let subtitle = direct ? DirectStreamPlatformIdentity.displayName : room.userName.orDash

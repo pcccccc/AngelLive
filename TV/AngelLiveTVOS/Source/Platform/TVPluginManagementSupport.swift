@@ -43,7 +43,7 @@ enum TVPluginFocus: Hashable {
     case summary, sources, addSource, installAll, undo
     case installed(String), available(String)
     case detailAction, detailLogin, detailPin, detailRollback, detailUninstall, detailInformation
-    case source(String), playlist(UUID), playlistName, playlistIcon, playlistURL
+    case source(String), playlist(UUID), playlistName, playlistIcon, playlistURL, playlistGuide
     case directStream(String), streamTitle, streamURL, saveOnly
     case sourceAdd, sourceRefresh, sourceDelete, sourceDeleteAll, sourceBack, sourceEdit
     case inputMode(UnifiedSourceInputMode), inputField, inputAdd, inputCancel

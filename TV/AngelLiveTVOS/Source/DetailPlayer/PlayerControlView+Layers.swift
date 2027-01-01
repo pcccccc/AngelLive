@@ -45,6 +45,11 @@ extension PlayerControlView {
                     Spacer()
                 }
                 .opacity(showsTips ? 1 : 0)
+                if showGuidePanel, let channel = roomInfoViewModel.currentRoom.playlistChannel {
+                    TVPlayerGuideOverlay(channel: channel, close: closeGuide)
+                        .environment(appViewModel)
+                        .zIndex(5)
+                }
                 if let settingsPage {
                     GeometryReader { geometry in
                         TVLivePlayerSettingsPanel(

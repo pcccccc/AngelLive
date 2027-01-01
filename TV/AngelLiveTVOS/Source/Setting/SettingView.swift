@@ -452,7 +452,9 @@ struct SettingView: View {
 
     // MARK: - 缓存维护
     private func refreshCacheSize() async {
-        let total = await CacheMaintenanceService.currentTotalSize(imageCache: Self.kingfisherBridge)
+        let total = await CacheMaintenanceService.currentTotalSize(
+            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
+        )
         await MainActor.run {
             guard !isClearingCache else { return }
             cacheSizeText = CacheMaintenanceService.formatBytes(total)
@@ -461,13 +463,19 @@ struct SettingView: View {
 
     private func clearAllCaches() async {
         await MainActor.run { isClearingCache = true }
-        let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(imageCache: Self.kingfisherBridge)
+        let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(
+            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
+        )
         await PluginAppGroupSync.syncToAppGroupAsync()
         await MainActor.run {
             cacheSizeText = CacheMaintenanceService.formatBytes(total)
             isClearingCache = false
         }
     }
+
+    private static let playlistCaches = CacheMaintenanceService.PlaylistCaches(
+        artwork: PlaylistArtworkProvider.shared.cacheBridge
+    )
 
     private static let kingfisherBridge = CacheMaintenanceService.ImageCacheBridge(
         measureBytes: {

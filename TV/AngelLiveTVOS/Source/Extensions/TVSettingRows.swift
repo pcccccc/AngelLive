@@ -38,6 +38,7 @@ struct TVSettingRowSurface<Title: View, Accessory: View>: View {
     var minimumHeight = TVLayout.settingRowHeight
     var isDestructive = false
     var fieldIsFocused: Bool? = nil
+    var flatFill: Color? = nil
     @ViewBuilder var accessory: (Bool) -> Accessory
     @Environment(\.isFocused) private var controlIsFocused
     @Environment(\.tvSettingsColumn) private var inSettingsColumn
@@ -57,12 +58,26 @@ struct TVSettingRowSurface<Title: View, Accessory: View>: View {
     }
 
     var body: some View {
+        Group {
+            if let flatFill {
+                row.background(isFocused ? TVSurface.focusFill : flatFill,
+                               in: .rect(cornerRadius: 18, style: .continuous))
+            } else {
+                row.tvRowSurface(isFocused: isFocused,
+                                 idleFill: isDestructive ? .red.opacity(0.15) : TVSurface.cardFill)
+            }
+        }
+        .scaleEffect(isFocused && !reduceMotion && !inSettingsColumn ? (flatFill == nil ? 1.02 : 1.03) : 1)
+        .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
+    }
+
+    private var row: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                title.font(.system(size: titleSize, weight: .semibold))
+                title.font(.system(size: flatFill == nil ? titleSize : max(26, titleSize), weight: .semibold))
                 if let subtitle {
                     subtitle
-                        .font(.system(size: subtitleSize, weight: .regular))
+                        .font(.system(size: flatFill == nil ? subtitleSize : max(23, subtitleSize), weight: .regular))
                         .foregroundStyle(foreground.opacity(0.78))
                         .lineSpacing(6)
                         .fixedSize(horizontal: false, vertical: true)
@@ -76,12 +91,6 @@ struct TVSettingRowSurface<Title: View, Accessory: View>: View {
         .padding(.horizontal, 24)
         .padding(.vertical, subtitle == nil ? 0 : 16)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
-        .tvRowSurface(
-            isFocused: isFocused,
-            idleFill: isDestructive ? .red.opacity(0.15) : TVSurface.cardFill
-        )
-        .scaleEffect(isFocused && !reduceMotion && !inSettingsColumn ? 1.02 : 1)
-        .animation(TVMotion.focusLift(reduceMotion: reduceMotion), value: isFocused)
     }
 }
 
