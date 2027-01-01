@@ -23,6 +23,10 @@ struct PlaylistEditorView: View {
     }
 
     let mode: Mode
+    let focusGuide: Bool
+    @State private var draft = PlaylistGuideDraft()
+    @State private var committedInstance: PlaylistInstance?
+    @State private var didFocusGuide = false
 
     @Environment(PluginSourceManager.self) private var pluginSourceManager
     @Environment(\.dismiss) private var dismiss
@@ -41,7 +45,8 @@ struct PlaylistEditorView: View {
     @State private var status: PlaylistRefreshStatus?
     @State private var actionTask: Task<Void, Never>?
 
-    init(mode: Mode, initialPreview: PlaylistPreview? = nil) {
+    init(mode: Mode, initialPreview: PlaylistPreview? = nil, focusGuide: Bool = false) {
+        self.focusGuide = focusGuide
         self.mode = mode
         switch mode {
         case .add(let sourceURL):
@@ -59,6 +64,7 @@ struct PlaylistEditorView: View {
     }
 
     private var editingInstance: PlaylistInstance? {
+        if let committedInstance { return committedInstance }
         if case .edit(let instance) = mode { return instance }
         return nil
     }
@@ -74,7 +80,7 @@ struct PlaylistEditorView: View {
         return trimmedSource != editingInstance.sourceURL
     }
 
-    private var hasChanges: Bool {
+    private var playlistChanged: Bool {
         guard let editingInstance else { return true }
         return trimmedName != editingInstance.name
             || trimmedIcon != (editingInstance.iconURL ?? "")
@@ -82,7 +88,8 @@ struct PlaylistEditorView: View {
     }
 
     private var canSave: Bool {
-        !trimmedName.isEmpty && hasChanges && !isSaving && !isRefreshing && !isLoadingPreview
+        !trimmedName.isEmpty && (playlistChanged || draft.changed) && draft.loaded && draft.editor == nil
+            && !isSaving && !isRefreshing && !isLoadingPreview
             && (!sourceChanged || preview != nil)
     }
 
@@ -92,6 +99,29 @@ struct PlaylistEditorView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .disabled(isSaving)
+                .safeAreaInset(edge: .bottom) {
+                    PlaylistSaveButton(enabled: canSave, action: save)
+                }
+                .task {
+                    await draft.load(editingInstance)
+                    guard !Task.isCancelled else { return }
+                    draft.sourceDidChange(sourceChanged, preview: preview)
+                    if focusGuide && !didFocusGuide {
+                        didFocusGuide = true
+                        await Task.yield()
+                        proxy.scrollTo("playlist.guide.toggle", anchor: .top)
+                    }
+                }
+                .task(id: editingInstance?.id) {
+                    if let id = editingInstance?.id { await draft.observe(id) }
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
             Section {
                 PlaylistIconHeader(
@@ -144,6 +174,7 @@ struct PlaylistEditorView: View {
                 Text(iconFooter)
             }
 
+            PlaylistGuideSection(draft: draft)
             if let saveError {
                 Section {
                     IOSPluginSourceErrorCard(title: "无法保存", message: saveError)
@@ -194,10 +225,6 @@ struct PlaylistEditorView: View {
                         .disabled(isSaving)
                 }
             }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(editingInstance == nil ? "添加" : "保存") { save() }
-                    .disabled(!canSave)
-            }
         }
         .interactiveDismissDisabled(isSaving)
         .task {
@@ -213,6 +240,7 @@ struct PlaylistEditorView: View {
             previewRequest = nil
             preview = nil
             previewError = nil
+            draft.sourceDidChange(sourceChanged, preview: nil)
         }
         .onDisappear { actionTask?.cancel() }
     }
@@ -256,6 +284,7 @@ struct PlaylistEditorView: View {
             let loaded = try await PlaylistPlatformService.shared.preview(sourceURL: requestedSource)
             guard !Task.isCancelled, requestedSource == trimmedSource else { return }
             preview = loaded
+            draft.sourceDidChange(sourceChanged, preview: loaded)
         } catch {
             guard !Task.isCancelled, requestedSource == trimmedSource else { return }
             preview = nil
@@ -290,6 +319,7 @@ struct PlaylistEditorView: View {
         // Keep the validated preview and the submitted URL together across both awaits.
         let submitted = (name: trimmedName, icon: trimmedIcon, source: trimmedSource)
         let submittedPreview = sourceChanged ? preview : nil
+        let updatePlaylist = playlistChanged
         saveError = nil
         isSaving = true
         actionTask = Task {
@@ -300,7 +330,9 @@ struct PlaylistEditorView: View {
             do {
                 let store = PlaylistInstanceStore.shared
                 let instance: PlaylistInstance
-                if let editingInstance {
+                if let editingInstance, !updatePlaylist {
+                    instance = editingInstance
+                } else if let editingInstance {
                     instance = try await store.updateAsync(
                         id: editingInstance.id,
                         name: submitted.name,
@@ -318,6 +350,13 @@ struct PlaylistEditorView: View {
                 }
                 if let submittedPreview {
                     await PlaylistPlatformService.shared.seed(submittedPreview, for: instance)
+                }
+                committedInstance = instance
+                do {
+                    try await draft.save(for: instance)
+                } catch {
+                    saveError = "节目单设置保存失败。请检查账户后重试。"
+                    return
                 }
                 // ContentView refreshes the catalog from the store's change notification.
                 guard !Task.isCancelled else { return }
@@ -345,6 +384,7 @@ struct PlaylistEditorView: View {
             let loaded = await PlaylistPlatformService.shared.status(instanceID: instance.id)
             guard !Task.isCancelled else { return }
             status = loaded
+            await draft.refreshCatalog(instance)
         }
     }
 

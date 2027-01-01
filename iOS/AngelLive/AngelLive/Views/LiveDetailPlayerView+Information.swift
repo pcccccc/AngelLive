@@ -37,7 +37,23 @@ extension LiveDetailPlayerView {
         return { clearChat() }
     }
 
-    func informationArea(chatBottomInset: CGFloat = 0) -> some View {
+    func configureGuide() {
+        editingGuide = PlaylistInstanceStore.shared.instance(for: viewModel.currentRoom.liveType)
+    }
+
+    @ViewBuilder func informationArea(chatBottomInset: CGFloat = 0) -> some View {
+        if let channel = viewModel.currentRoom.playlistChannel {
+            PlaylistGuidePanel(model: .init(channel: channel), chat: viewModel.supportsDanmu, configure: configureGuide) {
+                existingInformation(chatBottomInset: chatBottomInset)
+                    .background(Color.black)
+            }
+            .id(channel)
+        } else {
+            existingInformation(chatBottomInset: chatBottomInset)
+        }
+    }
+
+    private func existingInformation(chatBottomInset: CGFloat) -> some View {
         VStack(spacing: 0) {
             StreamerInfoView()
                 .modifier(RoomHeaderSheetVisibility())

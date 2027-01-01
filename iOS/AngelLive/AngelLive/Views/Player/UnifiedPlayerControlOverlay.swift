@@ -14,6 +14,7 @@ import KSPlayer
 
 struct UnifiedPlayerControlOverlay: View {
     @Environment(RoomInfoViewModel.self) var viewModel
+    @Environment(\.playlistGuidePresented) private var guidePresented
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isIPadFullscreen) private var isIPadFullscreen: Binding<Bool>
     @Environment(\.appWindowContext) private var windowContext
@@ -57,7 +58,7 @@ struct UnifiedPlayerControlOverlay: View {
     /// 是否有弹窗/菜单展开
     private var isPopupOpen: Bool {
         showDanmakuSettings || showVideoSetting || isSettingsPopupOpen || fullscreenMenu.isPresented
-            || showQualityPanel || showDanmakuIssue
+            || showQualityPanel || showDanmakuIssue || guidePresented.wrappedValue
     }
 
     private var isCommittingSeek: Bool {
@@ -408,6 +409,10 @@ struct UnifiedPlayerControlOverlay: View {
 
     private var fullscreenTopActions: some View {
         PlayerGlassGroup {
+            if viewModel.currentRoom.playlistChannel != nil {
+                chromeButton(KubaiLineIcon(.calendarClock, progress: 0, size: 21, strokeWidth: 2.1, color: .white),
+                             label: "节目单", action: { guidePresented.wrappedValue = true })
+            }
             if bridge.supportsPictureInPicture {
                 pictureInPictureButton
             }

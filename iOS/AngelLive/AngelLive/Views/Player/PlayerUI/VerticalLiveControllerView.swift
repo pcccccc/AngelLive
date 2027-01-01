@@ -20,6 +20,7 @@ import UIKit
 struct VerticalLiveControllerView: View {
     @ObservedObject private var model: KSVideoPlayerModel
     @Environment(RoomInfoViewModel.self) private var viewModel
+    @Environment(\.playlistGuidePresented) private var guidePresented
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isIPadFullscreen) private var isIPadFullscreen: Binding<Bool>
@@ -237,6 +238,16 @@ struct VerticalLiveControllerView: View {
     private var bottomRightArea: some View {
         VStack(alignment: .trailing, spacing: 12) {
             if viewModel.showsQualitySelection { qualityButton }
+
+            if viewModel.currentRoom.playlistChannel != nil {
+                Button { guidePresented.wrappedValue = true } label: {
+                    KubaiLineIcon(.calendarClock, progress: 0, size: 21, strokeWidth: 2.1, color: .white)
+                        .playerCircularControl()
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("节目单")
+            }
 
             if let onOpenRoomSwitcher {
                 Button(action: onOpenRoomSwitcher) {
