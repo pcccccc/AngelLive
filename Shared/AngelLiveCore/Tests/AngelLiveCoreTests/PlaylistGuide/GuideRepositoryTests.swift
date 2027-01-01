@@ -129,6 +129,30 @@ struct GuideRepositoryTests {
         #expect(try await service.channelLogoURL(for: value, allowExternalHost: true) == nil)
     }
 
+    @Test func summaryKeepsWinningSourceAndCountsSharedScheduleOnlyOnce() async throws {
+        let dir = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let feed = GuideFeed(GuideHarness.xml)
+        let service = GuideRepository(directory: dir, download: feed)
+        let first = try h.source(["tvg-id=a", "tvg-name=Alpha", "tvg-id=b"])
+        let catalog = try #require(first.members[h.instance.id]?.catalog)
+        var settings = GuideSettings(instance: h.instance)
+        settings.enabled = true
+        settings.manual = [ManualGuideSource(address: h.url),
+                           ManualGuideSource(address: "https://guide.example.invalid/other.xml")]
+        var registry = GuideSourceRegistry(privacy: h.privacy)
+        registry.include(catalog, settings: settings)
+        try await service.replace(registry.sources)
+        for source in registry.sources.values {
+            try await service.refresh(sourceKey: source.key, at: h.date)
+        }
+        let summary = try await service.summary(instanceID: h.instance.id)
+        #expect(summary.sources.map(\.matched) == [3, 3])
+        #expect(summary.sources.map(\.programmeCount) == [6, 6])
+        #expect(summary.matched == 3 && summary.programmes == 6 && summary.channelCount == 3)
+        #expect(summary.sources.first?.reference == settings.manual.first?.reference)
+    }
+
     @Test func validatorCoverageAndPurge() async throws {
         let root = try GuideFixture.directory()
         defer { try? FileManager.default.removeItem(at: root) }

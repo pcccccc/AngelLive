@@ -36,7 +36,8 @@ struct PlaylistChannelContent<Content: View>: View {
     var body: some View {
         let request = Request(logo: logo, channel: channel, pixels: Int(ceil(width * scale)),
                               generation: logo.isEmpty ? model.binding?.generation : nil,
-                              scope: model.binding?.key.scope ?? "playlist", active: phase == .active)
+                              scope: logo.isEmpty ? model.binding?.key.scope ?? "playlist" : "playlist",
+                              active: phase == .active)
         content(model.guide, artwork)
             .task(id: phase) {
                 if phase == .active { await model.observe(channel) }
@@ -45,7 +46,9 @@ struct PlaylistChannelContent<Content: View>: View {
                 guard request.active else { return }
                 artwork = nil
                 let key = ChannelKey(scope: request.scope, instanceID: channel.instanceID, roomID: channel.roomID)
-                let revision = request.generation ?? "logo"
+                let revision = request.generation ?? String(
+                    PlaylistInstanceStore.shared.instance(id: channel.instanceID)?.updatedAt.timeIntervalSince1970 ?? 0
+                )
                 let identity = PreviewIdentity(key: key, sourceRevision: revision, contentRevision: logo)
                 var alternate: URL?
                 if logo.isEmpty, let binding = model.binding {

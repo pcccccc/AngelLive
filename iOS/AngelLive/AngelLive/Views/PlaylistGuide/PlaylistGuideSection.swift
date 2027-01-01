@@ -4,7 +4,9 @@ import SwiftUI
 
 struct PlaylistGuideSection: View {
     @Bindable var draft: PlaylistGuideDraft
+    #if DEBUG
     var previewOnly = false
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @State private var refreshTask: Task<Void, Never>?
@@ -137,7 +139,7 @@ struct PlaylistGuideSection: View {
     }
 
     private var coverage: some View {
-        let stats = draft.coverage
+        let stats = draft.displayedCoverage
         let updated = stats.updated.map { " · 上次更新 " + PlaylistProgramme.time($0) } ?? ""
         let total = draft.channelCount > 0 ? draft.channelCount : stats.total
         return HStack(spacing: 8) {
@@ -163,8 +165,19 @@ struct PlaylistGuideSection: View {
     }
 
     private func refresh(_ source: PlaylistGuideDraft.Source?) {
-        guard !previewOnly, draft.refreshing.isEmpty else { return }
-        refreshTask = Task { await draft.refresh(source) }
+        guard draft.refreshing.isEmpty else { return }
+        refreshTask = Task {
+            #if DEBUG
+            if previewOnly {
+                let rows = source.map { [$0] } ?? (draft.automaticRows + draft.customRows)
+                draft.refreshing = Set(rows.filter { draft.selected($0) }.map(\.id))
+                defer { draft.refreshing.removeAll() }
+                try? await Task.sleep(for: .seconds(2))
+                return
+            }
+            #endif
+            await draft.refresh(source)
+        }
     }
 }
 
@@ -220,7 +233,10 @@ private struct PlaylistGuideSourceRow: View {
         if #available(iOS 18, *) {
             image.symbolEffect(.rotate, isActive: busy && !reduceMotion)
         } else if busy && !reduceMotion {
-            ProgressView().controlSize(.mini)
+            TimelineView(.animation(minimumInterval: 1 / 30)) { tick in
+                let turn = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                image.frame(width: 18, height: 18).rotationEffect(.degrees(360 * turn))
+            }
         } else { image }
     }
 

@@ -60,6 +60,9 @@ final class PlaylistGuideDraft {
     var discovered: [PlaylistGuideCandidate] = []
     var channelCount = 0
     var coverage = Coverage()
+    var displayedCoverage: Coverage {
+        newAddress ? Coverage(total: channelCount) : coverage
+    }
     var health: [String: Health] = [:]
     var editor: String?
     var address = ""
@@ -128,6 +131,7 @@ final class PlaylistGuideDraft {
             enabled = savedEnabled
             cancelEditor()
         }
+        if changed && preview == nil { automatic.removeAll() }
         newAddress = changed
         discovered = changed ? (preview?.guideCandidates ?? []) : (savedCatalog?.candidates ?? [])
         channelCount = changed ? (preview?.channelCount ?? 0) : (savedCatalog?.channels.count ?? 0)

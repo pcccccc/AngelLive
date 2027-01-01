@@ -14,6 +14,7 @@ import Combine
 /// Routes explicitly declared episodic content to its own player surface.
 struct DetailPlayerView: View {
     @Environment(\.roomPlayerPushed) private var isPushed
+    @Environment(\.colorScheme) private var originalScheme
     @Environment(AppFavoriteModel.self) private var favoriteModel: AppFavoriteModel?
     @State private var routedOnDemandRoom: LiveModel?
     private let zoomTarget: RoomPlayerZoomTarget?
@@ -95,6 +96,7 @@ struct DetailPlayerView: View {
             }
         }
         .roomPlayerAppearance()
+        .environment(\.playlistGuideScheme, originalScheme)
         .environment(\.usesPlayerSheets, true)
         .appWindowContext()
         .onDisappear {

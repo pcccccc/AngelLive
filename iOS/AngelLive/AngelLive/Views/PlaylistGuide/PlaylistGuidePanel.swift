@@ -4,6 +4,7 @@ import SharedAssets
 import SwiftUI
 
 extension EnvironmentValues {
+    @Entry var playlistGuideScheme: ColorScheme = .dark
     @Entry var playlistGuidePresented: Binding<Bool> = .constant(false)
 }
 
@@ -103,6 +104,7 @@ struct PlaylistGuideEditorSheet: View {
     let instance: PlaylistInstance
     @Environment(\.dismiss) private var dismiss
     @Environment(PluginSourceManager.self) private var inheritedManager: PluginSourceManager?
+    @Environment(\.playlistGuideScheme) private var originalScheme
 
     var body: some View {
         NavigationStack {
@@ -112,5 +114,6 @@ struct PlaylistGuideEditorSheet: View {
                 }
         }
         .environment(inheritedManager ?? PluginSourceManager())
+        .environment(\.colorScheme, originalScheme)
     }
 }

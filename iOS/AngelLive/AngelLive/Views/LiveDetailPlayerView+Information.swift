@@ -48,6 +48,7 @@ extension LiveDetailPlayerView {
                     .background(Color.black)
             }
             .id(channel)
+            .environment(\.colorScheme, guideScheme)
         } else {
             existingInformation(chatBottomInset: chatBottomInset)
         }

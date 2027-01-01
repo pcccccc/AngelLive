@@ -24,6 +24,7 @@ struct LiveDetailPlayerView: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.appWindowContext) var windowContext
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.playlistGuideScheme) var guideScheme
     @Environment(\.verticalSizeClass) var verticalSizeClass
     @Environment(\.layoutDirection) var layoutDirection
     @Environment(HistoryModel.self) private var historyModel

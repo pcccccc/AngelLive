@@ -74,10 +74,11 @@ struct PlaylistTimeline: View {
 
     private func rows(height: CGFloat) -> some View {
         let coordinate = viewport
+        let nowPlayingID = live
         return ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(model.programmes) { item in
-                    let current = item.id == live
+                    let current = item.id == nowPlayingID
                     PlaylistGuideRow(programme: item, now: model.now, drawer: drawer,
                                      expanded: expanded == item.id, last: model.programmes.last?.id == item.id) {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
