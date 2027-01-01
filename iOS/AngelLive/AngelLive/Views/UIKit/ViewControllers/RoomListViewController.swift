@@ -35,8 +35,14 @@ class RoomListViewController: UIViewController {
     /// 由 SwiftUI wrapper(经 PlatformDetailVC / SubCategoryVC)透传过来,用来弹 swiftui-toasts 的 toast。
     var toastPresenter: ((ToastValue) -> Void)?
 
+    private var isPlaylist: Bool {
+        viewModel.map { PlaylistPlatformIdentity.isPlaylist($0.platform.liveType) } ?? false
+    }
+
     private lazy var collectionView: UICollectionView = {
-        let layout = LiveRoomGridLayout.listLayout(usesPosters: profile.kind.usesPosterPresentation) { [weak self] in
+        let layout = LiveRoomGridLayout.listLayout(
+            usesPosters: profile.kind.usesPosterPresentation, isPlaylist: isPlaylist
+        ) { [weak self] in
             guard let self else { return false }
             return !usesStaticRooms && displayedLoadingMore
         }
@@ -63,7 +69,9 @@ class RoomListViewController: UIViewController {
     private lazy var profile = OnDemandListProfile.profile(for: viewModel.map {
         PlatformHostBehavior.presentationKind(for: $0.platform.liveType)
     } ?? .live)
-    private(set) lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView, usesPosters: profile.kind.usesPosterPresentation)
+    private(set) lazy var gridLayout = LiveRoomGridLayout(
+        collectionView: collectionView, usesPosters: profile.kind.usesPosterPresentation, isPlaylist: isPlaylist
+    )
 
     // MARK: - Initialization
 

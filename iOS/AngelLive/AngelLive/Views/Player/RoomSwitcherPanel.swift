@@ -225,7 +225,7 @@ private struct RoomSwitcherRows: View {
                                 isCurrent: isCurrent, isSwitching: isSwitching,
                                 failureMessage: room.id == failedRoomID ? failureMessage : nil)
             }
-            .buttonStyle(RoomSwitcherDrawerRowStyle(isCurrent: isCurrent))
+            .buttonStyle(RoomSwitcherDrawerRowStyle(isCurrent: isCurrent, isPlaylist: room.playlistChannel != nil))
             .foregroundStyle(.primary)
             .disabled(isCurrent ? onDismiss == nil : isSwitching)
             .accessibilityAddTraits(isCurrent ? .isSelected : [])
@@ -263,18 +263,23 @@ private struct RoomSwitcherRows: View {
 private struct RoomSwitcherDrawerRowStyle: ButtonStyle {
     @Environment(PlayerDrawerInteraction.self) private var interaction: PlayerDrawerInteraction?
     let isCurrent: Bool
+    let isPlaylist: Bool
 
-    func makeBody(configuration: Configuration) -> some View {
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
         let isPressed = configuration.isPressed && interaction?.blocksButtonActivation != true
         let fill = isCurrent
             ? Color.white.opacity(isPressed ? 0.16 : 0.1)
             : Color.white.opacity(isPressed ? 0.08 : 0)
-        configuration.label
-            .padding(RoomSwitcherPanel.drawerRowPadding)
-            .background(fill, in: shape)
-            .contentShape(shape)
-            .animation(.easeOut(duration: 0.1), value: isPressed)
+        if isPlaylist {
+            configuration.label
+        } else {
+            configuration.label
+                .padding(RoomSwitcherPanel.drawerRowPadding)
+                .background(fill, in: shape)
+                .contentShape(shape)
+                .animation(.easeOut(duration: 0.1), value: isPressed)
+        }
     }
 }
 

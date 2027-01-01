@@ -13,6 +13,7 @@ private final class GridSource: NSObject, UICollectionViewDataSource {
     var count = 0
     var density = PlatformGridDensity.standard
     var posters = true
+    var playlist = false
     var pad = false
     var footer = false
 
@@ -29,7 +30,7 @@ private final class GridSource: NSObject, UICollectionViewDataSource {
 
     func metrics(_ width: CGFloat, _ traits: UITraitCollection) -> LiveRoomGridMetrics {
         LiveRoomGridMetrics(containerWidth: width, traitCollection: traits, density: density,
-                            isPad: pad, usesPosters: posters)
+                            isPad: pad, usesPosters: posters, isPlaylist: playlist)
     }
 }
 
@@ -90,6 +91,26 @@ private struct RoomGridLayoutTests {
                 }
             }
         }
+        source.playlist = true
+        source.posters = false
+        var playlistCases = 0
+        for width: CGFloat in [413, 414, 440, 1099, 1100, 1180] {
+            source.pad = width > 1000
+            view.insets = .zero
+            view.traits = UITraitCollection {
+                $0.displayScale = source.pad ? 2 : 3
+                $0.horizontalSizeClass = source.pad ? .regular : .compact
+                $0.preferredContentSizeCategory = .large
+            }
+            for density in PlatformGridDensity.allCases {
+                source.density = density
+                let step = density == .comfortable ? 0 : density == .standard ? 1 : 2
+                let base = width >= 1100 ? 3 : source.pad ? 2 : 1
+                check(view, source, width: width, columns: base + step)
+                playlistCases += 1
+            }
+        }
+        print("Playlist grid passed \(playlistCases) margin and density combinations")
         print("UIKit grid passed \(cases) width, scale, content size, style and density combinations")
     }
 

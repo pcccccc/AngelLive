@@ -85,7 +85,7 @@ struct PlaylistRoomCard: View {
                     if let badge {
                         PlaylistMediaBadge(text: badge)
                             .padding(.trailing, size.metrics.horizontal)
-                            .padding(.bottom, guide.progress == nil ? 8 : size.metrics.badge)
+                            .padding(.bottom, 12)
                     }
                 }
                 .background {
@@ -111,21 +111,18 @@ struct PlaylistRoomCard: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: name + "，" + guide.spoken(group: group)))
+        .accessibilityLabel(Text(verbatim: [name, badge, guide.spoken(group: group)].compactMap { $0 }.joined(separator: "，")))
     }
 }
 
-/// 宿主的媒体角标保持两侧内距与圆点，频道表面只用纯色。
+/// 离线和画质例外标签不附加直播状态圆点。
 private struct PlaylistMediaBadge: View {
     let text: String
     var body: some View {
-        HStack(spacing: 4) {
-            Circle().frame(width: 5, height: 5)
-            Text(verbatim: text).font(.caption2.weight(.semibold)).lineLimit(1)
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 7).padding(.vertical, 2)
-        .background(.black.opacity(0.52), in: Capsule(style: .continuous))
+        Text(verbatim: text).font(.caption2.weight(.semibold)).lineLimit(1)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(.black.opacity(0.52), in: Capsule(style: .continuous))
     }
 }
 
@@ -160,7 +157,11 @@ struct PlaylistSwitcherRow: View {
             }
             .lineLimit(1, reservesSpace: true)
         }
-        .frame(minHeight: 58.5)
+        .frame(maxWidth: .infinity, minHeight: 58.5, alignment: .leading)
+        .padding(8)
+        .background(current ? Color.guideRGB(0xE04E2A).opacity(0.16) : .clear,
+                    in: .rect(cornerRadius: 15, style: .continuous))
+        .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: name + "，" + (failure ?? guide.spoken(group: group))))
     }

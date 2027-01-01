@@ -183,7 +183,9 @@ class PlatformDetailViewController: UIViewController {
     // MARK: - Skeleton View Methods
 
     private func showSkeletonView() {
-        let skeletonView = PlatformDetailSkeletonView(usesPosters: usesPosters)
+        let skeletonView = PlatformDetailSkeletonView(
+            usesPosters: usesPosters, isPlaylist: PlaylistPlatformIdentity.isPlaylist(viewModel.platform.liveType)
+        )
         let hostingController = UIHostingController(rootView: skeletonView)
         hostingController.view.translatesAutoresizingMaskIntoConstraints = false
 

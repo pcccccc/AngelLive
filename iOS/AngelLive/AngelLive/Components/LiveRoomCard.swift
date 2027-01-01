@@ -254,7 +254,8 @@ struct LiveRoomCard: View {
                 let resolvedWidth = referenceWidth ?? width ?? 200
                 PlaylistChannelContent(channel: channel, logo: room.roomCover, width: resolvedWidth) { guide, artwork in
                     PlaylistRoomCard(name: room.roomTitle, group: room.userName, guide: guide, artwork: artwork,
-                                     compact: resolvedWidth < 136, badge: isLive ? "直播中" : nil,
+                                     compact: resolvedWidth < 136,
+                                     badge: PlaylistCardGuide.badge(quality: room.badgeText, offline: room.liveState == LiveState.close.rawValue),
                                      transitionID: resolvedTransitionSourceID, namespace: namespace)
                 }
                 .id(channel)

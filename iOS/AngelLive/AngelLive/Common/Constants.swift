@@ -231,7 +231,8 @@ struct LiveRoomGridMetrics: Equatable {
         traitCollection: UITraitCollection,
         density: PlatformGridDensity,
         isPad: Bool,
-        usesPosters: Bool
+        usesPosters: Bool,
+        isPlaylist: Bool = false
     ) {
         horizontalSizeClass = traitCollection.horizontalSizeClass
         self.density = density
@@ -263,6 +264,12 @@ struct LiveRoomGridMetrics: Equatable {
             case .comfortable: (2, 16, 24, 2.15)
             case .standard: (2, 16, 24, 2.20)
             case .compact: (3, 12, 18, 3.20)
+            }
+        } else if isPlaylist && isPad && containerWidth >= 1100 {
+            layout = switch density {
+            case .comfortable: (3, 16, 24, 3.20)
+            case .standard: (4, 16, 24, 4.20)
+            case .compact: (5, 14, 20, 5.20)
             }
         } else {
             layout = switch density {

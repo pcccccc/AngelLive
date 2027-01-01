@@ -49,6 +49,15 @@ public struct PlaylistCardGuide: Sendable, Equatable {
         self.next = next.flatMap { $0.start > date && Calendar.current.isDate($0.start, inSameDayAs: date) ? $0 : nil }
     }
 
+    /// 仅使用来源明确提供的画质标签。常态直播、未知状态均不额外占用封面空间。
+    public static func badge(quality: String?, offline: Bool) -> String? {
+        if offline { return "离线" }
+        guard let quality = quality?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              !quality.isEmpty else { return nil }
+        let labels = ["4K", "8K", "HDR", "HD", "FHD", "UHD", "720P", "1080P", "1440P", "2160P", "高清", "超清", "标清"]
+        return quality.split(separator: " ").allSatisfy { labels.contains(String($0)) } ? quality : nil
+    }
+
     public func subtitle(group: String, showTimeRange: Bool = false) -> String {
         if let current { return (showTimeRange ? current.timeRange + "  " : "") + current.title }
         if let next { return "接下来 \(PlaylistProgramme.time(next.start)) · \(next.title)" }

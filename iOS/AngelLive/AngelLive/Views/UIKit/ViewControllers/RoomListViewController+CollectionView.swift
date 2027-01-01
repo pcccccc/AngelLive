@@ -200,9 +200,10 @@ extension RoomListViewController: UICollectionViewDelegate {
 
 @MainActor
 final class LiveRoomGridLayout {
-    static func listLayout(usesPosters: Bool, showsFooter: @escaping () -> Bool = { false }) -> UICollectionViewLayout {
+    static func listLayout(usesPosters: Bool, isPlaylist: Bool = false,
+                           showsFooter: @escaping () -> Bool = { false }) -> UICollectionViewLayout {
         LiveRoomGridMetrics.listLayout(metrics: { width, traits in
-            LiveRoomGridMetrics(containerWidth: width, traitCollection: traits, usesPosters: usesPosters)
+            LiveRoomGridMetrics(containerWidth: width, traitCollection: traits, usesPosters: usesPosters, isPlaylist: isPlaylist)
         }, showsFooter: showsFooter)
     }
 
@@ -212,17 +213,21 @@ final class LiveRoomGridLayout {
     private var appliedCategory: UIContentSizeCategory?
 
     var usesPosters: Bool
+    private let isPlaylist: Bool
     private let reloadsDataOnChange: Bool
 
-    init(collectionView: UICollectionView, usesPosters: Bool = false, reloadsDataOnChange: Bool = true) {
+    init(collectionView: UICollectionView, usesPosters: Bool = false, isPlaylist: Bool = false,
+         reloadsDataOnChange: Bool = true) {
         self.reloadsDataOnChange = reloadsDataOnChange
         self.collectionView = collectionView
         self.usesPosters = usesPosters
+        self.isPlaylist = isPlaylist
     }
 
     var metrics: LiveRoomGridMetrics {
         let width = LiveRoomGridMetrics.containerWidth(of: collectionView)
-        return LiveRoomGridMetrics(containerWidth: width, traitCollection: collectionView.traitCollection, usesPosters: usesPosters)
+        return LiveRoomGridMetrics(containerWidth: width, traitCollection: collectionView.traitCollection,
+                                   usesPosters: usesPosters, isPlaylist: isPlaylist)
     }
 
     func observeChanges(in view: UIView) {
@@ -267,12 +272,12 @@ final class LiveRoomGridLayout {
 }
 
 extension LiveRoomGridMetrics {
-    init(containerWidth: CGFloat, traitCollection: UITraitCollection, usesPosters: Bool) {
+    init(containerWidth: CGFloat, traitCollection: UITraitCollection, usesPosters: Bool, isPlaylist: Bool = false) {
         let idiom: PlatformDeviceIdiom = traitCollection.horizontalSizeClass == .regular ? .pad : .phone
         self.init(
             containerWidth: containerWidth, traitCollection: traitCollection,
             density: PlatformAppearanceStore.shared.liveRoomDensity(for: idiom),
-            isPad: AppConstants.Device.isIPad, usesPosters: usesPosters
+            isPad: AppConstants.Device.isIPad, usesPosters: usesPosters, isPlaylist: isPlaylist
         )
     }
 
