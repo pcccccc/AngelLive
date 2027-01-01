@@ -240,6 +240,15 @@ public actor PlaylistSyncService {
 
     private static let maxConflictRetries = 3
 
+    /// 共用列表的归属守护，不把节目源上传到与列表所有者不同的账号。
+    func permitsGuideSync(scope: String) throws -> Bool {
+        switch try loadAccountBinding() {
+        case .owner(let owner): owner == scope
+        case .requiresVerification: false
+        case nil: true
+        }
+    }
+
     private enum AccountBinding: Codable, Equatable {
         case owner(String)
         case requiresVerification
@@ -312,6 +321,9 @@ public actor PlaylistSyncService {
     /// 宿主启动时调用：立即同步一次，并在本地增删改后自动同步。
     public func start() {
         guard observers.localChanges == nil else { return }
+        if self === Self.shared {
+            Task { await PlaylistGuideSyncService.shared.start() }
+        }
         observeAccountChanges()
         observers.localChanges = observers.center.addObserver(
             forName: .playlistInstancesDidChange,

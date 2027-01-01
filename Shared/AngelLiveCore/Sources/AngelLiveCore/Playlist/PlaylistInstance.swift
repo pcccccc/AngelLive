@@ -104,10 +104,14 @@ protocol PlaylistInstancePersistence: Sendable {
 }
 
 struct PlaylistInstanceKeychain: PlaylistInstancePersistence {
+    private let account: String
+
+    init(account: String = "instances") { self.account = account }
+
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "com.angellive.playlists",
-         kSecAttrAccount as String: "instances",
+         kSecAttrAccount as String: account,
          kSecAttrSynchronizable as String: false,
          kSecUseDataProtectionKeychain as String: true]
     }
