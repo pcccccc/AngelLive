@@ -128,9 +128,20 @@ actor GuideIndexWriter {
         catch { Logger.warning("Guide cleanup deferred", category: .general) }
     }
 
-    func remove(_ key: String) throws {
+    /// 首次得到完整授权集合时也要回收上次进程退出后失去引用的来源和未发布代次。
+    func retainSources(_ keys: Set<String>) throws {
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return }
         let db = try database()
-        try db.run("DELETE FROM source_state WHERE s=?", [.string(key)])
+        var unused = [String]()
+        try db.statement("SELECT s FROM source_state").each([]) { row in
+            if let key = row.string(0), !keys.contains(key) { unused.append(key) }
+        }
+        guard !unused.isEmpty else { return }
+        try db.transaction {
+            for key in unused {
+                try db.run("DELETE FROM source_state WHERE s=?", [.string(key)])
+            }
+        }
         try GuideSchema.discardUnused(db)
     }
 

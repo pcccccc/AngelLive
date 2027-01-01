@@ -89,6 +89,9 @@ struct GuideRepositoryTests {
         #expect(value.current?.endKind == .clipped)
         #expect(value.next?.title == "New")
         #expect(value.logoReference?.contains("image.example.invalid") == false)
+        #expect(try await service.channelLogoURL(for: value) == nil)
+        let url = try await service.channelLogoURL(for: value, allowExternalHost: true)
+        #expect(url?.absoluteString == "https://image.example.invalid/logo")
         #expect(value.current?.progress(at: h.date) == 0.5)
         #expect(value.current?.remainingMinutes(at: h.date) == 20)
         let tick = GuideClock.next(visible: [key: value], after: h.date + 1199)
@@ -106,6 +109,7 @@ struct GuideRepositoryTests {
         #expect(page.programmes.first?.startUTC == 85200)
         let status = try #require(await service.sourceStatus(instanceID: h.instance.id).first)
         #expect(status.matched == 1 && status.programmeCount == 5)
+        #expect(status.reference == PlaylistGuideCandidate(h.url).reference)
         let db = try GuideDatabase(root.appendingPathComponent("guide.sqlite"), readOnly: true)
         for sql in [GuideQueries.current, GuideQueries.next, GuideQueries.prior, GuideQueries.day] {
             var plan: [String] = []
@@ -116,6 +120,8 @@ struct GuideRepositoryTests {
             #expect(plan.contains { $0.contains("SEARCH programme USING PRIMARY KEY") })
             #expect(!plan.contains { $0.contains("SCAN") || $0.contains("TEMP") })
         }
+        try await service.replace([:])
+        #expect(try await service.channelLogoURL(for: value, allowExternalHost: true) == nil)
     }
 
     @Test func validatorCoverageAndPurge() async throws {

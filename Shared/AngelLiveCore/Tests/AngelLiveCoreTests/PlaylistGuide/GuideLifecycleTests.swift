@@ -80,6 +80,24 @@ struct GuideLifecycleTests {
         await reader.close()
     }
 
+    @Test func coldStartReleasesOrphanedSource() async throws {
+        let dir = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = try h.source()
+        let feed = GuideFeed(GuideHarness.xml)
+        let first = GuideRefreshCoordinator(directory: dir, download: feed)
+        try await first.replace([source.key: source])
+        try await first.refresh(source.key, automatic: false, date: h.date)
+        await first.stop()
+        let restarted = GuideRefreshCoordinator(directory: dir, download: feed)
+        try await restarted.replace([:])
+        let db = try GuideDatabase(dir.appendingPathComponent("guide.sqlite"), readOnly: true)
+        #expect(try db.scalar("SELECT count(*) FROM source_state") == 0)
+        #expect(try db.scalar("SELECT count(*) FROM programme") == 0)
+        #expect(try db.scalar("SELECT count(*) FROM import_run") == 0)
+        await restarted.stop()
+    }
+
     @Test func pagedSchedulesRejectOldCursorAndRecoverInterruptedImport() async throws {
         let dir = try GuideFixture.directory()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -77,6 +77,8 @@ public enum GuideIssue: Error, Sendable, Equatable {
 public struct GuideSourceStatus: Equatable, Sendable {
     public enum Phase: Sendable { case waiting, downloading, indexing, ready, failed }
     public let sourceKey: String
+    /// 与表单中自动或手动来源匹配，同一主机可有多个不同来源。
+    public let reference: String
     public let host: String
     public let shared: Bool
     public let channelCount: Int

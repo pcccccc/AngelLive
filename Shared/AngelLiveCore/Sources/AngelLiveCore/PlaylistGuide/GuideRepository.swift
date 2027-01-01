@@ -178,6 +178,15 @@ public actor GuideRepository: GuideReading {
         return stamp == revision && !paused ? values : [:]
     }
 
+    /// L4 获得取图授权后才调用。重新核验当前绑定与代次，外域须另行明确授权。
+    public func channelLogoURL(for value: GuideNowNext, allowExternalHost: Bool = false) async throws -> URL? {
+        guard !paused, value.logoReference != nil else { return nil }
+        let stamp = revision
+        let url = try await readers[0].currentLogo(for: value, sources: eligible(value.key.instanceID),
+                                                   allowExternalHost: allowExternalHost)
+        return stamp == revision && !paused ? url : nil
+    }
+
     public func schedule(key: ChannelKey, interval: DateInterval, cursor: GuideCursor? = nil) async throws -> GuideSchedule {
         guard !paused else { throw GuideIssue.obsolete }
         let stamp = revision

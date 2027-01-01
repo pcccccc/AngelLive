@@ -21,7 +21,7 @@ actor GuideRefreshCoordinator {
     private var phases: [String: GuideSourceStatus.Phase] = [:]
     private var failures: [String: Failure] = [:]
     private var subscriptions: [UUID: AsyncStream<GuideChange>.Continuation] = [:]
-    private var epoch = UUID()
+    private var reconciled = false
     private var paused = false
 
     init(directory: URL, download: any GuideDownloading) {
@@ -49,8 +49,6 @@ actor GuideRefreshCoordinator {
         guard !paused else { throw GuideIssue.obsolete }
         let old = sources
         sources = values
-        epoch = UUID()
-        let stamp = epoch
         for (key, source) in old where values[key]?.identity != source.identity {
             jobs[key]?.task.cancel()
             jobs[key] = nil
@@ -58,9 +56,10 @@ actor GuideRefreshCoordinator {
             phases[key] = nil
         }
         emit(.invalidated)
-        for key in old.keys where values[key] == nil {
-            guard epoch == stamp, !paused else { return }
-            try await writer.remove(key)
+        if !reconciled || old.keys.contains(where: { values[$0] == nil }) {
+            reconciled = false
+            try await writer.retainSources(Set(values.keys))
+            reconciled = true
         }
     }
 
@@ -193,7 +192,7 @@ actor GuideRefreshCoordinator {
 
     func stop() async {
         paused = true
-        epoch = UUID()
+        reconciled = false
         for job in jobs.values { job.task.cancel() }
         _ = await tail?.result
         tail = nil

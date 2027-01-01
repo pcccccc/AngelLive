@@ -3,8 +3,11 @@ import Foundation
 enum GuideQueries {
     static let fields = "start_utc,end_utc,end_kind,title,subtitle,brief,icon_ref"
     static let prefix = "SELECT \(fields) FROM programme WHERE s=?1 AND g=?2 AND c=?3 AND "
-    static let current = prefix + "start_utc<=?4 ORDER BY start_utc DESC LIMIT 1"
-    static let next = prefix + "start_utc>?4 ORDER BY start_utc LIMIT 1"
+    // 可见卡片只读取轻量字段。详情和长文本留给日程查询。
+    static let headline = "SELECT start_utc,end_utc,end_kind,title,NULL,NULL,icon_ref " +
+        "FROM programme WHERE s=?1 AND g=?2 AND c=?3 AND "
+    static let current = headline + "start_utc<=?4 ORDER BY start_utc DESC LIMIT 1"
+    static let next = headline + "start_utc>?4 ORDER BY start_utc LIMIT 1"
     static let prior = prefix + "start_utc<?4 ORDER BY start_utc DESC LIMIT 1"
     static let day = prefix + "start_utc>=?4 AND start_utc<?5 ORDER BY start_utc LIMIT ?6"
 
@@ -97,6 +100,20 @@ actor GuideReader {
         }
     }
 
+    func currentLogo(for value: GuideNowNext, sources: [GuideSource], allowExternalHost: Bool) throws -> URL? {
+        guard let reference = value.logoReference, let db = try database() else { return nil }
+        return try db.transaction {
+            guard let b = try binding(db, key: value.key, sources: sources),
+                  b.source.key == value.sourceKey, b.generation == value.generation,
+                  b.logo == reference, b.match.isBound else { return nil }
+            let plain = try b.source.privacy.open(reference, context: b.source.key + b.generation)
+            guard let url = PlaylistGuideCandidate.normalized(plain),
+                  allowExternalHost || (url.host == b.source.url.host && url.scheme == b.source.url.scheme
+                                      && url.port == b.source.url.port) else { return nil }
+            return url
+        }
+    }
+
     func schedule(_ key: ChannelKey, interval: DateInterval, cursor: GuideCursor?,
                   sources: [GuideSource], pageSize: Int = 100) throws -> GuideSchedule {
         let empty = GuideSchedule(sourceKey: nil, generation: nil, xmlChannelID: nil, programmes: [], cursor: nil)
@@ -134,7 +151,9 @@ actor GuideReader {
         var statuses: [GuideSourceStatus] = []
         for source in sources {
             guard let member = source.members[instanceID] else { continue }
-            var status = GuideSourceStatus(sourceKey: source.key, host: source.url.host ?? "",
+            var status = GuideSourceStatus(sourceKey: source.key,
+                                           reference: PlaylistGuideCandidate.digest(source.url.absoluteString),
+                                           host: source.url.host ?? "",
                                            shared: source.members.count > 1, channelCount: member.catalog.channels.count)
             if let db {
                 try db.transaction {
