@@ -83,8 +83,15 @@ struct PlaylistGuideSection: View {
         } header: {
             Text("节目单")
         } footer: {
-            Text("节目源地址、启停开关与优先级排序将随 iCloud 自动同步；下载的节目单缓存仅保存在本机。")
-                .font(.footnote).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("节目源地址、启停开关与优先级排序将随 iCloud 自动同步；下载的节目单缓存仅保存在本机。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            // 覆盖系统表单页脚继承的减淡层级，使用系统增强对比度的次级标签色。
+            .foregroundStyle(Color.primary, Color(uiColor: UIColor { traits in
+                .secondaryLabel.resolvedColor(with: traits.modifyingTraits { $0.accessibilityContrast = .high })
+            }))
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: draft.enabled)
         .onDisappear { refreshTask?.cancel() }
@@ -273,7 +280,26 @@ private struct PlaylistGuideSourceRow: View {
     }
 }
 
-struct PlaylistSaveButton: View {
+extension View {
+    func playlistEditorColumn(canSave: Bool, save: @escaping () -> Void) -> some View {
+        self
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+            .safeAreaInset(edge: .bottom) { PlaylistSaveButton(enabled: canSave, action: save) }
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    @ViewBuilder func playlistEditorPresentation() -> some View {
+        if #available(iOS 18, *), AppConstants.Device.isIPad {
+            presentationSizing(.form)
+        } else {
+            self
+        }
+    }
+}
+
+private struct PlaylistSaveButton: View {
     let enabled: Bool
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme

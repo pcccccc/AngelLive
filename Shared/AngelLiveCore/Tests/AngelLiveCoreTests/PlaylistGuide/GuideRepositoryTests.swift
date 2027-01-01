@@ -113,7 +113,7 @@ struct GuideRepositoryTests {
         #expect(summary.matched == 1 && summary.programmes == 5 && summary.lastUpdate == h.date)
         #expect(await service.channelKeys(for: [key.instanceID: [key.roomID, "absent"]]) == [key])
         let candidate = ManualGuideSource(address: "https://guide.example.invalid/private/feed.xml.gz?q=hidden").candidate
-        #expect(candidate.displayName == "guide.example.invalid/…/feed.xml.gz")
+        #expect(candidate.displayName == "guide.example.invalid/private/feed.xml.gz")
         #expect(status.reference == PlaylistGuideCandidate(h.url).reference)
         let db = try GuideDatabase(root.appendingPathComponent("guide.sqlite"), readOnly: true)
         for sql in [GuideQueries.current, GuideQueries.next, GuideQueries.prior, GuideQueries.day] {

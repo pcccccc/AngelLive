@@ -8,12 +8,10 @@ public struct PlaylistGuideCandidate: Equatable, Sendable, CustomStringConvertib
     let address: String
     public var description: String { host ?? "无效地址" }
 
-    /// 只显示不带验证信息的文件名。无常见节目单后缀时不暴露路径片段。
+    /// 展示主机名与路径，保留完整布局文本让视图按可用宽度截断。查询和片段不进入标签。
     public var displayName: String {
         guard let host, let url = Self.normalized(address) else { return description }
-        let file = url.lastPathComponent
-        let suffix = [".xml", ".gz", ".xmltv"].contains { file.lowercased().hasSuffix($0) }
-        return suffix && file.count <= 64 ? host + "/…/" + file : host + "/…"
+        return host + url.path(percentEncoded: true)
     }
 
     init(_ address: String) {

@@ -102,9 +102,7 @@ struct PlaylistEditorView: View {
         ScrollViewReader { proxy in
             form
                 .disabled(isSaving)
-                .safeAreaInset(edge: .bottom) {
-                    PlaylistSaveButton(enabled: canSave, action: save)
-                }
+                .playlistEditorColumn(canSave: canSave, save: save)
                 .task {
                     await draft.load(editingInstance)
                     guard !Task.isCancelled else { return }
