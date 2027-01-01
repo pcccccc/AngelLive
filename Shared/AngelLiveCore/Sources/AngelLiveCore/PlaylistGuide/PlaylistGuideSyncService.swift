@@ -237,7 +237,7 @@ public actor PlaylistGuideSyncService {
                     ownership = owner
                 }
                 protectUnbound = false
-                await store.setAccessible(true)
+                await store.setAccessible(true, owner: target.scope)
                 let merged = local.merging(remote.snapshot)
                 try check(id)
                 guard try await store.apply(merged, expected: local) else { continue }

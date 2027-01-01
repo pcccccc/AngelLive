@@ -100,6 +100,7 @@ public actor GuideSettingsStore {
     private let instances: PlaylistInstanceStore?
     private let notifications: NotificationCenter
     private var accessible = true
+    private(set) var verifiedOwner: String?
 
     init(persistence: any PlaylistInstancePersistence, instances: PlaylistInstanceStore? = nil,
          notifications: NotificationCenter = .default) {
@@ -160,9 +161,15 @@ public actor GuideSettingsStore {
         return true
     }
 
-    func setAccessible(_ value: Bool) {
-        guard value != accessible else { return }
+    func authorizedSnapshot() throws -> GuideSettingsSnapshot {
+        guard accessible else { throw GuideSettingsError.accountChanged }
+        return try snapshot()
+    }
+
+    func setAccessible(_ value: Bool, owner: String? = nil) {
+        guard value != accessible || owner != verifiedOwner else { return }
         accessible = value
+        verifiedOwner = owner
         notify(synced: true)
     }
 

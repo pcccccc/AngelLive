@@ -108,12 +108,16 @@ public actor PlaylistPlatformService {
 
     /// 只读已核验原文。启动补齐目录不发起播放列表请求，也不常驻所有列表原文。
     public func cachedCatalog(instanceID: UUID) -> PlaylistCatalogSnapshot? {
+        cachedCatalog(instanceID: instanceID, publish: true)
+    }
+
+    func cachedCatalog(instanceID: UUID, publish: Bool) -> PlaylistCatalogSnapshot? {
         guard let instance = store.instance(id: instanceID) else { return nil }
         let cached = memory[instanceID]
         let valid = cached?.sourceURL == instance.sourceURL
         guard let entry = valid ? cached : readDisk(for: instance) else { return nil }
         let snapshot = PlaylistCatalogSnapshot(instance: instance, playlist: entry.playlist, revision: entry.revision)
-        if !valid { catalogs.publish(.published(snapshot)) }
+        if !valid && publish { catalogs.publish(.published(snapshot)) }
         return snapshot
     }
 

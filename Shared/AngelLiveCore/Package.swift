@@ -40,8 +40,11 @@ let package = Package(
                 .product(name: "SharedAssets", package: "SharedAssets")
             ],
             path: "Sources/AngelLiveCore",
+            resources: [.copy("PrivacyInfo.xcprivacy")],
             linkerSettings: [
-                .linkedFramework("JavaScriptCore")
+                .linkedFramework("JavaScriptCore"),
+                .linkedLibrary("sqlite3"),
+                .linkedLibrary("z")
             ]
         ),
         .target(
