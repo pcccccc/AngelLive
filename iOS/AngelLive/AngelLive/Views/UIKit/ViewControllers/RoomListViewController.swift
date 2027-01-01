@@ -35,33 +35,18 @@ class RoomListViewController: UIViewController {
     /// 由 SwiftUI wrapper(经 PlatformDetailVC / SubCategoryVC)透传过来,用来弹 swiftui-toasts 的 toast。
     var toastPresenter: ((ToastValue) -> Void)?
 
+    private var isPlaylist: Bool {
+        viewModel.map { PlaylistPlatformIdentity.isPlaylist($0.platform.liveType) } ?? false
+    }
+
     private lazy var collectionView: UICollectionView = {
-        let layout = LiveRoomGridLayout.listLayout(usesPosters: profile.kind.usesPosterPresentation) { [weak self] in
+        let layout = LiveRoomGridLayout.listLayout(
+            usesPosters: profile.kind.usesPosterPresentation, isPlaylist: isPlaylist
+        ) { [weak self] in
             guard let self else { return false }
             return !usesStaticRooms && displayedLoadingMore
         }
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        cv.contentInsetAdjustmentBehavior = .automatic
-        AppNavigationStyle.configure(cv)
-        cv.backgroundColor = usesStaticRooms ? .clear : UIColor(AppConstants.Colors.primaryBackground)
-        cv.delegate = self
-        cv.dataSource = self
-        cv.register(LiveRoomCollectionViewCell.self, forCellWithReuseIdentifier: LiveRoomCollectionViewCell.reuseIdentifier)
-        cv.register(
-            RoomListLoadMoreFooter.self,
-            forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
-            withReuseIdentifier: RoomListLoadMoreFooter.reuseIdentifier
-        )
-        cv.refreshControl = usesStaticRooms ? nil : refreshControl
-        cv.translatesAutoresizingMaskIntoConstraints = false
-        // iOS UIScrollView 默认 delaysContentTouches=true 会让 SwiftUI Button 的 gesture 卡 150ms,
-        // 在 UIHostingController-in-cell 这种场景下会导致 tap 经常被吞。macOS Catalyst 不存在这个机制,所以那边都正常。
-        cv.delaysContentTouches = false
-        cv.panGestureRecognizer.delaysTouchesBegan = false
-        // 关键修复:内容不足时强制可垂直滚,锁定 gesture 优先级。
-        // 否则当 contentSize.height <= bounds.height,JX 外层横向 pan 会把内层 tap 吞掉(场次少时点不动的根因)。
-        cv.alwaysBounceVertical = true
-        return cv
+        return makeRoomCollectionView(layout: layout, refresh: usesStaticRooms ? nil : refreshControl)
     }()
 
     private lazy var refreshControl: UIRefreshControl = {
@@ -84,7 +69,9 @@ class RoomListViewController: UIViewController {
     private lazy var profile = OnDemandListProfile.profile(for: viewModel.map {
         PlatformHostBehavior.presentationKind(for: $0.platform.liveType)
     } ?? .live)
-    private(set) lazy var gridLayout = LiveRoomGridLayout(collectionView: collectionView, usesPosters: profile.kind.usesPosterPresentation)
+    private(set) lazy var gridLayout = LiveRoomGridLayout(
+        collectionView: collectionView, usesPosters: profile.kind.usesPosterPresentation, isPlaylist: isPlaylist
+    )
 
     // MARK: - Initialization
 

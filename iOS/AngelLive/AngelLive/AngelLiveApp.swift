@@ -48,6 +48,8 @@ struct AngelLiveApp: App {
             case .production(let preparation):
                 ProductionAppRoot(preparation: preparation)
             #if DEBUG
+            case .playlistGuideDemo:
+                PlaylistGuideDemo()
             case .appearance:
                 PlatformAppearanceDemoRoot { page, width in
                     NavigationStack {
@@ -261,6 +263,7 @@ private final class ProductionAppModels {
 private enum AppLaunch {
     case production(Task<ProductionAppModels, Never>)
     #if DEBUG
+    case playlistGuideDemo
     case appearance
     case history(UITestHistoryContext)
     #if canImport(KSPlayer)
@@ -272,6 +275,7 @@ private enum AppLaunch {
     /// Resolve once before creating any production dependency or preparing fixture storage.
     static let current: AppLaunch = {
         #if DEBUG
+        if PlaylistGuideDemo.enabled { return .playlistGuideDemo }
         if PlatformAppearanceDemo.isEnabled { return .appearance }
         do {
             if let configuration = try UITestLaunchConfiguration.current() {
@@ -401,6 +405,10 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         #if DEBUG
+        if PlaylistGuideDemo.enabled {
+            KSOptions.supportedInterfaceOrientations = .allButUpsideDown
+            return true
+        }
         // Match all reserved test arguments, including malformed configurations.
         // This gate runs before analytics, image cleanup, plugin and credential services.
         if PlatformAppearanceDemo.isEnabled || ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--ui-test") }) {
@@ -419,7 +427,11 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
         PluginImageLoadingSupport.registerHostCapability()
-        Task { await PlaylistSyncService.shared.start() }
+        Task {
+            await PlaylistSyncService.shared.start()
+            do { try await GuideRepository.shared.start() }
+            catch { Logger.warning("节目单将在目录变更或恢复前台时重试", category: .app) }
+        }
         Task {
             await PlatformAppearanceSyncService.shared.start()
             await PlatformAppearanceSyncService.shared.setSyncAvailable(true)

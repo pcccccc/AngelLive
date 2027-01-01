@@ -20,6 +20,8 @@ public struct CacheMaintenanceService: Sendable {
         public var urlCache: Int64
         public var tmp: Int64
         public var pluginOldVersions: Int64
+        public var playlistGuide: Int64 = 0
+        public var playlistArtwork: Int64 = 0
 
         public init(imageCache: Int64 = 0, urlCache: Int64 = 0, tmp: Int64 = 0, pluginOldVersions: Int64 = 0) {
             self.imageCache = imageCache
@@ -29,7 +31,7 @@ public struct CacheMaintenanceService: Sendable {
         }
 
         public var total: Int64 {
-            imageCache + urlCache + tmp + pluginOldVersions
+            imageCache + urlCache + tmp + pluginOldVersions + playlistGuide + playlistArtwork
         }
 
         public var formattedTotal: String {
@@ -167,22 +169,71 @@ public struct CacheMaintenanceService: Sendable {
         }
     }
 
+    /// 由实际写入者负责暂停、取消、等待、关库和删除。图片桥使用独立命名空间。
+    public struct AsyncCacheBridge: Sendable {
+        public let measure: @Sendable () async throws -> Int64
+        public let clear: @Sendable () async throws -> Void
+
+        public init(measure: @escaping @Sendable () async throws -> Int64,
+                    clear: @escaping @Sendable () async throws -> Void) {
+            self.measure = measure
+            self.clear = clear
+        }
+
+        public static func guide(_ repository: GuideRepository = .shared) -> Self {
+            Self(measure: { await repository.cacheBytes() }, clear: { try await repository.clearCache() })
+        }
+    }
+
+    public struct PlaylistCaches: Sendable {
+        public let guide: AsyncCacheBridge
+        public let artwork: AsyncCacheBridge?
+
+        public init(guide: AsyncCacheBridge = .guide(), artwork: AsyncCacheBridge? = nil) {
+            self.guide = guide
+            self.artwork = artwork
+        }
+
+        public func sizes() async throws -> Sizes {
+            var result = Sizes()
+            result.playlistGuide = try await guide.measure()
+            result.playlistArtwork = try await artwork?.measure() ?? 0
+            return result
+        }
+
+        @discardableResult
+        public func purgeAndMeasure() async throws -> Sizes {
+            try await guide.clear()
+            try await artwork?.clear()
+            return try await sizes()
+        }
+    }
+
     // MARK: - 统一清理入口
 
     /// 当前总缓存字节(图片缓存 + URLCache + tmp + 插件旧版本)。
-    public static func currentTotalSize(imageCache: ImageCacheBridge) async -> Int64 {
+    public static func currentTotalSize(imageCache: ImageCacheBridge,
+                                        playlistCaches: PlaylistCaches = .init()) async -> Int64 {
         let sizes = await Task.detached(priority: .utility) {
             computeNonImageSizes()
         }.value
         let imageBytes = await imageCache.measureBytes()
-        return sizes.urlCache + sizes.tmp + sizes.pluginOldVersions + imageBytes
+        let base = sizes.total + imageBytes
+        do { return try await base + playlistCaches.sizes().total }
+        catch {
+            Logger.warning("Playlist cache measurement unavailable", category: .general)
+            return base
+        }
     }
 
     /// 一次性清理所有缓存。`extraWork` 用于平台特殊收尾(如 tvOS 同步 App Group)。
     public static func purgeAll(
         imageCache: ImageCacheBridge,
+        playlistCaches: PlaylistCaches = .init(),
         extraWork: (@Sendable () -> Void)? = nil
     ) async {
+        do { try await playlistCaches.purgeAndMeasure() }
+        catch { Logger.warning("Playlist cache purge incomplete", category: .general) }
         await imageCache.clearDisk()
         imageCache.clearMemory()
 
@@ -200,19 +251,20 @@ public struct CacheMaintenanceService: Sendable {
     /// 阈值 `tolerance` 默认 512KB,容忍 sqlite WAL、Kingfisher 索引文件等正常残留。
     public static func purgeAllAndAwaitSettled(
         imageCache: ImageCacheBridge,
+        playlistCaches: PlaylistCaches = .init(),
         extraWork: (@Sendable () -> Void)? = nil,
         tolerance: Int64 = 512 * 1024,
         maxPolls: Int = 8,
         pollIntervalNanos: UInt64 = 250_000_000
     ) async -> Int64 {
-        await purgeAll(imageCache: imageCache, extraWork: extraWork)
+        await purgeAll(imageCache: imageCache, playlistCaches: playlistCaches, extraWork: extraWork)
 
-        var latest = await currentTotalSize(imageCache: imageCache)
+        var latest = await currentTotalSize(imageCache: imageCache, playlistCaches: playlistCaches)
         guard latest > tolerance else { return latest }
 
         for _ in 0..<maxPolls {
             try? await Task.sleep(nanoseconds: pollIntervalNanos)
-            latest = await currentTotalSize(imageCache: imageCache)
+            latest = await currentTotalSize(imageCache: imageCache, playlistCaches: playlistCaches)
             if latest <= tolerance { return latest }
         }
         return latest

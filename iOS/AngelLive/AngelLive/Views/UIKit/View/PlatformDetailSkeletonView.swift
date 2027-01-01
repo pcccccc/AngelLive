@@ -13,6 +13,7 @@ import AngelLiveDependencies
 /// 平台详情页的骨架屏视图
 struct PlatformDetailSkeletonView: View {
     var usesPosters = false
+    var isPlaylist = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -74,7 +75,8 @@ struct PlatformDetailSkeletonView: View {
             $0.horizontalSizeClass = UIUserInterfaceSizeClass(horizontalSizeClass)
             $0.preferredContentSizeCategory = UIContentSizeCategory(dynamicTypeSize)
         }
-        let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits, usesPosters: usesPosters)
+        let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits,
+                                          usesPosters: usesPosters, isPlaylist: isPlaylist)
         if metrics.itemWidth > 0 {
             metrics.skeletonGrid(compatibleWith: traits)
         }

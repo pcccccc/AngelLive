@@ -101,7 +101,7 @@ struct MacPluginSourcesView: View {
         .sheet(item: $editingPlaylist) { instance in
             NavigationStack { MacPlaylistEditorView(mode: .edit(instance)) }
                 .macSettingsSheetPresentation()
-                .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 440)
+                .frame(minWidth: 500, idealWidth: 560, minHeight: 440, idealHeight: 650)
         }
         .sheet(item: $editingBookmark) { bookmark in
             MacEditBookmarkSheet(bookmark: bookmark)
@@ -308,7 +308,7 @@ struct MacPluginAddSourceView: View {
                 MacPlaylistEditorView(mode: .add(sourceURL: draft.url, preview: draft.preview))
             }
             .macSettingsSheetPresentation()
-            .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 440)
+            .frame(minWidth: 500, idealWidth: 560, minHeight: 440, idealHeight: 650)
         }
     }
 

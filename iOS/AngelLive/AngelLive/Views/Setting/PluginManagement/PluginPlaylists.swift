@@ -1,5 +1,6 @@
 import SwiftUI
 import AngelLiveCore
+import AngelLiveDependencies
 
 // MARK: - m3u playlists
 
@@ -9,124 +10,6 @@ private func reservedPlatformNames() async -> Set<String> {
     Set(LiveParseJSPlatformManager.availablePlatforms
         .filter { !PlaylistPlatformIdentity.isPlaylist($0.pluginId) }
         .map(\.displayName))
-}
-
-@concurrent
-private func fetchPlaylistIconFile(_ instance: PlaylistInstance) async -> URL? {
-    guard let iconURL = instance.iconURL, await PlaylistIconCache.fetch(iconURL: iconURL),
-          !Task.isCancelled else { return nil }
-    return PlaylistIconCache.cachedFileURL(for: instance)
-}
-
-private struct PlaylistIconFile: Equatable {
-    let url: URL
-    let revision: UInt
-}
-
-private struct PlaylistIconView: View {
-    let name: String
-    let file: PlaylistIconFile?
-    var size: CGFloat = 28
-    @Environment(PluginAvailabilityService.self) private var availability
-    @Environment(\.displayScale) private var displayScale
-    @State private var loaded: (request: Request, image: CGImage)?
-
-    private struct Request: Equatable {
-        let file: PlaylistIconFile?
-        let maxPixelSize: Int
-        let catalogRevision: UInt
-    }
-
-    var body: some View {
-        let request = Request(
-            file: file,
-            maxPixelSize: Int((size * displayScale).rounded(.up)),
-            catalogRevision: availability.catalogRevision
-        )
-        Group {
-            if let loaded, loaded.request == request {
-                Image(decorative: loaded.image, scale: displayScale)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                Text(PlaylistIconCache.monogram(for: name))
-                    .font(.system(size: size * 0.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .tertiarySystemFill))
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-        .accessibilityHidden(true)
-        .task(id: request) {
-            guard !Task.isCancelled else { return }
-            guard let file = request.file else {
-                loaded = nil
-                return
-            }
-            let image = await LocalArtworkImageLoader.shared.thumbnail(
-                for: file.url, maxPixelSize: request.maxPixelSize
-            )
-            guard !Task.isCancelled, request.catalogRevision == availability.catalogRevision else { return }
-            loaded = image.map { (request, $0) }
-        }
-    }
-}
-
-private struct PlaylistListRow: View {
-    let instance: PlaylistInstance
-    let status: PlaylistRefreshStatus?
-
-    /// 结构与插件订阅源行一致：标题 / 地址 / 状态三行。
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(instance.name)
-                .font(.body.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Text("m3u 播放列表 · " + pluginSourceHost(instance.sourceURL))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            HStack(spacing: 5) {
-                // 图标与颜色沿用插件订阅源的健康状态标签。
-                Image(systemName: statusSymbol)
-                    .foregroundStyle(statusColor)
-                    .accessibilityHidden(true)
-                Text(summary)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .font(.caption)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 8)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var statusSymbol: String {
-        if status?.lastErrorMessage != nil { return "exclamationmark.triangle" }
-        return status?.channelCount == nil ? "questionmark.circle" : "checkmark.circle"
-    }
-
-    private var statusColor: Color {
-        if status?.lastErrorMessage != nil { return .orange }
-        return status?.channelCount == nil ? .secondary : .green
-    }
-
-    private var summary: String {
-        if let error = status?.lastErrorMessage {
-            return status?.fetchedAt == nil ? error : "刷新失败，正在使用上次的数据"
-        }
-        var parts: [String] = []
-        if let count = status?.channelCount { parts.append("\(count) 个频道") }
-        if let fetchedAt = status?.fetchedAt {
-            parts.append(PlaylistIconCache.updatedText(fetchedAt))
-        }
-        return parts.isEmpty ? "尚未加载" : parts.joined(separator: " · ")
-    }
 }
 
 /// 添加或编辑播放列表。添加前必须解析成功；名称必填，图标可选。
@@ -141,6 +24,10 @@ struct PlaylistEditorView: View {
     }
 
     let mode: Mode
+    let focusGuide: Bool
+    @State private var draft = PlaylistGuideDraft()
+    @State private var committedInstance: PlaylistInstance?
+    @State private var didFocusGuide = false
 
     @Environment(PluginSourceManager.self) private var pluginSourceManager
     @Environment(\.dismiss) private var dismiss
@@ -159,7 +46,8 @@ struct PlaylistEditorView: View {
     @State private var status: PlaylistRefreshStatus?
     @State private var actionTask: Task<Void, Never>?
 
-    init(mode: Mode, initialPreview: PlaylistPreview? = nil) {
+    init(mode: Mode, initialPreview: PlaylistPreview? = nil, focusGuide: Bool = false) {
+        self.focusGuide = focusGuide
         self.mode = mode
         switch mode {
         case .add(let sourceURL):
@@ -177,6 +65,7 @@ struct PlaylistEditorView: View {
     }
 
     private var editingInstance: PlaylistInstance? {
+        if let committedInstance { return committedInstance }
         if case .edit(let instance) = mode { return instance }
         return nil
     }
@@ -192,7 +81,7 @@ struct PlaylistEditorView: View {
         return trimmedSource != editingInstance.sourceURL
     }
 
-    private var hasChanges: Bool {
+    private var playlistChanged: Bool {
         guard let editingInstance else { return true }
         return trimmedName != editingInstance.name
             || trimmedIcon != (editingInstance.iconURL ?? "")
@@ -200,7 +89,8 @@ struct PlaylistEditorView: View {
     }
 
     private var canSave: Bool {
-        !trimmedName.isEmpty && hasChanges && !isSaving && !isRefreshing && !isLoadingPreview
+        !trimmedName.isEmpty && (playlistChanged || draft.changed) && draft.loaded && draft.editor == nil
+            && !isSaving && !isRefreshing && !isLoadingPreview
             && (!sourceChanged || preview != nil)
     }
 
@@ -210,6 +100,27 @@ struct PlaylistEditorView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .disabled(isSaving)
+                .playlistEditorColumn(canSave: canSave, save: save)
+                .task {
+                    await draft.load(editingInstance)
+                    guard !Task.isCancelled else { return }
+                    draft.sourceDidChange(sourceChanged, preview: preview)
+                    if focusGuide && !didFocusGuide {
+                        didFocusGuide = true
+                        await Task.yield()
+                        proxy.scrollTo("playlist.guide.toggle", anchor: .top)
+                    }
+                }
+                .task(id: editingInstance?.id) {
+                    if let id = editingInstance?.id { await draft.observe(id) }
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
             Section {
                 PlaylistIconHeader(
@@ -262,6 +173,7 @@ struct PlaylistEditorView: View {
                 Text(iconFooter)
             }
 
+            PlaylistGuideSection(draft: draft)
             if let saveError {
                 Section {
                     IOSPluginSourceErrorCard(title: "无法保存", message: saveError)
@@ -312,10 +224,6 @@ struct PlaylistEditorView: View {
                         .disabled(isSaving)
                 }
             }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(editingInstance == nil ? "添加" : "保存") { save() }
-                    .disabled(!canSave)
-            }
         }
         .interactiveDismissDisabled(isSaving)
         .task {
@@ -331,6 +239,7 @@ struct PlaylistEditorView: View {
             previewRequest = nil
             preview = nil
             previewError = nil
+            draft.sourceDidChange(sourceChanged, preview: nil)
         }
         .onDisappear { actionTask?.cancel() }
     }
@@ -374,6 +283,7 @@ struct PlaylistEditorView: View {
             let loaded = try await PlaylistPlatformService.shared.preview(sourceURL: requestedSource)
             guard !Task.isCancelled, requestedSource == trimmedSource else { return }
             preview = loaded
+            draft.sourceDidChange(sourceChanged, preview: loaded)
         } catch {
             guard !Task.isCancelled, requestedSource == trimmedSource else { return }
             preview = nil
@@ -408,6 +318,7 @@ struct PlaylistEditorView: View {
         // Keep the validated preview and the submitted URL together across both awaits.
         let submitted = (name: trimmedName, icon: trimmedIcon, source: trimmedSource)
         let submittedPreview = sourceChanged ? preview : nil
+        let updatePlaylist = playlistChanged
         saveError = nil
         isSaving = true
         actionTask = Task {
@@ -418,7 +329,9 @@ struct PlaylistEditorView: View {
             do {
                 let store = PlaylistInstanceStore.shared
                 let instance: PlaylistInstance
-                if let editingInstance {
+                if let editingInstance, !updatePlaylist {
+                    instance = editingInstance
+                } else if let editingInstance {
                     instance = try await store.updateAsync(
                         id: editingInstance.id,
                         name: submitted.name,
@@ -436,6 +349,13 @@ struct PlaylistEditorView: View {
                 }
                 if let submittedPreview {
                     await PlaylistPlatformService.shared.seed(submittedPreview, for: instance)
+                }
+                committedInstance = instance
+                do {
+                    try await draft.save(for: instance)
+                } catch {
+                    saveError = "节目单设置保存失败。请检查账户后重试。"
+                    return
                 }
                 // ContentView refreshes the catalog from the store's change notification.
                 guard !Task.isCancelled else { return }
@@ -463,6 +383,7 @@ struct PlaylistEditorView: View {
             let loaded = await PlaylistPlatformService.shared.status(instanceID: instance.id)
             guard !Task.isCancelled else { return }
             status = loaded
+            await draft.refreshCatalog(instance)
         }
     }
 
@@ -489,35 +410,5 @@ struct PlaylistEditorView: View {
             return false
         }
         return true
-    }
-}
-
-private struct PlaylistIconHeader: View {
-    let name: String
-    let iconFile: PlaylistIconFile?
-    let summary: String
-    let isLoading: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            PlaylistIconView(name: name, file: iconFile, size: 44)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if isLoading {
-                ProgressView()
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
     }
 }

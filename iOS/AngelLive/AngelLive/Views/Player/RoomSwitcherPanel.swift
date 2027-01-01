@@ -16,10 +16,12 @@ struct RoomSwitcherPanel: View {
 
     @Environment(PlayerDrawerInteraction.self) private var drawerInteraction: PlayerDrawerInteraction?
     @State private var coverWidth: CGFloat = 84
+    @State private var showProgrammeTime = false
     @State private var bottomSafeInset: CGFloat = 0
 
     var body: some View {
-        panel.onChange(of: content.category.availableSources, initial: true) { _, sources in
+        panel.onGeometryChange(for: Bool.self) { $0.size.width >= 320 } action: { showProgrammeTime = $0 }
+        .onChange(of: content.category.availableSources, initial: true) { _, sources in
             if !sources.contains(selectedSource) { selectedSource = content.category.resolve(selectedSource) }
         }
     }
@@ -77,7 +79,7 @@ struct RoomSwitcherPanel: View {
                         rooms: rooms, currentRoom: content.player.currentRoom,
                         switchingRoomID: content.switchingRoom?.id, failedRoomID: content.failedRoomID,
                         failureMessage: content.failureMessage, category: content.category,
-                        showsPagination: showsPagination, coverWidth: coverWidth,
+                        showsPagination: showsPagination, coverWidth: coverWidth, showProgrammeTime: showProgrammeTime,
                         trailingContentInset: trailingContentInset, onSelect: onSelect, onDismiss: onDismiss
                     )
                 }
@@ -201,6 +203,7 @@ private struct RoomSwitcherRows: View {
     let category: RoomSwitcherCategory
     let showsPagination: Bool
     let coverWidth: CGFloat
+    let showProgrammeTime: Bool
     let trailingContentInset: CGFloat
     let onSelect: (LiveModel) -> Void
     let onDismiss: (() -> Void)?
@@ -217,11 +220,12 @@ private struct RoomSwitcherRows: View {
                     onSelect(room)
                 }
             } label: {
-                RoomSwitcherRow(room: room, coverWidth: coverWidth, trailingContentInset: trailingContentInset,
+                RoomSwitcherRow(room: room, coverWidth: coverWidth, showProgrammeTime: showProgrammeTime,
+                                trailingContentInset: trailingContentInset,
                                 isCurrent: isCurrent, isSwitching: isSwitching,
                                 failureMessage: room.id == failedRoomID ? failureMessage : nil)
             }
-            .buttonStyle(RoomSwitcherDrawerRowStyle(isCurrent: isCurrent))
+            .buttonStyle(RoomSwitcherDrawerRowStyle(isCurrent: isCurrent, isPlaylist: room.playlistChannel != nil))
             .foregroundStyle(.primary)
             .disabled(isCurrent ? onDismiss == nil : isSwitching)
             .accessibilityAddTraits(isCurrent ? .isSelected : [])
@@ -259,18 +263,23 @@ private struct RoomSwitcherRows: View {
 private struct RoomSwitcherDrawerRowStyle: ButtonStyle {
     @Environment(PlayerDrawerInteraction.self) private var interaction: PlayerDrawerInteraction?
     let isCurrent: Bool
+    let isPlaylist: Bool
 
-    func makeBody(configuration: Configuration) -> some View {
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
         let isPressed = configuration.isPressed && interaction?.blocksButtonActivation != true
         let fill = isCurrent
             ? Color.white.opacity(isPressed ? 0.16 : 0.1)
             : Color.white.opacity(isPressed ? 0.08 : 0)
-        configuration.label
-            .padding(RoomSwitcherPanel.drawerRowPadding)
-            .background(fill, in: shape)
-            .contentShape(shape)
-            .animation(.easeOut(duration: 0.1), value: isPressed)
+        if isPlaylist {
+            configuration.label
+        } else {
+            configuration.label
+                .padding(RoomSwitcherPanel.drawerRowPadding)
+                .background(fill, in: shape)
+                .contentShape(shape)
+                .animation(.easeOut(duration: 0.1), value: isPressed)
+        }
     }
 }
 
@@ -280,6 +289,7 @@ private struct RoomSwitcherRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let room: LiveModel
     let coverWidth: CGFloat
+    let showProgrammeTime: Bool
     let trailingContentInset: CGFloat
     let isCurrent: Bool
     let isSwitching: Bool
@@ -287,7 +297,14 @@ private struct RoomSwitcherRow: View {
 
     var body: some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if let channel = room.playlistChannel {
+                PlaylistChannelContent(channel: channel, logo: room.roomCover, width: 104) { guide, artwork in
+                    PlaylistSwitcherRow(name: room.roomTitle, group: room.userName, guide: guide, artwork: artwork,
+                                        showTime: showProgrammeTime, current: isCurrent, switching: isSwitching,
+                                        failure: failureMessage)
+                }
+                .id(channel)
+            } else if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     cover
                     detailsAndAccessory

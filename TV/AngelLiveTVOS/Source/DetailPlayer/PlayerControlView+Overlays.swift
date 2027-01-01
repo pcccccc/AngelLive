@@ -9,7 +9,7 @@ extension PlayerControlView {
     private static let danmakuHintHorizontalInset: CGFloat = 24
 
     var hasOpenPanel: Bool {
-        roomInfoViewModel.showTop || showQualityPanel
+        roomInfoViewModel.showTop || showQualityPanel || showGuidePanel
             || showStatisticsPanel || settingsPage != nil || showSubtitleLanguages || accountRecoveryIsActive
     }
 
@@ -51,6 +51,19 @@ extension PlayerControlView {
             settingsReturnFocus = .statistics
             settingsPage = .menu
         }
+    }
+
+    func openGuide() {
+        guard ensureControlVisible(), roomInfoViewModel.currentRoom.playlistChannel != nil else { return }
+        roomInfoViewModel.lastOptionState = .guide
+        state = nil
+        withAnimation(TVMotion.drawerPresent(reduceMotion: reduceMotion)) { showGuidePanel = true }
+    }
+
+    func closeGuide() {
+        withAnimation(TVMotion.drawerDismiss(reduceMotion: reduceMotion)) { showGuidePanel = false }
+        roomInfoViewModel.showControl = true
+        restoreControlFocus()
     }
 
     func showQualityAction() {

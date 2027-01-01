@@ -6,7 +6,6 @@
 //  输出与插件返回值同构的 JSON，经由 LiveParseJSPlatformManager 统一解码。
 //
 
-import CryptoKit
 import Foundation
 
 /// 平台调用请求。只携带值类型，跨隔离域安全。
@@ -52,6 +51,8 @@ public struct PlaylistPreview: Equatable, Sendable {
     public let channelCount: Int
     public let groupCount: Int
     public let title: String?
+    public let guideCandidates: [PlaylistGuideCandidate]
+    let sourceRevision: String
     let data: Data
 }
 
@@ -59,160 +60,6 @@ public struct PlaylistRefreshStatus: Sendable, Equatable {
     public let fetchedAt: Date?
     public let channelCount: Int?
     public let lastErrorMessage: String?
-}
-
-// MARK: - 网络
-
-struct PlaylistFetchResult: Sendable {
-    let data: Data
-    let finalURL: URL
-    let truncated: Bool
-    let mimeType: String?
-
-    init(data: Data, finalURL: URL, truncated: Bool, mimeType: String? = nil) {
-        self.data = data
-        self.finalURL = finalURL
-        self.truncated = truncated
-        self.mimeType = mimeType
-    }
-
-    enum ContentType {
-        case media, json, html, unknown
-
-        init(_ mimeType: String?) {
-            let type = mimeType?.prefix(while: { $0 != ";" }).trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-            if type.hasPrefix("video/") || type.hasPrefix("audio/") || type == "application/octet-stream" {
-                self = .media
-            } else if type == "application/json" {
-                self = .json
-            } else if type == "text/html" || type == "application/xhtml+xml" {
-                self = .html
-            } else {
-                self = .unknown
-            }
-        }
-    }
-
-    static func hasMediaSignature(_ data: Data) -> Bool {
-        data.starts(with: "FLV".utf8)
-            || data.starts(with: [0x1A, 0x45, 0xDF, 0xA3])
-            || data.dropFirst(4).starts(with: "ftyp".utf8)
-            || (data.count > 188 && data.first == 0x47 && data[data.startIndex + 188] == 0x47)
-    }
-}
-
-protocol PlaylistFetching: Sendable {
-    /// 最多读取 `limit` 字节。`allowTruncation == false` 时超限抛出 tooLarge。
-    func fetch(
-        url: URL,
-        userAgent: String?,
-        headers: [String: String],
-        limit: Int,
-        allowTruncation: Bool,
-        timeout: TimeInterval
-    ) async throws -> PlaylistFetchResult
-}
-
-public enum PlaylistFetchError: Error, Equatable, LocalizedError {
-    case httpStatus(Int)
-
-    public var errorDescription: String? {
-        switch self {
-        case .httpStatus(let code):
-            switch code {
-            case 401, 403: "播放列表拒绝访问（\(code)），请检查地址是否有效。"
-            case 404, 410: "播放列表不存在（\(code)）。"
-            case 500...599: "播放列表服务器暂时不可用（\(code)）。"
-            default: "无法获取播放列表（\(code)）。"
-            }
-        }
-    }
-}
-
-struct URLSessionPlaylistFetcher: PlaylistFetching {
-    private static let defaultSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: configuration)
-    }()
-
-    private let session: URLSession
-    private let forSourceInput: Bool
-
-    init(session: URLSession = Self.defaultSession, forSourceInput: Bool = false) {
-        self.session = session
-        self.forSourceInput = forSourceInput
-    }
-
-    func fetch(
-        url: URL,
-        userAgent: String?,
-        headers: [String: String],
-        limit: Int,
-        allowTruncation: Bool,
-        timeout: TimeInterval
-    ) async throws -> PlaylistFetchResult {
-        var request = URLRequest(url: url, timeoutInterval: timeout)
-        for (name, value) in headers {
-            request.setValue(value, forHTTPHeaderField: name)
-        }
-        if let userAgent {
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        }
-
-        let (bytes, response) = try await session.bytes(for: request)
-        let task = bytes.task
-        defer { task.cancel() }
-        try Task.checkCancellation()
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw PlaylistFetchError.httpStatus(http.statusCode)
-        }
-
-        let finalURL = response.url ?? url
-        let mimeType = response.mimeType
-        // 只有添加入口能按响应头结束探测。播放探测仍需正文来识别 FLV 和展开 HLS 清晰度。
-        if forSourceInput, allowTruncation, PlaylistFetchResult.ContentType(mimeType) != .unknown {
-            return PlaylistFetchResult(data: Data(), finalURL: finalURL, truncated: true, mimeType: mimeType)
-        }
-
-        return try await withTaskCancellationHandler {
-            var data = Data()
-            if response.expectedContentLength > 0 {
-                data.reserveCapacity(Int(min(response.expectedContentLength, Int64(limit))))
-            }
-
-            var truncated = false
-            var checkedJSONPrefix = false
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count >= limit {
-                    if !allowTruncation { throw M3UPlaylistError.tooLarge }
-                    truncated = true
-                    break
-                }
-                // 流媒体本体可能不会结束，每个签名凑齐时立即检查。
-                if allowTruncation, data.count <= 189, PlaylistFetchResult.hasMediaSignature(data) {
-                    truncated = true
-                    break
-                }
-                // 未声明 MIME 的索引也交给订阅管理器完整校验，探测连接不等待整个索引。
-                if forSourceInput, allowTruncation, !checkedJSONPrefix,
-                   byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[") {
-                    checkedJSONPrefix = true
-                    if LiveParsePluginUpdater.firstMeaningfulByte(in: data) == byte {
-                        truncated = true
-                        break
-                    }
-                }
-            }
-            try Task.checkCancellation()
-            return PlaylistFetchResult(data: data, finalURL: finalURL, truncated: truncated, mimeType: mimeType)
-        } onCancel: {
-            task.cancel()
-        }
-    }
 }
 
 // MARK: - Service
@@ -233,6 +80,7 @@ public actor PlaylistPlatformService {
     private static let probeTimeout: TimeInterval = 6
 
     private struct CacheEntry {
+        let revision = UUID()
         let playlist: M3UPlaylist
         let fetchedAt: Date
         let sourceURL: String
@@ -244,7 +92,41 @@ public actor PlaylistPlatformService {
     private let now: @Sendable () -> Date
 
     private var memory: [UUID: CacheEntry] = [:]
-    private var inflight: [UUID: Task<M3UPlaylist, Error>] = [:]
+    private struct Fetch {
+        let id: UUID
+        let source: String
+        let task: Task<(M3UPlaylist, Data), Error>
+    }
+    private var inflight: [UUID: Fetch] = [:]
+    private var catalogs = PlaylistCatalogObservers()
+
+    public func catalogChanges() -> AsyncStream<PlaylistCatalogChange> {
+        catalogs.stream { [weak self] id in await self?.unsubscribe(id) }
+    }
+
+    private func unsubscribe(_ id: UUID) { catalogs.streams[id] = nil }
+
+    /// 只读已核验原文。启动补齐目录不发起播放列表请求，也不常驻所有列表原文。
+    public func cachedCatalog(instanceID: UUID) -> PlaylistCatalogSnapshot? {
+        cachedCatalog(instanceID: instanceID, publish: true)
+    }
+
+    func cachedCatalog(instanceID: UUID, publish: Bool) -> PlaylistCatalogSnapshot? {
+        guard let instance = store.instance(id: instanceID) else { return nil }
+        let cached = memory[instanceID]
+        let valid = cached?.sourceURL == instance.sourceURL
+        guard let entry = valid ? cached : readDisk(for: instance) else { return nil }
+        let snapshot = PlaylistCatalogSnapshot(instance: instance, playlist: entry.playlist, revision: entry.revision)
+        if !valid && publish { catalogs.publish(.published(snapshot)) }
+        return snapshot
+    }
+
+    private func install(_ entry: CacheEntry, for instance: PlaylistInstance) {
+        memory[instance.id] = entry
+        if !catalogs.streams.isEmpty {
+            catalogs.publish(.published(.init(instance: instance, playlist: entry.playlist, revision: entry.revision)))
+        }
+    }
     private var lastErrors: [UUID: String] = [:]
 
     init(
@@ -278,15 +160,20 @@ public actor PlaylistPlatformService {
             channelCount: playlist.channels.count,
             groupCount: playlist.groups.count,
             title: playlist.title,
+            guideCandidates: playlist.guideCandidates,
+            sourceRevision: PlaylistGuideCandidate.digest(validated),
             data: result.data
         )
     }
 
     /// 用预检结果作为新实例的首份缓存，避免保存后再拉一次。
     public func seed(_ preview: PlaylistPreview, for instance: PlaylistInstance) {
-        guard let playlist = try? M3UPlaylistParser.parse(preview.data) else { return }
+        guard preview.sourceRevision == PlaylistGuideCandidate.digest(instance.sourceURL),
+              store.instance(id: instance.id)?.sourceURL == instance.sourceURL,
+              let playlist = try? M3UPlaylistParser.parse(preview.data) else { return }
+        inflight.removeValue(forKey: instance.id)?.task.cancel()
         let fetchedAt = now()
-        memory[instance.id] = CacheEntry(playlist: playlist, fetchedAt: fetchedAt, sourceURL: instance.sourceURL)
+        install(CacheEntry(playlist: playlist, fetchedAt: fetchedAt, sourceURL: instance.sourceURL), for: instance)
         lastErrors[instance.id] = nil
         writeDisk(preview.data, id: instance.id, sourceURL: instance.sourceURL)
     }
@@ -302,8 +189,9 @@ public actor PlaylistPlatformService {
     }
 
     public func status(instanceID: UUID) -> PlaylistRefreshStatus {
-        if memory[instanceID] == nil, let instance = store.instance(id: instanceID), let disk = readDisk(for: instance) {
-            memory[instanceID] = disk
+        if let instance = store.instance(id: instanceID), memory[instanceID]?.sourceURL != instance.sourceURL {
+            memory[instanceID] = nil
+            if let disk = readDisk(for: instance) { install(disk, for: instance) }
         }
         let entry = memory[instanceID]
         return PlaylistRefreshStatus(
@@ -315,7 +203,8 @@ public actor PlaylistPlatformService {
 
     public func removeCache(instanceID: UUID) {
         memory[instanceID] = nil
-        inflight[instanceID]?.cancel()
+        catalogs.publish(.removed(instanceID))
+        inflight[instanceID]?.task.cancel()
         inflight[instanceID] = nil
         lastErrors[instanceID] = nil
         if let fileURL = diskURL(id: instanceID) {
@@ -394,7 +283,7 @@ public actor PlaylistPlatformService {
             return entry.playlist
         }
         if let disk = readDisk(for: instance) {
-            memory[instance.id] = disk
+            install(disk, for: instance)
             if now().timeIntervalSince(disk.fetchedAt) >= Self.cacheTTL {
                 refreshInBackground(instance)
             }
@@ -410,8 +299,14 @@ public actor PlaylistPlatformService {
     }
 
     private func fetchAndCache(_ instance: PlaylistInstance) async throws -> M3UPlaylist {
-        if let task = inflight[instance.id] {
-            return try await task.value
+        if let pending = inflight[instance.id] {
+            if pending.source == instance.sourceURL {
+                let result = try await pending.task.value
+                guard store.instance(id: instance.id)?.sourceURL == pending.source,
+                      !pending.task.isCancelled else { throw CancellationError() }
+                return result.0
+            }
+            pending.task.cancel()
         }
         let fetcher = self.fetcher
         let sourceURL = instance.sourceURL
@@ -427,22 +322,24 @@ public actor PlaylistPlatformService {
             )
             return (try M3UPlaylistParser.parse(result.data), result.data)
         }
-        let playlistTask = Task<M3UPlaylist, Error> { try await task.value.0 }
-        inflight[instance.id] = playlistTask
-        defer { inflight[instance.id] = nil }
+        let id = UUID()
+        inflight[instance.id] = Fetch(id: id, source: sourceURL, task: task)
+        defer { if inflight[instance.id]?.id == id { inflight[instance.id] = nil } }
 
         do {
             let (playlist, data) = try await task.value
             // 等待期间实例可能已被删除或改了地址，旧请求不回写。
-            guard let current = store.instance(id: instance.id), current.sourceURL == sourceURL else {
-                return playlist
+            guard inflight[instance.id]?.id == id, store.instance(id: instance.id)?.sourceURL == sourceURL else {
+                throw CancellationError()
             }
-            memory[instance.id] = CacheEntry(playlist: playlist, fetchedAt: now(), sourceURL: sourceURL)
+            install(CacheEntry(playlist: playlist, fetchedAt: now(), sourceURL: sourceURL), for: instance)
             lastErrors[instance.id] = nil
             writeDisk(data, id: instance.id, sourceURL: sourceURL)
             return playlist
         } catch {
-            lastErrors[instance.id] = Self.userMessage(for: error)
+            if inflight[instance.id]?.id == id, store.instance(id: instance.id)?.sourceURL == sourceURL {
+                lastErrors[instance.id] = Self.userMessage(for: error)
+            }
             throw Self.presentable(error)
         }
     }
@@ -553,61 +450,6 @@ public actor PlaylistPlatformService {
     static func codeType(forURL url: String) -> LiveCodeType {
         let path = URL(string: url)?.path.lowercased() ?? ""
         return path.hasSuffix(".flv") ? .flv : .hls
-    }
-
-    // MARK: - 载荷构造
-
-    static func categoriesPayload(for playlist: M3UPlaylist) -> [[String: Any]] {
-        let groups = playlist.groups
-        var subList: [[String: Any]] = []
-        if groups.count > 1 {
-            subList.append(category(id: allCategoryId, title: "全部"))
-        }
-        subList += groups.map { category(id: groupId($0), title: $0) }
-        return [[
-            "id": mainCategoryId,
-            "title": "频道",
-            "icon": "",
-            "biz": "",
-            "subList": subList
-        ]]
-    }
-
-    private static func category(id: String, title: String) -> [String: Any] {
-        ["id": id, "parentId": mainCategoryId, "title": title, "icon": "", "biz": ""]
-    }
-
-    static func roomPayload(_ channel: M3UPlaylistChannel) -> [String: Any] {
-        let roomId = roomId(for: channel)
-        return [
-            // 频道没有「主播」，副标题位展示分组。
-            "userName": channel.group,
-            "roomTitle": channel.name,
-            "roomCover": channel.logo ?? "",
-            "userHeadImg": channel.logo ?? "",
-            "liveState": "1",
-            "userId": roomId,
-            "roomId": roomId
-        ]
-    }
-
-    static func page<T>(_ items: [T], page: Int) -> [T] {
-        let index = max(page, 1) - 1
-        guard !items.isEmpty, index <= (items.count - 1) / pageSize else { return [] }
-        return Array(items.dropFirst(index * pageSize).prefix(pageSize))
-    }
-
-    /// 不含 URL：线路变化、列表刷新后收藏仍可命中；同名多行已合并为同一频道。
-    static func roomId(for channel: M3UPlaylistChannel) -> String {
-        stableHash("\(channel.group)|\(channel.name)")
-    }
-
-    static func groupId(_ group: String) -> String {
-        "g" + stableHash(group)
-    }
-
-    private static func stableHash(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     private func json(_ object: Any) throws -> Data {

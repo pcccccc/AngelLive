@@ -98,10 +98,10 @@ extension LiveDetailPlayerView {
         let allowsPlayerSwipe = self.allowsPlayerSwipe
         let allowsDrawerSwipe = allowsPlayerSwipe && isFullscreen && !usesVerticalMode && !viewModel.isOnDemand
             && !showsEntryCover && !playback.hasFailed && viewModel.displayState != .streamerOffline
-        // Reuse the 400pt information panel only with at least a compact
-        // 320pt playback surface beside it; regular traits alone are not a width guarantee.
-        let showsSidePanel = showInfoPanel && usesExpandedLayout && isLandscape
-            && geometry.size.width >= 720
+        let guideChannel = viewModel.currentRoom.playlistChannel
+        let infoWidth: CGFloat = guideChannel == nil ? 400 : PlaylistGuideLayout.sidebarWidth
+        let showsSidePanel = showInfoPanel && usesExpandedLayout && (isLandscape || guideChannel != nil)
+            && geometry.size.width >= infoWidth + 320
 
         // 计算播放器宽度
         let playerWidth: CGFloat = {
@@ -109,7 +109,7 @@ extension LiveDetailPlayerView {
             if usesVerticalMode {
                 return baseWidth // 竖屏直播占满宽度
             } else if showsSidePanel {
-                return baseWidth - 400 // iPad 横屏减去右侧信息栏
+                return baseWidth - infoWidth
             } else {
                 return baseWidth
             }
@@ -235,14 +235,14 @@ extension LiveDetailPlayerView {
                 if showInfoPanel {
                     if showsSidePanel {
                         // iPad 横屏：右侧面板
-                        informationArea()
-                        .frame(width: 400)
+                        informationArea(sidebar: true)
+                        .frame(width: infoWidth)
                         .frame(maxHeight: .infinity, alignment: .topLeading)
-                        .offset(x: geometry.size.width - 400, y: 0)
+                        .offset(x: geometry.size.width - infoWidth, y: 0)
                     } else {
                         // Only the chat scrolls under the home indicator. Keep the player and
                         // inline room switcher in the original safe-area coordinate space.
-                        let chatBottom = viewModel.showsInlineRoomSwitcher ? 0 : geometry.safeAreaInsets.bottom
+                        let chatBottom = viewModel.showsInlineRoomSwitcher || guideChannel != nil ? 0 : geometry.safeAreaInsets.bottom
                         informationArea(chatBottomInset: chatBottom)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .padding(.top, playerHeight)
@@ -292,8 +292,8 @@ extension LiveDetailPlayerView {
             reportStartupFailure: reportPortraitRoomStartupFailure,
             showBoundary: showPortraitRoomBoundary
         ))
-        .allowsHitTesting(!drawerPresented && !sheetPresented)
-        .accessibilityHidden(drawerPresented || sheetPresented)
+        .allowsHitTesting(!drawerPresented && !sheetPresented && !guidePresented)
+        .accessibilityHidden(drawerPresented || sheetPresented || guidePresented)
         .overlay {
             let showsPortraitBackdrop = self.showsPortraitBackdrop
             roomSwitcherOverlay(
@@ -302,6 +302,18 @@ extension LiveDetailPlayerView {
                 geometry: geometry
             )
         }
+        .overlay {
+            if guidePresented, let guideChannel {
+                PlaylistGuideDrawer(model: .init(channel: guideChannel), configure: configureGuide) {
+                    guidePresented = false
+                }
+                .id(guideChannel)
+                .transition(.opacity)
+            }
+        }
+        .sheet(item: $editingGuide) { PlaylistGuideEditorSheet(instance: $0) }
+        .environment(\.playlistGuidePresented, $guidePresented)
+        .animation(accessibilityReduceMotion ? nil : .snappy(duration: 0.24), value: guidePresented)
         .modifier(PlayerBackSwipe(
             enabled: allowsPlayerSwipe,
             width: geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing,
@@ -363,7 +375,10 @@ extension LiveDetailPlayerView {
                 sheetPresented = false
             }
         }
-        .onChange(of: isLandscape) { _, _ in closeFullscreenRoomSwitchers() }
+        .onChange(of: isLandscape) { _, _ in
+            guidePresented = false
+            closeFullscreenRoomSwitchers()
+        }
     }
 
     private var entryInformationTransition: AnyTransition {

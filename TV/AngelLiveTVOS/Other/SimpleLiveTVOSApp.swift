@@ -92,6 +92,10 @@ extension KFImage {
 @MainActor
 private enum SimpleLiveTVOSAppLauncher {
     static func main() {
+        if PlaylistGuideDemoFixtures.enabled {
+            TVGuideDemoApp.main()
+            return
+        }
         if PlatformAppearanceDemo.isEnabled {
             AppearanceDemoApp.main()
             return
@@ -158,7 +162,11 @@ struct SimpleLiveTVOSApp: App {
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
         PluginImageLoadingSupport.registerHostCapability()
-        Task { await PlaylistSyncService.shared.start() }
+        Task {
+            await PlaylistSyncService.shared.start()
+            do { try await GuideRepository.shared.start() }
+            catch { Logger.warning("节目单将在目录变更或恢复前台时重试", category: .app) }
+        }
         Task {
             await PlatformAppearanceSyncService.shared.start()
             await PlatformAppearanceSyncService.shared.setSyncAvailable(true)

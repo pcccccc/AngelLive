@@ -1,0 +1,240 @@
+import Foundation
+
+/// 共享只读入口。开始监听后只使用明确启用的已缓存目录，不触发 M3U 加载或线路探测。
+public actor GuideRepository: GuideReading {
+    public static let shared = GuideRepository(
+        directory: URL.cachesDirectory.appendingPathComponent("PlaylistGuide", isDirectory: true),
+        download: GuideDownload(), instances: .shared, settings: .shared, platform: .shared
+    )
+
+    private let directory: URL
+    private let instances: PlaylistInstanceStore?
+    private let settings: GuideSettingsStore?
+    private let platform: PlaylistPlatformService?
+    private let coordinator: GuideRefreshCoordinator
+    private let readers: [GuideReader]
+    private var sources: [String: GuideSource] = [:]
+    private var observation: [Task<Void, Never>] = []
+    private var automatic: Task<Void, Never>?
+    private var revision = UUID()
+    private var rebuilding = UUID()
+    private var active = true
+    private var paused = false
+    private var privacy: GuidePrivacy?
+    private var privacyOwner: String?
+
+    init(directory: URL, download: any GuideDownloading, instances: PlaylistInstanceStore? = nil,
+         settings: GuideSettingsStore? = nil, platform: PlaylistPlatformService? = nil) {
+        self.directory = directory
+        self.instances = instances
+        self.settings = settings
+        self.platform = platform
+        coordinator = GuideRefreshCoordinator(directory: directory, download: download)
+        readers = [GuideReader(directory: directory), GuideReader(directory: directory)]
+    }
+
+    deinit {
+        for task in observation { task.cancel() }
+        automatic?.cancel()
+    }
+
+    /// 在宿主启动时接入一次。恢复应用、进入列表或主动刷新均可再次检查到期状态。
+    public func start() async throws {
+        guard observation.isEmpty, let platform else {
+            try await reload()
+            return
+        }
+        let events = await platform.catalogChanges()
+        guard observation.isEmpty else { return }
+        observation.append(Task { [weak self] in
+            for await _ in events { await self?.reloadAfterChange() }
+        })
+        for name in [Notification.Name.playlistInstancesDidChange, .playlistGuideSettingsDidChange,
+                     .init("UIApplicationDidBecomeActiveNotification"), .init("NSApplicationDidBecomeActiveNotification"),
+                     .init("UIApplicationDidEnterBackgroundNotification"), .init("NSApplicationDidResignActiveNotification")] {
+            let notifications = NotificationCenter.default.notifications(named: name).map { _ in () }
+            observation.append(Task { [weak self] in
+                for await _ in notifications { await self?.received(name) }
+            })
+        }
+        try await reload()
+    }
+
+    private func received(_ name: Notification.Name) async {
+        if name.rawValue.contains("Background") || name.rawValue.contains("ResignActive") {
+            active = false
+            automatic?.cancel()
+            return
+        }
+        if name.rawValue.contains("BecomeActive") { active = true }
+        await reloadAfterChange()
+    }
+
+    private func reloadAfterChange() async {
+        do { try await reload() }
+        catch is CancellationError {}
+        catch { Logger.warning("Guide directory reload deferred", category: .general) }
+    }
+
+    public func reload() async throws {
+        guard !paused, let instances, let settings, let platform else { return }
+        let stamp = UUID()
+        rebuilding = stamp
+        _ = await instances.warmUp()
+        guard let playlists = instances.snapshot() else { throw GuideSettingsError.unavailable }
+        let snapshot: GuideSettingsSnapshot
+        do { snapshot = try await settings.authorizedSnapshot() }
+        catch {
+            if stamp == rebuilding { try await replace([:]) }
+            throw error
+        }
+        guard stamp == rebuilding, !paused else { return }
+        if !snapshot.settings.values.contains(where: \.enabled) {
+            try await replace([:])
+            return
+        }
+        let owner = await settings.verifiedOwner ?? "local"
+        guard stamp == rebuilding, !paused else { return }
+        if privacy == nil || owner != privacyOwner {
+            privacy = try GuidePrivacy.device(owner: owner)
+            privacyOwner = owner
+        }
+        guard let privacy else { throw GuideSettingsError.unavailable }
+        var registry = GuideSourceRegistry(privacy: privacy)
+        for instance in playlists.instances {
+            guard let config = snapshot.settings[instance.id], config.enabled,
+                  let catalog = await platform.cachedCatalog(instanceID: instance.id, publish: false) else { continue }
+            guard stamp == rebuilding, !paused else { return }
+            registry.include(catalog, settings: config)
+        }
+        guard stamp == rebuilding, !paused else { return }
+        try await replace(registry.sources)
+        if active, !paused, stamp == rebuilding { refreshIfDue() }
+    }
+
+    func replace(_ new: [String: GuideSource]) async throws {
+        guard !paused else { throw GuideIssue.obsolete }
+        revision = UUID()
+        sources = new
+        try await coordinator.replace(new)
+    }
+
+    public func channelKey(instanceID: UUID, roomID: String) -> ChannelKey? {
+        guard let source = sources.values.first(where: { $0.members[instanceID]?.fingerprints[roomID] != nil }) else {
+            return nil
+        }
+        return ChannelKey(scope: source.privacy.scope, instanceID: instanceID, roomID: roomID)
+    }
+
+    public func channelKeys(for rooms: [UUID: Set<String>]) -> [ChannelKey] {
+        rooms.flatMap { id, roomIDs in roomIDs.compactMap { channelKey(instanceID: id, roomID: $0) } }
+    }
+
+    public func refreshIfDue(at date: Date = .now) {
+        guard active, !paused else { return }
+        let keys = Array(sources.keys)
+        automatic?.cancel()
+        automatic = Task(priority: .utility) { [coordinator] in
+            for key in keys {
+                if Task.isCancelled { return }
+                do { try await coordinator.refresh(key, automatic: true, date: date) }
+                catch { continue } // 各源失败状态由协调器独立发布。
+            }
+        }
+    }
+
+    public func refresh(sourceKey: String, at date: Date = .now) async throws {
+        guard !paused, sources[sourceKey] != nil else { throw GuideIssue.obsolete }
+        try await coordinator.refresh(sourceKey, automatic: false, date: date)
+    }
+
+    public func cancel(sourceKey: String) async { await coordinator.cancel(sourceKey) }
+    public func changes() async -> AsyncStream<GuideChange> { await coordinator.changes() }
+
+    private func eligible(_ id: UUID) -> [GuideSource] {
+        sources.values.filter { source in
+            guard let member = source.members[id] else { return false }
+            if let instances {
+                guard let instance = instances.instance(id: id),
+                      PlaylistGuideCandidate.digest(instance.sourceURL) == member.catalog.sourceRevision else { return false }
+            }
+            return true
+        }.sorted { ($0.members[id]?.priority ?? .max) < ($1.members[id]?.priority ?? .max) }
+    }
+
+    public func nowNext(keys: [ChannelKey], at date: Date = .now) async throws -> [ChannelKey: GuideNowNext] {
+        guard !paused else { return [:] }
+        let stamp = revision
+        let ids = Set(keys.map(\.instanceID))
+        var allowed = Set<UUID>()
+        var unique: [String: GuideSource] = [:]
+        for id in ids {
+            for candidate in eligible(id) {
+                allowed.insert(id)
+                unique[candidate.key] = candidate
+            }
+        }
+        let authorizedKeys = keys.filter { allowed.contains($0.instanceID) }
+        let candidates = Array(unique.values)
+        let failed = await coordinator.failedKeys()
+        guard stamp == revision, !paused else { return [:] }
+        let values = try await readers[0].nowNext(authorizedKeys, date: date, sources: candidates, failed: failed)
+        return stamp == revision && !paused ? values : [:]
+    }
+
+    /// L4 获得取图授权后才调用。重新核验当前绑定与代次，外域须另行明确授权。
+    public func channelLogoURL(for value: GuideNowNext, allowExternalHost: Bool = false) async throws -> URL? {
+        guard !paused, value.logoReference != nil else { return nil }
+        let stamp = revision
+        let url = try await readers[0].currentLogo(for: value, sources: eligible(value.key.instanceID),
+                                                   allowExternalHost: allowExternalHost)
+        return stamp == revision && !paused ? url : nil
+    }
+
+    public func schedule(key: ChannelKey, interval: DateInterval, cursor: GuideCursor? = nil) async throws -> GuideSchedule {
+        guard !paused else { throw GuideIssue.obsolete }
+        let stamp = revision
+        let page = try await readers[1].schedule(key, interval: interval, cursor: cursor, sources: eligible(key.instanceID))
+        guard stamp == revision, !paused else { throw GuideIssue.obsolete }
+        return page
+    }
+
+    public func sourceStatus(instanceID: UUID) async throws -> [GuideSourceStatus] {
+        guard !paused else { return [] }
+        let stamp = revision
+        let states = try await readers[1].status(instanceID: instanceID, sources: eligible(instanceID))
+        let result = await coordinator.annotate(states)
+        return stamp == revision && !paused ? result : []
+    }
+
+    public func summary(instanceID: UUID) async throws -> GuideSummary {
+        guard !paused else { return GuideSummary() }
+        let stamp = revision
+        var result = try await readers[1].summary(instanceID: instanceID, sources: eligible(instanceID))
+        result.sources = await coordinator.annotate(result.sources)
+        return stamp == revision && !paused ? result : GuideSummary()
+    }
+
+    public func cacheBytes() -> Int64 { CacheMaintenanceService.directorySize(at: directory) }
+
+    public func clearCache() async throws {
+        guard !paused else { throw GuideIssue.obsolete }
+        paused = true
+        rebuilding = UUID()
+        revision = UUID()
+        automatic?.cancel()
+        await coordinator.stop()
+        for reader in readers { await reader.close() }
+        do {
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.removeItem(at: directory)
+            }
+        } catch {
+            await coordinator.resume()
+            paused = false
+            throw error
+        }
+        await coordinator.resume()
+        paused = false
+    }
+}

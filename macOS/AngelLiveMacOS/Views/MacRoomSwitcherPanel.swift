@@ -1,4 +1,5 @@
 import AngelLiveCore
+import AngelLiveDependencies
 import Kingfisher
 import SharedAssets
 import SwiftUI
@@ -195,6 +196,18 @@ private struct MacRoomSwitcherRow: View {
     private let selectionColor = AppConstants.Colors.accent
 
     var body: some View {
+        if let channel = room.playlistChannel {
+            PlaylistChannelContent(channel: channel, logo: room.roomCover, width: 104) { guide, artwork in
+                MacPlaylistSwitcherRow(name: room.roomTitle, group: room.userName, guide: guide, artwork: artwork,
+                                       isCurrent: isCurrent, isSwitching: isSwitching, failure: failureMessage)
+            }
+            .id(channel)
+        } else {
+            standardRow
+        }
+    }
+
+    private var standardRow: some View {
         HStack(spacing: 12) {
             cover
 

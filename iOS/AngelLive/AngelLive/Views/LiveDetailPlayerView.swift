@@ -24,6 +24,7 @@ struct LiveDetailPlayerView: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.appWindowContext) var windowContext
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.playlistGuideScheme) var guideScheme
     @Environment(\.verticalSizeClass) var verticalSizeClass
     @Environment(\.layoutDirection) var layoutDirection
     @Environment(HistoryModel.self) private var historyModel
@@ -70,6 +71,8 @@ struct LiveDetailPlayerView: View {
     /// 触发跳到底部的请求
     @State private var scrollToBottomRequest: Bool = false
 
+    @State var guidePresented = false
+    @State var editingGuide: PlaylistInstance?
     @State private var isRoomSwitcherPresented = false
     @State private var roomSwitcherOrientation: UIInterfaceOrientation = .unknown
     @State private var isPortraitRoomSwitcherPresented = false
@@ -153,13 +156,17 @@ struct LiveDetailPlayerView: View {
             }
         }
         .onChange(of: isFullscreen || isVerticalLiveMode) { _, usesOverlay in
-            if !usesOverlay { isRoomSwitcherPresented = false }
+            if !usesOverlay {
+                isRoomSwitcherPresented = false
+                guidePresented = false
+            }
         }
         .environment(\.verticalLiveControlsVisible, $verticalLiveControlsVisible)
         .environment(\.verticalLiveControlPopupPresented, $verticalLiveControlPopupPresented)
         .preference(key: LiveRoomFullscreenPreference.self, value: viewModel.isOnDemand ? nil : isFullscreen)
 
         let observedPlayback = presentation.onChange(of: viewModel.currentRoom.id) { _, _ in
+            guidePresented = false
             let orientation = PlatformHostBehavior.declaredOrientation(for: viewModel.currentRoom)
             if orientation != declaredOrientation {
                 declaredOrientation = orientation
@@ -346,7 +353,10 @@ struct LiveDetailPlayerView: View {
     // MARK: - Player canvas
 
     // 保留 @State 的私有声明和延迟初始化，跨文件直接读取当前值或原始绑定。
-    var loadingPhase: EntryPhase { entryPhase }
+    var loadingPhase: EntryPhase {
+        get { entryPhase }
+        nonmutating set { entryPhase = newValue }
+    }
     func finishEntry() { entryPhase = .finished }
 
     var orientationRequestID: UUID? {
@@ -366,7 +376,7 @@ struct LiveDetailPlayerView: View {
     var allowsPlayerSwipe: Bool {
         scenePhase == .active && !playerModel.isLocked && !playerContentBlocksSwipe
             && !verticalLiveControlPopupPresented && !isRoomSwitcherPresented && !isPortraitRoomSwitcherPresented
-            && pendingPortraitRoom == nil && authenticationRecoveryRequest == nil
+            && pendingPortraitRoom == nil && authenticationRecoveryRequest == nil && !guidePresented
     }
 
     func requestPlaybackLogin() {
@@ -388,31 +398,6 @@ struct LiveDetailPlayerView: View {
         }
     }
 
-    func resolveEntryVideoSize(_ size: CGSize) {
-        guard entryPhase == .waitingForSize, supportsEntryLoading else { return }
-        if portraitPlayback.hasFailed {
-            expandEntryDetails()
-        } else if size.width < size.height {
-            isVerticalLiveMode = true
-            entryPhase = .resolvedLayout
-        } else {
-            expandEntryDetails(aspectRatio: size.width / size.height)
-        }
-    }
-
-    func expandEntryDetails(aspectRatio: CGFloat = 16.0 / 9.0) {
-        guard entryPhase == .waitingForSize, supportsEntryLoading else { return }
-        let animation: Animation? = accessibilityReduceMotion ? nil : Animation.spring(
-            response: PortraitPlayerSpring.response, dampingFraction: PortraitPlayerSpring.dampingRatio
-        ).logicallyComplete(after: 0.4)
-        withAnimation(animation, completionCriteria: .logicallyComplete) {
-            entryPhase = .expandingDetails(aspectRatio: aspectRatio)
-        } completion: {
-            guard entryPhase.expandingAspectRatio != nil else { return }
-            entryPhase = portraitPlayback.hasFailed ? .finished : .resolvedLayout
-        }
-    }
-
     func finishSwipeReturn() {
         if isFullscreen {
             closeFullscreenRoomSwitchers()
@@ -426,54 +411,8 @@ struct LiveDetailPlayerView: View {
         dismiss()
     }
 
-    // MARK: - 播放器下方信息区
-
-    private var clearChatAction: (() -> Void)? {
-        guard viewModel.supportsDanmu else { return nil }
-        return { clearChat() }
-    }
-
-    func informationArea(chatBottomInset: CGFloat = 0) -> some View {
-        VStack(spacing: 0) {
-            StreamerInfoView()
-                .modifier(RoomHeaderSheetVisibility())
-                .padding(.bottom, 20)
-
-            RoomActionDock(
-                room: viewModel.currentRoom,
-                onOpenSwitcher: viewModel.showsInlineRoomSwitcher ? nil : { isPortraitRoomSwitcherPresented = true },
-                onClearChat: clearChatAction,
-                onJumpToLatestChat: showJumpToLatest ? { scrollToBottomRequest = true } : nil
-            )
-            .modifier(RoomHeaderSheetVisibility())
-            if viewModel.showsInlineRoomSwitcher {
-                RoomSwitcherPanel(
-                    content: roomSwitcherContent,
-                    selectedSource: $preferredRoomSource,
-                    onSelect: { switchRoom($0, showsConfirmation: true) },
-                    onDismiss: nil
-                )
-            } else {
-                LiveRoomChatList(
-                    viewModel: viewModel,
-                    safeBottom: chatBottomInset,
-                    showJumpToLatest: $showJumpToLatest,
-                    scrollToBottomRequest: $scrollToBottomRequest
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .id(viewModel.currentRoom.id)
-            }
-        }
-        .environment(viewModel)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func clearChat() {
-        withAnimation {
-            viewModel.danmuMessages.removeAll()
-            showJumpToLatest = false
-        }
-    }
+    var chatJumpBinding: Binding<Bool> { $showJumpToLatest }
+    var chatScrollBinding: Binding<Bool> { $scrollToBottomRequest }
 
     // MARK: - Room switcher
 

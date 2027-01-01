@@ -13,11 +13,12 @@ import KSPlayer
 #endif
 
 struct UnifiedPlayerControlOverlay: View {
-    @Environment(RoomInfoViewModel.self) private var viewModel
+    @Environment(RoomInfoViewModel.self) var viewModel
+    @Environment(\.playlistGuidePresented) private var guidePresented
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isIPadFullscreen) private var isIPadFullscreen: Binding<Bool>
     @Environment(\.appWindowContext) private var windowContext
-    @Environment(\.playerIsFullscreen) private var isFullscreen
+    @Environment(\.playerIsFullscreen) var isFullscreen
     @Environment(\.landscapePlayerLayout) private var landscapeLayout
     @Environment(\.playerShowsRoomBanner) private var showsRoomBanner
     @Environment(\.playerUsesInPlaceFullscreen) private var usesInPlaceFullscreen
@@ -57,7 +58,7 @@ struct UnifiedPlayerControlOverlay: View {
     /// 是否有弹窗/菜单展开
     private var isPopupOpen: Bool {
         showDanmakuSettings || showVideoSetting || isSettingsPopupOpen || fullscreenMenu.isPresented
-            || showQualityPanel || showDanmakuIssue
+            || showQualityPanel || showDanmakuIssue || guidePresented.wrappedValue
     }
 
     private var isCommittingSeek: Bool {
@@ -408,6 +409,10 @@ struct UnifiedPlayerControlOverlay: View {
 
     private var fullscreenTopActions: some View {
         PlayerGlassGroup {
+            if viewModel.currentRoom.playlistChannel != nil {
+                chromeButton(KubaiLineIcon(.calendarClock, progress: 0, size: 21, strokeWidth: 2.1, color: .white),
+                             label: "节目单", action: { guidePresented.wrappedValue = true })
+            }
             if bridge.supportsPictureInPicture {
                 pictureInPictureButton
             }
@@ -500,7 +505,7 @@ struct UnifiedPlayerControlOverlay: View {
         .accessibilityLabel(label)
     }
 
-    private func chromeSymbol(_ icon: KubaiLineIcon) -> some View {
+    func chromeSymbol(_ icon: KubaiLineIcon) -> some View {
         icon
             .accessibilityHidden(true)
             .frame(width: PlayerChrome.controlSize, height: PlayerChrome.controlSize)
@@ -518,50 +523,8 @@ struct UnifiedPlayerControlOverlay: View {
         )
     }
 
-    // MARK: - Quality Menu
-
-    private var qualityMenu: some View {
-        Button {
-            showQualityPanel = true
-        } label: {
-            let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-            let width = ("清晰度清晰度" as NSString).size(withAttributes: [.font: font]).width
-            PlayerName(viewModel.currentPlayQualityString, font: font, maximumWidth: width)
-                .foregroundStyle(.white)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, isFullscreen ? 12 : 10)
-                .frame(minWidth: PlayerChrome.controlSize, minHeight: PlayerChrome.controlSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("线路与清晰度")
-        .accessibilityValue(viewModel.currentPlayQualityString)
-    }
-
-    // MARK: - Scale Mode Menu
-
-    private var scaleModeMenu: some View {
-        Menu {
-            ForEach(VideoScaleMode.allCases, id: \.rawValue) { mode in
-                Button {
-                    videoScaleMode = mode
-                    PlayerSettingModel().videoScaleMode = mode
-                    bridge.applyScaleMode?(mode)
-                } label: {
-                    Label {
-                        Text(mode.title)
-                    } icon: {
-                        Image(systemName: videoScaleMode == mode ? "checkmark" : mode.iconName)
-                    }
-                }
-            }
-        } label: {
-            chromeSymbol(KubaiLineIcon(.ratio, progress: 0, size: 21, strokeWidth: 2.1, color: .white))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("画面比例")
-        .tint(.primary)
-    }
+    var qualityPanelBinding: Binding<Bool> { $showQualityPanel }
+    var scaleModeBinding: Binding<VideoScaleMode> { $videoScaleMode }
 
     // MARK: - Helpers
 
@@ -603,65 +566,6 @@ struct UnifiedPlayerControlOverlay: View {
         autoHideTask = nil
     }
 }
-
-#if canImport(KSPlayer)
-private struct RoomPlaybackSeekReadout: View {
-    let timeline: KSRoomSeekTimeline
-    let layer: () -> KSPlayerLayer?
-
-    var body: some View {
-        if let target = timeline.target {
-            let size = layer()?.player.naturalSize ?? .zero
-            PlayerSeekReadout(time: target, duration: timeline.duration, preview: timeline.preview.state,
-                                    isHorizontalVideo: size.width >= size.height)
-        }
-    }
-}
-
-private struct RoomPlaybackProgressRow: View {
-    let timeline: KSRoomSeekTimeline
-    @Binding var isScrubbing: Bool
-    let onScrub: @MainActor (Double) -> Void
-    let onCommit: (Double) -> Void
-
-    var body: some View {
-        if timeline.duration > 0 { progressBar }
-    }
-
-    private var progressBar: some View {
-        HStack(spacing: 8) {
-            PlayerTimeLabel(time: timeline.elapsed)
-                .opacity(isScrubbing ? 0 : 1)
-                .accessibilityHidden(true)
-            ShortDramaProgressSlider(
-                value: Binding(get: { timeline.target ?? timeline.elapsed }, set: onScrub),
-                range: 0...timeline.duration,
-                isEnabled: timeline.canSeek && !timeline.isCommitting,
-                accessibilityLabel: "播放进度",
-                accessibilityValue: "\(playerTime(timeline.target ?? timeline.elapsed)) / \(playerTime(timeline.duration))",
-                onEditingChanged: { editing in
-                    guard editing else { return }
-                    timeline.beginScrubbing()
-                    isScrubbing = timeline.target != nil
-                },
-                onCommit: { value in
-                    onCommit(value)
-                    isScrubbing = false
-                },
-                showsCompactTrack: false,
-                onCancel: {
-                    timeline.cancelScrubbing()
-                    isScrubbing = false
-                }
-            )
-            PlayerTimeLabel(time: timeline.duration)
-                .opacity(isScrubbing ? 0 : 1)
-                .accessibilityHidden(true)
-        }
-        .frame(height: ShortDramaProgressSlider.hitHeight)
-    }
-}
-#endif
 
 private struct ChromeVisibility: ViewModifier {
     let visible: Bool

@@ -300,7 +300,9 @@ struct SettingView: View {
     }
 
     private func refreshCacheSize() async {
-        let total = await CacheMaintenanceService.currentTotalSize(imageCache: Self.kingfisherBridge)
+        let total = await CacheMaintenanceService.currentTotalSize(
+            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
+        )
         await MainActor.run {
             guard !isClearingCache else { return }
             cacheSizeText = CacheMaintenanceService.formatBytes(total)
@@ -310,13 +312,17 @@ struct SettingView: View {
     private func clearAllCaches() async {
         await MainActor.run { isClearingCache = true }
         let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(
-            imageCache: Self.kingfisherBridge
+            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
         )
         await MainActor.run {
             cacheSizeText = CacheMaintenanceService.formatBytes(total)
             isClearingCache = false
         }
     }
+
+    private static let playlistCaches = CacheMaintenanceService.PlaylistCaches(
+        artwork: PlaylistArtworkProvider.shared.cacheBridge
+    )
 
     private static let kingfisherBridge = CacheMaintenanceService.ImageCacheBridge(
         measureBytes: {
@@ -548,62 +554,4 @@ struct SettingView: View {
     #else
     SettingView()
     #endif
-}
-
-
-// MARK: - Settings Navigation
-
-struct MacSettingsAppearanceLinks: View {
-    let appearanceDisabled: Bool
-    let showAppearance: () -> Void
-    let showTranslation: () -> Void
-
-    var body: some View {
-        platformAppearanceRow.disabled(appearanceDisabled)
-        translationSettingRow
-    }
-
-    private var translationSettingRow: some View {
-        Button {
-            showTranslation()
-        } label: {
-            PanelNavigationRow(
-                title: "翻译与字幕",
-                subtitle: "翻译标题、弹幕和实时字幕"
-            ) {
-                MacSettingsRowIcon(icon: .languages, palette: .indigo)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var platformAppearanceRow: some View {
-        Button {
-            showAppearance()
-        } label: {
-            PanelNavigationRow(title: "配置页外观", subtitle: "调整平台卡片、背景与顺序") {
-                MacSettingsRowIcon(icon: .sparkles, palette: .brandCoral)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("settings.platformAppearance")
-    }
-}
-
-struct MacSettingsSyncLink: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button {
-            action()
-        } label: {
-            PanelNavigationRow(
-                title: "同步管理",
-                subtitle: "iCloud 自动同步、手动上传/下载"
-            ) {
-                MacSettingsRowIcon(icon: .cloudSync, palette: .skyCyan)
-            }
-        }
-        .buttonStyle(.plain)
-    }
 }

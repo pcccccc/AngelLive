@@ -35,13 +35,14 @@ struct MacRoomControls: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.macPlayerAcceptsCommands) private var acceptsCommands
-    @Environment(ToastManager.self) private var toastManager: ToastManager?
-    @State private var controlsVisible = true
+    @Environment(ToastManager.self) var toastManager: ToastManager?
+    @State private var guideVisible = false
+    @State var controlsVisible = true
     @State private var controlsIdleWait = PlayerIdleWait()
     @State private var pointerOverControls = false
     @State private var bottomControlsFrame = CGRect.null
-    @State private var panel: Panel?
-    @State private var dlnaSession: DLNACastingSession?
+    @State var panel: Panel?
+    @State var dlnaSession: DLNACastingSession?
     @State private var showStreamer = false
     @State private var showDanmakuIssue = false
     @State private var volumeExpanded = false
@@ -49,15 +50,15 @@ struct MacRoomControls: View {
     @State private var isFullscreen = false
     @State private var isPinned = false
     @State private var refreshTrigger = 0
-    @State private var closeDeadline: ContinuousClock.Instant?
-    @State private var playerSettings = PlayerSettingModel()
-    @State private var subtitleActivationID = UUID()
-    @State private var timeline = MacPlayerTimeline()
-    @State private var activeSeek: TimelineSeek?
-    @State private var playbackID = UUID()
+    @State var closeDeadline: ContinuousClock.Instant?
+    @State var playerSettings = PlayerSettingModel()
+    @State var subtitleActivationID = UUID()
+    @State var timeline = MacPlayerTimeline()
+    @State var activeSeek: TimelineSeek?
+    @State var playbackID = UUID()
     @State private var playbackRate: Float = 1
     #if canImport(KSPlayer)
-    @State private var seekPreview = SeekPreviewModel()
+    @State var seekPreview = SeekPreviewModel()
     #endif
 
     enum Panel: String, Identifiable {
@@ -65,35 +66,35 @@ struct MacRoomControls: View {
         var id: Self { self }
     }
 
-    private struct TimelineSource: Equatable {
+    struct TimelineSource: Equatable {
         let fence: PlaybackCallbackFence
         let options: ObjectIdentifier
     }
 
-    private struct TimelineSeek {
+    struct TimelineSeek {
         let id = UUID()
         let source: TimelineSource
         let resume: Bool
     }
 
-    private var timelineSource: TimelineSource? {
+    var timelineSource: TimelineSource? {
         guard isOnDemand, let fence = viewModel.assignedFence, let options = viewModel.playerOption else { return nil }
         return TimelineSource(fence: fence, options: ObjectIdentifier(options))
     }
 
     private var samplingSource: TimelineSource? { controlsVisible ? timelineSource : nil }
     private var room: LiveModel { viewModel.currentRoom }
-    private var isScrubbing: Bool { timeline.scrub.isScrubbing }
-    private var seekCommitInFlight: Bool { activeSeek != nil && !isScrubbing }
+    var isScrubbing: Bool { timeline.scrub.isScrubbing }
+    var seekCommitInFlight: Bool { activeSeek != nil && !isScrubbing }
     private var inset: CGFloat { MacPlayerChrome.inset }
-    private var isOnDemand: Bool {
+    var isOnDemand: Bool {
         #if canImport(KSPlayer)
         viewModel.isOnDemand
         #else
         false
         #endif
     }
-    private var canSeek: Bool {
+    var canSeek: Bool {
         #if canImport(KSPlayer)
         isOnDemand && timeline.clock.hasDuration && coordinator.playerLayer?.player.seekable == true
         #else
@@ -102,11 +103,11 @@ struct MacRoomControls: View {
     }
     private var chromeVisible: Bool { controlsVisible && !isScrubbing }
     private var holdsControls: Bool {
-        panel != nil || showStreamer || showDanmakuIssue || roomSwitcherVisible || showVideoInfo
+        panel != nil || showStreamer || showDanmakuIssue || guideVisible || roomSwitcherVisible || showVideoInfo
             || volumeExpanded || menusTracking > 0 || voiceOverEnabled || activeSeek != nil
             || (viewModel.displayState == .playing && coordinator.state == .paused)
     }
-    private var airPlayPlayer: AVPlayer? {
+    var airPlayPlayer: AVPlayer? {
         #if canImport(KSPlayer)
         guard viewModel.isHLSStream, let source = coordinator.playerLayer?.player as? KSAVPlayer,
               source.player.allowsExternalPlayback else { return nil }
@@ -115,10 +116,10 @@ struct MacRoomControls: View {
         return nil
         #endif
     }
-    private var canOpenDLNA: Bool {
+    var canOpenDLNA: Bool {
         dlnaSession?.activeDevice != nil || dlnaSession?.state == .settingURI || viewModel.dlnaCastResource != nil
     }
-    private var qualityTitle: String {
+    var qualityTitle: String {
         let title = viewModel.currentPlayQualityString.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? String(localized: "清晰度") : title
     }
@@ -187,6 +188,14 @@ struct MacRoomControls: View {
                     MacPlayerTimelinePreview(scrub: timeline.scrub, seekPreview: seekPreview)
                 }
                 #endif
+                if guideVisible, let channel = room.playlistChannel {
+                    MacPlayerGuideInspector(channel: channel) { guideVisible = false }
+                        .id(channel)
+                        .foregroundStyle(Color.primary)
+                        .environment(\.colorScheme, hostColorScheme)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .transition(reduceMotion ? .identity : .move(edge: .trailing))
+                }
                 if showVideoInfo {
                     MacPlayerVideoInfoDrawer(
                         coordinator: coordinator, qualityTitle: qualityTitle,
@@ -219,6 +228,7 @@ struct MacRoomControls: View {
         }
         .focusedSceneValue(\.macPlayerCommands, acceptsCommands && panel == nil ? commandActions : nil)
         .macPlayerEscapeKey(isEnabled: acceptsCommands && menusTracking == 0, action: handleEscape)
+        .onChange(of: room.playlistChannel) { guideVisible = false }
         .onAppear { revealControls() }
         .onDisappear {
             controlsIdleWait.cancel()
@@ -263,7 +273,7 @@ struct MacRoomControls: View {
     }
 
     private var commandActions: MacPlayerCommandActions {
-        let canControlPlayback = !roomSwitcherVisible && !showVideoInfo && !showStreamer && !showDanmakuIssue
+        let canControlPlayback = !guideVisible && !roomSwitcherVisible && !showVideoInfo && !showStreamer && !showDanmakuIssue
             && panel == nil && activeSeek == nil
         let seek: ((Double) -> Void)? = canSeek ? { offset in seekBy(offset) } : nil
         return MacPlayerCommandActions(
@@ -279,7 +289,7 @@ struct MacRoomControls: View {
     }
 
     private func topRow(width: CGFloat, usableWidth: CGFloat) -> some View {
-        let rightButtonCount = isOnDemand ? 3 : 4
+        let rightButtonCount = isOnDemand ? 3 : (room.playlistChannel == nil ? 4 : 5)
         let reservedWidth = MacPlayerChrome.controlSize
             + CGFloat(rightButtonCount) * MacPlayerChrome.controlSize
             + 2 * MacPlayerChrome.topControlSpacing
@@ -320,6 +330,14 @@ struct MacRoomControls: View {
                     #endif
                     settingsMenu
                 } else {
+                    if room.playlistChannel != nil {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { guideVisible.toggle() }
+                        } label: { macPlayerIcon("calendar.badge.clock") }
+                        .keyboardShortcut("i", modifiers: [.control, .command])
+                        .accessibilityLabel(guideVisible ? "收起节目单" : "节目单")
+                        .help("节目单")
+                    }
                     Button { roomSwitcherVisible = true } label: { macPlayerIcon("rectangle.stack") }
                         .accessibilityLabel("快速换台")
                         .help("快速换台")
@@ -474,135 +492,6 @@ struct MacRoomControls: View {
         }
     }
 
-    private func qualityMenu(_ lines: [LiveQualityModel]) -> some View {
-        Menu {
-            lineOptions(lines)
-        } label: {
-            MacPlayerName(qualityTitle, font: .systemFont(ofSize: 15, weight: .semibold), maximumWidth: 90)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .accessibilityLabel(Text("清晰度，\(qualityTitle)"))
-    }
-
-    @ViewBuilder
-    private func lineOptions(_ lines: [LiveQualityModel]) -> some View {
-        if lines.count == 1, let line = lines.first {
-            qualityOptions(line, index: 0, lines: lines)
-        } else {
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                let title = PlaybackDisplay.lineTitle(for: line, index: index)
-                Menu(index == viewModel.currentCdnIndex ? "\(title)（当前）" : title) {
-                    qualityOptions(line, index: index, lines: lines)
-                }
-            }
-        }
-    }
-
-    private func qualityOptions(_ line: LiveQualityModel, index: Int, lines: [LiveQualityModel]) -> some View {
-        ForEach(Array(line.qualitys.enumerated()), id: \.offset) { offset, quality in
-            let title = PlaybackDisplay.qualityTitle(quality, in: lines)
-            Button {
-                viewModel.changePlayUrl(cdnIndex: index, urlIndex: offset, selectionOrigin: .user)
-            } label: {
-                if RoomPlaybackResolver.isLocked(quality) {
-                    Label("\(title)（登录后可用）", systemImage: "lock.fill")
-                } else if index == viewModel.currentCdnIndex, offset == viewModel.currentQualityIndex {
-                    Label(title, systemImage: "checkmark")
-                } else {
-                    Text(title)
-                }
-            }
-        }
-    }
-
-    private var settingsMenu: some View {
-        @Bindable var settings = playerSettings
-        return Menu {
-            Section("常用") {
-                if !isOnDemand, viewModel.supportsDanmu {
-                    Button { panel = .danmaku } label: { Label("弹幕", systemImage: "captions.bubble") }
-                }
-                if !isOnDemand {
-                    Menu {
-                        LiveSubtitleQuickControls(playback: viewModel.subtitlePlayback) {
-                            subtitleActivationID = viewModel.subtitlePlayback.activationID
-                            panel = .languages
-                        }
-                        Button("翻译与字幕设置…") { panel = .subtitles }
-                    } label: {
-                        Label("字幕与翻译", systemImage: "captions.bubble")
-                    }
-                }
-                MacPlayerSleepTimerMenu(deadline: $closeDeadline)
-            }
-            if airPlayPlayer != nil || canOpenDLNA {
-                Section("投屏") {
-                    Menu {
-                        if airPlayPlayer != nil {
-                            Button("AirPlay 投屏…") { panel = .airPlay }
-                        }
-                        if canOpenDLNA {
-                            Button("DLNA 投屏…") {
-                                viewModel.revalidateDLNACastResource()
-                                guard canOpenDLNA else { return }
-                                if dlnaSession == nil { dlnaSession = DLNACastingSession() }
-                                panel = .dlna
-                            }
-                        }
-                    } label: {
-                        Label("投屏", systemImage: "airplay.video")
-                    }
-                }
-            }
-            Section("更多") {
-                Menu {
-                    if isOnDemand, let lines = viewModel.currentRoomPlayArgs, !lines.isEmpty {
-                        Menu("清晰度") { lineOptions(lines) }
-                    }
-                    Picker("默认画质", selection: $settings.defaultPlaybackQuality) {
-                        ForEach(DefaultPlaybackQuality.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                } label: {
-                    Label("播放设置", systemImage: "slider.horizontal.3")
-                }
-                Button { showVideoInfo = true } label: { Label("视频信息", systemImage: "info.circle") }
-            }
-        } label: { macPlayerIcon("gearshape") }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .accessibilityLabel("播放器设置")
-            .help("播放器设置")
-    }
-
-    @ViewBuilder
-    private func panelContent(_ panel: Panel) -> some View {
-        switch panel {
-        case .danmaku:
-            DanmakuSettingsPanel(viewModel: viewModel)
-        case .subtitles:
-            NavigationStack {
-                TranslationSettingView()
-            }
-            .macSettingsSheetPresentation()
-            .labelStyle(MacTranslationSettingLabelStyle())
-            .frame(minWidth: 600, minHeight: 480, idealHeight: 580)
-        case .languages:
-            LiveSubtitleLanguageSelectionSheet(playback: viewModel.subtitlePlayback, activationID: subtitleActivationID)
-                .macSettingsSheetPresentation()
-        case .airPlay:
-            MacPlayerAirPlaySheet(player: airPlayPlayer)
-        case .dlna:
-            if let dlnaSession {
-                MacDLNADevicePickerSheet(session: dlnaSession, resource: viewModel.dlnaCastResource)
-            }
-        }
-    }
-
     private func toggleControls() {
         guard !holdsControls else { return }
         if controlsVisible {
@@ -613,126 +502,7 @@ struct MacRoomControls: View {
         }
     }
 
-    #if canImport(KSPlayer)
-    private func timelineLayer(for source: TimelineSource) -> KSPlayerLayer? {
-        guard viewModel.accepts(source.fence) else { return nil }
-        return viewModel.watchedPlayerLayer
-    }
-    #endif
-
-    private func sampleTimeline(for source: TimelineSource) async {
-        #if canImport(KSPlayer)
-        while !Task.isCancelled {
-            if !seekCommitInFlight, let layer = timelineLayer(for: source), layer.player.playbackState != .seeking {
-                timeline.update((layer.player.currentPlaybackTime, layer.player.duration))
-            }
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-        }
-        #endif
-    }
-
-    private func timelineSourceChanged(_ old: TimelineSource?, _ new: TimelineSource?) {
-        guard let old, let new, old.options == new.options else {
-            resetTimeline()
-            return
-        }
-        // A failed switch can rebind the same player. Retire the old seek without clearing its timeline.
-        guard let activeSeek else { return }
-        self.activeSeek = nil
-        timeline.scrub.cancelScrub()
-        #if canImport(KSPlayer)
-        seekPreview.endScrubbing()
-        if activeSeek.resume { timelineLayer(for: new)?.play() }
-        #endif
-    }
-
-    private func resetTimeline() {
-        playbackID = UUID()
-        activeSeek = nil
-        timeline.reset()
-        #if canImport(KSPlayer)
-        seekPreview.cancel()
-        #endif
-    }
-
-    private func updateScrub(_ value: Double) {
-        guard isScrubbing, let activeSeek, viewModel.accepts(activeSeek.source.fence) else { return }
-        timeline.scrub.updateScrub(to: value)
-        #if canImport(KSPlayer)
-        if let target = timeline.scrub.previewTime, let url = viewModel.currentPlayURL,
-           let selection = RoomPlaybackResolver.selection(
-               in: viewModel.currentRoomPlayArgs,
-               cdnIndex: viewModel.currentCdnIndex,
-               qualityIndex: viewModel.currentQualityIndex
-           ) {
-            seekPreview.update(id: playbackID, url: url, quality: selection.quality, targetTime: target)
-        }
-        #endif
-    }
-
-    private func seekEditingChanged(_ editing: Bool) {
-        #if canImport(KSPlayer)
-        if editing {
-            guard canSeek, activeSeek == nil, let source = timelineSource,
-                  let layer = timelineLayer(for: source) else { return }
-            let resume = layer.player.isPlaying
-            activeSeek = TimelineSeek(source: source, resume: resume)
-            timeline.scrub.beginScrub(at: timeline.position)
-            if resume { layer.pause() }
-        } else {
-            guard isScrubbing, let activeSeek, let layer = timelineLayer(for: activeSeek.source) else { return }
-            seekPreview.endScrubbing()
-            commitSeek(activeSeek, layer: layer)
-        }
-        #endif
-    }
-
-    private func seekBy(_ offset: Double) {
-        #if canImport(KSPlayer)
-        guard canSeek, activeSeek == nil, let source = timelineSource,
-              let layer = timelineLayer(for: source) else { return }
-        let sampledTime = layer.player.currentPlaybackTime
-        if !controlsVisible, sampledTime.isFinite { timeline.update((sampledTime, layer.player.duration)) }
-        let target = min(timeline.maximum, max(0, timeline.position + offset))
-        guard target != timeline.position else { return }
-        let seek = TimelineSeek(source: source, resume: layer.player.isPlaying)
-        activeSeek = seek
-        timeline.scrub.beginScrub(at: target)
-        commitSeek(seek, layer: layer)
-        #endif
-    }
-
-    private func cancelScrubbing() {
-        guard isScrubbing, let activeSeek, viewModel.accepts(activeSeek.source.fence) else { return }
-        self.activeSeek = nil
-        timeline.scrub.cancelScrub()
-        #if canImport(KSPlayer)
-        seekPreview.endScrubbing()
-        if activeSeek.resume { timelineLayer(for: activeSeek.source)?.play() }
-        #endif
-        revealControls()
-    }
-
-    #if canImport(KSPlayer)
-    private func commitSeek(_ seek: TimelineSeek, layer: KSPlayerLayer) {
-        let sample = timeline.sample
-        let target = timeline.commitScrub()
-        revealControls()
-        layer.player.seek(time: target) { [weak layer] didSeek in
-            guard activeSeek?.id == seek.id, viewModel.accepts(seek.source.fence) else { return }
-            activeSeek = nil
-            guard let layer, timelineLayer(for: seek.source) === layer else { return }
-            if !didSeek {
-                timeline.update(sample)
-                toastManager?.show(icon: "exclamationmark.triangle", message: "未能调整播放进度，请重试", type: .info)
-            }
-            if seek.resume { layer.play() }
-            revealControls()
-        }
-    }
-    #endif
-
-    private func revealControls() {
+    func revealControls() {
         if !controlsVisible { controlsVisible = true }
         if holdsControls || pointerOverControls {
             controlsIdleWait.cancel()
@@ -757,6 +527,7 @@ struct MacRoomControls: View {
         if panel != nil { panel = nil }
         else if showStreamer { showStreamer = false }
         else if showDanmakuIssue { showDanmakuIssue = false }
+        else if guideVisible { guideVisible = false }
         else if roomSwitcherVisible { roomSwitcherVisible = false }
         else if showVideoInfo { showVideoInfo = false }
         else if isScrubbing { cancelScrubbing() }
@@ -785,55 +556,5 @@ struct MacRoomControls: View {
 
     private func closePlayer() {
         if let onClose { onClose() } else { dismiss() }
-    }
-}
-
-private struct MacRoomFavoriteButton: View {
-    let viewModel: RoomInfoViewModel
-    @Environment(AppFavoriteModel.self) private var favorites
-    @Environment(ToastManager.self) private var toastManager: ToastManager?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isFavoriteLoading = false
-    @State private var isFavoriteHovered = false
-
-    var body: some View {
-        let isFavorite = favorites.isFavorited(room: viewModel.currentRoom)
-        Button { Task { await toggleFavorite() } } label: {
-            macPlayerLineIcon { size, strokeWidth in
-                KubaiLineIcon(.heart, isActive: isFavorite, size: size, strokeWidth: strokeWidth,
-                              variant: isFavorite ? .fill : .outline,
-                              color: isFavorite ? SharedAssets.Colors.appAccent : .white)
-                    .scaleEffect(isFavoriteHovered && !reduceMotion ? 1.1 : 1)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFavoriteHovered)
-                    // @2x 下心形的可见中心比同组符号低约 2 px，只校正字形。
-                    .offset(y: -1)
-            }
-            .opacity(isFavoriteLoading ? 0.4 : 1)
-        }
-        .onHover { isFavoriteHovered = $0 }
-        .disabled(isFavoriteLoading)
-        .accessibilityLabel(isFavorite ? "取消收藏" : "收藏")
-        .help(isFavorite ? "取消收藏" : "收藏")
-    }
-
-    private func toggleFavorite() async {
-        guard !isFavoriteLoading else { return }
-        let target = viewModel.currentRoom
-        let wasFavorite = favorites.isFavorited(room: target)
-        isFavoriteLoading = true
-        defer { isFavoriteLoading = false }
-        do {
-            if wasFavorite { try await favorites.removeFavoriteRoom(room: target) }
-            else { try await favorites.addFavorite(room: target) }
-            toastManager?.show(
-                icon: wasFavorite ? "heart.slash.fill" : "heart.fill",
-                message: wasFavorite ? "已取消收藏" : "收藏成功", type: wasFavorite ? .info : .success
-            )
-        } catch {
-            toastManager?.show(
-                icon: "xmark.circle.fill",
-                message: "收藏操作失败：\(FavoriteService.formatErrorCode(error: error))", type: .error
-            )
-        }
     }
 }

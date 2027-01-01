@@ -9,6 +9,7 @@ enum PlayControlFocusableField: Hashable {
     case refresh
     case favorite
     case playQuality
+    case guide
     case danmu
     case settings
     case progress
@@ -88,6 +89,7 @@ extension PlayerControlView {
         case .favorite: return .favorite
         case .danmu: return firstRightControl
         case .playQuality: return .playQuality
+        case .guide: return roomInfoViewModel.currentRoom.playlistChannel == nil ? .playPause : .guide
         case .settings: return .settings
         default: return .playPause
         }

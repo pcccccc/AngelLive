@@ -82,6 +82,7 @@ struct PluginSourceAddView: View {
             switch draft {
             case .playlist(let url, let preview):
                 PlaylistEditorView(mode: .add(sourceURL: url), initialPreview: preview)
+                    .playlistEditorPresentation()
             case .directStream(let url, let suggestedTitle):
                 DirectStreamConfirmView(url: url, suggestedTitle: suggestedTitle, onPlayDirectStream: onPlayDirectStream)
             default:

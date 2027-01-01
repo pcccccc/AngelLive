@@ -12,7 +12,11 @@ public struct M3UPlaylistLine: Equatable, Sendable {
     public let userAgent: String?
     public let headers: [String: String]
 
-    public init(url: String, userAgent: String? = nil, headers: [String: String] = [:]) {
+    public let lineMetadata: PlaylistLineMetadata?
+
+    public init(url: String, userAgent: String? = nil, headers: [String: String] = [:],
+                lineMetadata: PlaylistLineMetadata? = nil) {
+        self.lineMetadata = lineMetadata
         self.url = url
         self.userAgent = userAgent
         self.headers = headers
@@ -22,7 +26,11 @@ public struct M3UPlaylistLine: Equatable, Sendable {
 public struct M3UPlaylistChannel: Equatable, Sendable {
     public let group: String
     public let name: String
-    public let logo: String?
+    public internal(set) var logo: String?
+    public internal(set) var guide = PlaylistGuideMetadata()
+    public var tvgID: String? { guide.tvgID }
+    public var tvgName: String? { guide.tvgName }
+    public var channelNumber: String? { guide.channelNumber }
     /// 同一 (分组, 频道名) 的多条地址按出现顺序合并为多条线路。
     public internal(set) var lines: [M3UPlaylistLine]
 }
@@ -30,6 +38,8 @@ public struct M3UPlaylistChannel: Equatable, Sendable {
 public struct M3UPlaylist: Equatable, Sendable {
     public let title: String?
     public let channels: [M3UPlaylistChannel]
+    public internal(set) var guideCandidates: [PlaylistGuideCandidate] = []
+    public internal(set) var defaultCatchup: CatchupDescriptor?
 
     /// 分组按首次出现顺序排列。
     public var groups: [String] {
@@ -143,7 +153,11 @@ public enum M3UPlaylistParser {
     public static func parse(text: String) throws -> M3UPlaylist {
         var title: String?
         var channels: [M3UPlaylistChannel] = []
-        var indexByKey: [String: Int] = [:]
+        struct Identity: Hashable { let group, name: String }
+        var indexByKey: [Identity: Int] = [:]
+        var candidates: [PlaylistGuideCandidate] = []
+        var defaults: CatchupDescriptor?
+        var scopes = Set<PlaylistLineMetadata.HeaderScope>()
 
         var pending: (attributes: [String: String], name: String)?
         var pendingGroup: String?
@@ -152,6 +166,7 @@ public enum M3UPlaylistParser {
         var sawHeader = false
 
         func resetPending() {
+            scopes.removeAll()
             pending = nil
             pendingGroup = nil
             pendingUserAgent = nil
@@ -165,6 +180,9 @@ public enum M3UPlaylistParser {
 
             if !sawHeader {
                 guard line.prefix(while: { !$0.isWhitespace }) == "#EXTM3U" else { throw M3UPlaylistError.notPlaylist }
+                let header = PlaylistAttributes(line.dropFirst(7), hasDisplayName: false)
+                candidates = header.candidates
+                defaults = CatchupDescriptor.parse(header.values, header: true)
                 sawHeader = true
                 continue
             }
@@ -185,10 +203,14 @@ public enum M3UPlaylistParser {
                 continue
             }
             if line.hasPrefix("#EXTVLCOPT:") {
+                scopes.insert(.common)
                 applyVLCOption(String(line.dropFirst("#EXTVLCOPT:".count)), userAgent: &pendingUserAgent, headers: &pendingHeaders)
                 continue
             }
             if line.hasPrefix("#KODIPROP:") {
+                let key = line.prefix { $0 != "=" }.lowercased()
+                if key.hasSuffix("stream_headers") { scopes.insert(.stream) }
+                if key.hasSuffix("manifest_headers") { scopes.insert(.manifest) }
                 applyKodiProperty(String(line.dropFirst("#KODIPROP:".count)), userAgent: &pendingUserAgent, headers: &pendingHeaders)
                 continue
             }
@@ -213,10 +235,13 @@ public enum M3UPlaylistParser {
                 continue
             }
             let group = nonEmpty(info.attributes["group-title"]) ?? pendingGroup ?? defaultGroupName
-            let entry = M3UPlaylistLine(url: line, userAgent: pendingUserAgent, headers: pendingHeaders)
-            let key = "\(group)\u{1F}\(name)"
-
+            let metadata = PlaylistLineMetadata(info.attributes, defaults: defaults, scopes: scopes)
+            let entry = M3UPlaylistLine(url: line, userAgent: pendingUserAgent, headers: pendingHeaders,
+                                        lineMetadata: metadata)
+            let key = Identity(group: group, name: name)
             if let index = indexByKey[key] {
+                channels[index].guide.include(metadata)
+                if channels[index].logo == nil { channels[index].logo = metadata.logo }
                 if !channels[index].lines.contains(where: { $0.url == entry.url }) {
                     channels[index].lines.append(entry)
                 }
@@ -226,16 +251,17 @@ public enum M3UPlaylistParser {
                 channels.append(M3UPlaylistChannel(
                     group: group,
                     name: name,
-                    logo: nonEmpty(info.attributes["tvg-logo"]),
+                    logo: metadata.logo,
                     lines: [entry]
                 ))
+                channels[channels.count - 1].guide.include(metadata)
             }
             resetPending()
         }
 
         guard sawHeader else { throw M3UPlaylistError.notPlaylist }
         guard !channels.isEmpty else { throw M3UPlaylistError.noChannels }
-        return M3UPlaylist(title: title, channels: channels)
+        return M3UPlaylist(title: title, channels: channels, guideCandidates: candidates, defaultCatchup: defaults)
     }
 
     // MARK: - EXTINF
@@ -243,49 +269,9 @@ public enum M3UPlaylistParser {
     /// `-1 key="value" key2="value, with comma",频道名`：频道名从属性区之后第一个引号外逗号开始，
     /// 名称本身可含 `#`、逗号与全角标点。
     static func parseExtInf(_ body: String) -> (attributes: [String: String], name: String) {
-        var inQuotes = false
-        var splitIndex: String.Index?
-        var index = body.startIndex
-        while index < body.endIndex {
-            let character = body[index]
-            if character == "\"" {
-                inQuotes.toggle()
-            } else if character == ",", !inQuotes {
-                splitIndex = index
-                break
-            }
-            index = body.index(after: index)
-        }
-
-        let attributePart: Substring
-        let name: String
-        if let splitIndex {
-            attributePart = body[..<splitIndex]
-            name = body[body.index(after: splitIndex)...].trimmingCharacters(in: .whitespaces)
-        } else {
-            attributePart = body[...]
-            name = ""
-        }
-
-        var attributes: [String: String] = [:]
-        var scanner = attributePart[...]
-        while let equals = scanner.firstIndex(of: "=") {
-            let keyStart = scanner[..<equals].lastIndex(where: { $0 == " " || $0 == "\t" })
-                .map { scanner.index(after: $0) } ?? scanner.startIndex
-            let key = scanner[keyStart..<equals].trimmingCharacters(in: .whitespaces).lowercased()
-            let afterEquals = scanner.index(after: equals)
-            guard afterEquals < scanner.endIndex, scanner[afterEquals] == "\"" else {
-                scanner = scanner[afterEquals...]
-                continue
-            }
-            let valueStart = scanner.index(after: afterEquals)
-            guard let valueEnd = scanner[valueStart...].firstIndex(of: "\"") else { break }
-            if !key.isEmpty {
-                attributes[key] = String(scanner[valueStart..<valueEnd]).trimmingCharacters(in: .whitespaces)
-            }
-            scanner = scanner[scanner.index(after: valueEnd)...]
-        }
-
+        let parsed = PlaylistAttributes(body[...], hasDisplayName: true)
+        let attributes = parsed.values
+        let name = parsed.name
         let fallbackName = nonEmpty(attributes["tvg-name"]) ?? ""
         return (attributes, name.isEmpty ? fallbackName : name)
     }
