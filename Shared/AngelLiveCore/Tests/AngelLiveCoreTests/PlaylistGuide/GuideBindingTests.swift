@@ -18,6 +18,8 @@ struct GuideBindingTests {
         try await repo.refresh(sourceKey: s.key, at: h.date)
         let programme = try #require(await repo.nowNext(keys: [key], at: h.date)[key]?.current)
         let allowed = PlaylistPreviewSettings(allowExternalPosterDomains: true)
+        #expect(try await repo.programmePosterRequest(for: identity, programme: programme,
+                                                      settings: allowed, at: h.date)?.isExternal == true)
         #expect(try await repo.programmePosterURL(for: identity, programme: programme, settings: .init(), at: h.date) == nil)
         #expect(try await repo.programmePosterURL(for: identity, programme: programme, settings: allowed, at: h.date)?.path == "/poster")
         #expect(try await repo.programmePosterURL(for: identity, programme: programme, settings: allowed, at: h.date + 1200) == nil)

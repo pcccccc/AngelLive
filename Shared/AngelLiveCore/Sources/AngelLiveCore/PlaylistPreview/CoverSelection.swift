@@ -30,7 +30,8 @@ public struct CoverSelection: Equatable, Sendable {
                 deadline = min(candidate.capturedAt.addingTimeInterval(600), interval?.end ?? .distantFuture,
                                candidate.programme?.end ?? .distantFuture)
             case .programmePoster:
-                guard policy.programmePosters, let interval, candidate.programme == interval,
+                guard policy.programmePosters, !candidate.isExternalPoster || policy.allowExternalPosterDomains,
+                      let interval, candidate.programme == interval,
                       let size = candidate.pixels, size.width >= 320, size.height >= 180,
                       size.width * size.height <= 12_000_000,
                       (1.4...2.1).contains(size.width / size.height) else { continue }

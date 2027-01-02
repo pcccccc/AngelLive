@@ -24,9 +24,11 @@ public struct PreviewCandidate: Equatable, Sendable {
     public let programme: DateInterval?
     public let pixels: CGSize?
     public let purgeGeneration: UInt64
+    public let isExternalPoster: Bool
 
     public init(level: CoverLevel, identity: PreviewIdentity, reference: String, capturedAt: Date,
-                programme: DateInterval? = nil, pixels: CGSize? = nil, purgeGeneration: UInt64 = 0) {
+                programme: DateInterval? = nil, pixels: CGSize? = nil, purgeGeneration: UInt64 = 0,
+                isExternalPoster: Bool = false) {
         self.level = level
         self.identity = identity
         self.reference = reference
@@ -34,6 +36,7 @@ public struct PreviewCandidate: Equatable, Sendable {
         self.programme = programme
         self.pixels = pixels
         self.purgeGeneration = purgeGeneration
+        self.isExternalPoster = isExternalPoster
     }
 }
 
@@ -41,11 +44,14 @@ public struct PreviewPolicy: Sendable {
     public var watchedSnapshots: Bool
     public var networkFrames: Bool
     public var programmePosters: Bool
+    public var allowExternalPosterDomains: Bool
 
-    public init(watchedSnapshots: Bool = false, networkFrames: Bool = false, programmePosters: Bool = false) {
+    public init(watchedSnapshots: Bool = false, networkFrames: Bool = false, programmePosters: Bool = false,
+                allowExternalPosterDomains: Bool = false) {
         self.watchedSnapshots = watchedSnapshots
         self.networkFrames = networkFrames
         self.programmePosters = programmePosters
+        self.allowExternalPosterDomains = allowExternalPosterDomains
     }
 
     public static let phaseOne = Self()

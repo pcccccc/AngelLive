@@ -272,6 +272,12 @@ public actor GuideRepository: GuideReading {
     /// 只解封当前绑定、当前档的节目图。地址和请求头不会写入展示数据。
     public func programmePosterURL(for identity: PreviewIdentity, programme: GuideProgramme,
                                    settings: PlaylistPreviewSettings, at date: Date = .now) async throws -> URL? {
+        try await programmePosterRequest(for: identity, programme: programme, settings: settings, at: date)?.url
+    }
+
+    public func programmePosterRequest(for identity: PreviewIdentity, programme: GuideProgramme,
+                                       settings: PlaylistPreviewSettings, at date: Date = .now) async throws
+        -> (url: URL, isExternal: Bool)? {
         guard settings.useProgrammePosters, !paused, let reference = programme.iconReference,
               let latest = try await nowNext(keys: [identity.key], at: date)[identity.key],
               latest.match.isBound, latest.current == programme, let source = sources[latest.sourceKey],
@@ -282,10 +288,10 @@ public actor GuideRepository: GuideReading {
                   source.privacy.key([current.sourceURL]) == identity.sourceRevision else { return nil }
         }
         let plain = try source.privacy.open(reference, context: latest.sourceKey + latest.generation)
-        guard let url = PlaylistGuideCandidate.normalized(plain),
-              settings.allowExternalPosterDomains || (url.host == source.url.host && url.scheme == source.url.scheme
-                                                     && url.port == source.url.port) else { return nil }
-        return url
+        guard let url = PlaylistGuideCandidate.normalized(plain) else { return nil }
+        let external = url.host != source.url.host || url.scheme != source.url.scheme || url.port != source.url.port
+        guard settings.allowExternalPosterDomains || !external else { return nil }
+        return (url, external)
     }
 
     public func schedule(key: ChannelKey, interval: DateInterval, cursor: GuideCursor? = nil) async throws -> GuideSchedule {

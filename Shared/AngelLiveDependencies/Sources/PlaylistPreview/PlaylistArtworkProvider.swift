@@ -56,6 +56,7 @@ public actor PlaylistArtworkProvider: ProgrammePosterProviding {
     public static let shared = PlaylistArtworkProvider()
     public enum Failure: Error, Sendable { case invalidImage, invalidURL, tooLarge }
     typealias Loader = @Sendable (URL) async throws -> Data
+    private typealias Authorization = @Sendable () async throws -> Bool
 
     private struct Work {
         let id: UUID
@@ -142,26 +143,32 @@ public actor PlaylistArtworkProvider: ProgrammePosterProviding {
         let state = await store.state
         let epoch = generation
         guard !state.paused, !clearing, let end = programme.endUTC, let ref = programme.iconReference,
-              let url = try await repository.programmePosterURL(for: identity, programme: programme, settings: state.settings),
+              let request = try await repository.programmePosterRequest(for: identity, programme: programme, settings: state.settings),
               await store.state == state, epoch == generation else { return nil }
+        let url = request.url
         let revision = "poster:" + identity.sourceRevision + identity.contentRevision + ref
+        let authorize: Authorization = {
+            guard try await repository.programmePosterURL(for: identity, programme: programme,
+                                                          settings: state.settings) == url else { return false }
+            return await store.state == state
+        }
         let item = try await loadArtwork(url: url, instanceID: identity.key.instanceID, revision: revision,
-                                         scope: identity.key.scope, pixels: 960, isPoster: true)
-        guard try await repository.programmePosterURL(for: identity, programme: programme, settings: state.settings) == url,
-              await store.state == state, epoch == generation else { return nil }
+                                         scope: identity.key.scope, pixels: 960, isPoster: true, authorize: authorize)
+        guard try await authorize(), epoch == generation else { return nil }
         let interval = DateInterval(start: Date(timeIntervalSince1970: Double(programme.startUTC)),
                                     end: Date(timeIntervalSince1970: Double(end)))
         let size = CGSize(width: item.image.width, height: item.image.height)
         let key = Self.cacheKey(url: url, instanceID: identity.key.instanceID, revision: revision,
                                 scope: identity.key.scope, pixels: 960)
         let candidate = PreviewCandidate(level: .programmePoster, identity: identity, reference: key, capturedAt: .now,
-                                         programme: interval, pixels: size, purgeGeneration: state.purgeGeneration)
+                                         programme: interval, pixels: size, purgeGeneration: state.purgeGeneration,
+                                         isExternalPoster: request.isExternal)
         return .init(image: item.image, candidate: candidate,
                      needsSoftBackdrop: item.image.width * 9 != item.image.height * 16, expiresAt: interval.end)
     }
 
     private func loadArtwork(url: URL, instanceID: UUID, revision: String, scope: String, pixels: Int,
-                             isPoster: Bool) async throws -> PlaylistArtwork {
+                             isPoster: Bool, authorize: Authorization? = nil) async throws -> PlaylistArtwork {
         guard !clearing else { throw CancellationError() }
         try Task.checkCancellation()
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -178,7 +185,8 @@ public actor PlaylistArtworkProvider: ProgrammePosterProviding {
             let id = UUID()
             let epoch = generation
             let task = Task(priority: .utility) {
-                try await self.retrieve(url, key: key, pixels: Self.bucket(pixels), epoch: epoch, id: id, isPoster: isPoster)
+                try await self.retrieve(url, key: key, pixels: Self.bucket(pixels), epoch: epoch, id: id,
+                                        isPoster: isPoster, authorize: authorize)
             }
             work = Work(id: id, task: task, observers: [observer])
             running[key] = work
@@ -201,7 +209,7 @@ public actor PlaylistArtworkProvider: ProgrammePosterProviding {
     }
 
     private func retrieve(_ url: URL, key: String, pixels: Int, epoch: UUID, id: UUID,
-                          isPoster: Bool) async throws -> PlaylistArtwork {
+                          isPoster: Bool, authorize: Authorization?) async throws -> PlaylistArtwork {
         if active >= 2 {
             await withCheckedContinuation { waiters.append($0) }
         } else { active += 1 }
@@ -219,6 +227,10 @@ public actor PlaylistArtworkProvider: ProgrammePosterProviding {
             }
             try backend.remove(forKey: key)
         }
+        // 等待下载名额期间可能换档或撤权，实际发起请求前再确认一次。
+        if let authorize, try await authorize() == false { throw CancellationError() }
+        try Task.checkCancellation()
+        guard generation == epoch else { throw CancellationError() }
         let data = try await load(url)
         try Task.checkCancellation()
         guard generation == epoch else { throw CancellationError() }

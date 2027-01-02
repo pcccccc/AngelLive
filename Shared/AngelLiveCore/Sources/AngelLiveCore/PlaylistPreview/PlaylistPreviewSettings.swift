@@ -20,7 +20,7 @@ public struct PlaylistPreviewSettings: Codable, Sendable, Equatable {
 
     public var policy: PreviewPolicy {
         .init(watchedSnapshots: saveWatchSnapshots, networkFrames: liveStreamPreviewMode != .off,
-              programmePosters: useProgrammePosters)
+              programmePosters: useProgrammePosters, allowExternalPosterDomains: allowExternalPosterDomains)
     }
 
     func allows(_ kind: PreviewSnapshotKind) -> Bool {

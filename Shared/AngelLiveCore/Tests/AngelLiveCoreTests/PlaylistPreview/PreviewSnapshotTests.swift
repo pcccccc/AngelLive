@@ -157,6 +157,20 @@ struct PreviewSnapshotTests {
         #expect(try await store.capture(id, kind: .watchSnapshot, generation: 0) { image } == false)
     }
 
+    @Test func revokedExternalPermissionDropsVisibleAndLatePosters() {
+        let now = Date.now
+        let interval = DateInterval(start: now - 5, duration: 60)
+        let enabled = PreviewSettingsState(settings: .init(allowExternalPosterDomains: true), purgeGeneration: 0, paused: false)
+        let disabled = PreviewSettingsState(settings: .init(), purgeGeneration: 0, paused: false)
+        var cover = PlaylistCoverState(identity: f.identity())
+        let token = cover.subscription
+        let poster = PreviewCandidate(level: .programmePoster, identity: f.identity(), reference: "art", capturedAt: now,
+                                      programme: interval, pixels: .init(width: 640, height: 360), isExternalPoster: true)
+        #expect(cover.selection(enabled, current: interval, receiving: poster, subscription: token).level == .programmePoster)
+        #expect(cover.selection(disabled, current: interval).level == .logo)
+        #expect(cover.selection(disabled, current: interval, receiving: poster, subscription: token).level == .logo)
+    }
+
     @Test func lateLowerLevelsCannotReplaceVisibleHigherLevel() {
         var cover = PlaylistCoverState(identity: f.identity())
         let now = Date.now
