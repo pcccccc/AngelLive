@@ -1,5 +1,6 @@
 #if canImport(KSPlayer)
 import AVFoundation
+import CoreImage
 import KSPlayer
 import Testing
 @testable import AngelLiveDependencies
@@ -130,6 +131,37 @@ struct PlayerAudioTapTests {
         let pcm = try #require(packet.makePCMBuffer())
         #expect(pcm.frameLength == 240)
         #expect(pcm.int16ChannelData?[0][239] == 1_234)
+    }
+
+    @available(iOS 26, macOS 26, tvOS 26, *)
+    @Test @MainActor
+    func fileCaptionsPreserveWatchSnapshotDelivery() async throws {
+        let asset = AVMutableComposition()
+        let track = try #require(asset.addMutableTrack(withMediaType: .audio,
+                                                       preferredTrackID: kCMPersistentTrackID_Invalid))
+        let item = AVPlayerItem(asset: asset)
+        let video = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item.add(video)
+        let original = item.outputs.map(ObjectIdentifier.init)
+        let tap = try SubtitleFileAudioTap(item: item, track: track, buffer: SubtitlePCMBuffer())
+        try #require(item.outputs.map(ObjectIdentifier.init) == original)
+        var pixels: CVPixelBuffer?
+        try #require(CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA, nil, &pixels) == kCVReturnSuccess)
+        let frame = try #require(pixels)
+        let reader = Task { await AVPreviewFrameExchange.next(for: item) }
+        defer { reader.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while !AVPreviewFrameExchange.isRequested(for: item), ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        try #require(AVPreviewFrameExchange.isRequested(for: item))
+        AVPreviewFrameExchange.offer(frame, from: video, item: item, orientation: .identity)
+        let image = try #require(await reader.value)
+        #expect(image.extent.size == CGSize(width: 320, height: 180))
+        tap.stop()
+        #expect(item.outputs.map(ObjectIdentifier.init) == original)
+        #expect(item.audioMix == nil)
+        #expect(!AVPreviewFrameExchange.isRequested(for: item))
     }
 
     @available(iOS 26, macOS 26, tvOS 26, *)

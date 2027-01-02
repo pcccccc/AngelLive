@@ -60,9 +60,20 @@ struct SubtitleCaptureProbeTests {
         try #require(layer.player.isReadyToPlay)
         let route = try await tap.prepare()
         try #require(route == expected)
+        // L1 shares the video owner's output throughout a subtitle session.
+        let item = (layer.player as? KSAVPlayer)?.player.currentItem
+        let video = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item?.add(video)
+        defer { item?.remove(video) }
         var invalidated = false
         tap.onInvalidate = { _ in invalidated = true }
         try tap.start(route)
+        if let item {
+            #expect(item.outputs.contains { $0 === video })
+            if #available(macOS 27, *), expected == .samples {
+                #expect(item.outputs.contains { $0 is AVPlayerItemSampleBufferOutput })
+            }
+        }
         var start: CMTime?
         var end: CMTime?
         var signal = false
@@ -87,6 +98,8 @@ struct SubtitleCaptureProbeTests {
         #expect(layer.player.isReadyToPlay)
         #expect(tap.buffer.take() == nil)
         if let av = layer.player as? KSAVPlayer {
+            #expect(av.player.currentItem === item)
+            #expect(item?.outputs.contains { $0 === video } == true)
             #expect(av.player.currentItem?.audioMix == nil)
             if #available(macOS 27, *) {
                 #expect(av.player.currentItem?.outputs.contains { $0 is AVPlayerItemSampleBufferOutput } == false)
