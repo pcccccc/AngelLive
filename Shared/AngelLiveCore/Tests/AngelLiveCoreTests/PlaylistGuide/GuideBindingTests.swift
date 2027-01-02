@@ -125,6 +125,11 @@ struct GuideBindingTests {
         try await repo.replace(changed.sources)
         try await repo.refresh(sourceKey: s.key, at: h.date)
         #expect(try await repo.nowNext(keys: [k], at: h.date)[k]?.needsRebind == true)
+        try await repo.clearManualBinding(for: k)
+        try await repo.replace([edited.key: edited])
+        try await repo.refresh(sourceKey: edited.key, at: h.date)
+        #expect(try await repo.staleBindings(instanceID: k.instanceID).isEmpty)
+        #expect(try await repo.nowNext(keys: [moved], at: h.date)[moved]?.reason == .exactID)
     }
 
     @Test func conflictingIDsRequireManualChoiceAndDisabledSourceCannotStart() async throws {

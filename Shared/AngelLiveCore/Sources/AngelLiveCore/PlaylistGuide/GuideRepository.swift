@@ -99,7 +99,9 @@ public actor GuideRepository: GuideReading {
         let owner = await settings.verifiedOwner ?? "local"
         guard stamp == rebuilding, !paused else { return }
         if privacy == nil || owner != privacyOwner {
-            privacy = try await settings.currentPrivacy()
+            let current = try await settings.currentPrivacy()
+            guard stamp == rebuilding, !paused else { return }
+            privacy = current
             privacyOwner = owner
         }
         guard let privacy else { throw GuideSettingsError.unavailable }

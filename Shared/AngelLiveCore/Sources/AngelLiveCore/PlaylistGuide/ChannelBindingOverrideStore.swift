@@ -97,14 +97,15 @@ struct ChannelBindingOverrideStore: Sendable {
                     let saved = try load(id, privacy: source.privacy)
                     var values: [String: Entry] = [:]
                     if !saved.isEmpty {
-                        let orphaned = saved.filter { member.fingerprints[$0.key] == nil }
+                        let orphaned = saved.filter { $0.value.choice != .automatic && member.fingerprints[$0.key] == nil }
                         var byID: [String: Entry] = [:]
                         for entry in orphaned.values {
                             if let hash = entry.identifierHash { byID[hash] = entry }
                         }
                         for channel in member.catalog.channels {
                             let hash = channel.metadata.tvgID.map { source.privacy.key([$0]) }
-                            guard var entry = saved[channel.roomID] ?? hash.flatMap({ byID[$0] }) else { continue }
+                            guard var entry = saved[channel.roomID] ?? hash.flatMap({ byID[$0] }),
+                                  entry.choice != .automatic else { continue }
                             entry.stale = channel.identityCollision || entry.sourceRevision != member.catalog.sourceRevision ||
                                 entry.originalTupleHash != source.privacy.key([channel.group, channel.name])
                             values[channel.roomID] = entry
