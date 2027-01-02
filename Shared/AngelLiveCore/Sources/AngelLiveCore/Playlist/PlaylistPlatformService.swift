@@ -99,6 +99,9 @@ public actor PlaylistPlatformService {
     }
     private var inflight: [UUID: Fetch] = [:]
     private var catalogs = PlaylistCatalogObservers()
+    private var preferredPreviewLines: [ChannelKey: String] = [:]
+    private let previewPrivacy: GuidePrivacy?
+    private var previewIndex: [UUID: (UUID, [String: Int])] = [:]
 
     public func catalogChanges() -> AsyncStream<PlaylistCatalogChange> {
         catalogs.stream { [weak self] id in await self?.unsubscribe(id) }
@@ -133,12 +136,14 @@ public actor PlaylistPlatformService {
         store: PlaylistInstanceStore,
         fetcher: any PlaylistFetching,
         cacheDirectory: URL?,
-        now: @escaping @Sendable () -> Date = { .now }
+        now: @escaping @Sendable () -> Date = { .now },
+        previewPrivacy: GuidePrivacy? = nil
     ) {
         self.store = store
         self.fetcher = fetcher
         self.cacheDirectory = cacheDirectory
         self.now = now
+        self.previewPrivacy = previewPrivacy
     }
 
     // MARK: 添加前预检
@@ -202,6 +207,8 @@ public actor PlaylistPlatformService {
     }
 
     public func removeCache(instanceID: UUID) {
+        previewIndex[instanceID] = nil
+        preferredPreviewLines = preferredPreviewLines.filter { $0.key.instanceID != instanceID }
         memory[instanceID] = nil
         catalogs.publish(.removed(instanceID))
         inflight[instanceID]?.task.cancel()
@@ -214,6 +221,36 @@ public actor PlaylistPlatformService {
     }
 
     // MARK: 平台调用
+
+    public func recordSuccessfulPreviewLine(for key: ChannelKey, originalURL: URL) async throws {
+        let privacy = try await currentPreviewPrivacy()
+        guard privacy.scope == key.scope else { throw GuideSettingsError.accountChanged }
+        preferredPreviewLines[key] = privacy.key([originalURL.absoluteString])
+    }
+
+    private func currentPreviewPrivacy() async throws -> GuidePrivacy {
+        if let previewPrivacy { return previewPrivacy }
+        return try await GuideSettingsStore.shared.currentPrivacy()
+    }
+
+    /// 不走 playlist(for:)、缺失补拉或清晰度探测。相同 roomID 的不同元组一律拒绝。
+    public func cachedPreviewInput(for key: ChannelKey) async throws -> PlaylistPreviewInput? {
+        let privacy = try await currentPreviewPrivacy()
+        guard privacy.scope == key.scope, let instance = store.instance(id: key.instanceID) else { return nil }
+        let cached = memory[instance.id]
+        guard let entry = cached?.sourceURL == instance.sourceURL ? cached : readDisk(for: instance) else { return nil }
+        if previewIndex[instance.id]?.0 != entry.revision {
+            var index: [String: Int] = [:]
+            for (offset, channel) in entry.playlist.channels.enumerated() {
+                let room = Self.roomId(for: channel)
+                index[room] = index[room] == nil ? offset : -1
+            }
+            previewIndex[instance.id] = (entry.revision, index)
+        }
+        guard let index = previewIndex[instance.id]?.1[key.roomID], index >= 0 else { return nil }
+        return .select(entry.playlist.channels[index], key: key, source: instance.sourceURL,
+                       preferred: preferredPreviewLines[key], privacy: privacy)
+    }
 
     /// 读取频道的第一条原始线路，不探测流内容或展开清晰度。
     public func originalStreamURL(instanceID: UUID, roomId: String) async -> URL? {
