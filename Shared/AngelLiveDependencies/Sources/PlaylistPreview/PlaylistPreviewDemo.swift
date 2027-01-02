@@ -42,9 +42,8 @@ public extension View {
 
 extension PlaylistGuideDemoFixtures {
     public func bindingTimeline(scene: String) -> PlaylistTimelineModel {
-        let empty = scene == "unmatched-empty" || scene == "unbound-empty"
-        let model = PlaylistTimelineModel(snapshot: .init(phase: empty ? .empty : .ready,
-            programmes: empty ? [] : programmes, now: now))
+        let model = PlaylistTimelineModel(snapshot: .init(phase: .ready, programmes: programmes, now: now))
+        model.startsUnmatched = scene == "unmatched-empty"
         let picker = model.picker
         picker.name = channels[0].name
         picker.group = channels[0].group

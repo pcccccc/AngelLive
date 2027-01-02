@@ -58,7 +58,7 @@ final class RoomInfoViewModel {
     @ObservationIgnored var resolvingWithMedia = false
     @ObservationIgnored private var reportRefreshFailure = false
     @ObservationIgnored var statusCheckTask: Task<Void, Never>?
-    @ObservationIgnored private var playbackDiagnosticsEnded = false
+    @ObservationIgnored private(set) var playbackDiagnosticsEnded = false
     @ObservationIgnored private(set) var playbackDiagnosticsSuspended = false
     private(set) var playbackDiagnostics = PlaybackDiagnosticsSession()
     var startupStage: PlaybackStartupStage { playbackDiagnostics.startupStage }

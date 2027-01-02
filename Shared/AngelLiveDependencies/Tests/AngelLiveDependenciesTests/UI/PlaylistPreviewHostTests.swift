@@ -70,6 +70,10 @@ struct PlaylistPreviewHostTests {
         #expect(muted.picker.unbound && muted.picker.warning == nil && muted.phase == .empty)
         let unmatched = data.bindingTimeline(scene: "unmatched-empty")
         #expect(!unmatched.picker.unbound && unmatched.phase == .empty)
+        unmatched.picker.choose(value.choice)
+        #expect(unmatched.phase == .ready && unmatched.picker.manual)
+        muted.picker.choose(.automatic)
+        #expect(muted.phase == .ready && !muted.picker.unbound)
         stale.choose(.automatic)
         #expect(!stale.manual && stale.warning == nil)
     }

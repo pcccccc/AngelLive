@@ -40,6 +40,28 @@ struct PlaylistCoverRenderingTests {
         #expect(try pixel(before, x: 10, bottom: 6) == pixel(after, x: 10, bottom: 6))
     }
 
+    #if DEBUG
+    @Test func noticeStaysConcentricAndBindingLabelFits() throws {
+        let model = PlaylistGuideDemoFixtures().bindingTimeline(scene: "timeline-rebind").picker
+        for scheme in [ColorScheme.light, .dark] {
+            let note = ChannelBindingNotice(model).frame(width: 350).environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: note)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            #expect(image.width == 700 && image.height == 80)
+            let inside = try pixel(image, x: 336, bottom: 12, scale: 2)
+            let padding = try pixel(image, x: 336, bottom: 4, scale: 2)
+            let trailing = try pixel(image, x: 347, bottom: 20, scale: 2)
+            #expect(inside != padding)
+            #expect(padding == trailing)
+            let button = ImageRenderer(content: ChannelBindingControl(model).environment(\.colorScheme, scheme))
+            button.scale = 2
+            let label = try #require(button.cgImage)
+            #expect(label.height == 88 && label.width > 88)
+        }
+    }
+    #endif
+
     private func context(_ width: Int, _ height: Int) throws -> CGContext {
         try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                space: CGColorSpaceCreateDeviceRGB(),

@@ -19,7 +19,15 @@ public final class PlaylistTimelineModel {
 
     public let picker: ChannelBindingPickerModel
     private var loadedPhase = Phase.loading
-    public var phase: Phase { picker.unbound ? .empty : loadedPhase }
+    public var phase: Phase {
+        #if DEBUG
+        if startsUnmatched && picker.feedback == 0 { return .empty }
+        #endif
+        return picker.unbound ? .empty : loadedPhase
+    }
+    #if DEBUG
+    var startsUnmatched = false
+    #endif
     public private(set) var programmes: [PlaylistProgramme] = []
     public private(set) var now = Date.now
     public private(set) var refreshing = false
