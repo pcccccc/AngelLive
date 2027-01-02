@@ -2,16 +2,21 @@
 import AngelLiveCore
 import SwiftUI
 
-public struct TelevisionChannelBindingPicker: View {
+public struct TelevisionChannelBindingPicker<ControlStyle: ButtonStyle>: View {
     @Bindable private var model: ChannelBindingPickerModel
     @FocusState private var focused: Target?
     @State private var editing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let controlStyle: ControlStyle
 
     private enum Target: Hashable {
-        case automatic, unbound, search, field, source(String?), result(ChannelBindingPickerModel.Item.ID, Bool)
+        case automatic, unbound, search, field, retry, source(String?), result(ChannelBindingPickerModel.Item.ID)
     }
 
-    public init(_ model: ChannelBindingPickerModel) { self.model = model }
+    public init(_ model: ChannelBindingPickerModel, controlStyle: ControlStyle) {
+        self.model = model
+        self.controlStyle = controlStyle
+    }
 
     public var body: some View {
         let search = model.search
@@ -41,27 +46,15 @@ public struct TelevisionChannelBindingPicker: View {
                 TextField("搜索频道名称或 xmltv-id…", text: $model.query)
                     .font(.system(size: 24)).focused($focused, equals: .field)
             }
-            if model.sources.count >= 2 {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 12) {
-                        action("全部来源", target: .source(nil), selected: model.source == nil) { model.source = nil }
-                        ForEach(model.sources) { source in
-                            action(source.host, target: .source(source.id), selected: model.source == source.id) {
-                                model.source = source.id
-                            }
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden).focusSection()
-            }
+            if model.sources.count >= 2 { sources }
             if let error = model.error {
-                action(error, target: .source("retry"), selected: false) { model.refreshed = UUID() }
+                action(error, target: .retry, selected: false) { model.refreshed = UUID() }
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if !model.recommended.isEmpty { section("推荐匹配", model.recommended, recommended: true) }
+                    if !model.recommended.isEmpty { section("推荐匹配", model.recommended) }
                     if !model.results.isEmpty {
-                        section(model.resultsTitle, model.results, recommended: false)
+                        section(model.resultsTitle, model.results)
                     } else if model.recommended.isEmpty && !model.busy && model.error == nil {
                         Text("暂无匹配的频道").foregroundStyle(.secondary)
                     }
@@ -71,43 +64,79 @@ public struct TelevisionChannelBindingPicker: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden).focusSection()
+            .contentMargins(.vertical, 2, for: .scrollContent)
+            .scrollClipDisabled(false).scrollIndicators(.hidden).focusSection()
         }
+        .buttonStyle(.plain)
         .monospacedDigit()
         .defaultFocus($focused, .automatic)
         .task { await model.summary() }
         .task(id: search) { await model.load(search) }
     }
 
+    private var sources: some View {
+        GeometryReader { bounds in
+            let allWidth: CGFloat = 132
+            let gap: CGFloat = 12
+            let sourceWidth = max(150, (bounds.size.width - allWidth - 2 * gap) / 2)
+            ScrollView(.horizontal) {
+                HStack(spacing: gap) {
+                    action("全部来源", target: .source(nil), selected: model.source == nil) { model.source = nil }
+                        .frame(width: allWidth)
+                    ForEach(model.sources) { source in
+                        action(source.host, target: .source(source.id), selected: model.source == source.id) {
+                            model.source = source.id
+                        }
+                        .frame(width: sourceWidth)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.vertical, 2)
+            }
+            .contentMargins(.horizontal, 24, for: .scrollContent)
+            .scrollIndicators(.hidden).scrollClipDisabled(false)
+            .scrollTargetBehavior(.viewAligned)
+            .padding(.horizontal, -24)
+            .clipped()
+        }
+        .frame(height: 60).focusSection()
+    }
+
     private func action(_ label: String, target: Target, selected: Bool, perform: @escaping () -> Void) -> some View {
         let active = focused == target
         return Button(action: perform) {
             Text(verbatim: label).font(.system(size: 23, weight: .semibold)).lineLimit(1)
+                .truncationMode(.middle)
                 .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 56)
                 .foregroundStyle(active ? Color.guideRGB(0x111318) : .white)
-                .background(background(active, selected), in: Capsule(style: .continuous))
+                .background(active ? Color.white : .white.opacity(selected ? 0.22 : 0.07), in: Capsule(style: .continuous))
+                .scaleEffect(active && !reduceMotion ? 1.02 : 1)
+                .padding(.horizontal, target == .retry ? 6 : 3)
         }
-        .buttonStyle(.plain).focusEffectDisabled().focused($focused, equals: target)
+        // 电视端系统 plain 仍会为获焦按钮包一层底板，复用宿主设置行只保留按压反馈的样式。
+        .buttonStyle(controlStyle).focusEffectDisabled().focused($focused, equals: target)
+        .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func background(_ active: Bool, _ selected: Bool) -> Color {
+    private func rowBackground(_ active: Bool, _ selected: Bool) -> Color {
         active ? .white : selected ? .guideRGB(0xE04E2A).opacity(0.22) : .white.opacity(0.07)
     }
 
-    @ViewBuilder private func section(_ title: String, _ items: [ChannelBindingPickerModel.Item], recommended: Bool) -> some View {
+    @ViewBuilder private func section(_ title: String, _ items: [ChannelBindingPickerModel.Item]) -> some View {
         Text(title).font(.system(size: 23, weight: .semibold)).foregroundStyle(.secondary)
             .padding(.top, 4).accessibilityAddTraits(.isHeader)
         ForEach(items) { item in
-            let target = Target.result(item.id, recommended)
+            let target = Target.result(item.id)
             let active = focused == target
             let selected = model.chosen == item.id
             Button { model.choose(item.choice) } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .firstTextBaseline) {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
                             Text(verbatim: item.name).font(.system(size: 25, weight: .semibold)).layoutPriority(1)
                             Text(verbatim: "ID: " + item.id.xml + (model.sources.count > 1 ? " · " + item.host : ""))
+                                .truncationMode(.middle)
                         }
                         Text(verbatim: item.ambiguous ? "频道标识冲突，暂不可绑定" : item.preview)
                     }
@@ -120,9 +149,12 @@ public struct TelevisionChannelBindingPicker: View {
                 }
                 .foregroundStyle(active ? Color.guideRGB(0x111318) : .white)
                 .padding(.horizontal, 18).frame(height: 92)
-                .background(background(active, selected), in: .rect(cornerRadius: 18, style: .continuous))
+                .background(rowBackground(active, selected), in: .rect(cornerRadius: 18, style: .continuous))
+                .scaleEffect(active && !reduceMotion ? 1.02 : 1)
+                // 640pt 抽屉减去两侧 24pt，留出放大后的水平增量，避免裁掉圆角。
+                .padding(.horizontal, 6)
             }
-            .buttonStyle(.plain).focusEffectDisabled().focused($focused, equals: target)
+            .buttonStyle(controlStyle).focusEffectDisabled().focused($focused, equals: target)
             .disabled(item.ambiguous)
             .accessibilityAddTraits(selected ? .isSelected : [])
         }

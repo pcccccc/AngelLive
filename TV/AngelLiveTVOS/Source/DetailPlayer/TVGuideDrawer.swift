@@ -55,9 +55,9 @@ struct TVGuideDrawer: View {
         GeometryReader { geometry in
             ZStack(alignment: .trailing) {
                 TVSurface.drawerScrim.ignoresSafeArea().accessibilityHidden(true)
-                Group {
+                ZStack(alignment: .topLeading) {
                     if model.picker.presented {
-                        TelevisionChannelBindingPicker(model.picker)
+                        TelevisionChannelBindingPicker(model.picker, controlStyle: TVSettingButtonStyle())
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     } else {
                         VStack(alignment: .leading, spacing: 20) {
@@ -82,7 +82,8 @@ struct TVGuideDrawer: View {
                 .monospacedDigit()
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(.regularMaterial, in: .rect(cornerRadius: 28, style: .continuous))
+                .background(Color.guideRGB(0x161922))
+                .clipShape(.rect(cornerRadius: 28, style: .continuous))
                 .tvPlayerPanelFrame(in: geometry.size)
                 .transition(.tvRightDrawerTransition(reduceMotion: reduceMotion))
             }
