@@ -206,7 +206,7 @@ public actor PlaylistPlatformService {
         )
     }
 
-    public func removeCache(instanceID: UUID) {
+    public func removeCache(instanceID: UUID) async {
         previewIndex[instanceID] = nil
         preferredPreviewLines = preferredPreviewLines.filter { $0.key.instanceID != instanceID }
         memory[instanceID] = nil
@@ -217,6 +217,13 @@ public actor PlaylistPlatformService {
         if let fileURL = diskURL(id: instanceID) {
             try? FileManager.default.removeItem(at: fileURL)
             try? FileManager.default.removeItem(at: fileURL.appendingPathExtension("source"))
+        }
+        guard self === Self.shared, store.instance(id: instanceID) == nil else { return }
+        do {
+            let privacy = try await currentPreviewPrivacy()
+            try await PreviewSnapshotStore.shared.remove(scope: privacy.scope, instanceID: instanceID)
+        } catch {
+            Logger.warning("未能移除已删除列表的预览分区", category: .general)
         }
     }
 

@@ -166,6 +166,7 @@ struct SimpleLiveTVOSApp: App {
             await PlaylistSyncService.shared.start()
             do { try await GuideRepository.shared.start() }
             catch { Logger.warning("节目单将在目录变更或恢复前台时重试", category: .app) }
+            await PreviewScheduler.shared.start(provider: LibAVFrameReader())
         }
         Task {
             await PlatformAppearanceSyncService.shared.start()

@@ -13,6 +13,7 @@ import AngelLiveDependencies
 
 @MainActor @Observable
 final class RoomInfoViewModel {
+    let previewSession = PlaylistPlaybackSession()
     let subtitlePlayback = LiveSubtitlePlaybackState()
     let appViewModel: AppState
     var roomList: [LiveModel] = []
@@ -58,7 +59,7 @@ final class RoomInfoViewModel {
     @ObservationIgnored private var reportRefreshFailure = false
     @ObservationIgnored var statusCheckTask: Task<Void, Never>?
     @ObservationIgnored private var playbackDiagnosticsEnded = false
-    @ObservationIgnored private var playbackDiagnosticsSuspended = false
+    @ObservationIgnored private(set) var playbackDiagnosticsSuspended = false
     private(set) var playbackDiagnostics = PlaybackDiagnosticsSession()
     var startupStage: PlaybackStartupStage { playbackDiagnostics.startupStage }
     var recoveryNotice: PlaybackRecoveryNotice? { playbackDiagnostics.recoveryNotice }
@@ -90,6 +91,7 @@ final class RoomInfoViewModel {
     }
 
     func interruptPlaybackDiagnostics() {
+        previewSession.suspend()
         playbackDiagnosticsSuspended = true
         playbackDiagnostics.interruptStartup()
     }
@@ -110,6 +112,7 @@ final class RoomInfoViewModel {
     }
 
     private func detachPlayer() {
+        previewSession.cancel()
         mediaFence = nil
         resolvingWithMedia = false
         reportRefreshFailure = false
@@ -290,6 +293,7 @@ final class RoomInfoViewModel {
     ) {
         statusCheckTask?.cancel()
         reportRefreshFailure = reportFailure
+        previewSession.starting()
         playbackDiagnostics.fetchingSource()
         let operation = SupportDiagnosticsService.shared.recordAction(
             action, context: SupportDiagnosticActionContext.room(
@@ -362,6 +366,7 @@ final class RoomInfoViewModel {
     ) {
         let fence = sourceSession.callbackFence
         guard sourceSession.accepts(fence), let line = currentRoomPlayArgs?[currentCdnIndex] else { return }
+        previewSession.assigned(fence.room, line: line, quality: quality)
         let firstAssignment = mediaFence == nil
         statusCheckTask?.cancel()
         resolvingWithMedia = false
@@ -413,6 +418,7 @@ final class RoomInfoViewModel {
 
     private func sourceFailed(room: LiveModel) {
         guard room == currentRoom, !playbackDiagnosticsEnded else { return }
+        if currentPlayURL == nil { previewSession.cancel() }
         playbackDiagnostics.sourceUnavailable()
         if reportRefreshFailure, currentPlayURL != nil {
             showToast(false, title: "刷新失败，请稍后重试")

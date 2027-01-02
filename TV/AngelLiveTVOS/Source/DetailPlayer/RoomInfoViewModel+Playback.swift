@@ -15,6 +15,7 @@ extension RoomInfoViewModel {
         livePlayerCallbacks.onPlaybackTime = { [weak self] layer, time, _ in
             guard let self, self.accepts(layer, fence: fence) else { return }
             self.playbackDiagnostics.observeMediaTime(time, on: layer)
+            self.previewSession.progress(time, layer: layer, foreground: !self.playbackDiagnosticsSuspended)
         }
         playerCoordinator.onStateChanged = { [weak self] layer, state in
             self?.handleState(layer, state: state, fence: fence)
@@ -61,6 +62,7 @@ extension RoomInfoViewModel {
         let engineState = mapKSPlayerEngineState(state)
         playbackDiagnostics.engineStateChanged(engineState, isPlaying: layer.player.isPlaying)
         playbackDiagnostics.observeMediaState(state, on: layer)
+        previewSession.changed(state)
         isPlaying = layer.player.isPlaying
         userPaused = !isPlaying
         if state == .paused { showControlView = true }

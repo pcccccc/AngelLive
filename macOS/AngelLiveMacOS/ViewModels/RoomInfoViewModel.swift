@@ -27,6 +27,7 @@ private enum PlayerConstants {
 
 @MainActor @Observable
 final class RoomInfoViewModel {
+    let previewSession = PlaylistPlaybackSession()
     private let initialRoom: LiveModel
     let subtitlePlayback = LiveSubtitlePlaybackState()
     let playbackDiagnostics = PlaybackDiagnosticsSession()
@@ -134,6 +135,7 @@ final class RoomInfoViewModel {
         let operation = SupportDiagnosticsService.shared.recordAction(.openedRoom, context: currentRoom.macPlaybackDiagnosticContext())
         let task = SupportDiagnosticContext.$operationID.withValue(operation) { sourceSession.beginInitialLoad() }
         guard let task else { return }
+        previewSession.starting()
         playbackDiagnostics.fetchingSource()
         await withTaskCancellationHandler {
             await task.value
@@ -151,6 +153,7 @@ final class RoomInfoViewModel {
             return
         }
 
+        previewSession.suspend()
         switchFailure = nil
         let operation = SupportDiagnosticsService.shared.recordAction(
             .openedRoom, context: room.macPlaybackDiagnosticContext(additional: ["switchRoom": "true"])
@@ -213,6 +216,7 @@ final class RoomInfoViewModel {
         videoNaturalSize = nil
         terminalEngineError = nil
         terminalLoginRequest = nil
+        previewSession.starting()
         playbackDiagnostics.fetchingSource()
         let operation = SupportDiagnosticsService.shared.recordAction(
             .retriedPlayback, context: currentRoom.macPlaybackDiagnosticContext(additional: ["silentRefresh": "false"])
@@ -293,6 +297,7 @@ final class RoomInfoViewModel {
             if displayState == .playing { restoreRetainedSource() }
             return
         }
+        if currentPlayURL == nil { previewSession.cancel() }
         playbackDiagnostics.sourceUnavailable()
         if displayState == .playing {
             restoreRetainedSource(failure: error)
@@ -416,6 +421,7 @@ final class RoomInfoViewModel {
             guard let self, self.accepts(fence), self.watchedPlayerLayer === layer else { return }
             self.updateVideoSize(from: layer)
             self.playbackDiagnostics.observeMediaTime(time, on: layer)
+            self.previewSession.progress(time, layer: layer, foreground: !self.playbackDiagnosticsSuspended)
         }
         // KSPlayer's coordinator remains the layer delegate, including during PiP.
         playerCoordinator.onStateChanged = { [weak self] layer, state in
@@ -431,6 +437,7 @@ final class RoomInfoViewModel {
     }
 
     private func detachEngineCallbacks() {
+        previewSession.cancel()
         assignedFence = nil
         playerOption = nil
         retainedFinish = nil
@@ -445,6 +452,7 @@ final class RoomInfoViewModel {
     }
 
     func interruptPlaybackDiagnostics() {
+        previewSession.suspend()
         playbackDiagnosticsSuspended = true
         playbackDiagnostics.interruptStartup()
     }
@@ -486,6 +494,7 @@ extension RoomInfoViewModel: PlaybackRecoveryHost {
         let mapped = mapKSPlayerEngineState(state)
         playbackDiagnostics.engineStateChanged(mapped, isPlaying: isPlaying)
         playbackDiagnostics.observeMediaState(state, on: layer)
+        previewSession.changed(state)
         // The paired finish callback classifies EOF before the coordinator decides whether to retry.
         if state != .playedToTheEnd { recoveryCoordinator.stateChanged(mapped) }
     }

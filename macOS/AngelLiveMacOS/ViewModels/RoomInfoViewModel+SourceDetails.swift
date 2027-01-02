@@ -70,6 +70,7 @@ extension RoomInfoViewModel {
         guard let args = currentRoomPlayArgs, args.indices.contains(currentCdnIndex) else { return }
         let room = currentRoom
         let cdn = args[currentCdnIndex]
+        previewSession.assigned(room, line: cdn, quality: quality)
         playbackDiagnostics.sourceAssigned(
             pluginID: SandboxPluginCatalog.platform(for: room.liveType)?.pluginId ?? room.liveType.rawValue,
             lineID: cdn.cdn, line: currentCdnIndex, quality: currentQualityIndex
