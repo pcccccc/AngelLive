@@ -61,9 +61,8 @@ public struct TelevisionChannelBindingPicker: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if !model.recommended.isEmpty { section("推荐匹配", model.recommended, recommended: true) }
                     if !model.results.isEmpty {
-                        section(search.text.isEmpty ? "全部节目单频道（\(model.total)）" : "搜索结果",
-                                model.results, recommended: false)
-                    } else if !model.busy {
+                        section(model.resultsTitle, model.results, recommended: false)
+                    } else if model.recommended.isEmpty && !model.busy && model.error == nil {
                         Text("暂无匹配的频道").foregroundStyle(.secondary)
                     }
                     if model.busy || model.canLoadMore {

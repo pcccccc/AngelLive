@@ -26,6 +26,16 @@ public final class ChannelBindingPickerModel {
         let sources: [Source]
         let revision: UUID
         let name: String
+        let tvgID: String
+
+        var terms: [String] {
+            let family = name.dropLast(name.reversed().prefix { $0.isNumber || $0.isWhitespace }.count)
+            var terms = [String]()
+            for term in [tvgID, name, String(family)] where !term.isEmpty && !terms.contains(term) {
+                terms.append(term)
+            }
+            return terms
+        }
     }
 
     public var presented = false
@@ -52,6 +62,9 @@ public final class ChannelBindingPickerModel {
     var results: [Item] = []
     var recommended: [Item] = []
     var total = 0
+    var resultsTitle: String {
+        search.text.isEmpty ? "其他节目单频道 (\(max(0, total - recommended.count)))" : "搜索结果"
+    }
     var busy = false
     var saving = false
     var error: String?
@@ -60,7 +73,7 @@ public final class ChannelBindingPickerModel {
     var canLoadMore: Bool { !cursors.isEmpty }
     var search: Search {
         .init(text: query.trimmingCharacters(in: .whitespacesAndNewlines),
-              sources: sources.filter { source == nil || source == $0.id }, revision: refreshed, name: name)
+              sources: sources.filter { source == nil || source == $0.id }, revision: refreshed, name: name, tvgID: tvgID)
     }
     public var status: String {
         if warning != nil { return "需重新确认" }
@@ -68,6 +81,7 @@ public final class ChannelBindingPickerModel {
     }
 
     private var cursors: [String: GuideChannelCursor] = [:]
+    @ObservationIgnored private var listed = Set<Item.ID>()
     private let channel: PlaylistChannelID?
     private var key: ChannelKey?
     private var lastBinding: GuideNowNext?
@@ -138,6 +152,7 @@ public final class ChannelBindingPickerModel {
         results = []
         recommended = []
         cursors = [:]
+        listed.removeAll()
         defer { if token == request { busy = false } }
         #if DEBUG
         if channel == nil {
@@ -146,8 +161,11 @@ public final class ChannelBindingPickerModel {
                     (search.text.isEmpty || Self.matches(item, term: search.text))
             }
             total = matches.count
-            results = matches
-            if search.text.isEmpty { recommended = Array(matches.filter { $0.name.hasPrefix(name) }.prefix(5)) }
+            if search.text.isEmpty {
+                let terms = search.terms
+                recommend(matches.filter { item in terms.contains { Self.matches(item, term: $0) } }, for: search)
+            }
+            appendPage(matches)
             return
         }
         #endif
@@ -155,9 +173,9 @@ public final class ChannelBindingPickerModel {
         do {
             if !search.text.isEmpty { try await Task.sleep(for: .milliseconds(140)) }
             if search.text.isEmpty {
-                let picks = try await recommendations(channel, sources: search.sources)
+                let picks = try await recommendations(channel, search: search)
                 guard request == token, !Task.isCancelled else { return }
-                recommended = picks
+                recommend(picks, for: search)
             }
             try await page(search, channel: channel, first: true, token: token)
         } catch {
@@ -165,24 +183,38 @@ public final class ChannelBindingPickerModel {
         }
     }
 
-    private func recommendations(_ channel: PlaylistChannelID, sources: [Source]) async throws -> [Item] {
-        let family = String(name.dropLast(name.reversed().prefix { $0.isNumber || $0.isWhitespace }.count))
-        var terms: [String] = []
-        for term in [tvgID, name, family] where !term.isEmpty && !terms.contains(term) { terms.append(term) }
+    private func recommendations(_ channel: PlaylistChannelID, search: Search) async throws -> [Item] {
         var picks: [Item] = []
-        for term in terms {
-            for source in sources {
+        for term in search.terms {
+            for source in search.sources {
                 try Task.checkCancellation()
                 let page = try await GuideRepository.shared.searchChannels(instanceID: channel.instanceID,
                     sourceKey: source.id, query: term, limit: 5)
-                for result in page.channels where !result.isAmbiguous {
-                    let item = Self.item(result, source: source)
-                    if !picks.contains(where: { $0.id == item.id }) { picks.append(item) }
-                    if picks.count == 5 { return picks }
-                }
+                picks += page.channels.map { Self.item($0, source: source) }
             }
         }
         return picks
+    }
+
+    // 跨来源先比较精确命中，再比较前缀。同分保留配置顺序和索引顺序。
+    private func recommend(_ items: [Item], for search: Search) {
+        func rank(_ item: Item) -> Int {
+            let options: String.CompareOptions = [.caseInsensitive, .widthInsensitive]
+            if !search.tvgID.isEmpty, item.id.xml.compare(search.tvgID, options: options) == .orderedSame { return 0 }
+            if !search.name.isEmpty, item.name.compare(search.name, options: options) == .orderedSame { return 1 }
+            if !search.name.isEmpty, Self.matches(item, term: search.name) { return 2 }
+            return 3
+        }
+        let ordered = items.filter { !$0.ambiguous }.sorted { rank($0) < rank($1) }
+        for item in ordered where listed.insert(item.id).inserted {
+            recommended.append(item)
+            if recommended.count == 3 { break }
+        }
+    }
+
+    // 推荐项可能在任意索引页再次出现。组合键允许不同来源使用相同的 XML ID。
+    func appendPage(_ page: [Item]) {
+        results += page.filter { listed.insert($0.id).inserted }
     }
 
     func more() async {
@@ -212,7 +244,7 @@ public final class ChannelBindingPickerModel {
             pages[source.id] = page.cursor
         }
         guard token == request, !Task.isCancelled else { return }
-        results += additions
+        appendPage(additions)
         total = count
         cursors = pages
     }

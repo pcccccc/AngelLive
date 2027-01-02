@@ -52,12 +52,20 @@ struct PlaylistPreviewHostTests {
         let picker = data.bindingTimeline(scene: "binding-picker").picker
         #expect(picker.presented && picker.manual && picker.query.isEmpty)
         await picker.load(picker.search)
-        #expect((3...5).contains(picker.recommended.count))
-        #expect(picker.total == 24 && picker.results.count == 24)
+        #expect(picker.recommended.count == 3)
+        #expect(picker.total == 24 && picker.results.count == 21)
+        #expect(picker.resultsTitle == "其他节目单频道 (21)")
+        let visible = picker.recommended + picker.results
+        #expect(Set(visible.map(\.id)) == Set(picker.samples.map(\.id)))
+        #expect(visible.filter { $0.id == picker.chosen }.count == 1)
+        #expect(Set(picker.recommended.map(\.id)).isDisjoint(with: picker.results.map(\.id)))
+        picker.appendPage(picker.recommended + picker.results)
+        #expect(picker.recommended + picker.results == visible)
         picker.source = "source-b"
         picker.query = "CHANNEL-0"
         await picker.load(picker.search)
         #expect(picker.recommended.isEmpty && !picker.results.isEmpty)
+        #expect(picker.resultsTitle == "搜索结果")
         #expect(picker.results.allSatisfy { $0.id.source == "source-b" && $0.id.xml.hasPrefix("channel-0") })
         let value = try #require(picker.results.last)
         picker.choose(value.choice)
@@ -76,6 +84,32 @@ struct PlaylistPreviewHostTests {
         #expect(muted.phase == .ready && !muted.picker.unbound)
         stale.choose(.automatic)
         #expect(!stale.manual && stale.warning == nil)
+    }
+
+    @Test func recommendationsRankExactMatchesAcrossSourcesAndKeepDistinctSourceIDs() async {
+        let picker = PlaylistGuideDemoFixtures().bindingTimeline(scene: "binding-picker").picker
+        func item(_ source: String, _ xml: String, _ name: String, ambiguous: Bool = false)
+            -> ChannelBindingPickerModel.Item {
+            .init(id: .init(source: source, xml: xml), name: name, host: "guide.example.invalid",
+                  preview: "", ambiguous: ambiguous)
+        }
+        let near = item("source-a", "a1", "综合频道 1 高清")
+        let sameID = item("source-b", "a1", "体育频道 2")
+        let exact = item("source-b", "b1", picker.name)
+        let target = item("source-b", picker.tvgID, "文艺频道 5")
+        let conflict = item("source-a", picker.tvgID, picker.name, ambiguous: true)
+        picker.samples = [near, sameID, conflict, exact, target]
+        await picker.load(picker.search)
+        #expect(picker.recommended == [target, exact, near])
+        #expect(picker.results == [sameID, conflict])
+        picker.query = "a1"
+        await picker.load(picker.search)
+        #expect(picker.recommended.isEmpty && picker.results == [near, sameID])
+        picker.source = "source-b"
+        picker.query = ""
+        await picker.load(picker.search)
+        #expect(picker.recommended == [target, exact])
+        #expect(picker.results == [sameID])
     }
 
     @Test func previewSettingsAndClearRemainIsolated() async {

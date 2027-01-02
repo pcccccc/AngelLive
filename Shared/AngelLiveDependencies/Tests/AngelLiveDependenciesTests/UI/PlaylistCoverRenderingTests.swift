@@ -7,6 +7,46 @@ import Testing
 /// 使用实际 SwiftUI 合成路径比较同一像素，避免把配色常量本身当作渲染结果。
 @MainActor
 struct PlaylistCoverRenderingTests {
+    @Test func bindingFillHasFourPointInsetAndReadableIdentifiers() throws {
+        func luminance(_ rgb: (UInt8, UInt8, UInt8)) -> Double {
+            func linear(_ byte: UInt8) -> Double {
+                let value = Double(byte) / 255
+                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return linear(rgb.0) * 0.2126 + linear(rgb.1) * 0.7152 + linear(rgb.2) * 0.0722
+        }
+        for dark in [false, true] {
+            let card = Color.guideRGB(dark ? 0x1C1C1E : 0xFFFFFF)
+            let sample = card.overlay {
+                ChannelBindingPicker.selectionFill(dark: dark, highlighted: false)
+            }
+            .overlay { Rectangle().fill(GuideIdentifierStyle()).frame(width: 12, height: 12) }
+            .frame(width: 340, height: 52)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            let renderer = ImageRenderer(content: sample)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            func color(_ x: Int, _ y: Int) throws -> (UInt8, UInt8, UInt8) {
+                try pixel(image, x: x, bottom: y, scale: 2)
+            }
+            let panel = try color(1, 26)
+            let tint = try color(20, 26)
+            let ink = try color(170, 26)
+            #expect(tint != panel)
+            for (x, y) in [(3, 26), (337, 26), (170, 3), (170, 49), (5, 5)] {
+                #expect(try color(x, y) == panel)
+            }
+            for (x, y) in [(5, 26), (335, 26), (170, 5), (170, 47), (10, 10)] {
+                #expect(try color(x, y) == tint)
+            }
+            for surface in [tint, panel] {
+                let a = luminance(surface), b = luminance(ink)
+                let contrast = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                #expect(contrast > 5.5, "dark=\(dark), ink=\(ink), background=\(surface)")
+            }
+        }
+    }
+
     @Test func railIsConfinedToThePhotographBottom() throws {
         let white = try frame()
         for scale in [1, 2] {

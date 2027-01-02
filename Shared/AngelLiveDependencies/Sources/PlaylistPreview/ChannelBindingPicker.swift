@@ -2,6 +2,20 @@ import AngelLiveCore
 import SwiftUI
 
 #if !os(tvOS)
+/// 按当前外观解析系统次级标签色，保留增强对比度设置，避免在视图取到外观之前固定颜色。
+struct GuideIdentifierStyle: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        #if os(macOS)
+        var color = Color(nsColor: .secondaryLabelColor).resolve(in: environment)
+        color.opacity = max(color.opacity, 0.70)
+        #else
+        var color = Color(uiColor: .secondaryLabel).resolve(in: environment)
+        color.opacity = max(color.opacity, 0.82)
+        #endif
+        return Color(color)
+    }
+}
+
 struct ChannelBindingPicker: View {
     @Bindable var model: ChannelBindingPickerModel
     @Environment(\.colorScheme) private var scheme
@@ -158,9 +172,8 @@ struct ChannelBindingPicker: View {
                         section("推荐匹配", items: model.recommended, offset: 0)
                     }
                     if !model.results.isEmpty {
-                        section(model.search.text.isEmpty ? "全部节目单频道（\(model.total)）" : "搜索结果",
-                                items: model.results, offset: model.recommended.count)
-                    } else if !model.busy && model.error == nil {
+                        section(model.resultsTitle, items: model.results, offset: model.recommended.count)
+                    } else if model.recommended.isEmpty && !model.busy && model.error == nil {
                         Text("暂无匹配的频道").font(.callout).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity).padding(.vertical, 24)
                     }
@@ -197,14 +210,14 @@ struct ChannelBindingPicker: View {
 
     private func row(_ item: ChannelBindingPickerModel.Item, highlight: Bool) -> some View {
         let selected = item.id == model.chosen
-        let tint = dark ? Color.guideRGB(0xE04E2A).opacity(0.14) : .guideRGB(0xFFF3EE)
         return Button { model.choose(item.choice) } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         marked(item.name).font(.system(size: 15, weight: .semibold)).layoutPriority(1)
                         marked("ID: " + item.id.xml + (model.sources.count > 1 ? " · " + item.host : ""))
-                            .font(.system(size: 12)).foregroundStyle(.tertiary)
+                            .font(.system(size: 12)).foregroundStyle(GuideIdentifierStyle())
+                            .lineLimit(1).truncationMode(.middle)
                     }
                     Text(verbatim: item.ambiguous ? "频道标识冲突，暂不可绑定" : item.preview)
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
@@ -216,11 +229,22 @@ struct ChannelBindingPicker: View {
                 }
             }
             .padding(.horizontal, 12).frame(height: height)
-            .background(highlight ? Color.accentColor.opacity(0.15) : selected ? tint : .clear)
+            .background {
+                if selected || highlight {
+                    Self.selectionFill(dark: dark, highlighted: highlight)
+                }
+            }
             .contentShape(.rect)
         }
         .disabled(item.ambiguous)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    static func selectionFill(dark: Bool, highlighted: Bool) -> some View {
+        let tint = dark ? Color.guideRGB(0xE04E2A).opacity(0.14) : .guideRGB(0xFFF3EE)
+        return RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(highlighted ? Color.accentColor.opacity(0.15) : tint)
+            .padding(4)
     }
 
     private func marked(_ text: String) -> Text {
