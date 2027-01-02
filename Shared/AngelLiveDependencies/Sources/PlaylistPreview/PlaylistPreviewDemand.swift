@@ -32,6 +32,8 @@ struct PlaylistPreviewDemand: Equatable, Sendable {
         guard !Task.isCancelled, fraction > 0 else { return }
         #if os(tvOS)
         guard focused else { return }
+        #elseif os(iOS)
+        guard fraction >= 0.6 else { return }
         #else
         guard fraction >= 0.6 || hovering || focused else { return }
         #endif
@@ -92,14 +94,23 @@ struct VisiblePreviewLease: ViewModifier {
         guard observed.fraction > 0 else { return nil }
         return Request(demand: demand, fraction: observed.fraction,
                        position: cell == nil ? geometry.frame.origin : .zero,
-                       focused: focused || demand.selected, hovering: hovering)
+                       focused: prioritised(demand), hovering: hovering)
+    }
+
+    private func prioritised(_ demand: PlaylistPreviewDemand) -> Bool {
+        #if os(macOS)
+        focused || demand.selected
+        #else
+        false
+        #endif
     }
 
     func body(content: Content) -> some View {
         let request = request
+        let measure = demand != nil && cell == nil
         content
             .onGeometryChange(for: Geometry.self) { proxy in
-                guard demand != nil, cell == nil else { return Geometry() }
+                guard measure else { return Geometry() }
                 guard let bounds = proxy.bounds(of: .scrollView) else {
                     let frame = proxy.frame(in: .global)
                     return Geometry(frame: frame, viewport: frame)
@@ -111,7 +122,7 @@ struct VisiblePreviewLease: ViewModifier {
             }
             #if os(macOS)
             .onHover { hovering = $0 }
-            .background(PreviewWindowObserver(visible: $visibleWindow))
+            .background { if demand != nil { PreviewWindowObserver(visible: $visibleWindow) } }
             #endif
             .task(id: request) {
                 guard let request else { return }

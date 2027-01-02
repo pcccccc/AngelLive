@@ -30,6 +30,7 @@ public struct PlaylistChannelContent<Content: View>: View {
     private struct CoverTask: Equatable {
         let request: PlaylistCoverController.Request
         let expiration: UUID
+        let lineChange: UUID
     }
 
     private struct Request: Equatable {
@@ -72,7 +73,7 @@ public struct PlaylistChannelContent<Content: View>: View {
             #else
             .modifier(VisiblePreviewLease(demand: demand))
             #endif
-            .task(id: CoverTask(request: cover, expiration: expiration)) { await controller.observe(cover) }
+            .task(id: CoverTask(request: cover, expiration: expiration, lineChange: controller.lineChange)) { await controller.observe(cover) }
             .task(id: controller.expiry) {
                 guard let expiry = controller.expiry else { return }
                 do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) } catch { return }

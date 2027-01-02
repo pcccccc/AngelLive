@@ -78,11 +78,16 @@ struct PlaybackSamplingGate {
 @MainActor
 public final class KSPlaybackFrameReader {
     private let store: PreviewSnapshotStore
+    private let isCurrent: @Sendable (PreviewIdentity) async -> Bool
     private var gate = PlaybackSamplingGate()
     private var pending: Task<Void, Never>?
     private var current: PreviewPlaybackSample?
 
-    public init(store: PreviewSnapshotStore = .shared) { self.store = store }
+    public init(store: PreviewSnapshotStore = .shared,
+                isCurrent: @escaping @Sendable (PreviewIdentity) async -> Bool = { _ in true }) {
+        self.store = store
+        self.isCurrent = isCurrent
+    }
     deinit { pending?.cancel() }
 
     public func cancel() {
@@ -103,10 +108,10 @@ public final class KSPlaybackFrameReader {
         current = event
         guard pending == nil, gate.take(event) else { return }
         let owner = ObjectIdentifier(player)
-        pending = Task { [weak self, weak layer, store] in
+        pending = Task { [weak self, weak layer, store, isCurrent] in
             defer { if !Task.isCancelled { self?.pending = nil } }
             let state = await store.state
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, await isCurrent(event.identity) else { return }
             guard state.settings.saveWatchSnapshots, !state.paused else {
                 self?.gate.skipDisabledAttempt(event)
                 return
@@ -116,7 +121,7 @@ public final class KSPlaybackFrameReader {
                                         generation: state.purgeGeneration) { [weak layer] in
                     guard let frame = await Self.read(layer, owner: owner), !Task.isCancelled else { return nil }
                     let result = await PreviewImageEncoder.encode(frame)
-                    guard await Self.stillPlaying(layer, owner: owner) else { return nil }
+                    guard await Self.stillPlaying(layer, owner: owner), await isCurrent(event.identity) else { return nil }
                     return result
                 }
             } catch is CancellationError {

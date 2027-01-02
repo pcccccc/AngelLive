@@ -40,6 +40,7 @@ final class PlaylistCoverController {
 
     private(set) var identity: PreviewIdentity?
     private(set) var expiry: Date?
+    private(set) var lineChange = UUID()
     private var request: Request?
     private var photo: PlaylistPhoto?
     @ObservationIgnored private var stamp = UUID()
@@ -95,7 +96,17 @@ final class PlaylistCoverController {
         defer { poster.cancel() }
         for await event in changes {
             guard !Task.isCancelled, token == stamp else { return }
-            if case .captured(let owner, let kind) = event, owner == value {
+            guard case .captured(let owner, let kind) = event, owner.key == key else { continue }
+            if owner != value {
+                // 另一个窗口实播成功后，优选线路可能已经改变。
+                let latest = try? await PlaylistPlatformService.shared.cachedPreviewIdentity(for: key)
+                if token == stamp, latest == owner, !Task.isCancelled {
+                    Self.memory.removeObject(forKey: Self.key(next.channel))
+                    photo = nil
+                    lineChange = UUID()
+                    return
+                }
+            } else {
                 await read(kind, for: value, token: token, state: state)
             }
         }

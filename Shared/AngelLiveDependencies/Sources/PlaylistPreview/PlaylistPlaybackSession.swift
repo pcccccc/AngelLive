@@ -14,7 +14,13 @@ extension PlaylistProgramme {
 @MainActor
 public final class PlaylistPlaybackSession {
     private let id = UUID()
-    private lazy var reader = KSPlaybackFrameReader()
+    private let reader: KSPlaybackFrameReader
+
+    private nonisolated static func isCurrent(_ identity: PreviewIdentity) async -> Bool {
+        // 会话可能跨越账号切换、列表改址或删除。在读帧和编码后分别核验当前目录。
+        let current = try? await PlaylistPlatformService.shared.cachedPreviewIdentity(for: identity.key)
+        return current == identity
+    }
     private let guide = PlaylistGuideCardModel()
     private var delivery: Task<Void, Never>?
     private var binding: Task<Void, Never>?
@@ -24,7 +30,7 @@ public final class PlaylistPlaybackSession {
     private var identity: PreviewIdentity?
     private var protectedContent = false
 
-    public init() {}
+    public init() { reader = KSPlaybackFrameReader(isCurrent: Self.isCurrent) }
 
     isolated deinit { cancel() }
 
