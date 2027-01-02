@@ -44,6 +44,12 @@ struct PlaybackSamplingGate {
 
     mutating func resetProgress() { first = nil }
 
+    mutating func skipDisabledAttempt(_ event: PreviewPlaybackSample) {
+        guard session == event.session, current == event.identity else { return }
+        attempts[event.identity.key] = nil
+        resetProgress()
+    }
+
     mutating func take(_ event: PreviewPlaybackSample, now: ContinuousClock.Instant = .now) -> Bool {
         if session != event.session {
             session = event.session
@@ -100,7 +106,11 @@ public final class KSPlaybackFrameReader {
         pending = Task { [weak self, weak layer, store] in
             defer { if !Task.isCancelled { self?.pending = nil } }
             let state = await store.state
-            guard state.settings.saveWatchSnapshots, !state.paused, !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return }
+            guard state.settings.saveWatchSnapshots, !state.paused else {
+                self?.gate.skipDisabledAttempt(event)
+                return
+            }
             do {
                 try await store.capture(event.identity, kind: .watchSnapshot, programme: event.programme,
                                         generation: state.purgeGeneration) { [weak layer] in

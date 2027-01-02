@@ -97,6 +97,22 @@ struct PreviewImageTests {
         #expect(item.accessLog()?.events.isEmpty != false)
     }
 
+    @Test func disabledSamplingDoesNotConsumeNextTenMinutes() {
+        let id = PreviewIdentity(key: .init(scope: "scope", instanceID: UUID(), roomID: "channel"),
+                                 sourceRevision: "a", contentRevision: "b")
+        let session = UUID()
+        let start = ContinuousClock.now
+        var gate = PlaybackSamplingGate()
+        func event(_ progress: Double) -> PreviewPlaybackSample {
+            .init(session: session, identity: id, progress: progress, stable: true, foreground: true)
+        }
+        #expect(!gate.take(event(0), now: start))
+        #expect(gate.take(event(3), now: start.advanced(by: .seconds(3))))
+        gate.skipDisabledAttempt(event(3))
+        #expect(!gate.take(event(4), now: start.advanced(by: .seconds(4))))
+        #expect(gate.take(event(7), now: start.advanced(by: .seconds(7))))
+    }
+
     @Test func onlyExistingPlaybackAfterProgressAndCooldown() {
         let id = PreviewIdentity(key: .init(scope: "scope", instanceID: UUID(), roomID: "channel"),
                                  sourceRevision: "a", contentRevision: "b")
