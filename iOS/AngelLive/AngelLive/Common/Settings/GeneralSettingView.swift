@@ -7,6 +7,7 @@
 
 import SwiftUI
 import AngelLiveCore
+import AngelLiveDependencies
 import SharedAssets
 
 struct GeneralSettingView: View {

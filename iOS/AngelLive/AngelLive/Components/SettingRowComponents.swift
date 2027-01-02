@@ -2,8 +2,6 @@ import AngelLiveDependencies
 import SharedAssets
 import SwiftUI
 
-typealias IOSSettingRowMetrics = AngelLiveDependencies.IOSSettingRowMetrics
-
 struct SettingRowIcon: View {
     let icon: KubaiIconName
     let palette: AngelLiveSettingIconPalette
