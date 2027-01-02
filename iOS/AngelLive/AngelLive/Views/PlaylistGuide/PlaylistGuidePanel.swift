@@ -9,7 +9,7 @@ extension EnvironmentValues {
 }
 
 struct PlaylistGuidePanel<Alternate: View>: View {
-    let model: PlaylistTimelineModel
+    @State var model: PlaylistTimelineModel
     let chat: Bool
     var sidebar = false
     @Environment(\.displayScale) private var displayScale
@@ -25,6 +25,7 @@ struct PlaylistGuidePanel<Alternate: View>: View {
                 segment(chat ? "聊天" : "节目单", index: 0)
                 segment(chat ? "节目单" : "频道信息", index: 1)
                 Spacer(minLength: 0)
+                if model.phase != .unconfigured { ChannelBindingControl(model.picker) }
             }
             .padding(.horizontal, widthClass == .regular ? 20 : 16)
             .padding(.bottom, 4)
@@ -66,7 +67,7 @@ struct PlaylistGuidePanel<Alternate: View>: View {
 }
 
 struct PlaylistGuideDrawer: View {
-    let model: PlaylistTimelineModel
+    @State var model: PlaylistTimelineModel
     let configure: () -> Void
     let close: () -> Void
 
@@ -83,6 +84,7 @@ struct PlaylistGuideDrawer: View {
                     HStack(spacing: 8) {
                         Text("节目单").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                         Spacer()
+                        if model.phase != .unconfigured { ChannelBindingControl(model.picker, drawer: true) }
                         Button(action: close) {
                             Image(systemName: "xmark").font(.system(size: 14, weight: .bold))
                                 .frame(width: 34, height: 34)

@@ -22,6 +22,8 @@ public struct GuideChannelCursor: Sendable, Equatable {
 public struct GuideChannelPage: Sendable {
     public let channels: [GuideChannelResult]
     public let cursor: GuideChannelCursor?
+    /// 空查询的第一页随同一个只读事务返回当前代次的频道总数。
+    public let total: Int?
 }
 
 extension GuideQueries {
@@ -51,15 +53,20 @@ extension GuideReader {
         let term = GuideNameNormalizer.name(query)
         let size = min(100, max(1, limit))
         guard term.utf8.count <= 512 else { throw GuideIssue.limit }
-        guard let db = try database() else { return .init(channels: [], cursor: nil) }
+        guard let db = try database() else { return .init(channels: [], cursor: nil, total: 0) }
         return try db.transaction {
             guard let g = try db.statement("SELECT active_g FROM source_state WHERE s=?")
-                .first([.string(source.key)], { $0.string(0)! }) else { return .init(channels: [], cursor: nil) }
+                .first([.string(source.key)], { $0.string(0)! }) else { return .init(channels: [], cursor: nil, total: 0) }
             if let cursor {
                 guard cursor.sourceKey == source.key, cursor.generation == g, cursor.instanceID == instanceID,
                       cursor.query == term else { throw GuideIssue.obsolete }
             }
             let pair: [Value] = [.string(source.key), .string(g)]
+            var count: Int?
+            if cursor == nil && term.isEmpty {
+                count = try db.statement("SELECT count(*) FROM guide_channel WHERE s=? AND g=?")
+                    .first(pair, { Int($0.int(0)) })
+            }
             var results: [GuideChannelResult] = []
             var last: GuideChannelCursor?
             let time = Int64(date.timeIntervalSince1970.rounded(.down))
@@ -85,10 +92,10 @@ extension GuideReader {
                 }
                 if results.count > size {
                     results.removeLast()
-                    return .init(channels: results, cursor: last)
+                    return .init(channels: results, cursor: last, total: count)
                 }
             }
-            return .init(channels: results, cursor: nil)
+            return .init(channels: results, cursor: nil, total: count)
         }
     }
 }

@@ -148,10 +148,10 @@ public actor GuideRepository: GuideReading {
     }
 
     public func applyManualBinding(for key: ChannelKey, sourceKey: String, xmlChannelID: String,
-                                   at date: Date = .now) async throws {
+                                   at date: Date = .now, onApplied: (@Sendable () -> Void)? = nil) async throws {
         guard !xmlChannelID.isEmpty, xmlChannelID.utf8.count <= 512,
               !xmlChannelID.contains("\0") else { throw GuideSettingsError.invalidSettings }
-        try await edit(key, choice: .manual(sourceKey: sourceKey, xmlChannelID: xmlChannelID), at: date)
+        try await edit(key, choice: .manual(sourceKey: sourceKey, xmlChannelID: xmlChannelID), at: date, onApplied: onApplied)
     }
 
     public func clearManualBinding(for key: ChannelKey) async throws {
@@ -172,7 +172,8 @@ public actor GuideRepository: GuideReading {
         }
     }
 
-    private func edit(_ key: ChannelKey, choice: ChannelBindingOverride, at date: Date) async throws {
+    private func edit(_ key: ChannelKey, choice: ChannelBindingOverride, at date: Date,
+                      onApplied: (@Sendable () -> Void)? = nil) async throws {
         if settings != nil { try await reload(refreshDue: false) }
         let enabled = eligible(key.instanceID)
         guard !paused, let source = enabled.first, source.privacy.scope == key.scope,
@@ -190,6 +191,8 @@ public actor GuideRepository: GuideReading {
         try bindings.save(saved, id: key.instanceID, privacy: source.privacy)
         rebuilding = UUID()
         let missing = try await replace(sources)
+        // 本地配置与索引已提交，界面无需等待后续节目下载。
+        onApplied?()
         // 清库或查询后换代时旧验证头也不可用。失败仍保留选择，不在后续读取时重复强刷。
         if case .manual(let target, _) = choice, missing[target]?.contains(key.roomID) ?? true,
            sources[target]?.members[key.instanceID]?.overrides[key.roomID] == saved[key.roomID] {

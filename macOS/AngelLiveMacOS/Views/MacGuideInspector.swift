@@ -14,6 +14,7 @@ struct MacPlayerGuideInspector: View {
             editor = PlaylistInstanceStore.shared.instance(id: channel.instanceID)
             missing = editor == nil
         }, close: close)
+        .id(channel)
         .sheet(item: $editor) { instance in
             NavigationStack { MacPlaylistEditorView(mode: .edit(instance), focusGuide: true) }
                 .macSettingsSheetPresentation()
@@ -27,6 +28,7 @@ struct MacGuideInspector: View {
     @State var model: PlaylistTimelineModel
     let configure: () -> Void
     let close: () -> Void
+    @State private var info = false
     @State private var expanded: Date?
     @State private var visible = true
     @State private var locate = 0
@@ -38,33 +40,21 @@ struct MacGuideInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("节目单").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
+                segment("节目单", value: false)
+                segment("频道信息", value: true)
+                Spacer(minLength: 0)
+                if model.phase != .unconfigured { ChannelBindingControl(model.picker) }
                 if model.phase != .unconfigured {
                     MacGuideIcon(symbol: "arrow.clockwise", label: "刷新节目源", busy: model.refreshing, action: refresh)
                         .disabled(model.refreshing)
                 }
                 MacGuideIcon(symbol: "xmark", label: "关闭节目单", action: close)
             }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            if model.phase != .unconfigured { dates.padding(.horizontal, 16).padding(.bottom, 10) }
-            switch model.phase {
-            case .ready:
-                PlaylistScheduleList(model: model, rowHeight: 44, locate: locate, visible: $visible) { item, live, rule in
-                    MacGuideRow(item: item, now: model.now, live: live, rule: rule, expanded: expanded == item.id) {
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
-                            expanded = expanded == item.id ? nil : item.id
-                        }
-                    }
-                    .padding(.vertical, live ? 6 : 0)
-                    .padding(.horizontal, 12)
-                }
-                .id(model.day)
-            case .loading:
-                ProgressView("正在载入节目单").controlSize(.small)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .empty, .unconfigured:
-                empty
+            .padding(.horizontal, 16).padding(.vertical, 4)
+            if info {
+                channelInformation
+            } else {
+                timeline
             }
         }
         .monospacedDigit()
@@ -76,6 +66,60 @@ struct MacGuideInspector: View {
         .observePlaylistSchedule(model)
         .onDisappear { refreshTask?.cancel() }
         .accessibilityElement(children: .contain)
+    }
+
+    private func segment(_ title: String, value: Bool) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { info = value }
+        } label: {
+            Text(title).font(.system(size: 14, weight: info == value ? .semibold : .regular))
+                .foregroundStyle(info == value ? Color.primary : .secondary)
+                .lineLimit(1).fixedSize().frame(height: 44)
+                .overlay(alignment: .bottom) {
+                    if info == value {
+                        Capsule(style: .continuous).fill(Color.guideRGB(0xD84622)).frame(width: 20, height: 3)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(info == value ? .isSelected : [])
+    }
+
+    @ViewBuilder private var timeline: some View {
+        if model.phase != .unconfigured { dates.padding(.horizontal, 16).padding(.bottom, 10) }
+        if model.picker.warning != nil {
+            ChannelBindingNotice(model.picker).padding(.horizontal, 16).padding(.bottom, 10)
+        }
+        switch model.phase {
+        case .ready:
+            PlaylistScheduleList(model: model, rowHeight: 44, locate: locate, visible: $visible) { item, live, rule in
+                MacGuideRow(item: item, now: model.now, live: live, rule: rule, expanded: expanded == item.id) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                        expanded = expanded == item.id ? nil : item.id
+                    }
+                }
+                .padding(.vertical, live ? 6 : 0)
+                .padding(.horizontal, 12)
+            }
+            .id(model.day)
+        case .loading:
+            ProgressView("正在载入节目单").controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .empty, .unconfigured:
+            empty
+        }
+    }
+
+    private var channelInformation: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.picker.name).font(.headline)
+            LabeledContent("分组", value: model.picker.group)
+            LabeledContent("tvg-id", value: model.picker.tvgID)
+            LabeledContent("匹配方式", value: model.picker.status)
+            Spacer()
+        }
+        .padding(16)
+        .task { await model.picker.summary() }
     }
 
     private var dates: some View {
@@ -124,23 +168,23 @@ struct MacGuideInspector: View {
 
     private var empty: some View {
         let setup = model.phase == .unconfigured
-        return VStack(spacing: 14) {
-            Image(systemName: "calendar.badge.clock").font(.system(size: 36))
-                .foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(setup ? "暂未配置节目单" : "暂无匹配的节目信息").font(.headline)
-            Button(action: setup ? configure : refresh) {
-                Text(setup ? "配置节目单" : "刷新节目源")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(setup ? Color.white : .primary)
-                    .padding(.horizontal, 17).frame(height: 32)
-                    .background(setup ? Color.guideRGB(0xD84622) : Color.primary.opacity(0.08),
-                                in: Capsule(style: .continuous))
+        let muted = model.picker.unbound
+        return AppEmptyStateView(icon: .calendarSearch, tone: .neutral, surface: .overlay,
+                                 title: setup ? "暂未配置节目单" : (muted ? "已设为不关联节目单" : "未匹配到节目单"),
+                                 message: setup || muted ? nil : "可手动选择对应频道，或刷新节目源。") {
+            if setup {
+                Button(action: configure) {
+                    Text("配置节目单").font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white).padding(.horizontal, 17).frame(height: 38)
+                        .background(Color.guideRGB(scheme == .dark ? 0xD64521 : 0xD84622),
+                                    in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else {
+                ChannelBindingEmptyActions(model.picker, refresh: refresh)
             }
-            .buttonStyle(.plain)
-            .disabled(model.refreshing)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .offset(y: -16)
+        .emptyIconSize(48)
     }
 }
 

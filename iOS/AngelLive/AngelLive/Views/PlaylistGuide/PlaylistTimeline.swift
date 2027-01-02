@@ -3,7 +3,7 @@ import SharedAssets
 import AngelLiveDependencies
 
 struct PlaylistTimeline: View {
-    @State var model: PlaylistTimelineModel
+    let model: PlaylistTimelineModel
     var drawer = false
     let configure: () -> Void
     @State private var expanded: Date?
@@ -36,6 +36,9 @@ struct PlaylistTimeline: View {
             VStack(spacing: 0) {
                 if model.phase != .unconfigured {
                     dates(proxy).padding(.horizontal, margin)
+                    if model.picker.warning != nil {
+                        ChannelBindingNotice(model.picker).padding(.horizontal, margin).padding(.top, 10)
+                    }
                 }
                 switch model.phase {
                 case .loading:
@@ -126,31 +129,28 @@ struct PlaylistTimeline: View {
 
     private var placeholder: some View {
         let unconfigured = model.phase == .unconfigured
-        let title = unconfigured ? "暂未配置节目单" : "暂无匹配的节目信息"
-        let fill = unconfigured ? Color.guideRGB(dark ? 0xD64521 : 0xD84622)
-                                : .guideRGB(dark ? 0x2C2C2E : 0xF2F3F7)
+        let muted = model.picker.unbound
+        let title = unconfigured ? "暂未配置节目单" : (muted ? "已设为不关联节目单" : "未匹配到节目单")
+        let message = unconfigured ? "在播放列表设置中开启节目单后即可查看播出时间表"
+            : (muted ? nil : "可以手动选择对应的节目单频道，或刷新节目源。")
         return AppEmptyStateView(icon: .calendarSearch, tone: .neutral, surface: .overlay,
-                                 title: title, message: unconfigured ? "在播放列表设置中开启节目单后即可查看播出时间表" : nil) {
-            Button {
-                if unconfigured { configure() }
-                else { refreshTask = Task { await model.refresh() } }
-            } label: {
-                HStack(spacing: 6) {
-                    if model.refreshing { ProgressView().controlSize(.mini) }
-                    Text(unconfigured ? "配置节目单" : "刷新节目源")
+                                 title: title, message: message) {
+            if unconfigured {
+                Button(action: configure) {
+                    Text("配置节目单").font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 20).frame(minHeight: 38).foregroundStyle(.white)
+                        .background(Color.guideRGB(dark ? 0xD64521 : 0xD84622), in: Capsule(style: .continuous))
+                        .frame(minHeight: 44).contentShape(.rect)
                 }
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, unconfigured ? 20 : 16)
-                .frame(minHeight: unconfigured ? 38 : 34)
-                .foregroundStyle(unconfigured ? Color.white : .primary)
-                .background(fill, in: Capsule(style: .continuous))
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+                .buttonStyle(.plain)
+            } else {
+                ChannelBindingEmptyActions(model.picker) {
+                    guard !model.refreshing else { return }
+                    refreshTask = Task { await model.refresh() }
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(model.refreshing)
         }
-        .emptyIconSize(unconfigured ? 48 : nil)
+        .emptyIconSize(48)
         .verticalOpticalOffset(unconfigured ? -16 : nil)
     }
 

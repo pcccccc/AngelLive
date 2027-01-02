@@ -17,7 +17,9 @@ public final class PlaylistTimelineModel {
         }
     }
 
-    public private(set) var phase = Phase.loading
+    public let picker: ChannelBindingPickerModel
+    private var loadedPhase = Phase.loading
+    public var phase: Phase { picker.unbound ? .empty : loadedPhase }
     public private(set) var programmes: [PlaylistProgramme] = []
     public private(set) var now = Date.now
     public private(set) var refreshing = false
@@ -31,7 +33,7 @@ public final class PlaylistTimelineModel {
             if let snapshot { display(snapshot) }
             else {
                 programmes = []
-                phase = .loading
+                loadedPhase = .loading
             }
         }
     }
@@ -40,11 +42,13 @@ public final class PlaylistTimelineModel {
     private var requestID = UUID()
 
     public init(channel: PlaylistChannelID) {
+        picker = .init(channel: channel)
         self.channel = channel
         snapshot = nil
     }
 
     public init(snapshot: Snapshot) {
+        picker = .init(channel: nil)
         self.snapshot = snapshot
         channel = nil
         now = snapshot.now
@@ -55,14 +59,14 @@ public final class PlaylistTimelineModel {
     private func display(_ snapshot: Snapshot) {
         guard let date = Calendar.current.date(byAdding: .day, value: day, to: snapshot.now),
               let interval = GuideWindow.day(containing: date) else {
-            phase = .empty
+            loadedPhase = .empty
             programmes = []
             return
         }
         programmes = snapshot.programmes.filter { item in
             item.start < interval.end && (item.end.map { $0 > interval.start } ?? (item.start >= interval.start))
         }
-        phase = snapshot.phase == .ready && programmes.isEmpty ? .empty : snapshot.phase
+        loadedPhase = snapshot.phase == .ready && programmes.isEmpty ? .empty : snapshot.phase
         hasCurrent = snapshot.programmes.contains { $0.progress(at: snapshot.now) != nil }
     }
 
@@ -74,7 +78,7 @@ public final class PlaylistTimelineModel {
         requestID = id
         let events = await GuideRepository.shared.changes()
         guard !Task.isCancelled, id == requestID else { return }
-        if selected != loadedDay { phase = .loading }
+        if selected != loadedDay { loadedPhase = .loading }
         let clock = Task { await self.tick(channel, id: id) }
         defer { clock.cancel() }
         await read(channel, id: id)
@@ -97,9 +101,12 @@ public final class PlaylistTimelineModel {
             let statuses = try await repo.sourceStatus(instanceID: channel.instanceID)
             var rows: [PlaylistProgramme] = []
             var live = false
-            if let key = await repo.channelKey(instanceID: channel.instanceID, roomID: channel.roomID),
+            let key = await repo.channelKey(instanceID: channel.instanceID, roomID: channel.roomID)
+            var value: GuideNowNext?
+            if let key,
                let target = Calendar.autoupdatingCurrent.date(byAdding: .day, value: day, to: date),
                let interval = GuideWindow.day(containing: target) {
+                value = try await repo.nowNext(keys: [key], at: date)[key]
                 var cursor: GuideCursor?
                 repeat {
                     try Task.checkCancellation()
@@ -110,22 +117,23 @@ public final class PlaylistTimelineModel {
                 if day == 0 {
                     live = rows.contains { $0.progress(at: date) != nil }
                 } else {
-                    live = try await repo.nowNext(keys: [key], at: date)[key]?.current != nil
+                    live = value?.current != nil
                 }
             }
             guard !Task.isCancelled, id == requestID, revision == stamp else { return }
             loadedDay = day
+            picker.sync(key: key, binding: value, statuses: statuses)
             sources = statuses
             hasCurrent = live
             programmes = rows
             now = date
-            if !rows.isEmpty { phase = .ready }
-            else if statuses.isEmpty { phase = .unconfigured }
-            else if statuses.contains(where: { $0.phase == .downloading || $0.phase == .indexing }) { phase = .loading }
-            else { phase = .empty }
+            if !rows.isEmpty { loadedPhase = .ready }
+            else if statuses.isEmpty { loadedPhase = .unconfigured }
+            else if statuses.contains(where: { $0.phase == .downloading || $0.phase == .indexing }) { loadedPhase = .loading }
+            else { loadedPhase = .empty }
         } catch {
             guard !Task.isCancelled, id == requestID, revision == stamp else { return }
-            phase = .empty
+            loadedPhase = .empty
             programmes = []
         }
     }

@@ -38,6 +38,10 @@ struct GuideBindingTests {
         let s = try h.source()
         try await repo.replace([s.key: s])
         try await repo.refresh(sourceKey: s.key, at: h.date)
+        let first = try await repo.searchChannels(instanceID: h.instance.id, sourceKey: s.key, query: "", limit: 1)
+        #expect(first.total == 4 && first.channels.count == 1 && first.cursor != nil)
+        let rest = try await repo.searchChannels(instanceID: h.instance.id, sourceKey: s.key, query: "", cursor: first.cursor)
+        #expect(rest.total == nil && rest.channels.count == 3)
         var cursor: GuideChannelCursor?
         var results: [GuideChannelResult] = []
         repeat {

@@ -5,6 +5,7 @@ public struct PlaylistCatalogSnapshot: Sendable, Equatable {
     public struct Channel: Sendable, Equatable {
         public let roomID: String
         public let name: String
+        public let logo: String?
         public let group: String
         public let metadata: PlaylistGuideMetadata
         public let identityCollision: Bool
@@ -29,7 +30,7 @@ public struct PlaylistCatalogSnapshot: Sendable, Equatable {
             return id
         }
         channels = zip(ids, playlist.channels).map { id, channel in
-            Channel(roomID: id, name: channel.name, group: channel.group, metadata: channel.guide,
+            Channel(roomID: id, name: channel.name, logo: channel.logo, group: channel.group, metadata: channel.guide,
                     identityCollision: collisions.contains(id))
         }
     }
