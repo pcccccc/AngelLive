@@ -164,10 +164,13 @@ struct PlaylistPreviewHostTests {
         #expect(!store.settings.allowExternalPosterDomains)
         let cache = PlaylistCacheSettings(samplePlaylist: 42_600_000, total: 110_000_000)
         #expect(cache.sizeLabel == "42.6 MB")
+        #expect(cache.totalLabel == "110.0 MB")
         await cache.clear(all: false)
         #expect(cache.playlist == 0 && cache.total == 67_400_000)
+        #expect(cache.sizeLabel == "0.0 MB" && cache.totalLabel == "67.4 MB")
         await cache.clear(all: true)
         #expect(cache.total == 0 && !cache.clearing)
+        #expect(cache.totalLabel == "0.0 MB")
     }
     #endif
 }

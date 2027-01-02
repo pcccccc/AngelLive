@@ -29,7 +29,12 @@ public struct PlaylistPreviewDemoSettings: View {
 
     @ViewBuilder private var sections: some View {
         PlaylistPreviewSettingsSection(store: preferences)
-        Section("存储与调试") { PlaylistCacheRow(cache: cache) }
+        Section("存储与调试") {
+            PlaylistCacheRow(cache: cache)
+            #if os(iOS)
+            PlaylistCacheRow(cache: cache, all: true)
+            #endif
+        }
     }
 }
 #endif

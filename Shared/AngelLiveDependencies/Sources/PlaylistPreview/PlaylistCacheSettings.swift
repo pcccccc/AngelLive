@@ -37,6 +37,7 @@ public final class PlaylistCacheSettings {
     }
 
     public var sizeLabel: String { clearing ? "清理中…" : Self.size(playlist) }
+    var totalLabel: String { clearing ? "清理中…" : Self.size(total) }
     public var available: Bool { !clearing && playlist != nil && total != nil }
     fileprivate var revision: UUID? { settings?.cacheChange }
 
@@ -169,25 +170,52 @@ private struct PlaylistCacheDialog: ViewModifier {
 #if !os(tvOS)
 public struct PlaylistCacheRow: View {
     private let cache: PlaylistCacheSettings
+    private let all: Bool
+    @State private var confirmingAll = false
 
-    public init(cache: PlaylistCacheSettings) { self.cache = cache }
+    public init(cache: PlaylistCacheSettings, all: Bool = false) {
+        self.cache = cache
+        self.all = all
+    }
 
     public var body: some View {
-        Button { cache.presenting = true } label: {
+        if all {
+            row.confirmationDialog("清除全部本地缓存", isPresented: $confirmingAll, titleVisibility: .visible) {
+                Button("清理全部本地缓存（\(cache.totalLabel)）", role: .destructive) {
+                    Task { await cache.clear(all: true) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("同时清除图片、插件旧版本和网络临时文件。" + PlaylistCacheSettings.explanation)
+            }
+        } else {
+            row.playlistCacheDialog(cache)
+        }
+    }
+
+    private var row: some View {
+        Button {
+            if all { confirmingAll = true } else { cache.presenting = true }
+        } label: {
             LabeledContent {
-                Text(cache.sizeLabel).monospacedDigit().font(.subheadline).foregroundStyle(.secondary)
+                Text(all ? cache.totalLabel : cache.sizeLabel)
+                    .monospacedDigit().font(.subheadline).foregroundStyle(.secondary)
             } label: {
+                #if os(iOS)
+                IOSSettingRowMetrics.label(all ? "清除全部本地缓存" : PlaylistCacheSettings.label,
+                                           symbol: all ? "trash" : "rectangle.stack", color: all ? .red : .blue)
+                #else
                 HStack(spacing: 12) {
                     Image(systemName: "trash").font(.system(size: 19, weight: .medium)).foregroundStyle(.red)
                         .frame(width: 24, height: 24).accessibilityHidden(true)
-                    Text(PlaylistCacheSettings.label)
+                    Text(all ? "清除全部本地缓存" : PlaylistCacheSettings.label)
                 }
+                #endif
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(!cache.available)
-        .playlistCacheDialog(cache)
     }
 }
 #endif

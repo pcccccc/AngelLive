@@ -100,12 +100,13 @@ struct SettingView: View {
             developerModeToggle
 
             PlaylistCacheRow(cache: cache)
+            PlaylistCacheRow(cache: cache, all: true)
         } header: {
             Text("存储与调试")
         } footer: {
             Text(generalSetting.developerModeEnabled
-                 ? "已启用浮动调试按钮，可随时查看插件运行日志；清理缓存仅移除图片缓存、插件旧版本及网络临时文件，不影响收藏、登录与已激活插件。"
-                 : "清理缓存仅移除图片缓存、插件旧版本及网络临时文件，不影响收藏、登录与已激活插件。")
+                 ? "已启用浮动调试按钮，可随时查看插件运行日志。清理缓存会保留播放列表、节目源、手动绑定、收藏、登录与已激活插件。"
+                 : "清理缓存会保留播放列表、节目源、手动绑定、收藏、登录与已激活插件。")
         }
 
         Section("关于") {

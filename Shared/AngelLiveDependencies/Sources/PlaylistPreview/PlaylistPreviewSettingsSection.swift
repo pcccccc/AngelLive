@@ -84,7 +84,16 @@ public struct PlaylistPreviewSettingsSection: View {
             Text("频道预览")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(PreviewSettingField.footer).foregroundStyle(.secondary)
+                Text(PreviewSettingField.footer)
+                    #if os(iOS)
+                    .font(.footnote)
+                    // 沿用节目源表单的增强次级标签色，避免列表页脚再应用一次弱化层级。
+                    .foregroundStyle(Color(uiColor: UIColor { traits in
+                        .secondaryLabel.resolvedColor(with: traits.modifyingTraits { $0.accessibilityContrast = .high })
+                    }))
+                    #else
+                    .foregroundStyle(.secondary)
+                    #endif
                 if let error = store.error { Text(error).foregroundStyle(.red) }
             }
         }
@@ -93,12 +102,16 @@ public struct PlaylistPreviewSettingsSection: View {
     }
 
     private func label(_ field: PreviewSettingField) -> some View {
+        #if os(iOS)
+        IOSSettingRowMetrics.label(field.title, symbol: field.icon, color: field.color(dark: scheme == .dark))
+        #else
         HStack(spacing: 12) {
             Image(systemName: field.icon)
                 .font(.system(size: 19, weight: .medium)).foregroundStyle(field.color(dark: scheme == .dark))
                 .frame(width: 24, height: 24).accessibilityHidden(true)
             Text(field.title)
         }
+        #endif
     }
 }
 #endif
