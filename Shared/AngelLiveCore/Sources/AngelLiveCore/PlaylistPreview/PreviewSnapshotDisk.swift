@@ -82,11 +82,11 @@ final class PreviewSnapshotDisk {
         items[url] = Item(metadata: metadata, allocated: Int64(values.totalFileAllocatedSize ?? info.byteCount))
     }
 
-    private func prepare(at now: Date) throws {
+    private func prepare(at now: Date, cancellable: Bool = true) throws {
         guard !prepared else { return }
         if let files = manager.enumerator(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) {
             for case let url as URL in files where !url.hasDirectoryPath {
-                try Task.checkCancellation()
+                if cancellable { try Task.checkCancellation() }
                 guard url.pathExtension == "snapshot", let file = try? load(url) else {
                     try remove(url)
                     continue
@@ -153,12 +153,26 @@ final class PreviewSnapshotDisk {
             try remove(target)
             return nil
         }
+        if let programme {
+            guard info.programme == nil || info.programme == programme else { return nil }
+            info.programme = programme
+        }
+        if info.programme != file.metadata.programme || info.expiresAt != file.metadata.expiresAt {
+            // 首次晚到的节目边界也必须跨冷启动生效，不能仅缩短进程内索引。
+            let encoded = try PropertyListEncoder().encode(File(metadata: info, jpeg: file.jpeg))
+            try Task.checkCancellation()
+            try encoded.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try index(target, info)
+            guard let updated = items[target] else { return nil }
+            item = updated
+        }
         try manager.setAttributes([.modificationDate: now], ofItemAtPath: target.path)
         info.lastAccessedAt = now
         item.metadata = info
         items[target] = item
         let candidate = PreviewCandidate(level: kind.level, identity: identity,
-            reference: try digest([target.lastPathComponent, String(info.capturedAt.timeIntervalSince1970)]),
+            reference: try digest([identity.key.scope, identity.key.instanceID.uuidString, target.lastPathComponent,
+                                   identity.sourceRevision, identity.contentRevision, String(info.capturedAt.timeIntervalSince1970)]),
             capturedAt: info.capturedAt, programme: programme ?? info.programme,
             pixels: CGSize(width: info.pixelWidth, height: info.pixelHeight), purgeGeneration: generation)
         return PreviewSnapshot(metadata: info, jpeg: file.jpeg, candidate: candidate)
@@ -168,7 +182,7 @@ final class PreviewSnapshotDisk {
 
     func clear(_ kind: PreviewSnapshotKind? = nil, scope: String? = nil, instanceID: UUID? = nil) throws {
         if let kind {
-            try prepare(at: .distantPast)
+            try prepare(at: .distantPast, cancellable: false)
             for (url, item) in items where item.metadata.kind == kind { try remove(url) }
         } else {
             let target: URL

@@ -112,6 +112,12 @@ public actor PreviewSnapshotStore: WatchedSnapshotReading {
         jobs[Slot(key: key, kind: kind)]?.task.cancel()
     }
 
+    func cancelCaptures(instanceID: UUID?) {
+        for (slot, job) in jobs where instanceID == nil || slot.key.instanceID == instanceID {
+            job.task.cancel()
+        }
+    }
+
     public func cacheBytes() -> Int64 { disk.size() }
 
     func pause() async -> UUID {

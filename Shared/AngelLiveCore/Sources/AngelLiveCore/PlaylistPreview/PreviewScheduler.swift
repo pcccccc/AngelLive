@@ -82,7 +82,7 @@ public actor PreviewScheduler {
             for await event in catalog {
                 switch event {
                 case .removed(let id): await self?.invalidate(instanceID: id)
-                case .published(let value): await self?.invalidate(instanceID: value.instanceID)
+                case .published(let value): await self?.cancelDemands(instanceID: value.instanceID)
                 }
             }
         })
@@ -100,9 +100,9 @@ public actor PreviewScheduler {
         }
     }
 
-    private func received(_ name: Notification.Name) {
+    private func received(_ name: Notification.Name) async {
         if name == .playlistGuideSettingsDidChange || name == .playlistInstancesDidChange {
-            invalidate()
+            await invalidate()
         } else if name.rawValue.contains("Background") || name.rawValue.contains("ResignActive") {
             setForeground(false)
         } else if name.rawValue.contains("BecomeActive") {
@@ -166,10 +166,15 @@ public actor PreviewScheduler {
         reschedule()
     }
 
-    public func invalidate(instanceID: UUID? = nil) {
-        demands = demands.filter { instanceID != nil && $0.value.lease.identity.key.instanceID != instanceID }
+    public func invalidate(instanceID: UUID? = nil) async {
         if let instanceID { backoffs = backoffs.filter { $0.key.key.instanceID != instanceID } }
+        await cancelDemands(instanceID: instanceID)
+    }
+
+    private func cancelDemands(instanceID: UUID?) async {
+        demands = demands.filter { instanceID != nil && $0.value.lease.identity.key.instanceID != instanceID }
         reschedule()
+        await store.cancelCaptures(instanceID: instanceID)
     }
 
     private func allowed(_ key: ChannelKey) -> Bool {

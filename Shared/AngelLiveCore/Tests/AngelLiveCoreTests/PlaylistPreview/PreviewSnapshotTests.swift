@@ -51,11 +51,43 @@ struct PreviewSnapshotTests {
         let interval = DateInterval(start: now - 20, end: now + 20)
         let current = try #require(await store.snapshot(for: id, kind: .watchSnapshot, programme: interval, at: now))
         #expect(current.metadata.expiresAt == interval.end)
+        let reopened = PreviewSnapshotStore(directory: dir, privacy: f.privacy)
+        #expect(try await reopened.snapshot(for: id, kind: .watchSnapshot, at: now)?.metadata.expiresAt == interval.end)
         #expect(try await store.snapshot(for: id, kind: .watchSnapshot, programme: interval, at: interval.end) == nil)
         #expect(try await store.capture(id, kind: .watchSnapshot, generation: 0, capturedAt: now - 40) { image })
         #expect(try await store.snapshot(for: id, kind: .watchSnapshot, programme: interval, at: now) == nil)
         #expect(try await store.capture(id, kind: .watchSnapshot, generation: 0, capturedAt: now) { image })
         #expect(try await store.snapshot(for: id, kind: .watchSnapshot, at: now + 600) == nil)
+    }
+
+    @Test func separatesReferencesAndInvalidatesPendingCaptures() async throws {
+        let dir = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = f.identity()
+        let b = f.identity(instance: UUID())
+        let store = PreviewSnapshotStore(directory: dir, privacy: f.privacy)
+        let image = try f.image()
+        let time = Date.now - 30
+        for id in [a, b] {
+            #expect(try await store.capture(id, kind: .watchSnapshot, generation: 0, capturedAt: time) { image })
+        }
+        let first = try #require(await store.cachedSnapshot(for: a))
+        let second = try #require(await store.cachedSnapshot(for: b))
+        #expect(first.reference != second.reference)
+        let scheduler = PreviewScheduler(store: store)
+        let gate = AsyncTestGate()
+        let task = Task { try await store.capture(a, kind: .watchSnapshot, generation: 0) {
+            await gate.wait()
+            return image
+        } }
+        await gate.waitUntilEntered()
+        await scheduler.invalidate(instanceID: a.key.instanceID)
+        await gate.release()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(try await store.cachedSnapshot(for: a) == first)
+        try await store.remove(scope: a.key.scope, instanceID: a.key.instanceID)
+        #expect(try await store.cachedSnapshot(for: a) == nil)
+        #expect(try await store.cachedSnapshot(for: b)?.reference == second.reference)
     }
 
     @Test func lazyCleanupAndLeastRecentlyUsed() throws {

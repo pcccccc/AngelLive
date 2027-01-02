@@ -68,7 +68,7 @@ public struct PreviewSnapshot: Sendable {
         public var lastAccessedAt: Date
         public let pixelWidth: Int
         public let pixelHeight: Int
-        let programme: DateInterval?
+        var programme: DateInterval?
     }
     public let metadata: Metadata
     public let jpeg: Data
