@@ -8,6 +8,12 @@ public struct PlaylistPreviewInput: Sendable, CustomStringConvertible {
     public let streamHeaders: [String: String]
     public var description: String { "PlaylistPreviewInput" }
 
+    public static func validatePublicDestination(_ url: URL) async throws {
+        guard let url = PlaylistGuideCandidate.normalized(url.absoluteString),
+              let host = url.host(percentEncoded: false) else { throw GuideIssue.invalidAddress }
+        try await GuideDownload.validatePublicHost(host)
+    }
+
     public init?(identity: PreviewIdentity, url: URL, manifestHeaders: [String: String] = [:],
                  streamHeaders: [String: String] = [:]) {
         guard let url = PlaylistGuideCandidate.normalized(url.absoluteString) else { return nil }

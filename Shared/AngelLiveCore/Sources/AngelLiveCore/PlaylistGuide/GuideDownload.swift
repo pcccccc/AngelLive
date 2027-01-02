@@ -163,7 +163,7 @@ struct GuideDownload: GuideDownloading {
     }
 
     @concurrent
-    private static func validatePublicHost(_ host: String) async throws {
+    static func validatePublicHost(_ host: String) async throws {
         let name = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
         guard !name.hasSuffix(".local"), name.contains(".") || name.contains(":") else { throw GuideIssue.accessDenied }
         var addresses: UnsafeMutablePointer<addrinfo>?
