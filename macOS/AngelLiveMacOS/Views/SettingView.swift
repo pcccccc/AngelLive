@@ -10,7 +10,6 @@ import SwiftUI
 import AngelLiveCore
 import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
-import Kingfisher
 import SharedAssets
 
 struct SettingView: View {
@@ -41,9 +40,7 @@ struct SettingView: View {
     @State private var appearanceGridMeasurement = MacAppearanceGridMeasurement()
     @State private var platformAppearanceWidth: CGFloat = 0
     @State private var showSupportDiagnostics = false
-    @State private var cacheSizeText: String = "计算中..."
-    @State private var isClearingCache = false
-    @State private var showClearCacheConfirm = false
+    @State private var cache = PlaylistCacheSettings()
     @State private var supportDiagnosticsService = SupportDiagnosticsService.shared
     @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
 
@@ -96,8 +93,9 @@ struct SettingView: View {
                 danmuSettingRow
             }
 
-            Section("存储") {
-                clearCacheRow.disabled(isVodDemo)
+            if !isVodDemo {
+                PlaylistPreviewSettingsSection()
+                Section("存储与调试") { PlaylistCacheRow(cache: cache) }
             }
 
             Section("关于与支持") {
@@ -188,54 +186,9 @@ struct SettingView: View {
                 .macSettingsSheetPresentation()
                 .frame(minWidth: 600, idealWidth: 640, minHeight: 520, idealHeight: 560)
         }
-        .task {
-            guard !isVodDemo else { return }
-            await refreshCacheSize()
-        }
         .onChange(of: capabilities.supportsPluginAccounts) { _, supported in
             if !supported { showAccountManagement = false }
         }
-        .alert(
-            "确认清除所有缓存?",
-            isPresented: $showClearCacheConfirm
-        ) {
-            Button("取消", role: .cancel) {}
-            Button("清除", role: .destructive) {
-                Task { await clearAllCaches() }
-            }
-        } message: {
-            Text("将清理图片缓存、插件旧版本及网络临时文件,不影响收藏与登录状态。")
-        }
-    }
-
-    private var clearCacheRow: some View {
-        Button {
-            showClearCacheConfirm = true
-        } label: {
-            PanelNavigationRow(
-                title: "清除缓存",
-                subtitle: "清理图片缓存、插件旧版本及临时文件",
-                showsChevron: false
-            ) {
-                MacSettingsRowIcon(icon: .trash, palette: .coralRed)
-            } trailing: {
-                if isClearingCache {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("清理中...")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text(cacheSizeText)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(isClearingCache)
     }
 
     private var refreshStrategyRow: some View {
@@ -299,49 +252,6 @@ struct SettingView: View {
                              isOn: $generalSettingModel.vodAutoplayEnabled)
     }
 
-    private func refreshCacheSize() async {
-        let total = await CacheMaintenanceService.currentTotalSize(
-            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
-        )
-        await MainActor.run {
-            guard !isClearingCache else { return }
-            cacheSizeText = CacheMaintenanceService.formatBytes(total)
-        }
-    }
-
-    private func clearAllCaches() async {
-        await MainActor.run { isClearingCache = true }
-        let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(
-            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
-        )
-        await MainActor.run {
-            cacheSizeText = CacheMaintenanceService.formatBytes(total)
-            isClearingCache = false
-        }
-    }
-
-    private static let playlistCaches = CacheMaintenanceService.PlaylistCaches(
-        artwork: PlaylistArtworkProvider.shared.cacheBridge
-    )
-
-    private static let kingfisherBridge = CacheMaintenanceService.ImageCacheBridge(
-        measureBytes: {
-            await withCheckedContinuation { (cont: CheckedContinuation<Int64, Never>) in
-                ImageCache.default.calculateDiskStorageSize { result in
-                    cont.resume(returning: (try? result.get()).map(Int64.init) ?? 0)
-                }
-            }
-        },
-        clearDisk: {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                ImageCache.default.clearDiskCache { cont.resume() }
-            }
-        },
-        clearMemory: {
-            ImageCache.default.clearMemoryCache()
-        }
-    )
-
     private var accountManagementRow: some View {
         Button {
             showAccountManagement = true
@@ -374,7 +284,7 @@ struct SettingView: View {
     private var hasOtherSettingsPresentation: Bool {
         showAccountManagement || showSyncManagement || showTranslationSetting || showPlatformAppearance ||
         showOpenSourceList || showSponsorAcknowledgements || showDanmuSetting || showSupportDiagnostics ||
-        showClearCacheConfirm
+        cache.presenting
     }
 
     private var pluginManagementRow: some View {
