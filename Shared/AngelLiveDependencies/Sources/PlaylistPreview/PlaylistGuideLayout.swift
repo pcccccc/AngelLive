@@ -29,6 +29,17 @@ public struct PlaylistGuideLayout: Equatable, Sendable {
         id != previous && id != current && id != last
     }
 
+    /// 按原现播锚点附近的完整行定位，避免固定顶栏的下沿穿过首行文字。
+    /// 首档之前没有足够的节目时继续用原现播锚点和首部留白。
+    public func firstVisibleRow(in programmes: [PlaylistProgramme], viewportHeight: CGFloat,
+                                rowHeight: CGFloat = 52) -> Date? {
+        guard let current, viewportHeight.isFinite, viewportHeight > 0, rowHeight > 0,
+              programmes.indices.contains(precedingCount), programmes[precedingCount].id == current else { return nil }
+        let rows = (max(0, viewportHeight - rowHeight) * Self.anchorY / rowHeight).rounded()
+        guard rows <= CGFloat(precedingCount) else { return nil }
+        return programmes[precedingCount - Int(rows)].id
+    }
+
     /// 用普通行最小高度估算可滚动范围。首档或末档是现播时也为锚点留出空间。
     public func topInset(viewportHeight: CGFloat, drawer: Bool, rowHeight: CGFloat = 52) -> CGFloat {
         let minimum: CGFloat = drawer ? 12 : 2

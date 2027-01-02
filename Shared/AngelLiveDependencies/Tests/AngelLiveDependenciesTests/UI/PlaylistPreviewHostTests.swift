@@ -37,6 +37,48 @@ struct PlaylistPreviewHostTests {
     }
 
     #if DEBUG
+    @Test func datesFollowChannelBindingEvenOnDaysWithoutProgrammes() {
+        let data = PlaylistGuideDemoFixtures()
+        #expect(!data.timeline(empty: true).showsDates)
+        #expect(data.bindingTimeline(scene: "timeline-rebind").showsDates)
+        #expect(data.bindingTimeline(scene: "binding-picker").showsDates)
+        let muted = data.bindingTimeline(scene: "unbound-empty")
+        #expect(!muted.showsDates)
+        muted.picker.choose(.automatic)
+        #expect(muted.showsDates)
+        let missing = data.bindingTimeline(scene: "unmatched-empty")
+        #expect(!missing.showsDates)
+        missing.picker.choose(missing.picker.samples[0].choice)
+        #expect(missing.showsDates)
+        let bound = PlaylistTimelineModel(snapshot: .init(phase: .ready, programmes: [], now: data.now))
+        #expect(bound.phase == .empty && bound.showsDates)
+        let live = PlaylistTimelineModel(channel: .init(instanceID: UUID(), roomID: "room"))
+        #expect(!live.showsDates)
+        live.picker.chosen = .init(source: "source-a", xml: "channel-1")
+        #expect(live.showsDates)
+        live.picker.chosen = nil
+        #expect(!live.showsDates)
+    }
+
+    @Test func portraitScheduleStartsOnWholeRowBelowFixedHeader() throws {
+        let data = PlaylistGuideDemoFixtures()
+        let timeline = data.bindingTimeline(scene: "timeline-rebind")
+        let rows = timeline.programmes
+        let layout = PlaylistGuideLayout(programmes: rows, day: 0, now: timeline.now)
+        let first = try #require(layout.firstVisibleRow(in: rows, viewportHeight: 504.3))
+        let live = try #require(layout.current)
+        #expect(first == live - 3 * 1800)
+        #expect(layout.firstVisibleRow(in: rows, viewportHeight: 100) == live)
+        #expect(layout.firstVisibleRow(in: rows, viewportHeight: 0) == nil)
+        #expect(layout.firstVisibleRow(in: [], viewportHeight: 504.3) == nil)
+        let short = Array(rows.suffix(from: 6))
+        let start = PlaylistGuideLayout(programmes: short, day: 0, now: timeline.now)
+        #expect(start.firstVisibleRow(in: short, viewportHeight: 504.3) == nil)
+        #expect(PosterGridMetrics.pageMargin(for: 413.9) == 16)
+        #expect(PosterGridMetrics.pageMargin(for: 414) == 20)
+        #expect(PosterGridMetrics.pageMargin(for: 440) == 20)
+    }
+
     @Test func fourLayersUseMemoryOnly() {
         let data = PlaylistGuideDemoFixtures(mixed: true)
         #expect(data.channels.map { $0.photo?.candidate.level ?? .logo } ==

@@ -2,10 +2,12 @@ import SwiftUI
 import SharedAssets
 import AngelLiveDependencies
 
-struct PlaylistTimeline: View {
+struct PlaylistTimeline<Header: View>: View {
     let model: PlaylistTimelineModel
     var drawer = false
+    let margin: CGFloat
     let configure: () -> Void
+    @ViewBuilder let header: () -> Header
     @State private var expanded: Date?
     @State private var visible = true
     @State private var measured: Measurement?
@@ -16,9 +18,6 @@ struct PlaylistTimeline: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.horizontalSizeClass) private var widthClass
-
-    private var margin: CGFloat { drawer || widthClass == .regular ? 20 : 16 }
     private var dark: Bool { scheme == .dark }
     private var layout: PlaylistGuideLayout {
         PlaylistGuideLayout(programmes: model.programmes, day: model.day, now: model.now)
@@ -34,12 +33,15 @@ struct PlaylistTimeline: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                if model.phase != .unconfigured {
-                    dates(proxy).padding(.horizontal, margin)
+                VStack(spacing: 0) {
+                    header()
+                    if model.showsDates { dates(proxy) }
                     if model.picker.warning != nil {
-                        ChannelBindingNotice(model.picker).padding(.horizontal, margin).padding(.top, 10)
+                        ChannelBindingNotice(model.picker).padding(.top, 10)
                     }
                 }
+                .padding(.horizontal, margin)
+                .fixedSize(horizontal: false, vertical: true)
                 switch model.phase {
                 case .loading:
                     PlaylistTimelineSkeleton().padding(.horizontal, margin)
@@ -47,19 +49,22 @@ struct PlaylistTimeline: View {
                     placeholder
                 case .ready:
                     GeometryReader { bounds in
-                        let scroll = rows(viewportSize: bounds.size, layout: layout)
-                        if drawer && !model.programmes.isEmpty {
-                            scroll.mask {
+                        rows(viewportSize: bounds.size, layout: layout)
+                            .contentMargins(.top, drawer ? 0 : 8, for: .scrollContent)
+                            .clipped()
+                            .mask {
                                 VStack(spacing: 0) {
                                     LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 12)
+                                        .frame(height: drawer ? 12 : 8)
                                     Color.black
-                                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 20)
+                                    if drawer {
+                                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                            .frame(height: 20)
+                                    }
                                 }
                             }
-                        } else { scroll }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .task(id: measured) {
                         guard let measured, let live = measured.current, live == layout.current,
                               measured.viewport.width > 0, measured.viewport.height > 0,
@@ -69,7 +74,7 @@ struct PlaylistTimeline: View {
                         await Task.yield()
                         guard !Task.isCancelled, self.measured == measured, live == layout.current else { return }
                         withAnimation(reduceMotion || !returning ? nil : .snappy(duration: 0.24)) {
-                            proxy.scrollTo(live, anchor: anchor)
+                            position(live, in: proxy, viewportHeight: measured.viewport.height)
                         }
                         positionedViewport = measured.viewport
                         returning = false
@@ -80,10 +85,19 @@ struct PlaylistTimeline: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .task(id: ObservationKey(day: model.day, active: phase == .active)) {
                 if phase == .active { await model.observe() }
             }
             .onDisappear { refreshTask?.cancel() }
+        }
+    }
+
+    private func position(_ live: Date, in proxy: ScrollViewProxy, viewportHeight: CGFloat) {
+        if !drawer, let first = layout.firstVisibleRow(in: model.programmes, viewportHeight: viewportHeight) {
+            proxy.scrollTo(first, anchor: .top)
+        } else {
+            proxy.scrollTo(live, anchor: anchor)
         }
     }
 
@@ -180,7 +194,7 @@ struct PlaylistTimeline: View {
                 Button {
                     if let live = layout.current {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
-                            proxy.scrollTo(live, anchor: anchor)
+                            position(live, in: proxy, viewportHeight: measured?.viewport.height ?? 0)
                         }
                     } else {
                         returning = true

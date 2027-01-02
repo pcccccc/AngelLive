@@ -16,23 +16,18 @@ struct PlaylistGuidePanel<Alternate: View>: View {
     let configure: () -> Void
     @ViewBuilder let alternate: () -> Alternate
     @State private var selection = 0
-    @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 24) {
-                segment(chat ? "聊天" : "节目单", index: 0)
-                segment(chat ? "节目单" : "频道信息", index: 1)
-                Spacer(minLength: 0)
-                if model.phase != .unconfigured { ChannelBindingControl(model.picker) }
-            }
-            .padding(.horizontal, widthClass == .regular ? 20 : 16)
-            .padding(.bottom, 4)
+        GeometryReader { bounds in
+            let margin = sidebar ? 20 : PosterGridMetrics.pageMargin(for: bounds.size.width)
             if selection == (chat ? 1 : 0) {
-                PlaylistTimeline(model: model, configure: configure)
+                PlaylistTimeline(model: model, margin: margin, configure: configure) { segments }
             } else {
-                alternate()
+                VStack(spacing: 0) {
+                    segments.padding(.horizontal, margin)
+                    alternate()
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -43,6 +38,16 @@ struct PlaylistGuidePanel<Alternate: View>: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
+    }
+
+    private var segments: some View {
+        HStack(spacing: 24) {
+            segment(chat ? "聊天" : "节目单", index: 0)
+            segment(chat ? "节目单" : "频道信息", index: 1)
+            Spacer(minLength: 0)
+            ChannelBindingControl(model.picker, configure: model.phase == .unconfigured ? configure : nil)
+        }
+        .padding(.bottom, 4)
     }
 
     private func segment(_ text: String, index: Int) -> some View {
@@ -84,7 +89,8 @@ struct PlaylistGuideDrawer: View {
                     HStack(spacing: 8) {
                         Text("节目单").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                         Spacer()
-                        if model.phase != .unconfigured { ChannelBindingControl(model.picker, drawer: true) }
+                        ChannelBindingControl(model.picker, drawer: true,
+                                              configure: model.phase == .unconfigured ? configure : nil)
                         Button(action: close) {
                             Image(systemName: "xmark").font(.system(size: 14, weight: .bold))
                                 .frame(width: 34, height: 34)
@@ -100,7 +106,7 @@ struct PlaylistGuideDrawer: View {
                     .foregroundStyle(.white)
                     .accessibilityElement(children: .contain)
                     .padding(.leading, 20).padding(.trailing, 15)
-                    PlaylistTimeline(model: model, drawer: true, configure: configure)
+                    PlaylistTimeline(model: model, drawer: true, margin: 20, configure: configure) { EmptyView() }
                 }
                 .playerDrawerSurface()
                 .frame(width: frame.width, height: frame.height)

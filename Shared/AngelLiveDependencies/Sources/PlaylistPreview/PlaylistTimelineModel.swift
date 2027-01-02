@@ -19,11 +19,22 @@ public final class PlaylistTimelineModel {
 
     public let picker: ChannelBindingPickerModel
     private var loadedPhase = Phase.loading
-    public var phase: Phase {
+    private var awaitingMatch: Bool {
         #if DEBUG
-        if startsUnmatched && picker.feedback == 0 { return .empty }
+        startsUnmatched && picker.feedback == 0
+        #else
+        false
         #endif
-        return picker.unbound ? .empty : loadedPhase
+    }
+    public var phase: Phase {
+        awaitingMatch || picker.unbound ? .empty : loadedPhase
+    }
+    /// 关联由来源与原始 XML 频道标识决定。某天没有排期时仍允许切换日期。
+    public var showsDates: Bool {
+        guard phase != .unconfigured, !picker.unbound, !awaitingMatch else { return false }
+        if let snapshot { return snapshot.phase == .ready }
+        guard let match = picker.chosen else { return false }
+        return !match.source.isEmpty && !match.xml.isEmpty
     }
     #if DEBUG
     var startsUnmatched = false

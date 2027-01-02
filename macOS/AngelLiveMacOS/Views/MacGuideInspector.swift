@@ -43,7 +43,7 @@ struct MacGuideInspector: View {
                 segment("节目单", value: false)
                 segment("频道信息", value: true)
                 Spacer(minLength: 0)
-                if model.phase != .unconfigured { ChannelBindingControl(model.picker) }
+                ChannelBindingControl(model.picker, configure: model.phase == .unconfigured ? configure : nil)
                 if model.phase != .unconfigured {
                     MacGuideIcon(symbol: "arrow.clockwise", label: "刷新节目源", busy: model.refreshing, action: refresh)
                         .disabled(model.refreshing)
@@ -86,7 +86,7 @@ struct MacGuideInspector: View {
     }
 
     @ViewBuilder private var timeline: some View {
-        if model.phase != .unconfigured { dates.padding(.horizontal, 16).padding(.bottom, 10) }
+        if model.showsDates { dates.padding(.horizontal, 16).padding(.bottom, 10) }
         if model.picker.warning != nil {
             ChannelBindingNotice(model.picker).padding(.horizontal, 16).padding(.bottom, 10)
         }

@@ -47,7 +47,7 @@ struct TVGuideDrawer: View {
             if let current = layout.current {
                 return .programme(current)
             }
-            return .day(model.day)
+            return model.showsDates ? .day(model.day) : .binding
         }
     }
 
@@ -62,9 +62,9 @@ struct TVGuideDrawer: View {
                     } else {
                         VStack(alignment: .leading, spacing: 20) {
                             header
-                            if model.phase != .unconfigured {
+                            if model.showsDates || model.picker.warning != nil {
                                 VStack(spacing: 10) {
-                                    dates
+                                    if model.showsDates { dates }
                                     if let warning = model.picker.warning { notice(warning) }
                                 }
                             }
@@ -94,7 +94,7 @@ struct TVGuideDrawer: View {
         .defaultFocus($focus, initialFocus)
         .onChange(of: model.phase) { _, phase in
             if phase == .empty || phase == .unconfigured { focus = .action }
-            if phase == .ready && !model.hasCurrent { focus = .day(model.day) }
+            if phase == .ready && !model.hasCurrent { focus = initialFocus }
         }
         .onChange(of: model.picker.presented) { _, presented in
             if !presented { focus = .binding }
@@ -113,7 +113,9 @@ struct TVGuideDrawer: View {
             if model.phase != .unconfigured {
                 icon(.refresh, "arrow.clockwise", "刷新节目源", action: refresh)
             }
-            if model.phase != .unconfigured { icon(.binding, "link", "频道绑定设置", action: model.picker.open) }
+            let setup = model.phase == .unconfigured
+            icon(.binding, "link", setup ? "配置节目单" : "频道绑定设置",
+                 action: setup ? configure : model.picker.open)
             icon(.close, "xmark", "关闭节目单", action: close)
         }
         .focusSection()
@@ -185,7 +187,9 @@ struct TVGuideDrawer: View {
             .accessibilityHint(item.brief.isEmpty ? "" : expanded == item.id ? "收起简介" : "展开简介")
             .accessibilityIdentifier(live ? "playlist.guide.live" : "playlist.guide.programme")
             .onMoveCommand { direction in
-                if direction == .up && model.programmes.first?.id == item.id { focus = .day(model.day) }
+                if direction == .up && model.programmes.first?.id == item.id {
+                    focus = model.showsDates ? .day(model.day) : .binding
+                }
             }
         }
         .id(model.day)

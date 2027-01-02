@@ -9,10 +9,12 @@ public struct ChannelBindingControl: View {
     @Environment(\.horizontalSizeClass) private var size
     #endif
     private let drawer: Bool
+    private let configure: (() -> Void)?
 
-    public init(_ model: ChannelBindingPickerModel, drawer: Bool = false) {
+    public init(_ model: ChannelBindingPickerModel, drawer: Bool = false, configure: (() -> Void)? = nil) {
         self.model = model
         self.drawer = drawer
+        self.configure = configure
     }
 
     public var body: some View {
@@ -21,7 +23,7 @@ public struct ChannelBindingControl: View {
         let gray = Color.guideRGB(dark ? 0x25262B : 0xF2F3F7)
         let blue = dark ? Color.guideRGB(0x388BFD).opacity(0.18) : .guideRGB(0xEBF3FF)
         let ink = Color.guideRGB(dark ? 0xAEAEB2 : 0x636366)
-        Button(action: model.open) {
+        Button(action: configure ?? model.open) {
             Group {
                 if drawer || (!manual && !model.unbound) {
                     Image(systemName: "link")
@@ -43,7 +45,7 @@ public struct ChannelBindingControl: View {
             .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("频道绑定设置")
+        .accessibilityLabel(configure == nil ? "频道绑定设置" : "配置节目单")
         .accessibilityValue(model.status)
         #if os(macOS)
         .popover(isPresented: $model.presented, arrowEdge: .leading) {
