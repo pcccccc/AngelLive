@@ -6,65 +6,18 @@ import Speech
 
 #if canImport(KSPlayer)
 import KSPlayer
-import Synchronization
 #endif
-
-public enum LiveSubtitleResourceStatus: Equatable, Sendable {
-    case unsupported
-    case unavailable
-    case needsDownload
-    case downloading
-    case ready
-}
-
-public enum LiveSubtitleUnavailableReason: Equatable, Sendable {
-    case playerBackend
-    case systemVersion
-    case simulator
-    case speechUnavailable
-    case sourceLanguage
-
-    public var shortDescription: String {
-        switch self {
-        case .playerBackend: "播放器不支持字幕"
-        case .systemVersion: "需要系统 26 或更高版本"
-        case .simulator: "模拟器不支持字幕识别"
-        case .speechUnavailable: "设备不支持字幕识别"
-        case .sourceLanguage: "不支持此语言"
-        }
-    }
-
-    public var message: String {
-        switch self {
-        case .playerBackend:
-            "当前播放器不支持字幕识别。"
-        case .systemVersion:
-            "字幕需要系统 26 或更高版本。"
-        case .simulator:
-            "模拟器不支持语音识别，请在真机上使用字幕。"
-        case .speechUnavailable:
-            "这台设备不支持语音识别，无法生成直播字幕。"
-        case .sourceLanguage:
-            "系统不支持识别这种语言。"
-        }
-    }
-}
-
-public struct LiveSubtitleAvailability: Equatable, Sendable {
-    public let status: LiveSubtitleResourceStatus
-    public let unavailableReason: LiveSubtitleUnavailableReason?
-
-    init(status: LiveSubtitleResourceStatus, unavailableReason: LiveSubtitleUnavailableReason? = nil) {
-        self.status = status
-        self.unavailableReason = unavailableReason
-    }
-}
 
 @MainActor
 @Observable
 public final class LiveSubtitleSession {
-    public private(set) var text = ""
-    public private(set) var segmentID: String?
+    public private(set) var cue: LiveSubtitleCue?
+    public var text: String { cue?.original ?? "" }
+    public var segmentID: String? { cue?.segmentID }
+    @ObservationIgnored private var timeline = LiveSubtitleTimeline()
+    @ObservationIgnored private var runID = UUID()
+    @ObservationIgnored private var needsRestart = false
+    @ObservationIgnored var onClear: (@MainActor () -> Void)?
     public private(set) var statusMessage: String?
 
     @ObservationIgnored private var generation: UInt = 0
@@ -74,7 +27,9 @@ public final class LiveSubtitleSession {
     @ObservationIgnored private let languageDetectionResources: LiveLanguageDetectionResources
     #if canImport(KSPlayer)
     @ObservationIgnored private weak var attachedLayer: KSPlayerLayer?
-    @ObservationIgnored private var recognizer: (any LiveAudioRecognizing)?
+    @ObservationIgnored private var endCapture: @MainActor () -> Void = {}
+    @ObservationIgnored private var validSequence: @MainActor () -> Bool = { true }
+    @ObservationIgnored private var compatibilityAction: (@MainActor () async -> Void)?
     #endif
     @ObservationIgnored private var lastResultInstant: ContinuousClock.Instant?
 
@@ -94,227 +49,90 @@ public final class LiveSubtitleSession {
         onUpdate: @escaping @MainActor @Sendable (LiveSubtitleUpdate) -> Void = { _ in }
     ) async {
         stop()
-        let currentGeneration = generation
+        let id = UUID()
+        runID = id
         updateHandler = onUpdate
-        currentSourceLanguage = sourceLanguage
-        publish(.preparing, message: "正在开启字幕…", generation: currentGeneration)
-
-        #if canImport(KSPlayer)
-        guard layer.player is KSMEPlayer else {
-            publish(.unavailable, message: LiveSubtitleUnavailableReason.playerBackend.message, generation: currentGeneration)
-            return
-        }
-        #else
-        statusMessage = "当前播放器不支持字幕识别。"
-        return
-        #endif
-
-        let task = Task { [weak self] in
-            guard let self else { return }
-            await self.performRun(
-                layer: layer,
-                sourceLanguage: sourceLanguage,
-                resourcePreparation: resourcePreparation,
-                generation: currentGeneration
-            )
-        }
-        runTask = task
-
-        await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-
-        if generation == currentGeneration {
+        attachedLayer = layer
+        let initialPlayer = layer.player
+        let initialOptions = layer.options
+        (initialOptions as? PlayerOptions)?.subtitleSession = self
+        var language = sourceLanguage
+        var preparation = resourcePreparation
+        repeat {
+            needsRestart = false
+            let currentGeneration = generation
+            currentSourceLanguage = language
+            publish(.preparing, message: "正在开启字幕…", generation: currentGeneration)
+            let task = Task { [weak self, language, preparation] in
+                guard let self else { return }
+                while layer.player.playbackState == .seeking || !layer.player.isReadyToPlay {
+                    guard layer.player === initialPlayer, layer.state != .error else { return }
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
+                guard !Task.isCancelled, generation == currentGeneration,
+                      layer.player === initialPlayer, layer.options === initialOptions else { return }
+                await performRun(layer: layer, sourceLanguage: language, resourcePreparation: preparation,
+                                 generation: currentGeneration)
+            }
+            runTask = task
+            await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            guard id == runID else { return }
             runTask = nil
-            detachRecognizer()
-        }
+            endCapture()
+            language = nil
+            preparation = nil
+        } while needsRestart && !Task.isCancelled && layer.player === initialPlayer && layer.options === initialOptions
+        if Task.isCancelled { stop() }
     }
 
-    /// Reinstalls the callback after KSPlayer rebuilds its subtitle list at ready-to-play.
-    public func attach(layer: KSPlayerLayer) {
-        #if canImport(KSPlayer)
-        guard let recognizer else {
-            attachedLayer = layer
-            return
-        }
-        guard layer.player is KSMEPlayer else {
-            generation &+= 1
-            runTask?.cancel()
-            runTask = nil
-            recognizer.finish()
-            detachRecognizer()
-            attachedLayer = layer
-            text = ""
-            segmentID = nil
-            lastResultInstant = nil
-            statusMessage = "当前播放器不支持字幕识别。"
-            updateHandler?(LiveSubtitleUpdate(
-                phase: .unavailable,
-                sourceLanguage: currentSourceLanguage,
-                message: statusMessage
-            ))
-            return
-        }
-
-        if let attachedLayer, attachedLayer !== layer {
-            remove(recognizer: recognizer, from: attachedLayer)
-        }
-        attachedLayer = layer
-        remove(recognizer: recognizer, from: layer)
-        recognizer.isSelected = true
-        // KSPlayer dispatches audio to the first selected recognizer.
-        layer.options.audioRecognizes.insert(recognizer, at: 0)
-        #else
-        attachedLayer = layer
-        statusMessage = "当前播放器不支持字幕识别。"
-        #endif
+    /// Called before a seek, engine fallback, item replacement or track change.
+    func invalidatePlayback() {
+        guard runTask != nil else { return }
+        generation &+= 1
+        needsRestart = true
+        validSequence = { true }
+        clearCue()
+        runTask?.cancel()
+        endCapture()
     }
 
+    func confirmCompatiblePlayer() async {
+        let action = compatibilityAction
+        compatibilityAction = nil
+        await action?()
+    }
     #endif
 
     public func stop() {
         generation &+= 1
+        runID = UUID()
+        needsRestart = false
+        clearCue()
         runTask?.cancel()
         runTask = nil
         #if canImport(KSPlayer)
-        recognizer?.finish()
-        detachRecognizer()
+        endCapture()
+        validSequence = { true }
+        if let options = attachedLayer?.options as? PlayerOptions, options.subtitleSession === self {
+            options.subtitleSession = nil
+        }
+        attachedLayer = nil
+        compatibilityAction = nil
         #endif
-        text = ""
-        segmentID = nil
         statusMessage = nil
-        lastResultInstant = nil
         currentSourceLanguage = nil
         updateHandler = nil
     }
 
-    public nonisolated static func resourceStatus(
-        sourceLanguage: String
-    ) async -> LiveSubtitleResourceStatus {
-        await availability(sourceLanguage: sourceLanguage).status
-    }
-
-    public nonisolated static func availability(
-        sourceLanguage: String
-    ) async -> LiveSubtitleAvailability {
-        #if !canImport(KSPlayer)
-        return .init(status: .unsupported, unavailableReason: .playerBackend)
-        #else
-        guard #available(iOS 26, macOS 26, tvOS 26, *) else {
-            return .init(status: .unsupported, unavailableReason: .systemVersion)
-        }
-        guard SpeechTranscriber.isAvailable else {
-            #if targetEnvironment(simulator)
-            return .init(status: .unsupported, unavailableReason: .simulator)
-            #else
-            return .init(status: .unsupported, unavailableReason: .speechUnavailable)
-            #endif
-        }
-        guard let locale = await supportedLocale(for: sourceLanguage) else {
-            return .init(status: .unsupported, unavailableReason: .sourceLanguage)
-        }
-
-        do {
-            let status = try await LiveSubtitleReservations.shared.withLease(locale: locale) { _ in
-                await reservedResourceStatus(locale: locale)
-            }
-            return .init(status: status, unavailableReason: status == .unsupported ? .sourceLanguage : nil)
-        } catch {
-            return .init(status: .unavailable)
-        }
-        #endif
-    }
-
-    public nonisolated static func supportedLanguages() async -> [Locale] {
-        guard #available(iOS 26, macOS 26, tvOS 26, *),
-              SpeechTranscriber.isAvailable else { return [] }
-        return await SpeechTranscriber.supportedLocales.sorted {
-            $0.identifier(.bcp47) < $1.identifier(.bcp47)
-        }
-    }
-
-    @available(iOS 26, macOS 26, tvOS 26, *)
-    private nonisolated static func reservedResourceStatus(
-        locale: Locale
-    ) async -> LiveSubtitleResourceStatus {
-        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        switch await AssetInventory.status(forModules: [transcriber]) {
-        case .unsupported:
-            return .unsupported
-        case .downloading:
-            return .downloading
-        case .supported:
-            return .needsDownload
-        case .installed:
-            let installedLocales = await SpeechTranscriber.installedLocales
-            return installedLocales.contains(locale) ? .ready : .needsDownload
-        @unknown default:
-            return .unsupported
-        }
-    }
-
-    public nonisolated static func downloadResources(
-        sourceLanguage: String,
-        progress: @MainActor @escaping @Sendable (Double) -> Void
-    ) async throws {
-        #if !canImport(KSPlayer)
-        throw LiveSubtitleError.unsupported
-        #else
-        guard #available(iOS 26, macOS 26, tvOS 26, *) else {
-            throw LiveSubtitleError.unsupported
-        }
-        guard SpeechTranscriber.isAvailable,
-              let locale = await supportedLocale(for: sourceLanguage)
-        else {
-            throw LiveSubtitleError.unsupported
-        }
-
-        try await LiveSubtitleReservations.shared.withLease(locale: locale) { lease in
-            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-            let status = await reservedResourceStatus(locale: locale)
-            guard status != .unsupported else {
-                throw LiveSubtitleError.unsupported
-            }
-            if status != .ready {
-                guard let request = try await AssetInventory.assetInstallationRequest(
-                    supporting: [transcriber]
-                ) else {
-                    throw LiveSubtitleError.downloadUnavailable
-                }
-
-                try await withThrowingTaskGroup(of: DownloadEvent.self) { group in
-                    group.addTask {
-                        try await request.downloadAndInstall()
-                        return .finished
-                    }
-                    group.addTask {
-                        while !Task.isCancelled {
-                            let fraction = min(max(request.progress.fractionCompleted, 0), 1)
-                            await progress(fraction)
-                            try await Task.sleep(for: .milliseconds(250))
-                        }
-                        return .progressObserverStopped
-                    }
-
-                    while let event = try await group.next() {
-                        if event == .finished {
-                            group.cancelAll()
-                            break
-                        }
-                    }
-                }
-            }
-
-            guard await reservedResourceStatus(locale: locale) == .ready else {
-                throw LiveSubtitleError.downloadDidNotInstall
-            }
-            try Task.checkCancellation()
-            LiveSubtitleReservations.shared.retain(lease)
-            progress(1)
-        }
-        #endif
+    private func clearCue() {
+        timeline.reset()
+        cue = nil
+        lastResultInstant = nil
+        onClear?()
     }
 
     #if canImport(KSPlayer)
@@ -338,19 +156,79 @@ public final class LiveSubtitleSession {
             return
         }
 
-        if sourceLanguage == nil {
-            guard await prepareLanguageDetection(
-                resourcePreparation: resourcePreparation,
-                generation: currentGeneration
-            ) else { return }
+        let tap = PlayerAudioTap(layer: layer)
+        endCapture = { [weak self] in
+            tap.stop()
+            self?.endCapture = {}
         }
-        guard !Task.isCancelled, generation == currentGeneration else { return }
+        tap.onInvalidate = { [weak self] failure in
+            guard let self else { return }
+            if let failure, failure != .external {
+                publish(.unavailable, message: failure.message, generation: self.generation)
+                invalidatePlayback()
+                needsRestart = false
+            } else {
+                invalidatePlayback()
+            }
+        }
+        do {
+            if layer.isPictureInPictureActive || layer.player.isExternalPlaybackActive {
+                publish(.unavailable, message: SubtitleCaptureFailure.external.message, generation: currentGeneration)
+                while layer.isPictureInPictureActive || layer.player.isExternalPlaybackActive {
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+            }
+            let route = try await tap.prepare()
+            if sourceLanguage == nil {
+                guard await prepareLanguageDetection(
+                    resourcePreparation: resourcePreparation,
+                    generation: currentGeneration
+                ) else { return }
+            }
+            try Task.checkCancellation()
+            guard generation == currentGeneration else { return }
+            try tap.start(route)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, generation == currentGeneration else { return }
+            let failure = error as? SubtitleCaptureFailure ?? .unavailable
+            if failure == .needsCompatibility {
+                compatibilityAction = tap.compatibilityAction()
+                publish(.compatiblePlayerRequired, message: failure.message, generation: currentGeneration)
+            } else {
+                publish(.unavailable, message: failure.message, generation: currentGeneration)
+            }
+            return
+        }
 
-        // Unknown language must not prevent capture. The single consumer below
-        // owns conversion; language detection only receives immutable snapshots.
-        let recognizer = LiveAudioRecognizer(languageCode: sourceLanguage)
-        self.recognizer = recognizer
-        attach(layer: layer)
+        var language = sourceLanguage
+        var preparation = resourcePreparation
+        while !Task.isCancelled && tap.isCurrent {
+            let sequence = tap.buffer.sequence
+            let epoch = generation
+            validSequence = { [buffer = tap.buffer] in buffer.sequence == sequence }
+            await recognize(buffer: tap.buffer, sequence: sequence, sourceLanguage: language,
+                            resourcePreparation: preparation, generation: epoch)
+            guard !Task.isCancelled, epoch == generation else { return }
+            validSequence = { true }
+            guard sequence != tap.buffer.sequence else { return }
+            generation &+= 1
+            clearCue()
+            language = nil
+            preparation = nil
+            currentSourceLanguage = nil
+        }
+    }
+
+    @available(iOS 26, macOS 26, tvOS 26, *)
+    private func recognize(
+        buffer frames: SubtitlePCMBuffer,
+        sequence: UInt64,
+        sourceLanguage: String?,
+        resourcePreparation: LiveSubtitleResourcePreparation?,
+        generation currentGeneration: UInt
+    ) async {
         let detector = LiveAudioLanguageDetector(resources: languageDetectionResources)
         let audio = LiveSubtitleAudioCoordinator(languageIsKnown: sourceLanguage != nil) { samples in
             try await detector.detect(samples: samples, sampleRate: 16_000)
@@ -361,7 +239,6 @@ public final class LiveSubtitleSession {
             channels: 1,
             interleaved: false
         ) else {
-            recognizer.finish()
             publish(.failed, message: "无法读取直播声音，请重试。", generation: currentGeneration)
             return
         }
@@ -374,7 +251,17 @@ public final class LiveSubtitleSession {
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask {
                         var converter = LiveAudioConverter(analyzerFormat: detectionFormat)
-                        for await chunk in recognizer.audioChunks {
+                        var previous: TimedPCM?
+                        while frames.sequence == sequence {
+                            guard let chunk = frames.take(in: sequence) else {
+                                try await Task.sleep(for: .milliseconds(10))
+                                continue
+                            }
+                            if let previous, chunk.breaksContinuity(after: previous) {
+                                frames.restart()
+                                return
+                            }
+                            previous = chunk
                             try Task.checkCancellation()
                             guard let buffer = try converter.convert(chunk),
                                   let channel = buffer.floatChannelData?[0] else { continue }
@@ -382,7 +269,7 @@ public final class LiveSubtitleSession {
                                 start: channel,
                                 count: Int(buffer.frameLength)
                             ))
-                            try await audio.append(samples)
+                            try await audio.append(samples, at: chunk.start)
                         }
                     }
                     group.addTask {
@@ -421,24 +308,22 @@ public final class LiveSubtitleSession {
                     }
                     group.addTask {
                         while !Task.isCancelled {
-                            try await Task.sleep(for: .seconds(1))
-                            await self.clearTextIfInactive(generation: currentGeneration)
+                            try await Task.sleep(for: .milliseconds(50))
+                            await self.advancePresentation(generation: currentGeneration)
                         }
                     }
                     do {
                         _ = try await group.next()
-                        recognizer.finish()
-                        await audio.finish()
                         group.cancelAll()
+                        if generation == currentGeneration, !validSequence() { clearCue() }
+                        await audio.finish()
                     } catch {
-                        recognizer.finish()
-                        await audio.finish()
                         group.cancelAll()
+                        await audio.finish()
                         throw error
                     }
                 }
             } onCancel: {
-                recognizer.finish()
                 Task { await audio.finish() }
             }
         } catch is CancellationError {
@@ -598,7 +483,7 @@ public final class LiveSubtitleSession {
         audio: LiveSubtitleAudioCoordinator,
         generation currentGeneration: UInt
     ) async {
-        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        let transcriber = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
         guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(
             compatibleWith: [transcriber]
         ) else {
@@ -625,9 +510,11 @@ public final class LiveSubtitleSession {
                     group.addTask {
                         for try await result in transcriber.results {
                             try Task.checkCancellation()
+                            guard let origin = await audio.mediaOrigin else { continue }
                             await self.setText(
                                 String(result.text.characters),
-                                segmentID: String(result.range.start.seconds),
+                                range: CMTimeRange(start: origin + result.range.start, duration: result.range.duration),
+                                isFinal: result.isFinal,
                                 generation: currentGeneration
                             )
                         }
@@ -667,9 +554,9 @@ public final class LiveSubtitleSession {
         progress: Double? = nil,
         generation expectedGeneration: UInt
     ) {
-        guard generation == expectedGeneration, !Task.isCancelled else { return }
+        guard generation == expectedGeneration, !Task.isCancelled, validSequence() else { return }
         switch phase {
-        case .unavailable, .failed, .manualSelectionRequired, .modelDownloadRequired, .speechResourcesRequired:
+        case .unavailable, .compatiblePlayerRequired, .failed, .manualSelectionRequired, .modelDownloadRequired, .speechResourcesRequired:
             statusMessage = message
         default:
             statusMessage = nil
@@ -682,290 +569,23 @@ public final class LiveSubtitleSession {
         ))
     }
 
-    private func setText(_ newText: String, segmentID newSegmentID: String, generation expectedGeneration: UInt) {
-        guard generation == expectedGeneration else { return }
-        segmentID = newSegmentID
-        text = newText
+    private func setText(_ newText: String, range: CMTimeRange, isFinal: Bool, generation expectedGeneration: UInt) {
+        guard generation == expectedGeneration, !Task.isCancelled, validSequence(), let player = attachedLayer?.player,
+              player.isPlaying, !player.isExternalPlaybackActive else { return }
+        timeline.submit(newText, start: range.start.seconds, end: range.end.seconds, isFinal: isFinal,
+                        epoch: timeline.epoch, playhead: player.currentPlaybackTime)
         lastResultInstant = .now
+        cue = timeline.cue
     }
 
-    private func clearTextIfInactive(generation expectedGeneration: UInt) {
-        guard generation == expectedGeneration else { return }
-        let isPaused = attachedLayer?.player.isPlaying == false
-        let hasTimedOut = lastResultInstant.map {
-            $0.duration(to: .now) >= .seconds(4.5)
-        } ?? true
-        if isPaused || hasTimedOut {
-            text = ""
-            segmentID = nil
+    private func advancePresentation(generation expectedGeneration: UInt) {
+        guard generation == expectedGeneration, let player = attachedLayer?.player else { return }
+        if !validSequence() || !player.isPlaying || lastResultInstant.map({ $0.duration(to: .now) >= .seconds(4.5) }) == true {
+            if lastResultInstant != nil { clearCue() }
+            return
         }
+        timeline.advance(to: player.currentPlaybackTime)
+        if cue != timeline.cue { cue = timeline.cue }
     }
-
-    private func detachRecognizer() {
-        #if canImport(KSPlayer)
-        if let recognizer, let attachedLayer {
-            remove(recognizer: recognizer, from: attachedLayer)
-        }
-        recognizer?.isSelected = false
-        recognizer = nil
-        #endif
-        attachedLayer = nil
-    }
-
-    #if canImport(KSPlayer)
-    private func remove(recognizer: any LiveAudioRecognizing, from layer: KSPlayerLayer) {
-        layer.options.audioRecognizes.removeAll { candidate in
-            candidate === recognizer
-        }
-    }
-
     #endif
-
-    #endif
-
-    @available(iOS 26, macOS 26, tvOS 26, *)
-    private nonisolated static func supportedLocale(for identifier: String) async -> Locale? {
-        guard SpeechTranscriber.isAvailable else { return nil }
-        return await SpeechTranscriber.supportedLocale(
-            equivalentTo: Locale(identifier: identifier)
-        )
-    }
-}
-
-#if canImport(KSPlayer)
-private protocol LiveAudioRecognizing: AudioRecognize {
-    var audioChunks: AsyncStream<LiveAudioChunk> { get }
-    func finish()
-}
-
-@available(iOS 18, macOS 15, tvOS 18, *)
-private final class LiveAudioRecognizer: LiveAudioRecognizing {
-    let subtitleID = "host.live-subtitle"
-    let name = "Live Subtitles"
-    let delay: TimeInterval = 0
-    let languageCode: String?
-    let isSrt = false
-    let audioChunks: AsyncStream<LiveAudioChunk>
-
-    // KSPlayer reads selection on its render callback while the UI actor binds and unbinds it.
-    // This is the only mutable value shared across those isolation domains.
-    private let selection = Mutex(false)
-    private let continuation: AsyncStream<LiveAudioChunk>.Continuation
-
-    var isSelected: Bool {
-        get { selection.withLock { $0 } }
-        set { selection.withLock { $0 = newValue } }
-    }
-
-    init(languageCode: String?) {
-        self.languageCode = languageCode
-        let pair = AsyncStream<LiveAudioChunk>.makeStream(
-            bufferingPolicy: .bufferingNewest(12)
-        )
-        audioChunks = pair.stream
-        continuation = pair.continuation
-    }
-
-    func append(frame: AudioFrame) {
-        guard isSelected, let chunk = LiveAudioChunk(frame: frame) else { return }
-        continuation.yield(chunk)
-    }
-
-    func finish() {
-        continuation.finish()
-    }
-
-    func search(with _: KSSubtitleQuery) -> [SubtitlePart] {
-        []
-    }
-}
-
-struct LiveAudioChunk: Sendable {
-    private enum SampleFormat: Sendable {
-        case float32
-        case int16
-        case int32
-
-        var commonFormat: AVAudioCommonFormat {
-            switch self {
-            case .float32: .pcmFormatFloat32
-            case .int16: .pcmFormatInt16
-            case .int32: .pcmFormatInt32
-            }
-        }
-    }
-
-    private let sampleFormat: SampleFormat
-    private let sampleRate: Double
-    private let channelCount: AVAudioChannelCount
-    private let isInterleaved: Bool
-    private let frameLength: AVAudioFrameCount
-    private let planes: [Data]
-
-    init?(monoSamples: [Float]) {
-        guard !monoSamples.isEmpty, monoSamples.count <= Int(UInt32.max) else { return nil }
-        sampleFormat = .float32
-        sampleRate = 16_000
-        channelCount = 1
-        isInterleaved = false
-        frameLength = AVAudioFrameCount(monoSamples.count)
-        planes = [monoSamples.withUnsafeBytes { Data($0) }]
-    }
-
-    init?(frame: AudioFrame) {
-        guard frame.numberOfSamples > 0,
-              frame.audioFormat.sampleRate > 0,
-              frame.audioFormat.channelCount > 0,
-              frame.dataSize > 0
-        else {
-            return nil
-        }
-        switch frame.audioFormat.commonFormat {
-        case .pcmFormatFloat32:
-            sampleFormat = .float32
-        case .pcmFormatInt16:
-            sampleFormat = .int16
-        case .pcmFormatInt32:
-            sampleFormat = .int32
-        default:
-            return nil
-        }
-
-        sampleRate = frame.audioFormat.sampleRate
-        channelCount = frame.audioFormat.channelCount
-        isInterleaved = frame.audioFormat.isInterleaved
-        frameLength = AVAudioFrameCount(frame.numberOfSamples)
-        let expectedPlaneCount = isInterleaved ? 1 : Int(channelCount)
-        let bytesPerSample: Int
-        switch sampleFormat {
-        case .float32, .int32:
-            bytesPerSample = 4
-        case .int16:
-            bytesPerSample = 2
-        }
-        let samplesPerPlane = Int(frameLength) * (isInterleaved ? Int(channelCount) : 1)
-        let byteCount = samplesPerPlane * bytesPerSample
-        guard frame.data.count == expectedPlaneCount,
-              Int(frame.dataSize) >= byteCount
-        else {
-            return nil
-        }
-        planes = frame.data.compactMap { pointer in
-            pointer.map { Data(bytes: $0, count: byteCount) }
-        }
-        guard planes.count == expectedPlaneCount else { return nil }
-    }
-
-    func makePCMBuffer() -> AVAudioPCMBuffer? {
-        guard let format = AVAudioFormat(
-            commonFormat: sampleFormat.commonFormat,
-            sampleRate: sampleRate,
-            channels: channelCount,
-            interleaved: isInterleaved
-        ), let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameLength) else {
-            return nil
-        }
-        buffer.frameLength = frameLength
-
-        let audioBuffers = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-        guard audioBuffers.count == planes.count else { return nil }
-        for index in audioBuffers.indices {
-            guard let destination = audioBuffers[index].mData,
-                  Int(audioBuffers[index].mDataByteSize) >= planes[index].count
-            else {
-                return nil
-            }
-            let byteCount = planes[index].count
-            planes[index].withUnsafeBytes { source in
-                guard let sourceAddress = source.baseAddress else { return }
-                destination.copyMemory(from: sourceAddress, byteCount: byteCount)
-            }
-            audioBuffers[index].mDataByteSize = UInt32(byteCount)
-        }
-        return buffer
-    }
-}
-
-@available(iOS 26, macOS 26, tvOS 26, *)
-struct LiveAudioConverter {
-    private let analyzerFormat: AVAudioFormat
-    private var sourceFormat: AVAudioFormat?
-    private var converter: AVAudioConverter?
-
-    init(analyzerFormat: AVAudioFormat) {
-        self.analyzerFormat = analyzerFormat
-    }
-
-    mutating func convert(_ chunk: LiveAudioChunk) throws -> AVAudioPCMBuffer? {
-        guard let sourceBuffer = chunk.makePCMBuffer() else {
-            throw LiveSubtitleError.invalidAudioFrame
-        }
-        if sourceBuffer.format == analyzerFormat {
-            return sourceBuffer
-        }
-        if sourceFormat != sourceBuffer.format {
-            sourceFormat = sourceBuffer.format
-            converter = AVAudioConverter(from: sourceBuffer.format, to: analyzerFormat)
-        }
-        guard let converter else {
-            throw LiveSubtitleError.audioConversionUnavailable
-        }
-
-        let rateRatio = analyzerFormat.sampleRate / sourceBuffer.format.sampleRate
-        let capacity = AVAudioFrameCount(ceil(Double(sourceBuffer.frameLength) * rateRatio)) + 32
-        guard let outputBuffer = AVAudioPCMBuffer(
-            pcmFormat: analyzerFormat,
-            frameCapacity: max(capacity, 1)
-        ) else {
-            throw LiveSubtitleError.audioConversionUnavailable
-        }
-
-        var suppliedInput = false
-        var conversionError: NSError?
-        let status = converter.convert(to: outputBuffer, error: &conversionError) { _, inputStatus in
-            if suppliedInput {
-                inputStatus.pointee = .noDataNow
-                return nil
-            }
-            suppliedInput = true
-            inputStatus.pointee = .haveData
-            return sourceBuffer
-        }
-        if status == .error || conversionError != nil {
-            throw LiveSubtitleError.audioConversionFailed
-        }
-        return outputBuffer.frameLength > 0 ? outputBuffer : nil
-    }
-}
-#endif
-
-private enum DownloadEvent: Sendable {
-    case finished
-    case progressObserverStopped
-}
-
-private enum LiveSubtitleError: LocalizedError {
-    case unsupported
-    case downloadUnavailable
-    case downloadDidNotInstall
-    case invalidAudioFrame
-    case audioConversionUnavailable
-    case audioConversionFailed
-
-    var errorDescription: String? {
-        switch self {
-        case .unsupported:
-            "这台设备不支持识别这种语言。"
-        case .downloadUnavailable:
-            "系统语音包下载失败，请重试。"
-        case .downloadDidNotInstall:
-            "系统语音包还没下载完成，请稍后重试。"
-        case .invalidAudioFrame:
-            "无法读取直播声音，请重试。"
-        case .audioConversionUnavailable:
-            "无法读取直播声音，请重试。"
-        case .audioConversionFailed:
-            "无法读取直播声音，请重试。"
-        }
-    }
 }

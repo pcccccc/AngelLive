@@ -28,7 +28,7 @@ private struct LiveSubtitleOverlayModifier: ViewModifier {
 
     private var taskIdentity: String {
         let playerIdentity = coordinator.playerLayer.map {
-            "\(ObjectIdentifier($0))|\(ObjectIdentifier($0.player))"
+            "\(ObjectIdentifier($0))|\(ObjectIdentifier($0.player))|\(ObjectIdentifier($0.options))"
         } ?? "no-player"
         return "\(playback.activationID)|\(playbackIdentity)|\(playerIdentity)|\(isPlayerReady)|\(scenePhase)"
     }
@@ -86,8 +86,8 @@ private struct LiveSubtitleOverlayModifier: ViewModifier {
                 translationFailureStatusMessage = nil
                 guard playback.isEnabled, scenePhase == .active else { return }
                 let activationID = playback.activationID
-                let sourceLanguage = playback.sourceLanguage
-                let resourcePreparation = playback.resourcePreparation
+                let sourceLanguage = playback.phase == .preparing ? playback.sourceLanguage : nil
+                let resourcePreparation = playback.phase == .preparing ? playback.resourcePreparation : nil
 
                 showKnownTranslationFailureIfNeeded()
                 guard
@@ -99,6 +99,7 @@ private struct LiveSubtitleOverlayModifier: ViewModifier {
                     showTransientStatus(Self.preparingStatusMessage)
                 }
                 let activeSession = LiveSubtitleSession()
+                activeSession.onClear = { [translation] in translation.reset() }
                 let activeIdentity = taskIdentity
                 sessionIdentity = activeIdentity
                 session = activeSession
@@ -124,25 +125,26 @@ private struct LiveSubtitleOverlayModifier: ViewModifier {
                     showTransientStatus(message)
                 }
             }
-            .onChange(of: coordinator.state) { _, _ in
-                guard sessionIdentity == taskIdentity else { return }
-                if let layer = coordinator.playerLayer, layer.player.isReadyToPlay {
-                    session?.attach(layer: layer)
-                }
+            .task(id: playback.compatibilityRequest) {
+                guard sessionIdentity == taskIdentity, scenePhase == .active, playback.isEnabled,
+                      playback.phase == .compatiblePlayerRequired,
+                      playback.compatibilityRequest == playback.activationID else { return }
+                let request = playback.compatibilityRequest
+                await session?.confirmCompatiblePlayer()
+                if playback.compatibilityRequest == request { _ = playback.consumeCompatibilityRequest() }
             }
             .onChange(of: session?.statusMessage) { _, message in
                 guard sessionIdentity == taskIdentity else { return }
                 showTransientStatus(message)
             }
-            .onChange(of: session?.text) { _, text in
+            .onChange(of: session?.cue) { _, cue in
                 synchronizeTranslationWithCurrentSpeech()
-                guard sessionIdentity == taskIdentity else { return }
-                if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    clearPreparationHint()
-                }
+                if sessionIdentity == taskIdentity, cue != nil { clearPreparationHint() }
             }
-            .onChange(of: session?.segmentID) { _, _ in
-                synchronizeTranslationWithCurrentSpeech()
+            .onChange(of: taskIdentity) { _, next in
+                guard sessionIdentity != next else { return }
+                session?.stop()
+                translation.reset()
             }
             .onChange(of: playback.sourceLanguage) { _, _ in
                 guard sessionIdentity == taskIdentity else { return }
@@ -183,13 +185,24 @@ private struct LiveSubtitleOverlayModifier: ViewModifier {
 
     @ViewBuilder
     private var subtitleBubble: some View {
-        if let text = subtitleText {
-            Text(text)
-                .font(.body.weight(.medium))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+        if playback.isEnabled, scenePhase == .active, sessionIdentity == taskIdentity,
+           let cue = session?.cue {
+            let lines = translation.lines(for: cue, bilingual: LiveSubtitleSettings.shared.bilingualDisplayEnabled)
+            VStack(spacing: 2) {
+                if lines.count == 2 {
+                    Text(verbatim: cue.original)
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                }
+                Text(verbatim: lines.last ?? cue.original)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(lines.count == 2 ? 1 : 2)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -197,31 +210,16 @@ private struct LiveSubtitleOverlayModifier: ViewModifier {
         }
     }
 
-    private var subtitleText: String? {
-        guard playback.isEnabled, sessionIdentity == taskIdentity else { return nil }
-        let translatedText = translation.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !translatedText.isEmpty { return translatedText }
-
-        let originalText = session?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return originalText.isEmpty ? nil : originalText
-    }
-
     private func synchronizeTranslationWithCurrentSpeech() {
-        guard
-            sessionIdentity == taskIdentity,
-            let sourceLanguage = playback.sourceLanguage,
-            let session,
-            let segmentID = session.segmentID,
-            !session.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
+        guard playback.isEnabled, scenePhase == .active, sessionIdentity == taskIdentity,
+              let sourceLanguage = playback.sourceLanguage, let cue = session?.cue else {
             translation.reset()
             return
         }
 
         translation.enqueue(
-            session.text,
-            sourceLanguage: sourceLanguage,
-            segmentID: segmentID
+            cue.original, sourceLanguage: sourceLanguage, segmentID: cue.segmentID,
+            isFinal: cue.isFinal, cueRevision: cue.revision
         )
     }
 

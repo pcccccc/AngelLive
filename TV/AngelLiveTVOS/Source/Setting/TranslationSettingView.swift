@@ -10,6 +10,7 @@ import SharedAssets
 private protocol TVRoomTranslationSettings: AnyObject {
     var isEnabled: Bool { get set }
     var isDanmakuEnabled: Bool { get set }
+    var allowsSubtitleTextUpload: Bool { get set }
     var engine: RoomTranslationEngine { get set }
     var targetLanguage: String { get set }
     var cloudBaseURL: String { get }
@@ -86,6 +87,7 @@ struct TranslationSettingView: View {
     private enum Field: Hashable {
         case enabled
         case danmakuEnabled
+        case bilingual, subtitleConsent
         case targetLanguage
         case baseURL
         case model
@@ -181,6 +183,16 @@ struct TranslationSettingView: View {
             ))
             .focused($focusedField, equals: .danmakuEnabled)
 
+            @Bindable var display = LiveSubtitleSettings.shared
+            translationToggle("双语字幕", isOn: $display.bilingualDisplayEnabled)
+                .focused($focusedField, equals: .bilingual)
+            translationToggle("允许向自配服务发送字幕文字", isOn: Binding(
+                get: { settings.allowsSubtitleTextUpload },
+                set: { settings.allowsSubtitleTextUpload = $0 }
+            ))
+            .disabled(!settings.hasAPIKey)
+            .focused($focusedField, equals: .subtitleConsent)
+
             HStack {
                 Text("翻译成")
                 Spacer()
@@ -199,7 +211,7 @@ struct TranslationSettingView: View {
             }
             .frame(minHeight: TVLayout.defaultControlHeight)
 
-            explanation("自动识别标题和弹幕的语言。翻译不成功时显示原文。")
+            explanation("字幕默认在设备上识别并显示原文。授权后仅发送完整字幕文字，服务可能收费。音频不上传。")
         }
         .focusSection()
     }
@@ -458,6 +470,7 @@ struct TranslationSettingView: View {
 final class TVUIAuditTranslationFixture: TVRoomTranslationSettings, TVRoomTranslationService {
     var isEnabled = true
     var isDanmakuEnabled = false
+    var allowsSubtitleTextUpload = false
     var engine: RoomTranslationEngine = .llm
     var targetLanguage = "zh-Hans"
     private(set) var cloudBaseURL = "https://api.example.invalid/v1"

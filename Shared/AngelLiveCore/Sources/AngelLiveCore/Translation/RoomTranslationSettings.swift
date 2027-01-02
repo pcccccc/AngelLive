@@ -92,6 +92,7 @@ public final class RoomTranslationSettings {
     private enum Keys {
         static let enabled = "roomTranslation.enabled"
         static let danmakuEnabled = "roomTranslation.danmakuEnabled"
+        static let subtitleConsent = "roomTranslation.subtitleConsent"
         static let engine = "roomTranslation.engine"
         static let targetLanguage = "roomTranslation.targetLanguage"
         static let cloudBaseURL = "roomTranslation.cloudBaseURL"
@@ -115,6 +116,12 @@ public final class RoomTranslationSettings {
 
     public var engine: RoomTranslationEngine {
         didSet { persistChange(oldValue: oldValue.rawValue, newValue: engine.rawValue, key: Keys.engine) }
+    }
+
+    /// Consent is independent of the title and chat switches and is revoked
+    /// when the service changes or its credential is deleted.
+    public var allowsSubtitleTextUpload: Bool {
+        didSet { persistChange(oldValue: oldValue, newValue: allowsSubtitleTextUpload, key: Keys.subtitleConsent) }
     }
 
     public var targetLanguage: String {
@@ -175,6 +182,7 @@ public final class RoomTranslationSettings {
         self.secretStorage = secretStorage
         isEnabled = defaults.object(forKey: Keys.enabled) as? Bool ?? false
         isDanmakuEnabled = defaults.object(forKey: Keys.danmakuEnabled) as? Bool ?? false
+        allowsSubtitleTextUpload = defaults.bool(forKey: Keys.subtitleConsent)
 #if os(tvOS)
         let defaultEngine = RoomTranslationEngine.llm
 #else
@@ -256,6 +264,9 @@ public final class RoomTranslationSettings {
     }
 
     private func publish(_ configuration: RoomTranslationCloudConfiguration) {
+        if cloudBaseURL != configuration.baseURL.absoluteString || cloudModel != configuration.model {
+            allowsSubtitleTextUpload = false
+        }
         secretWarmup?.cancel()
         secretWarmup = nil
         cachedConfiguration = configuration
@@ -301,6 +312,7 @@ public final class RoomTranslationSettings {
     }
 
     private func publishDeletion() {
+        allowsSubtitleTextUpload = false
         secretWarmup?.cancel()
         secretWarmup = nil
         cachedConfiguration = nil

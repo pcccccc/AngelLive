@@ -82,6 +82,11 @@ public enum KSPlayerSessionConfigurator {
         #if canImport(KSPlayer)
         options.playerTypes = playerTypes
         options.isLive = effectiveIsLive
+        if let host = options as? PlayerOptions {
+            host.subtitleIsHLS = plan.isHLS
+            host.subtitleIsProtected = quality.decryption != nil
+            host.subtitleIsLive = plan.isLive
+        }
         #endif
 
         return KSPlayerAppliedSessionConfiguration(

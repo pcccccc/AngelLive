@@ -25,6 +25,9 @@ actor LiveSubtitleAudioCoordinator {
     private var nextDetectionSample = 4 * 16_000
     private var detectionWindowSamples = 4 * 16_000
     private var totalSamples = 0
+    private var windowStart: CMTime?
+    private var deliveredFrames: Int64 = 0
+    private(set) var mediaOrigin: CMTime?
     private var isFinished = false
     private var languageIsKnown: Bool
     private var speechConverter: LiveAudioConverter?
@@ -38,8 +41,11 @@ actor LiveSubtitleAudioCoordinator {
         eventContinuation = pair.continuation
     }
 
-    func append(_ samples: [Float]) throws {
+    func append(_ samples: [Float], at start: CMTime = .zero) throws {
         guard !isFinished, !samples.isEmpty else { return }
+        let evicted = max(0, window.count + samples.count - window.capacity)
+        let anchor = window.count == 0 ? start : (windowStart ?? start)
+        windowStart = anchor + CMTime(value: Int64(evicted), timescale: 16_000)
         window.append(samples)
         if speechConverter != nil {
             if let waiter = speechWaiter {
@@ -97,10 +103,18 @@ actor LiveSubtitleAudioCoordinator {
     }
 
     private func takeSpeechInput() throws -> AnalyzerInput? {
-        guard let chunk = LiveAudioChunk(monoSamples: window.samples()) else { return nil }
+        guard let windowStart, let chunk = TimedPCM(monoSamples: window.samples()) else { return nil }
+        let origin = mediaOrigin ?? windowStart
+        mediaOrigin = origin
         let buffer = try speechConverter?.convert(chunk)
         window.removeAll()
-        return buffer.map { AnalyzerInput(buffer: $0) }
+        guard let buffer else { return nil }
+        // Keep small media gaps while avoiding overlap from sample-rate rounding.
+        let scale = CMTimeScale(buffer.format.sampleRate)
+        let relative = CMTimeConvertScale(windowStart - origin, timescale: scale, method: .default)
+        let start = CMTime(value: max(relative.value, deliveredFrames), timescale: scale)
+        deliveredFrames = start.value + Int64(buffer.frameLength)
+        return AnalyzerInput(buffer: buffer, bufferStartTime: start)
     }
 
     private func startDetectionIfReady() {

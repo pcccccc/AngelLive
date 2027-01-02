@@ -5,6 +5,50 @@ import Testing
 @Suite("Live subtitle preferences")
 struct LiveSubtitleSettingsTests {
     @Test @MainActor
+    func bilingualPreferenceIsLocalAndOffByDefault() throws {
+        let suite = "fixture.subtitle.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = LiveSubtitleSettings(defaults: defaults)
+        #expect(!settings.bilingualDisplayEnabled)
+        settings.bilingualDisplayEnabled = true
+        #expect(LiveSubtitleSettings(defaults: defaults).bilingualDisplayEnabled)
+        #expect(!LiveSubtitlePlaybackState().isEnabled)
+        settings.bilingualDisplayEnabled = false
+        #expect(!LiveSubtitleSettings(defaults: defaults).bilingualDisplayEnabled)
+    }
+
+    @Test(arguments: ["seek", "track", "item", "background"])
+    func invalidationDropsVisibleFutureAndLateSpeech(_ event: String) {
+        var timeline = LiveSubtitleTimeline()
+        let old = timeline.epoch
+        timeline.submit(event, start: 1, end: 2, isFinal: false, epoch: old, playhead: 1)
+        timeline.submit("future", start: 3, end: 4, isFinal: true, epoch: old, playhead: 1)
+        #expect(timeline.cue?.original == event)
+        timeline.reset()
+        timeline.submit("late", start: 2, end: 3, isFinal: true, epoch: old, playhead: 2)
+        timeline.advance(to: 3)
+        #expect(timeline.cue == nil)
+        #expect(old != timeline.epoch)
+    }
+
+    @Test @MainActor
+    func onlyCurrentUserRequestMayReopenCompatibilityPlayer() {
+        let state = LiveSubtitlePlaybackState()
+        #expect(state.startAutomatically(activationID: state.activationID))
+        let id = state.activationID
+        state.requestCompatiblePlayer(activationID: id)
+        #expect(!state.consumeCompatibilityRequest())
+        #expect(state.apply(.init(phase: .compatiblePlayerRequired), activationID: id))
+        state.requestCompatiblePlayer(activationID: id)
+        #expect(state.consumeCompatibilityRequest())
+        #expect(!state.consumeCompatibilityRequest())
+        state.stop()
+        state.requestCompatiblePlayer(activationID: id)
+        #expect(!state.consumeCompatibilityRequest())
+    }
+
+    @Test @MainActor
     func languagePreferenceSurvivesReopeningWithoutStartingAnyTranslation() throws {
         let suite = "fixture.subtitle.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

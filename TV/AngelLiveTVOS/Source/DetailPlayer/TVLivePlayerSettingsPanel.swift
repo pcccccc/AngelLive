@@ -168,6 +168,10 @@ struct TVLivePlayerSettingsPanel: View, TVSettingsPanelRows {
                         .padding(.horizontal, 20)
                 }
                 switch playback.phase {
+                case .compatiblePlayerRequired:
+                    row("确认中断并用兼容内核重开", item: .resource, opensPanel: false) {
+                        playback.requestCompatiblePlayer(activationID: activation)
+                    }
                 case .manualSelectionRequired:
                     row("选择主播语言", item: .language, action: onChooseLanguage)
                 case .modelDownloadRequired, .speechResourcesRequired:

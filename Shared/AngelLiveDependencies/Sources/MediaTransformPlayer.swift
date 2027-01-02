@@ -72,6 +72,7 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
     // Only copy references under this lock. Player calls and teardown run after unlocking.
     private let lifetime = OSAllocatedUnfairLock(initialState: Lifetime())
     @MainActor private var inner: KSMEPlayer?
+    @MainActor private(set) var subtitleReceiver: (any AudioRecognize)?
     @MainActor var danmakuVideoBackend: KSMEPlayer? { inner }
     private let container: UIView
     @MainActor private weak var hostDelegate: MediaPlayerDelegate?
@@ -234,6 +235,9 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
 
     @MainActor private func install(context: FormatContext, open: MediaTransformOpen) {
         inputFailure = MediaTransformContextFactory.failureReader(for: context)
+        if !(open.options is DualStreamVideoOptions) {
+            subtitleReceiver = open.options.prepareSubtitleReceiver()
+        }
         let player = KSMEPlayer(url: open.url, options: open.options, formatContext: context)
         inner = player
         // Resolve KSPlayer's lazy object once on main before starting the decoder.
@@ -278,6 +282,7 @@ public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPla
         inputFailure = nil
         reportedInputFailure = false
         let previous = inner
+        subtitleReceiver = nil
         inner = nil
         previous?.delegate = nil
         previous?.stop()

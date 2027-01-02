@@ -23,10 +23,11 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     private let writeManifest: ManifestWriter
     private let container = UIView(frame: .zero)
     private let renderClock: DualStreamRenderClock
-    private var primary: any MediaPlayerProtocol
+    private(set) var primary: any MediaPlayerProtocol
     var danmakuVideoBackend: any MediaPlayerProtocol { primary }
     private var primaryNeedsStop = true
-    private var audio: (any MediaPlayerProtocol)?
+    private(set) var audio: (any MediaPlayerProtocol)?
+    private(set) var subtitleReceiver: (any AudioRecognize)?
     private var options: PlayerOptions?
     private var inputError: DualStreamPlayerError?
     private var generation: UInt64 = 0
@@ -40,7 +41,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     private var isPreparing = false
     private var acceptingCallbacks = true
     private var isSeeking = false
-    private var requestedState: MediaPlaybackState = .idle
+    private(set) var requestedState: MediaPlaybackState = .idle
     private var hasFinished = false
     private var aligning = false
     private var aligned = false
@@ -59,27 +60,19 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     private var manifest: SeparateAudioManifest?
     private(set) var manifestTask: Task<Void, Never>?
     var usesCombinedInput: Bool { manifest != nil }
-    private var awaitingManifest: Bool { usesCombinedInput && (!isPreparing || manifestTask != nil) }
+    var awaitingManifest: Bool { usesCombinedInput && (!isPreparing || manifestTask != nil) }
     private var combinedReady = false
     private static let logger = Logger(subsystem: "AngelLiveDependencies", category: "DualStream")
     public weak var delegate: MediaPlayerDelegate?
     var onAudioTracksChanged: (@MainActor () -> Void)?
-    private lazy var coordinator = AVDelegatingPlaybackCoordinator(playbackControlDelegate: self)
+    private(set) lazy var coordinator = AVDelegatingPlaybackCoordinator(playbackControlDelegate: self)
 
     // Internal, read-only observations for deterministic regression tests and local probes.
-    var audioCurrentPlaybackTime: TimeInterval? { audio?.currentPlaybackTime }
-    var audioPlaybackState: MediaPlaybackState? { audio?.playbackState }
-    var audioLoadState: MediaLoadState? { audio?.loadState }
     var audioIsAligned: Bool { aligned }
     private(set) var audioAlignmentCount = 0
     private(set) var audioFailureCount = 0
     enum AudioStopReason: String { case ended, inputFailure, seekFailure, unseekable }
     private(set) var audioStopReason: AudioStopReason?
-    var audioDrift: TimeInterval? {
-        guard let audio else { return nil }
-        let drift = audio.currentPlaybackTime - primary.currentPlaybackTime
-        return drift.isFinite ? drift : nil
-    }
 
     public required convenience init(url: URL, options: KSOptions, formatContext: FormatContext?) {
         self.init(url: url, options: options, primaryFactory: { url, options in
@@ -108,29 +101,12 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         rate = options.startPlayRate
         videoURL = url
         let combined = Self.combinedInput(videoURL: url, options: snapshot)
+        subtitleReceiver = combined?.options.prepareSubtitleReceiver()
         manifest = combined?.manifest
         primary = combined.map { primaryFactory($0.manifest.fileURL, $0.options) } ?? primaryFactory(url, snapshot ?? options)
         super.init()
         if snapshot?.dualStreamAudio == nil { inputError = .missingAudioOptions }
         installPrimary()
-    }
-
-    /// The pinned KSMEPlayer stores its URL at init and opens it only in prepareToPlay.
-    /// Reserve the path now so the host gets the same view and backend immediately.
-    private static func combinedInput(videoURL: URL, options: PlayerOptions?)
-        -> (manifest: SeparateAudioManifest, options: PlayerOptions)? {
-        guard let options, let audio = options.dualStreamAudio, audio.sharesVideoRequest,
-              options.mediaTransform == nil, videoURL.scheme?.hasPrefix("http") == true else {
-            return nil
-        }
-        let combined = options.mediaTransformSessionSnapshot()
-        // A single demuxer owns both tracks; the external render clock is not needed.
-        combined.dualStreamClock = nil
-        combined.formatContextOptions["protocol_whitelist"] = SeparateAudioManifest.protocolWhitelist
-        combined.formatContextOptions[SeparateAudioManifest.decryptionKeyOption] =
-            combined.formatContextOptions["decryption_key"]
-        combined.formatContextOptions["decryption_key"] = nil
-        return (SeparateAudioManifest(videoURL: videoURL, audioURL: audio.url), combined)
     }
 
     private func prepareManifest(_ manifest: SeparateAudioManifest) {
@@ -180,6 +156,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     /// Opening the manifest failed before playback: rebuild this item with two players.
     private func fallBackToSeparateInputs() {
         guard usesCombinedInput, let videoURL else { return }
+        subtitleReceiver = nil
         let resumePreparing = isPreparing
         primary.delegate = nil
         if primaryNeedsStop { primary.stop() }
@@ -215,7 +192,9 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         // No KSPlayerLayer is created for audio: remote commands and Now Playing remain
         // owned by the host layer. The pinned KSMEPlayer still configures its shared
         // AVAudioSession and route observers during init; this is not a second session.
-        let follower = audioFactory(configuration.url, configuration.options(from: options))
+        let audioOptions = configuration.options(from: options)
+        subtitleReceiver = audioOptions.prepareSubtitleReceiver()
+        let follower = audioFactory(configuration.url, audioOptions)
         audio = follower
         renderClock.follower = follower
         follower.delegate = self
@@ -251,21 +230,6 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     }
 
     public var view: UIView { container }
-    public var duration: TimeInterval { primary.duration }
-    public var fileSize: Int64 { primary.fileSize }
-    public var naturalSize: CGSize { primary.naturalSize }
-    public var chapters: [Chapter] { primary.chapters }
-    public var currentPlaybackTime: TimeInterval { primary.currentPlaybackTime }
-    public var dynamicInfo: DynamicInfo { primary.dynamicInfo }
-    public var ioContext: AbstractAVIOContext? { primary.ioContext }
-    public var playableTime: TimeInterval { primary.playableTime }
-    public var isReadyToPlay: Bool { !awaitingManifest && primary.isReadyToPlay }
-    public var playbackState: MediaPlaybackState { awaitingManifest ? requestedState : primary.playbackState }
-    public var loadState: MediaLoadState { manifestTask != nil ? .loading : primary.loadState }
-    public var isPlaying: Bool { !awaitingManifest && primary.isPlaying }
-    public var seekable: Bool { !awaitingManifest && primary.seekable }
-    public var subtitleDataSource: (any ConstantSubtitleDataSource)? { primary.subtitleDataSource }
-    public var playbackCoordinator: AVPlaybackCoordinator { coordinator }
     public var contentMode: UIViewContentMode {
         get { mode }
         set { mode = newValue; primary.contentMode = newValue }
@@ -296,13 +260,6 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
             audio?.isMuted = newValue || !aligned || !primary.isPlaying
         }
     }
-    // A video-only route/PiP would bypass the logical command owner. These optional
-    // presentations remain unavailable for separate audio until both streams can move.
-    public var allowsExternalPlayback: Bool { get { false } set {} }
-    public var usesExternalPlaybackWhileExternalScreenIsActive: Bool { get { false } set {} }
-    public var isExternalPlaybackActive: Bool { false }
-    public var pipController: KSPictureInPictureProtocol? { get { nil } set {} }
-    public func configPIP() {}
 
     public func prepareToPlay() {
         guard !isPreparing else { return }
@@ -351,6 +308,9 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     }
 
     private func suspendAudio() {
+        if #available(iOS 26, macOS 26, tvOS 26, *), !usesCombinedInput {
+            (subtitleReceiver as? SubtitleMEReceiver)?.setAligned(false)
+        }
         renderClock.isAligned = false
         alignmentGeneration &+= 1
         aligning = false
@@ -370,6 +330,9 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         if aligned {
             audio.playbackRate = rate
             audio.isMuted = muted
+            if #available(iOS 26, macOS 26, tvOS 26, *) {
+                (subtitleReceiver as? SubtitleMEReceiver)?.setAligned(true)
+            }
             if !audio.isPlaying { audio.play() }
             renderClock.isAligned = audio.isPlaying
             return
@@ -535,6 +498,7 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     private func replacePrimary(url: URL, options: KSOptions) {
         combinedReady = false
         let combined = Self.combinedInput(videoURL: url, options: self.options)
+        subtitleReceiver = combined?.options.prepareSubtitleReceiver()
         manifest = combined?.manifest
         primary = combined.map { primaryFactory($0.manifest.fileURL, $0.options) } ?? primaryFactory(url, self.options ?? options)
         installPrimary()
@@ -544,12 +508,6 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         options?.dualStreamClock = { [weak renderClock] in renderClock?.time }
     }
 
-    public func startRecord(url: URL) { primary.startRecord(url: url) }
-    public func stopRecord() { primary.stopRecord() }
-    public func tracks(mediaType: AVMediaType) -> [MediaPlayerTrack] {
-        guard !usesCombinedInput else { return primary.tracks(mediaType: mediaType) }
-        return mediaType == .audio ? (audio?.tracks(mediaType: mediaType) ?? []) : primary.tracks(mediaType: mediaType)
-    }
     public func select(track: some MediaPlayerTrack) {
         if usesCombinedInput { primary.select(track: track) }
         else if track.mediaType == .audio {
@@ -572,7 +530,6 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
         suspendAudio()
         synchronizeAudio()
     }
-    public func thumbnailImageAtCurrentTime() async -> CGImage? { await primary.thumbnailImageAtCurrentTime() }
 
     public func readyToPlay(player: some MediaPlayerProtocol) {
         guard acceptingCallbacks, primary === player || audio === player else { return }
@@ -631,23 +588,5 @@ public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtoc
     public func playerDidClear(player: some MediaPlayerProtocol) {
         if acceptingCallbacks, primary === player { suspendAudio(); delegate?.playerDidClear(player: self) }
     }
-}
-
-extension DualStreamPlayer: AVPlaybackCoordinatorPlaybackControlDelegate {
-    public func playbackCoordinator(_: AVDelegatingPlaybackCoordinator, didIssue command: AVDelegatingPlaybackCoordinatorPlayCommand) async {
-        guard command.expectedCurrentItemIdentifier == coordinator.currentItemIdentifier else { return }
-        play()
-    }
-    public func playbackCoordinator(_: AVDelegatingPlaybackCoordinator, didIssue command: AVDelegatingPlaybackCoordinatorPauseCommand) async {
-        guard command.expectedCurrentItemIdentifier == coordinator.currentItemIdentifier else { return }
-        pause()
-    }
-    public func playbackCoordinator(_: AVDelegatingPlaybackCoordinator, didIssue command: AVDelegatingPlaybackCoordinatorSeekCommand) async {
-        guard command.expectedCurrentItemIdentifier == coordinator.currentItemIdentifier else { return }
-        // AVFoundation requires a coordinated seek to stay paused until a new PlayCommand.
-        pause()
-        _ = await seek(time: command.itemTime.seconds)
-    }
-    public func playbackCoordinator(_: AVDelegatingPlaybackCoordinator, didIssue _: AVDelegatingPlaybackCoordinatorBufferingCommand) async {}
 }
 #endif

@@ -19,11 +19,14 @@ public enum LiveSubtitleLanguage: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Device-local preference used only by the speech-resource management screen.
-/// Spoken-language detection never uses this preference as a hint.
+/// Display preferences never enable recognition. The language choice only
+/// selects resources to manage and is not a hint to the detector.
 @MainActor @Observable
 public final class LiveSubtitleSettings {
     public static let shared = LiveSubtitleSettings()
+    public var bilingualDisplayEnabled: Bool {
+        didSet { defaults.set(bilingualDisplayEnabled, forKey: "liveSubtitle.bilingualDisplayEnabled") }
+    }
     public var sourceLanguage: LiveSubtitleLanguage {
         didSet { defaults.set(sourceLanguage.rawValue, forKey: "liveSubtitle.sourceLanguage") }
     }
@@ -31,6 +34,7 @@ public final class LiveSubtitleSettings {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        bilingualDisplayEnabled = defaults.bool(forKey: "liveSubtitle.bilingualDisplayEnabled")
         // The legacy global enable preference is intentionally not restored.
         // Each room owns a fresh LiveSubtitlePlaybackState instead.
         sourceLanguage = defaults.string(forKey: "liveSubtitle.sourceLanguage")
@@ -49,6 +53,7 @@ public enum LiveSubtitlePhase: Equatable, Sendable {
     case speechResourcesRequired
     case downloadingSpeechResources
     case transcribing
+    case compatiblePlayerRequired
     case unavailable
     case failed
 }
@@ -90,6 +95,18 @@ public final class LiveSubtitlePlaybackState {
     public private(set) var downloadProgress: Double?
     public private(set) var resourcePreparation: LiveSubtitleResourcePreparation?
     public private(set) var activationID = UUID()
+    public private(set) var compatibilityRequest: UUID?
+
+    /// Only a deliberate action in this room may ask the mounted player to reopen.
+    public func requestCompatiblePlayer(activationID: UUID) {
+        guard self.activationID == activationID, isEnabled, phase == .compatiblePlayerRequired else { return }
+        compatibilityRequest = activationID
+    }
+
+    public func consumeCompatibilityRequest() -> Bool {
+        defer { compatibilityRequest = nil }
+        return isEnabled && phase == .compatiblePlayerRequired && compatibilityRequest == activationID
+    }
 
     public var sourceLanguageDisplayName: String? {
         sourceLanguage.map { Locale.current.localizedString(forIdentifier: $0) ?? $0 }
@@ -156,6 +173,7 @@ public final class LiveSubtitlePlaybackState {
     }
 
     public func stop() {
+        compatibilityRequest = nil
         isEnabled = false
         phase = .off
         sourceLanguage = nil

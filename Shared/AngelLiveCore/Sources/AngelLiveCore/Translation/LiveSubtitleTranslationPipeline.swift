@@ -17,7 +17,8 @@ public final class LiveSubtitleTranslationPipeline {
     @ObservationIgnored private var currentSegmentID: String?
     @ObservationIgnored private var activeInput: Input?
     @ObservationIgnored private var pendingInput: Input?
-    @ObservationIgnored private var lastProcessedInput: Input?
+    private var latest: Input?
+    @ObservationIgnored private var revision: UInt = 0
     @ObservationIgnored private var activeExecutionID: UUID?
     @ObservationIgnored private var activeTask: Task<Void, Never>?
     @ObservationIgnored private var lastRequestInstant: ContinuousClock.Instant?
@@ -47,7 +48,9 @@ public final class LiveSubtitleTranslationPipeline {
     public func enqueue(
         _ original: String,
         sourceLanguage: String,
-        segmentID: String
+        segmentID: String,
+        isFinal: Bool = true,
+        cueRevision: UInt? = nil
     ) {
         reconcileConfigurationRevision()
 
@@ -58,20 +61,33 @@ public final class LiveSubtitleTranslationPipeline {
             invalidateWork(keepingSegmentID: segmentID)
         }
 
+        if let revision = latest?.cueRevision, let cueRevision, cueRevision < revision { return }
+        if let latest, latest.original == normalizedOriginal, latest.sourceLanguage == sourceLanguage,
+           latest.cueRevision == cueRevision, latest.isFinal == isFinal { return }
+        revision &+= 1
         let input = Input(
+            revision: revision,
+            cueRevision: cueRevision,
+            isFinal: isFinal,
             original: normalizedOriginal,
             sourceLanguage: sourceLanguage,
             segmentID: segmentID,
             configurationRevision: observedRevision
         )
-        guard input != activeInput,
-              input != pendingInput,
-              input != lastProcessedInput else {
-            return
-        }
-
+        latest = input
+        text = ""
+        lastError = nil
         pendingInput = input
         startNextIfNeeded()
+    }
+
+    /// A view can re-render before its onChange has enqueued the next cue.
+    /// Check identity again at display time, even for identical adjacent lines.
+    public func lines(for cue: LiveSubtitleCue, bilingual: Bool) -> [String] {
+        guard let latest, latest.segmentID == cue.segmentID, latest.cueRevision == cue.revision,
+              latest.configurationRevision == settings.revision, latest.original == cue.original,
+              !text.isEmpty, text != cue.original else { return [cue.original] }
+        return bilingual ? [cue.original, text] : [text]
     }
 
     public func reset() {
@@ -81,6 +97,9 @@ public final class LiveSubtitleTranslationPipeline {
     /// Checks local prerequisites without sending recognized text or testing
     /// the service. Same-language captions never need a translation engine.
     public func availabilityError(sourceLanguage: String) -> RoomTranslationError? {
+        #if os(tvOS)
+        guard settings.engine == .llm, settings.allowsSubtitleTextUpload else { return nil }
+        #endif
         if roomTranslationLanguagesMatch(sourceLanguage, settings.targetLanguage) {
             return nil
         }
@@ -101,18 +120,17 @@ public final class LiveSubtitleTranslationPipeline {
         }
 
         switch preparation(for: input) {
+        case .originalOnly:
+            return
         case let .passthrough(original):
-            lastProcessedInput = input
             text = original
             lastError = nil
             startNextIfNeeded()
         case .unsupported:
-            lastProcessedInput = input
             text = ""
             lastError = .unsupportedSourceLanguage
             startNextIfNeeded()
         case let .failure(error):
-            lastProcessedInput = input
             text = ""
             lastError = error
             startNextIfNeeded()
@@ -148,8 +166,14 @@ public final class LiveSubtitleTranslationPipeline {
             return .unsupported
         }
 
+        #if os(tvOS)
+        guard settings.engine == .llm, settings.allowsSubtitleTextUpload else { return .originalOnly }
+        #endif
         if settings.engine == .llm, let error = settings.availabilityError {
             return .failure(error)
+        }
+        if settings.engine == .llm, !settings.allowsSubtitleTextUpload || !input.isFinal {
+            return .originalOnly
         }
         return .request(sourceLanguage)
     }
@@ -173,6 +197,10 @@ public final class LiveSubtitleTranslationPipeline {
                 executionID: executionID,
                 generation: executionGeneration
             ) else {
+                return
+            }
+            guard latest?.revision == input.revision, !usesCloud || settings.allowsSubtitleTextUpload else {
+                completeCancellation(input: input, executionID: executionID, generation: executionGeneration)
                 return
             }
             lastRequestInstant = .now
@@ -257,7 +285,10 @@ public final class LiveSubtitleTranslationPipeline {
         activeTask = nil
         activeExecutionID = nil
         activeInput = nil
-        lastProcessedInput = input
+        guard latest?.revision == input.revision else {
+            startNextIfNeeded()
+            return
+        }
         switch result {
         case let .success(translated):
             text = translated
@@ -306,7 +337,7 @@ public final class LiveSubtitleTranslationPipeline {
         activeExecutionID = nil
         activeInput = nil
         pendingInput = nil
-        lastProcessedInput = nil
+        latest = nil
         currentSegmentID = segmentID
         text = ""
         lastError = nil
@@ -356,6 +387,9 @@ public final class LiveSubtitleTranslationPipeline {
 
 private extension LiveSubtitleTranslationPipeline {
     struct Input: Equatable, Sendable {
+        let revision: UInt
+        let cueRevision: UInt?
+        let isFinal: Bool
         let original: String
         let sourceLanguage: String
         let segmentID: String
@@ -363,6 +397,7 @@ private extension LiveSubtitleTranslationPipeline {
     }
 
     enum Preparation {
+        case originalOnly
         case passthrough(String)
         case unsupported
         case failure(RoomTranslationError)

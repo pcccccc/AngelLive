@@ -84,6 +84,20 @@ struct TranslationSettingView: View {
                 }
                 .tint(AppConstants.Colors.accent)
 
+                @Bindable var display = LiveSubtitleSettings.shared
+                Toggle(isOn: $display.bilingualDisplayEnabled) {
+                    SettingRowLabel("双语字幕", icon: .languages, palette: .indigo)
+                }
+                .tint(AppConstants.Colors.accent)
+
+                if settings.engine == .llm {
+                    Toggle(isOn: $settings.allowsSubtitleTextUpload) {
+                        SettingRowLabel("允许向自配服务发送字幕文字", icon: .globe, palette: .royalBlue)
+                    }
+                    .tint(AppConstants.Colors.accent)
+                    .disabled(!settings.hasAPIKey)
+                }
+
                 Picker(selection: $settings.targetLanguage) {
                     ForEach(targetLanguages) { language in
                         Text(language.name)

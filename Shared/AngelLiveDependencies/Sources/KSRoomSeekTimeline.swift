@@ -68,6 +68,7 @@ public final class KSRoomSeekTimeline {
         let request = UUID()
         requestID = request
         isCommitting = true
+        (layer.options as? PlayerOptions)?.subtitleSession?.invalidatePlayback()
         layer.seek(time: time, autoPlay: false) { [weak self, weak layer] succeeded in
             guard let self, self.requestID == request else { return }
             self.requestID = nil

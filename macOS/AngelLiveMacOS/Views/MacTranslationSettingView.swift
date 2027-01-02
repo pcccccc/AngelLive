@@ -81,6 +81,18 @@ struct TranslationSettingView: View {
                     )
                 }
 
+                @Bindable var display = LiveSubtitleSettings.shared
+                Toggle(isOn: $display.bilingualDisplayEnabled) {
+                    MacTranslationSettingLabel(title: "双语字幕", icon: .languages, palette: .indigo)
+                }
+
+                if settings.engine == .llm {
+                    Toggle(isOn: $settings.allowsSubtitleTextUpload) {
+                        MacTranslationSettingLabel(title: "允许向自配服务发送字幕文字", icon: .globe, palette: .systemBlue)
+                    }
+                    .disabled(!settings.hasAPIKey)
+                }
+
                 Picker("翻译成", selection: $settings.targetLanguage) {
                     ForEach(targetLanguages) { language in
                         Text(language.name)

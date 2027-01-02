@@ -52,6 +52,7 @@ public final class LiveKSPlayerCallbacks: MediaPlayerDelegate {
     /// A queued KS media callback supplies its player, but not its originating item.
     /// Reopen with a distinct sender while retaining the mounted layer and its coordinator.
     public func reopen(_ layer: KSPlayerLayer, url: URL, options: KSOptions) {
+        (layer.options as? PlayerOptions)?.subtitleSession?.invalidatePlayback()
         bind(to: layer)
         startPositionSeek = nil
         let previous = layer.player
@@ -102,6 +103,7 @@ public final class LiveKSPlayerCallbacks: MediaPlayerDelegate {
     }
 
     public func seekToStartPosition(_ time: TimeInterval, on layer: KSPlayerLayer) {
+        (layer.options as? PlayerOptions)?.subtitleSession?.invalidatePlayback()
         let id = UUID()
         startPositionSeek = (id, ObjectIdentifier(layer.player), layer.url)
         diagnostics?.resetPlaybackClockBaseline()
@@ -118,13 +120,22 @@ public final class LiveKSPlayerCallbacks: MediaPlayerDelegate {
     }
 
     public func readyToPlay(player: some MediaPlayerProtocol) {
-        currentLayer(for: player)?.readyToPlay(player: player)
+        guard let layer = currentLayer(for: player) else { return }
+        // The layer snapshots subtitleInfos into audioRecognizes immediately
+        // before starting playback. Never mutate its array on a running player.
+        if #available(iOS 26, macOS 26, tvOS 26, *), player is KSMEPlayer {
+            layer.subtitleModel.addSubtitle(info: SubtitleMEReceiver())
+        }
+        layer.readyToPlay(player: player)
     }
 
     public func changeLoadState(player: some MediaPlayerProtocol) {
         guard let layer = currentLayer(for: player) else { return }
         // KSPlayerLayer itself skips this transition; a quick seek may produce no intermediate tick.
-        if player.playbackState == .seeking { diagnostics?.resetPlaybackClockBaseline() }
+        if player.playbackState == .seeking {
+            (layer.options as? PlayerOptions)?.subtitleSession?.invalidatePlayback()
+            diagnostics?.resetPlaybackClockBaseline()
+        }
         layer.changeLoadState(player: player)
     }
 
@@ -150,6 +161,7 @@ public final class LiveKSPlayerCallbacks: MediaPlayerDelegate {
 
     public func finish(player: some MediaPlayerProtocol, error: Error?) {
         guard let layer = currentLayer(for: player) else { return }
+        (layer.options as? PlayerOptions)?.subtitleSession?.stop()
         layer.finish(player: player, error: error)
         // KSComplexPlayerLayer can synchronously switch to its next engine on failure.
         if self.layer === layer, layer.player !== player {

@@ -30,6 +30,9 @@ struct LiveSubtitleAudioCoordinatorTests {
         options.playerTypes = [KSMEPlayer.self]
         options.isAutoPlay = true
         let layer = KSPlayerLayer(url: URL(fileURLWithPath: fixturePath), options: options)
+        let callbacks = LiveKSPlayerCallbacks()
+        callbacks.bind(to: layer)
+        defer { callbacks.unbind() }
         layer.player.isMuted = true
         let session = LiveSubtitleSession(languageDetectionResources: resources)
         let observations = AutomaticSubtitleObservations()
@@ -72,13 +75,13 @@ struct LiveSubtitleAudioCoordinatorTests {
         session.stop()
         await task.value
         #expect(session.text.isEmpty)
-        #expect(!layer.options.audioRecognizes.contains { $0.subtitleID == "host.live-subtitle" })
+        #expect(!layer.options.audioRecognizes.contains { $0 is SubtitleMEReceiver && $0.isSelected })
         let evidence = AutomaticSubtitleIntegrationEvidence(
             language: observations.updates.last?.sourceLanguage,
             phases: observations.updates.map { String(describing: $0.phase) },
             sourceText: recognized,
             firstSpeechSeconds: Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18,
-            tapRemovedAfterStop: !layer.options.audioRecognizes.contains { $0.subtitleID == "host.live-subtitle" }
+            tapRemovedAfterStop: !layer.options.audioRecognizes.contains { $0 is SubtitleMEReceiver && $0.isSelected }
         )
         print("ANGELLIVE_AUTOMATIC_SUBTITLE_INTEGRATION " + String(decoding: try JSONEncoder().encode(evidence), as: UTF8.self))
     }
@@ -187,12 +190,15 @@ struct LiveSubtitleAudioCoordinatorTests {
         let format = try analyzerFormat()
         try await audio.installSpeechInput(format: format)
         let preRoll = try #require(try await audio.nextSpeechInput())
+        #expect(preRoll.bufferStartTime == .zero)
+        #expect(await audio.mediaOrigin?.seconds == 8)
         let preRollSamples = try samples(in: preRoll)
         #expect(preRollSamples.count == 8 * 16_000)
         #expect(preRollSamples.prefix(4 * 16_000).allSatisfy { abs($0 - 0.2) < 0.0001 })
         #expect(preRollSamples.suffix(4 * 16_000).allSatisfy { abs($0 - 0.3) < 0.0001 })
         try await audio.append([Float](repeating: 0.4, count: 1_024))
         let live = try #require(try await audio.nextSpeechInput())
+        #expect(live.bufferStartTime?.seconds == 8)
         #expect(live.buffer.frameLength == 1_024)
         #expect(try samples(in: live).allSatisfy { abs($0 - 0.4) < 0.0001 })
         // A canceled inference may return later, but cannot overwrite the
@@ -201,6 +207,22 @@ struct LiveSubtitleAudioCoordinatorTests {
         await audio.finish()
         #expect(await events.next() == nil)
         #expect(try await audio.nextSpeechInput() == nil)
+    }
+
+    @available(iOS 26, macOS 26, tvOS 26, *)
+    @Test("Speech input preserves packet media gaps after pre-roll")
+    func mediaClock() async throws {
+        let audio = LiveSubtitleAudioCoordinator(languageIsKnown: true) { _ in .noSpeech }
+        try await audio.installSpeechInput(format: analyzerFormat())
+        let samples = [Float](repeating: 0.1, count: 1_600)
+        try await audio.append(samples, at: CMTime(value: 4_000, timescale: 100))
+        let first = try #require(try await audio.nextSpeechInput())
+        #expect(first.bufferStartTime == .zero)
+        #expect(await audio.mediaOrigin?.seconds == 40)
+        try await audio.append(samples, at: CMTime(value: 4_015, timescale: 100))
+        let second = try #require(try await audio.nextSpeechInput())
+        #expect(second.bufferStartTime?.seconds == 0.15)
+        await audio.finish()
     }
 
     @available(iOS 26, macOS 26, tvOS 26, *)

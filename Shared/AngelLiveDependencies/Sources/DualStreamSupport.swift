@@ -14,6 +14,26 @@ import Foundation
 import KSPlayer
 import QuartzCore
 
+extension DualStreamPlayer {
+    /// The pinned KSMEPlayer stores its URL at init and opens it only in prepareToPlay.
+    /// Reserve the path now so the host gets the same view and backend immediately.
+    static func combinedInput(videoURL: URL, options: PlayerOptions?)
+        -> (manifest: SeparateAudioManifest, options: PlayerOptions)? {
+        guard let options, let audio = options.dualStreamAudio, audio.sharesVideoRequest,
+              options.mediaTransform == nil, videoURL.scheme?.hasPrefix("http") == true else {
+            return nil
+        }
+        let combined = options.mediaTransformSessionSnapshot()
+        // A single demuxer owns both tracks; the external render clock is not needed.
+        combined.dualStreamClock = nil
+        combined.formatContextOptions["protocol_whitelist"] = SeparateAudioManifest.protocolWhitelist
+        combined.formatContextOptions[SeparateAudioManifest.decryptionKeyOption] =
+            combined.formatContextOptions["decryption_key"]
+        combined.formatContextOptions["decryption_key"] = nil
+        return (SeparateAudioManifest(videoURL: videoURL, audioURL: audio.url), combined)
+    }
+}
+
 /// Resolved alongside the video. Credentials and keys live only in this session.
 public struct DualStreamAudioConfiguration: Sendable {
     public let url: URL
@@ -45,7 +65,11 @@ public struct DualStreamAudioConfiguration: Sendable {
         options.mediaTransform = nil
         options.videoDisable = true
         options.subtitleDisable = true
-        options.audioRecognizes = []
+        // Only the aligned audio follower may supply speech in separate mode.
+        if #available(iOS 26, macOS 26, tvOS 26, *) {
+            let receiver = options.prepareSubtitleReceiver() as? SubtitleMEReceiver
+            receiver?.setAligned(false)
+        }
         options.registerRemoteControll = false
         options.isAutoPlay = false
         options.isSeekedAutoPlay = false

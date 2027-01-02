@@ -16,6 +16,10 @@ public class PlayerOptions: KSOptions, @unchecked Sendable {
     #if canImport(KSPlayer)
     /// Present only for VOD resources with a resolved separate audio URL.
     @MainActor public internal(set) var dualStreamAudio: DualStreamAudioConfiguration?
+    @MainActor var subtitleIsHLS = false
+    @MainActor var subtitleIsProtected = false
+    @MainActor var subtitleIsLive = false
+    @MainActor weak var subtitleSession: LiveSubtitleSession?
     /// A weakly captured, per-resource rendering clock. Never installed on audio options.
     @MainActor var dualStreamClock: (@MainActor () -> TimeInterval?)?
     #endif
@@ -63,6 +67,9 @@ extension PlayerOptions {
 
     @MainActor func dualStreamVideoSessionSnapshot() -> PlayerOptions {
         let copy = sessionSnapshot(into: DualStreamVideoOptions())
+        if #available(iOS 26, macOS 26, tvOS 26, *) {
+            copy.audioRecognizes.removeAll { $0 is SubtitleMEReceiver }
+        }
         // Controller operation settings on the layer's original options cannot reach
         // an already-open private snapshot. Separate VOD always uses confirmed seeks.
         copy.isAccurateSeek = true
@@ -79,6 +86,9 @@ extension PlayerOptions {
         copy.enablesMacOSHighFrameRateClockTolerance = enablesMacOSHighFrameRateClockTolerance
         copy.mediaTransform = mediaTransform
         copy.dualStreamAudio = dualStreamAudio
+        copy.subtitleIsHLS = subtitleIsHLS
+        copy.subtitleIsProtected = subtitleIsProtected
+        copy.subtitleIsLive = subtitleIsLive
         copy.dualStreamClock = dualStreamClock
         copy.context = context
         copy.avOptions = avOptions

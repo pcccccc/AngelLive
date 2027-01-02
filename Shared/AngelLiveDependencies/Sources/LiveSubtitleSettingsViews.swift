@@ -18,6 +18,11 @@ public struct LiveSubtitleQuickControls: View {
             if playback.isEnabled {
                 Button("关闭实时字幕") { playback.stop() }
                 switch playback.phase {
+                case .compatiblePlayerRequired:
+                    if let message = playback.statusMessage { Text(message) }
+                    Button("确认中断并用兼容内核重开") {
+                        playback.requestCompatiblePlayer(activationID: activationID)
+                    }
                 case .manualSelectionRequired:
                     Button("选择主播语言…", action: onChooseLanguage)
                 case .modelDownloadRequired:
@@ -45,6 +50,8 @@ public struct LiveSubtitleQuickControls: View {
                     playback.startAutomatically(activationID: activationID)
                 }
             }
+            @Bindable var display = LiveSubtitleSettings.shared
+            Toggle("双语字幕", isOn: $display.bilingualDisplayEnabled)
         }
     }
 }

@@ -80,6 +80,9 @@ struct LiveSubtitleAudioTests {
         options.playerTypes = [KSMEPlayer.self]
         options.isAutoPlay = true
         let layer = KSPlayerLayer(url: fixtureURL, options: options)
+        let callbacks = LiveKSPlayerCallbacks()
+        callbacks.bind(to: layer)
+        defer { callbacks.unbind() }
         layer.player.isMuted = true
         let session = LiveSubtitleSession()
         defer {
@@ -223,7 +226,7 @@ struct LiveSubtitleAudioTests {
         session.stop()
         await task.value
         #expect(session.text.isEmpty)
-        #expect(!layer.options.audioRecognizes.contains { $0.subtitleID == "host.live-subtitle" })
+        #expect(!layer.options.audioRecognizes.contains { $0 is SubtitleMEReceiver && $0.isSelected })
 
         pipeline.reset()
         #expect(pipeline.text.isEmpty)
@@ -284,7 +287,7 @@ struct LiveSubtitleAudioTests {
         pipeline.reset()
         #expect(restartedSession.text.isEmpty)
         #expect(pipeline.text.isEmpty)
-        #expect(!layer.options.audioRecognizes.contains { $0.subtitleID == "host.live-subtitle" })
+        #expect(!layer.options.audioRecognizes.contains { $0 is SubtitleMEReceiver && $0.isSelected })
 
         provider.setHostExpected(owner: hostOwner, expected: false)
         hostTask.cancel()
@@ -357,10 +360,13 @@ struct LiveSubtitleAudioTests {
     }
     #endif
 
+    @available(iOS 26, macOS 26, tvOS 26, *)
     @Test("Copied PCM survives render frame reuse", arguments: [false, true])
     func copiedPCM(interleaved: Bool) throws {
         let frame = try makeFrame(sampleRate: 48_000, channels: 2, interleaved: interleaved)
-        let chunk = try #require(LiveAudioChunk(frame: frame))
+        let ring = SubtitlePCMBuffer(capacity: 1)
+        ring.append(frame)
+        let chunk = try #require(ring.take())
         for plane in frame.data {
             plane?.update(repeating: 0, count: Int(frame.dataSize))
         }
@@ -379,7 +385,9 @@ struct LiveSubtitleAudioTests {
         var totalFrames = 0
         for _ in 0..<8 {
             let frame = try makeFrame(sampleRate: sampleRate, channels: channels, interleaved: false)
-            let chunk = try #require(LiveAudioChunk(frame: frame))
+            let ring = SubtitlePCMBuffer(capacity: 1)
+            ring.append(frame)
+            let chunk = try #require(ring.take())
             if let output = try converter.convert(chunk) {
                 #expect(output.format == target)
                 let samples = try #require(output.floatChannelData)
