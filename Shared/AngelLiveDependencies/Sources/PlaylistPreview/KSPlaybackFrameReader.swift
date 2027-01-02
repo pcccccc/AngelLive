@@ -156,6 +156,10 @@ public final class KSPlaybackFrameReader {
 public enum AVPreviewFrameExchange {
     private static var consumers: [ObjectIdentifier: [UUID: AsyncStream<CIImage>.Continuation]] = [:]
 
+    public static func isRequested(for item: AVPlayerItem) -> Bool {
+        consumers[ObjectIdentifier(item)] != nil
+    }
+
     static func next(for item: AVPlayerItem) async -> CIImage? {
         let key = ObjectIdentifier(item)
         let id = UUID()

@@ -1,4 +1,5 @@
 import AngelLiveCore
+import AVFoundation
 import CoreImage
 import Foundation
 import ImageIO
@@ -59,6 +60,41 @@ struct PreviewImageTests {
         #expect(await PreviewImageEncoder.encode(blank) == nil)
         let normal = try pattern(320, 180)
         #expect(await PreviewImageEncoder.encode(normal)?.pixelWidth == 320)
+    }
+
+    @Test func toneMapsExtendedHeadroomToStandardRGB() async throws {
+        if #available(macOS 15, iOS 18, tvOS 18, *) {
+            let image = CIImage(cgImage: try pattern(480, 270), options: [.contentHeadroom: 4.0])
+            #expect(image.contentHeadroom == 4)
+            let encoded = try #require(await PreviewImageEncoder.encode(image))
+            let decoded = try #require(CIImage(data: encoded.jpeg))
+            #expect(decoded.contentHeadroom <= 1)
+            #expect(decoded.colorSpace?.name == CGColorSpace.sRGB)
+        }
+    }
+
+    @Test @MainActor func sharesOwnerFrameWithoutConnectingOrInstallingOutput() async throws {
+        let asset = AVMutableComposition()
+        let item = AVPlayerItem(asset: asset)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item.add(output)
+        let before = item.outputs.map(ObjectIdentifier.init)
+        var buffer: CVPixelBuffer?
+        try #require(CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess)
+        let pixels = try #require(buffer)
+        let reader = Task { await AVPreviewFrameExchange.next(for: item) }
+        let start = ContinuousClock.now
+        while !AVPreviewFrameExchange.isRequested(for: item) && start.duration(to: .now) < .seconds(1) {
+            await Task.yield()
+        }
+        try #require(AVPreviewFrameExchange.isRequested(for: item))
+        AVPreviewFrameExchange.offer(pixels, from: output, item: item, orientation: .identity)
+        let image = try #require(await reader.value)
+        #expect(image.extent.size == CGSize(width: 320, height: 180))
+        #expect(!AVPreviewFrameExchange.isRequested(for: item))
+        #expect(item.outputs.map(ObjectIdentifier.init) == before)
+        #expect(item.asset === asset)
+        #expect(item.accessLog()?.events.isEmpty != false)
     }
 
     @Test func onlyExistingPlaybackAfterProgressAndCooldown() {
