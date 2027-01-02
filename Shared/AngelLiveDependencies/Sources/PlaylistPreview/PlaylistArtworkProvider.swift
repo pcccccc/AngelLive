@@ -164,7 +164,7 @@ public actor PlaylistArtworkProvider: ProgrammePosterProviding {
                                          programme: interval, pixels: size, purgeGeneration: state.purgeGeneration,
                                          isExternalPoster: request.isExternal)
         return .init(image: item.image, candidate: candidate,
-                     needsSoftBackdrop: item.image.width * 9 != item.image.height * 16, expiresAt: interval.end)
+                     needsSoftBackdrop: PlaylistPosterGeometry.needsBackdrop(size), expiresAt: interval.end)
     }
 
     private func loadArtwork(url: URL, instanceID: UUID, revision: String, scope: String, pixels: Int,

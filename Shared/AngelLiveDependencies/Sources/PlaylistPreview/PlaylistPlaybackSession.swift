@@ -67,8 +67,8 @@ public final class PlaylistPlaybackSession {
                     let service = PlaylistPlatformService.shared
                     try Task.checkCancellation()
                     try await service.recordSuccessfulPreviewLine(for: key, originalURL: original)
-                    guard let input = try await service.cachedPreviewInput(for: key), !Task.isCancelled else { return }
-                    self?.identity = input.identity
+                    guard let identity = try await service.cachedPreviewIdentity(for: key), !Task.isCancelled else { return }
+                    self?.identity = identity
                     await guide.observe(channel)
                 } catch {
                     if !Task.isCancelled { Logger.warning("播放线路预览暂不可用", category: .general) }

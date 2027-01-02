@@ -20,7 +20,7 @@ struct TVPlaylistCard: View {
         let height = (width * 9 / 16).rounded()
         VStack(alignment: .leading, spacing: TVLayout.roomInfoSpacing) {
             Button(action: select) {
-                ChannelLogoSurface(name: name, artwork: artwork, size: size, progress: guide.progress)
+                ChannelLogoSurface(name: name, artwork: artwork, size: size, progress: guide.progress, badge: badge != nil)
                     .frame(width: width, height: height)
                     .overlay(alignment: .bottomTrailing) {
                         if !switcher, let badge {

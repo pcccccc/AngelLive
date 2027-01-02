@@ -10,7 +10,7 @@ struct MacPlaylistCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ChannelLogoSurface(name: name, artwork: artwork, size: .desktop, progress: guide.progress)
+            ChannelLogoSurface(name: name, artwork: artwork, size: .desktop, progress: guide.progress, badge: badge != nil)
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay(alignment: .bottomTrailing) {
                     if let badge {
@@ -23,7 +23,7 @@ struct MacPlaylistCard: View {
                 }
             HStack(spacing: 8) {
                 ChannelLogoSurface(name: name, artwork: artwork, size: .desktop, avatar: true)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 28, height: 28)
                 MacPlaylistCaption(name: name, guide: guide, group: group)
             }
         }

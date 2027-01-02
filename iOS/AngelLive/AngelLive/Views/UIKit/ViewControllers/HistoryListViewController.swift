@@ -388,6 +388,26 @@ extension HistoryContentListViewController: UICollectionViewDataSource {
 // MARK: - UICollectionViewDelegate
 
 extension HistoryContentListViewController: UICollectionViewDelegate {
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        (cell as? LiveRoomCollectionViewCell)?.updatePreview(in: collectionView)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        (cell as? LiveRoomCollectionViewCell)?.updatePreview(in: nil)
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { scrollView.updatePlaylistPreviews(moving: true) }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if !scrollView.isDragging && !scrollView.isDecelerating { scrollView.updatePlaylistPreviews() }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { scrollView.updatePlaylistPreviews() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { scrollView.updatePlaylistPreviews() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { scrollView.updatePlaylistPreviews() }
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         defer { collectionView.deselectItem(at: indexPath, animated: true) }
         if kind != .live {

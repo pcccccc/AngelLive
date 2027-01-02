@@ -90,6 +90,8 @@ public final class PlaylistGuideCardModel {
 
     /// 由卡片可见期的 task 持有。复用或进入后台时取消订阅。
     public func observe(_ channel: PlaylistChannelID) async {
+        binding = nil
+        guide = .init()
         let (updates, output) = AsyncStream<VisibleGuideBatch.Update>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let batch = VisibleGuideBatch.shared
         let id = batch.insert(channel, output)

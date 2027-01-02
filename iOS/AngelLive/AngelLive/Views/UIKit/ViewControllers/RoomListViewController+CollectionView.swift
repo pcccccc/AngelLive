@@ -114,6 +114,7 @@ extension RoomListViewController: UICollectionViewDataSource {
 
 extension RoomListViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? LiveRoomCollectionViewCell)?.updatePreview(in: collectionView)
         // 加载更多逻辑
         let count = rooms.count
         if count > 0, indexPath.item == count - 1 {
@@ -123,6 +124,21 @@ extension RoomListViewController: UICollectionViewDelegate {
                 loadMore()
             }
         }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        (cell as? LiveRoomCollectionViewCell)?.updatePreview(in: nil)
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { scrollView.updatePlaylistPreviews(moving: true) }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if !scrollView.isDragging && !scrollView.isDecelerating { scrollView.updatePlaylistPreviews() }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { scrollView.updatePlaylistPreviews() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { scrollView.updatePlaylistPreviews() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { scrollView.updatePlaylistPreviews() }
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -310,6 +326,7 @@ extension RoomListViewController: JXSegmentedListContainerViewListDelegate {
     }
 
     func listDidAppear() {
+        updatePreviewVisibility(true)
         if !usesStaticRooms {
             haloDecoration.isActiveOnScreen = true
         }
@@ -324,6 +341,7 @@ extension RoomListViewController: JXSegmentedListContainerViewListDelegate {
     }
 
     func listDidDisappear() {
+        updatePreviewVisibility(false)
         if !usesStaticRooms {
             haloDecoration.isActiveOnScreen = false
         }

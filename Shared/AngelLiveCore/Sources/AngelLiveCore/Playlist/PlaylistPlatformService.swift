@@ -240,8 +240,17 @@ public actor PlaylistPlatformService {
         return try await GuideSettingsStore.shared.currentPrivacy()
     }
 
-    /// 不走 playlist(for:)、缺失补拉或清晰度探测。相同 roomID 的不同元组一律拒绝。
     public func cachedPreviewInput(for key: ChannelKey) async throws -> PlaylistPreviewInput? {
+        try await previewSource(for: key)?.input
+    }
+
+    /// 非网络预览线路仍可使用在播帧与节目海报，绝不因此向调度器开放该线路。
+    public func cachedPreviewIdentity(for key: ChannelKey) async throws -> PreviewIdentity? {
+        try await previewSource(for: key)?.identity
+    }
+
+    /// 不走 playlist(for:)、缺失补拉或清晰度探测。相同 roomID 的不同元组一律拒绝。
+    private func previewSource(for key: ChannelKey) async throws -> (identity: PreviewIdentity, input: PlaylistPreviewInput?)? {
         let privacy = try await currentPreviewPrivacy()
         guard privacy.scope == key.scope, let instance = store.instance(id: key.instanceID) else { return nil }
         let cached = memory[instance.id]
@@ -255,8 +264,13 @@ public actor PlaylistPlatformService {
             previewIndex[instance.id] = (entry.revision, index)
         }
         guard let index = previewIndex[instance.id]?.1[key.roomID], index >= 0 else { return nil }
-        return .select(entry.playlist.channels[index], key: key, source: instance.sourceURL,
-                       preferred: preferredPreviewLines[key], privacy: privacy)
+        let channel = entry.playlist.channels[index]
+        let input = PlaylistPreviewInput.select(channel, key: key, source: instance.sourceURL,
+                                                preferred: preferredPreviewLines[key], privacy: privacy)
+        if let input { return (input.identity, input) }
+        let identity = PreviewIdentity(key: key, sourceRevision: privacy.key([instance.sourceURL]),
+                                       contentRevision: privacy.key([channel.name, channel.group] + channel.lines.map(\.url)))
+        return (identity, nil)
     }
 
     /// 读取频道的第一条原始线路，不探测流内容或展开清晰度。

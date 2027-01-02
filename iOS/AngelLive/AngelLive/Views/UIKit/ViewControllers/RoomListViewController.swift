@@ -132,6 +132,10 @@ class RoomListViewController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func updatePreviewVisibility(_ visible: Bool) {
+        collectionView.updatePlaylistPreviews(moving: !visible)
+    }
+
     // MARK: - Lifecycle
 
     override func viewDidLoad() {
@@ -144,6 +148,7 @@ class RoomListViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        collectionView.updatePlaylistPreviews()
         view.setNeedsLayout()
         if !usesStaticRooms {
             haloDecoration.isActiveOnScreen = true
@@ -156,6 +161,7 @@ class RoomListViewController: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        collectionView.updatePlaylistPreviews(moving: true)
         if !usesStaticRooms {
             haloDecoration.isActiveOnScreen = false
         }
@@ -163,6 +169,7 @@ class RoomListViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        collectionView.updatePlaylistPreviews()
         if gridLayout.updateIfNeeded(), skeletonHostingController != nil {
             showSkeleton()
         }
