@@ -58,6 +58,7 @@ struct GuideBindingTests {
             print("CHANNEL_SEARCH_PLAN", exact, plan)
             #expect(plan.contains { $0.contains("SEARCH a USING PRIMARY KEY") && $0.contains("alias") })
             #expect(plan.contains { $0.contains("SEARCH d USING PRIMARY KEY") })
+            #expect(plan.contains { $0.contains("USING COVERING INDEX alias_reverse") })
             #expect(!plan.contains { $0.contains("SCAN") || $0.contains("TEMP") })
         }
     }
@@ -101,6 +102,26 @@ struct GuideBindingTests {
             try await again.applyManualBinding(for: k, sourceKey: s.key, xmlChannelID: "b")
         }
         #expect(await feed.history.count == 4)
+    }
+
+    @Test func explicitSelectionAfterEvictionOrGenerationChangeRefreshesOnce() async throws {
+        let root = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let s = try h.source()
+        let k = h.key(s)
+        let feed = GuideFeed(GuideHarness.xml)
+        let repo = GuideRepository(directory: root, download: feed)
+        try await repo.replace([s.key: s])
+        try await repo.applyManualBinding(for: k, sourceKey: s.key, xmlChannelID: "b", at: h.date)
+        #expect(try await repo.nowNext(keys: [k], at: h.date)[k]?.matchedXMLChannelID == "b")
+        try await repo.applyManualBinding(for: k, sourceKey: s.key, xmlChannelID: "previous", at: h.date)
+        let value = try #require(await repo.nowNext(keys: [k], at: h.date)[k])
+        #expect(value.needsRebind && value.stale && value.matchedXMLChannelID == nil)
+        #expect(await feed.history.count == 2)
+        #expect(await feed.history.allSatisfy { $0 == nil })
+        try await repo.refresh(sourceKey: s.key, at: h.date)
+        #expect(await feed.history.count == 3)
+        #expect(await feed.history[2] != nil)
     }
 
     @Test func tupleChangeAndNewSourceRequireExplicitRebind() async throws {

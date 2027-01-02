@@ -80,6 +80,10 @@ public actor GuideRepository: GuideReading {
     }
 
     public func reload() async throws {
+        try await reload(refreshDue: true)
+    }
+
+    private func reload(refreshDue: Bool) async throws {
         guard !paused, let instances, let settings, let platform else { return }
         let stamp = UUID()
         rebuilding = stamp
@@ -114,7 +118,7 @@ public actor GuideRepository: GuideReading {
         }
         guard stamp == rebuilding, !paused else { return }
         try await replace(registry.sources)
-        if active, !paused, stamp == rebuilding { refreshIfDue() }
+        if refreshDue, active, !paused, stamp == rebuilding { refreshIfDue() }
     }
 
     @discardableResult
@@ -169,7 +173,7 @@ public actor GuideRepository: GuideReading {
     }
 
     private func edit(_ key: ChannelKey, choice: ChannelBindingOverride, at date: Date) async throws {
-        if settings != nil { try await reload() }
+        if settings != nil { try await reload(refreshDue: false) }
         let enabled = eligible(key.instanceID)
         guard !paused, let source = enabled.first, source.privacy.scope == key.scope,
               let member = source.members[key.instanceID] else { throw GuideIssue.obsolete }
@@ -186,10 +190,10 @@ public actor GuideRepository: GuideReading {
         try bindings.save(saved, id: key.instanceID, privacy: source.privacy)
         rebuilding = UUID()
         let missing = try await replace(sources)
-        // 先发布绑定。需要补建时 covers 将阻止使用旧验证头，失败仍保留选择。
-        if case .manual(let target, _) = choice, missing[target]?.contains(key.roomID) == true,
+        // 清库或查询后换代时旧验证头也不可用。失败仍保留选择，不在后续读取时重复强刷。
+        if case .manual(let target, _) = choice, missing[target]?.contains(key.roomID) ?? true,
            sources[target]?.members[key.instanceID]?.overrides[key.roomID] == saved[key.roomID] {
-            try await refresh(sourceKey: target, at: date)
+            try await coordinator.refresh(target, automatic: false, date: date, unconditional: true)
         }
     }
 

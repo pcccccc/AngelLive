@@ -48,7 +48,12 @@ enum GuideBindingIndex {
                                          pair + [.number(found)]) == 0 {
                             missing.insert(room)
                         }
-                    } else if found < 0 { grade = .ambiguous }
+                    } else if found < 0 {
+                        grade = .ambiguous
+                    } else {
+                        // 搜索结果提交前可能已换代。仅显式编辑触发一次补建。
+                        missing.insert(room)
+                    }
                 }
                 try db.run("""
                     UPDATE channel_binding SET c=?5,confidence=?6,evidence=NULL
