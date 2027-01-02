@@ -16,7 +16,7 @@ struct PlaylistRoomCard: View {
     var body: some View {
         let size: PlaylistCoverSize = compact ? .compact : .standard
         VStack(alignment: .leading, spacing: LiveRoomCardMetrics.infoSpacing) {
-            ChannelLogoSurface(name: name, artwork: artwork, size: size, progress: guide.progress)
+            ChannelLogoSurface(name: name, artwork: artwork, size: size, progress: guide.progress, badge: badge != nil)
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay(alignment: .bottomTrailing) {
                     if let badge {

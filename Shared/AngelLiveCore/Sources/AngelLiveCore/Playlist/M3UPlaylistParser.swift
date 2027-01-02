@@ -163,6 +163,8 @@ public enum M3UPlaylistParser {
         var pendingGroup: String?
         var pendingUserAgent: String?
         var pendingHeaders: [String: String] = [:]
+        var manifest = PreviewLineHeaders()
+        var stream = PreviewLineHeaders()
         var sawHeader = false
 
         func resetPending() {
@@ -171,6 +173,8 @@ public enum M3UPlaylistParser {
             pendingGroup = nil
             pendingUserAgent = nil
             pendingHeaders = [:]
+            manifest = PreviewLineHeaders()
+            stream = PreviewLineHeaders()
         }
 
         let body = text.first == "\u{FEFF}" ? text.dropFirst() : text[...]
@@ -204,13 +208,27 @@ public enum M3UPlaylistParser {
             }
             if line.hasPrefix("#EXTVLCOPT:") {
                 scopes.insert(.common)
+                let option = String(line.dropFirst("#EXTVLCOPT:".count))
+                var options = PreviewLineHeaders()
+                applyVLCOption(option, userAgent: &options.userAgent, headers: &options.values)
+                manifest.merge(options)
+                stream.merge(options)
                 applyVLCOption(String(line.dropFirst("#EXTVLCOPT:".count)), userAgent: &pendingUserAgent, headers: &pendingHeaders)
                 continue
             }
             if line.hasPrefix("#KODIPROP:") {
                 let key = line.prefix { $0 != "=" }.lowercased()
-                if key.hasSuffix("stream_headers") { scopes.insert(.stream) }
-                if key.hasSuffix("manifest_headers") { scopes.insert(.manifest) }
+                let property = String(line.dropFirst("#KODIPROP:".count))
+                var options = PreviewLineHeaders()
+                applyKodiProperty(property, userAgent: &options.userAgent, headers: &options.values)
+                if key.hasSuffix("stream_headers") {
+                    scopes.insert(.stream)
+                    stream.merge(options)
+                }
+                if key.hasSuffix("manifest_headers") {
+                    scopes.insert(.manifest)
+                    manifest.merge(options)
+                }
                 applyKodiProperty(String(line.dropFirst("#KODIPROP:".count)), userAgent: &pendingUserAgent, headers: &pendingHeaders)
                 continue
             }
@@ -235,7 +253,9 @@ public enum M3UPlaylistParser {
                 continue
             }
             let group = nonEmpty(info.attributes["group-title"]) ?? pendingGroup ?? defaultGroupName
-            let metadata = PlaylistLineMetadata(info.attributes, defaults: defaults, scopes: scopes)
+            var metadata = PlaylistLineMetadata(info.attributes, defaults: defaults, scopes: scopes)
+            metadata.manifestHeaders = manifest.headers
+            metadata.streamHeaders = stream.headers
             let entry = M3UPlaylistLine(url: line, userAgent: pendingUserAgent, headers: pendingHeaders,
                                         lineMetadata: metadata)
             let key = Identity(group: group, name: name)

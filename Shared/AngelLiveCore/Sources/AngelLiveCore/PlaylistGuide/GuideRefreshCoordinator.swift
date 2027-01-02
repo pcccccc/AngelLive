@@ -45,7 +45,8 @@ actor GuideRefreshCoordinator {
         }
     }
 
-    func replace(_ values: [String: GuideSource]) async throws {
+    @discardableResult
+    func replace(_ values: [String: GuideSource]) async throws -> [String: Set<String>] {
         guard !paused else { throw GuideIssue.obsolete }
         let old = sources
         sources = values
@@ -55,17 +56,19 @@ actor GuideRefreshCoordinator {
             failures[key] = nil
             phases[key] = nil
         }
+        let missing = try await writer.reconcile(values)
         emit(.invalidated)
         if !reconciled || old.keys.contains(where: { values[$0] == nil }) {
             reconciled = false
             try await writer.retainSources(Set(values.keys))
             reconciled = true
         }
+        return missing
     }
 
     func cancel(_ key: String) { jobs[key]?.task.cancel() }
 
-    func refresh(_ key: String, automatic: Bool, date: Date) async throws {
+    func refresh(_ key: String, automatic: Bool, date: Date, unconditional: Bool = false) async throws {
         try Task.checkCancellation()
         guard !paused, let source = sources[key] else { throw GuideIssue.obsolete }
         let lease = UUID()
@@ -84,7 +87,7 @@ actor GuideRefreshCoordinator {
             let task = Task(priority: .utility) {
                 // 串行有界接收、解析及发布。上一项的失败不影响其它源。
                 _ = await previous?.result
-                try await self.run(source, id: id, automatic: automatic, date: date)
+                try await self.run(source, id: id, automatic: automatic, date: date, unconditional: unconditional)
             }
             job = Job(id: id, task: task, leases: [lease])
             jobs[key] = job
@@ -111,7 +114,7 @@ actor GuideRefreshCoordinator {
         }
     }
 
-    private func run(_ source: GuideSource, id: UUID, automatic: Bool, date: Date) async throws {
+    private func run(_ source: GuideSource, id: UUID, automatic: Bool, date: Date, unconditional: Bool) async throws {
         let key = source.key
         let file = directory.appendingPathComponent(id.uuidString).appendingPathExtension("partial")
         defer {
@@ -135,12 +138,13 @@ actor GuideRefreshCoordinator {
                (0..<frequency).contains(date.timeIntervalSince(old.checked)) { return }
             phases[key] = .downloading
             emit(.status(sourceKey: key))
-            let response = try await download.fetch(url: source.url, validators: old?.validators,
+            let validators = unconditional ? nil : old?.validators
+            let response = try await download.fetch(url: source.url, validators: validators,
                                                     file: file, automatic: automatic)
             try valid(source, id)
             switch response {
             case .notModified(let tags):
-                guard let old, old.covers, old.validators != nil else { throw GuideIssue.response }
+                guard let old, old.covers, validators != nil else { throw GuideIssue.response }
                 try await writer.revalidated(source, old: old, validators: tags, at: date)
             case .downloaded(let tags):
                 phases[key] = .indexing
@@ -203,5 +207,8 @@ actor GuideRefreshCoordinator {
         emit(.invalidated)
     }
 
-    func resume() { paused = false }
+    func resume() {
+        paused = false
+        emit(.invalidated)
+    }
 }

@@ -102,6 +102,20 @@ public actor GuideSettingsStore {
     private let notifications: NotificationCenter
     private var accessible = true
     private(set) var verifiedOwner: String?
+    private var cachedPrivacy: GuidePrivacy?
+
+    func currentPrivacy() throws -> GuidePrivacy {
+        guard accessible else { throw GuideSettingsError.accountChanged }
+        if let cachedPrivacy { return cachedPrivacy }
+        let result = try GuidePrivacy.device(owner: verifiedOwner ?? "local")
+        cachedPrivacy = result
+        return result
+    }
+
+    /// 未配置节目源的列表仍可独立使用预览。
+    public func previewKey(instanceID: UUID, roomID: String) throws -> ChannelKey {
+        try .init(scope: currentPrivacy().scope, instanceID: instanceID, roomID: roomID)
+    }
 
     init(persistence: any PlaylistInstancePersistence, instances: PlaylistInstanceStore? = nil,
          notifications: NotificationCenter = .default) {
@@ -170,6 +184,7 @@ public actor GuideSettingsStore {
     func setAccessible(_ value: Bool, owner: String? = nil) {
         guard value != accessible || owner != verifiedOwner else { return }
         accessible = value
+        cachedPrivacy = nil
         verifiedOwner = owner
         notify(synced: true)
     }

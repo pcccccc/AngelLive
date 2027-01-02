@@ -105,6 +105,7 @@ class FavoriteListViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        collectionView.updatePlaylistPreviews()
         view.setNeedsLayout()
         // 导航项属于外层导航页面。两个入口共用同一根滚动源，子页不再接管大标题。
         let owner = sequence(first: self as UIViewController, next: { $0.parent })
@@ -136,6 +137,7 @@ class FavoriteListViewController: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        collectionView.updatePlaylistPreviews(moving: true)
         haloDecoration.isActiveOnScreen = false
         finishPullRefresh(cancelled: true)
         page.cancelManualRefresh()
@@ -153,6 +155,7 @@ class FavoriteListViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        collectionView.updatePlaylistPreviews()
         guard gridLayout.updateIfNeeded() else { return }
         refreshCategoryHeader()
         for path in collectionView.indexPathsForVisibleItems {

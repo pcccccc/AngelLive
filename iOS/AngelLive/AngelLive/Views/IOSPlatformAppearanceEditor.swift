@@ -1,4 +1,5 @@
 import AngelLiveCore
+import AngelLiveDependencies
 import SharedAssets
 import SwiftUI
 import UIKit

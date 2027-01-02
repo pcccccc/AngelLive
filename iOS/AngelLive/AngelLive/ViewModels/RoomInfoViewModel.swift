@@ -43,6 +43,7 @@ struct LiveChatHistory {
 
 @MainActor @Observable
 final class RoomInfoViewModel {
+    let previewSession = PlaylistPlaybackSession()
     let subtitlePlayback = LiveSubtitlePlaybackState()
     private let entryRoom: LiveModel
     @ObservationIgnored private(set) lazy var sourceSession = RoomSourceSession(
@@ -106,11 +107,13 @@ final class RoomInfoViewModel {
     }
 
     func interruptPlaybackDiagnostics() {
+        previewSession.suspend()
         playbackDiagnosticsSuspended = true
         playbackDiagnostics.interruptStartup()
     }
 
     private func detachPlayerCallbacks() {
+        previewSession.cancel()
         callbackFence = nil
         resolvingFence = nil
         pendingFinish = nil
@@ -194,6 +197,7 @@ final class RoomInfoViewModel {
     private func requestSource(_ reason: LoadReason) -> Task<Void, Never>? {
         statusCheckTask?.cancel()
         let silent = reason == .refresh && currentPlayURL != nil && playError == nil && !sourceSession.isLiveEnded
+        if !silent { previewSession.starting() }
         if !silent { playbackDiagnostics.fetchingSource() }
         let operationID = SupportDiagnosticsService.shared.recordAction(
             reason == .initial ? .openedRoom : .retriedPlayback,
@@ -262,6 +266,7 @@ final class RoomInfoViewModel {
         callbackFence = fence
         if let args = currentRoomPlayArgs, args.indices.contains(currentCdnIndex) {
             let line = args[currentCdnIndex]
+            previewSession.assigned(currentRoom, line: line, quality: quality)
             playbackDiagnostics.sourceAssigned(
                 pluginID: SandboxPluginCatalog.platform(for: currentRoom.liveType)?.pluginId ?? currentRoom.liveType.rawValue,
                 lineID: line.cdn, line: currentCdnIndex, quality: currentQualityIndex
@@ -292,6 +297,7 @@ final class RoomInfoViewModel {
         if room != currentRoom {
             switchFailure = error
         } else {
+            if currentPlayURL == nil { previewSession.cancel() }
             playbackDiagnostics.sourceUnavailable()
         }
         rebindRetainedMedia()
@@ -380,6 +386,7 @@ final class RoomInfoViewModel {
         livePlayerCallbacks.onPlaybackTime = { [weak self] layer, time, _ in
             guard let self, self.accepts(fence), self.watchedPlayerLayer === layer else { return }
             self.playbackDiagnostics.observeMediaTime(time, on: layer)
+            self.previewSession.progress(time, layer: layer, foreground: !self.playbackDiagnosticsSuspended)
             self.playbackGeometryProbe?(layer)
             observeProgress()
         }
@@ -492,6 +499,7 @@ extension RoomInfoViewModel: PlaybackRecoveryHost {
         playbackDiagnostics.engineStateChanged(engine, isPlaying: isPlaying)
         #if canImport(KSPlayer)
         playbackDiagnostics.observeMediaState(state, on: layer)
+        previewSession.changed(state)
         #endif
         recoveryCoordinator.stateChanged(engine)
 

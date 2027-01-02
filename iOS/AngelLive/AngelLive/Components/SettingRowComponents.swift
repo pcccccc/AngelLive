@@ -1,15 +1,6 @@
+import AngelLiveDependencies
 import SharedAssets
 import SwiftUI
-
-enum IOSSettingRowMetrics {
-    static let iconSize: CGFloat = 24
-    static let iconFrameWidth: CGFloat = 24
-    static let iconToTitleSpacing: CGFloat = 14
-    static var leadingOpticalOffset: CGFloat {
-        if #available(iOS 26.0, *) { return -6 }
-        return -2
-    }
-}
 
 struct SettingRowIcon: View {
     let icon: KubaiIconName

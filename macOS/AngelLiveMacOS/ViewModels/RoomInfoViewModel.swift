@@ -19,24 +19,6 @@ enum PlayerDisplayState {
     case streamerOffline  // 主播已下播
 }
 
-extension LiveModel {
-    fileprivate var directStreamBookmark: StreamBookmark? {
-        guard DirectStreamPlatformIdentity.isDirectStream(liveType) else { return nil }
-        return StreamBookmarkService.shared.bookmarks.first { $0.id == roomId }
-    }
-
-    /// 直链名称来自用户输入。诊断仅记录来源类型和操作，不附带房间或清晰度详情。
-    func macPlaybackDiagnosticContext(
-        additional: [String: String] = [:],
-        details: (LiveModel, [String: String]) -> [String: String] = SupportDiagnosticActionContext.room
-    ) -> [String: String] {
-        if DirectStreamPlatformIdentity.isDirectStream(liveType) {
-            return SupportDiagnosticActionContext.platform(DirectStreamPlatformIdentity.platform, additional: additional)
-        }
-        return details(self, additional)
-    }
-}
-
 // MARK: - 播放器常量配置
 private enum PlayerConstants {
     /// 默认 User-Agent
@@ -45,6 +27,7 @@ private enum PlayerConstants {
 
 @MainActor @Observable
 final class RoomInfoViewModel {
+    let previewSession = PlaylistPlaybackSession()
     private let initialRoom: LiveModel
     let subtitlePlayback = LiveSubtitlePlaybackState()
     let playbackDiagnostics = PlaybackDiagnosticsSession()
@@ -119,8 +102,8 @@ final class RoomInfoViewModel {
     @ObservationIgnored private var switchFailure: Error?
     @ObservationIgnored private var directStreamAddress: String?
     @ObservationIgnored private var roomWithMedia: LiveModel?
-    @ObservationIgnored private var playbackDiagnosticsEnded = false
-    @ObservationIgnored private var playbackDiagnosticsSuspended = false
+    @ObservationIgnored private(set) var playbackDiagnosticsEnded = false
+    @ObservationIgnored var playbackDiagnosticsSuspended = false
     private var terminalEngineError: Error?
     private var terminalLoginRequest: AuthenticationRecoveryRequest?
 
@@ -128,61 +111,18 @@ final class RoomInfoViewModel {
         initialRoom = room
     }
 
-    private struct DLNASource {
-        let resource: DLNAMediaResource
-        let streamFormat: LivePlaybackStreamFormat
-    }
+    var dlnaSource: DLNASource?
 
-    private var dlnaSource: DLNASource?
-
-    var dlnaCastResource: DLNAMediaResource? {
-        guard let source = dlnaSource, currentPlayURL == source.resource.url else { return nil }
-        return source.resource
-    }
-
-    // Compatibility also depends on time. Recheck expiring URLs at menu/picker entry.
-    func revalidateDLNACastResource() {
-        guard let source = dlnaSource else { return }
-        if CastCompatibilityEvaluator.evaluate(
-            url: source.resource.url, streamFormat: source.streamFormat, allowsHeaderDependentSource: true
-        ) == .expiredURL {
-            dlnaSource = nil
-        }
-    }
-
-    private func makeDLNASource(url: URL, quality: LiveQualityDetail) -> DLNASource? {
-        #if APPSTORE
-        // The sandboxed target lacks incoming network permission for SSDP responses.
-        return nil
-        #else
-        guard quality.decryption == nil,
-              quality.playbackHints?.mediaTransform == nil,
-              quality.playbackHints?.requiresCustomSegmentLoader != true else { return nil }
-        let plan = RoomPlaybackResolver.resolvePlan(selectedQuality: quality)
-        guard plan.audioURL == nil else { return nil }
-        guard let resource = try? CastCompatibilityEvaluator.resource(
-            url: url,
-            title: currentRoom.roomTitle,
-            streamFormat: plan.streamFormat,
-            isLive: plan.isLive,
-            headers: quality.headers,
-            userAgent: quality.userAgent,
-            allowsHeaderDependentSource: true
-        ).get() else { return nil }
-        return DLNASource(resource: resource, streamFormat: plan.streamFormat)
-        #endif
-    }
-
-    private(set) var danmakuConnectionStatus: DanmakuConnectionStatus?
-    private(set) var danmakuConnectionIssue: String?
-    @ObservationIgnored private var danmakuStatusTask: Task<Void, Never>?
+    var danmakuConnectionStatus: DanmakuConnectionStatus?
+    var danmakuConnectionIssue: String?
+    @ObservationIgnored var danmakuStatusTask: Task<Void, Never>?
 
     // 弹幕相关属性
-    private let danmakuSession = DanmakuSessionCoordinator()
+    let danmakuSession = DanmakuSessionCoordinator()
     var danmuCoordinator = DanmuView.Coordinator() // 屏幕弹幕协调器
     let danmuShootScheduler = DanmakuShootScheduler() // §6.2 去突发:把批量弹幕摊开逐条发射
-    private let danmakuTranslationPipeline = DanmakuTranslationPipeline()
-    private var isDanmakuTranslationSuspended = false
+    let danmakuTranslationPipeline = DanmakuTranslationPipeline()
+    var isDanmakuTranslationSuspended = false
     var danmuSettings = DanmuSettingModel() // 弹幕设置模型
     var supportsDanmu: Bool {
         PlatformCapability.supports(.danmaku, for: currentRoom.liveType)
@@ -195,6 +135,7 @@ final class RoomInfoViewModel {
         let operation = SupportDiagnosticsService.shared.recordAction(.openedRoom, context: currentRoom.macPlaybackDiagnosticContext())
         let task = SupportDiagnosticContext.$operationID.withValue(operation) { sourceSession.beginInitialLoad() }
         guard let task else { return }
+        previewSession.starting()
         playbackDiagnostics.fetchingSource()
         await withTaskCancellationHandler {
             await task.value
@@ -212,6 +153,7 @@ final class RoomInfoViewModel {
             return
         }
 
+        previewSession.suspend()
         switchFailure = nil
         let operation = SupportDiagnosticsService.shared.recordAction(
             .openedRoom, context: room.macPlaybackDiagnosticContext(additional: ["switchRoom": "true"])
@@ -274,6 +216,7 @@ final class RoomInfoViewModel {
         videoNaturalSize = nil
         terminalEngineError = nil
         terminalLoginRequest = nil
+        previewSession.starting()
         playbackDiagnostics.fetchingSource()
         let operation = SupportDiagnosticsService.shared.recordAction(
             .retriedPlayback, context: currentRoom.macPlaybackDiagnosticContext(additional: ["silentRefresh": "false"])
@@ -354,6 +297,7 @@ final class RoomInfoViewModel {
             if displayState == .playing { restoreRetainedSource() }
             return
         }
+        if currentPlayURL == nil { previewSession.cancel() }
         playbackDiagnostics.sourceUnavailable()
         if displayState == .playing {
             restoreRetainedSource(failure: error)
@@ -430,47 +374,6 @@ final class RoomInfoViewModel {
         if enteringRoom { getDanmuInfo() }
     }
 
-    private func recordAssignedSource(_ quality: LiveQualityDetail, enteringRoom: Bool) {
-        guard let args = currentRoomPlayArgs, args.indices.contains(currentCdnIndex) else { return }
-        let room = currentRoom
-        let cdn = args[currentCdnIndex]
-        playbackDiagnostics.sourceAssigned(
-            pluginID: SandboxPluginCatalog.platform(for: room.liveType)?.pluginId ?? room.liveType.rawValue,
-            lineID: cdn.cdn, line: currentCdnIndex, quality: currentQualityIndex
-        )
-        if playbackDiagnosticsSuspended { playbackDiagnostics.interruptStartup() }
-        if enteringRoom, SupportDiagnosticContext.operationID != nil {
-            SupportDiagnosticsService.shared.recordAction(
-                .playbackConfigured,
-                context: selectionDiagnosticContext(cdn: cdn, quality: quality, cdnIndex: currentCdnIndex,
-                                                    qualityIndex: currentQualityIndex, origin: .automatic)
-            )
-        }
-        BugsnagBootstrap.setLiveContext(platform: room.liveType.rawValue, roomID: room.isHostProvided ? nil : room.roomId)
-        BugsnagBootstrap.setPlayerKernel(diagnosticPlayerKernel)
-    }
-
-    private func selectionDiagnosticContext(
-        cdn: LiveQualityModel, quality: LiveQualityDetail,
-        cdnIndex: Int, qualityIndex: Int, origin: PlaybackSelectionOrigin
-    ) -> [String: String] {
-        currentRoom.macPlaybackDiagnosticContext(additional: ["selection": origin.rawValue]) { room, additional in
-            SupportDiagnosticActionContext.selection(
-                room: room,
-                lineIndex: cdnIndex,
-                lineName: cdn.displayName ?? cdn.cdn,
-                qualityIndex: qualityIndex,
-                qualityName: quality.title,
-                playerKernel: diagnosticPlayerKernel,
-                additional: additional
-            )
-        }
-    }
-
-    private var diagnosticPlayerKernel: String? {
-        playerOption?.playerTypes.first.map { String(describing: $0) }
-    }
-
     func accepts(_ fence: PlaybackCallbackFence) -> Bool {
         assignedFence == fence && sourceSession.accepts(fence) && displayState == .playing
     }
@@ -518,6 +421,7 @@ final class RoomInfoViewModel {
             guard let self, self.accepts(fence), self.watchedPlayerLayer === layer else { return }
             self.updateVideoSize(from: layer)
             self.playbackDiagnostics.observeMediaTime(time, on: layer)
+            self.previewSession.progress(time, layer: layer, foreground: !self.playbackDiagnosticsSuspended)
         }
         // KSPlayer's coordinator remains the layer delegate, including during PiP.
         playerCoordinator.onStateChanged = { [weak self] layer, state in
@@ -533,6 +437,7 @@ final class RoomInfoViewModel {
     }
 
     private func detachEngineCallbacks() {
+        previewSession.cancel()
         assignedFence = nil
         playerOption = nil
         retainedFinish = nil
@@ -547,6 +452,7 @@ final class RoomInfoViewModel {
     }
 
     func interruptPlaybackDiagnostics() {
+        previewSession.suspend()
         playbackDiagnosticsSuspended = true
         playbackDiagnostics.interruptStartup()
     }
@@ -562,157 +468,11 @@ final class RoomInfoViewModel {
         playbackDiagnostics.end()
     }
 
-    /// 手动应用当前弹幕设置到正在展示的弹幕层（避免等待下一轮消息）
-    @MainActor
-    func applyDanmuSettings() {
-        guard !playbackDiagnosticsEnded else { return }
-        danmuCoordinator.applyConfiguration(
-            speed: CGFloat(danmuSettings.danmuSpeed),
-            font: CGFloat(danmuSettings.danmuFontSize),
-            paddingTop: CGFloat(danmuSettings.danmuTopMargin),
-            paddingBottom: CGFloat(danmuSettings.danmuBottomMargin)
-        )
-    }
-
-    // MARK: - 弹幕相关方法
-
-    /// 检查平台是否支持弹幕
-    func platformSupportsDanmu() -> Bool {
-        supportsDanmu
-    }
-
-    /// 获取弹幕连接信息并连接
-    func getDanmuInfo() {
-        guard !playbackDiagnosticsEnded else { return }
-        let room = currentRoom
-        danmakuSession.start(
-            for: room, supported: platformSupportsDanmu(), delegate: self,
-            isCurrent: { [weak self] in self?.playbackDiagnosticsEnded == false && self?.currentRoom == room },
-            onResolving: { [weak self] in self?.updateDanmakuStatus(.connecting) },
-            onCancelled: { [weak self] in self?.updateDanmakuStatus(nil) }
-        ) { [weak self] error in
-            guard let self else { return }
-            Logger.error(error, message: "获取弹幕连接失败", category: .danmu)
-            updateDanmakuStatus(.failed, issue: String(localized: "无法建立弹幕连接。"))
-        }
-    }
-
-    /// 断开弹幕连接
-    @MainActor
-    func disconnectSocket() {
-        updateDanmakuStatus(nil)
-        danmakuSession.disconnect()
-
-        // §6.2 清空去突发缓冲,避免陈旧弹幕在切房/断流后继续飞出
-        danmuShootScheduler.reset()
-        danmakuTranslationPipeline.reset()
-    }
-
-    private func updateDanmakuStatus(_ status: DanmakuConnectionStatus?, issue: String? = nil) {
-        danmakuStatusTask?.cancel()
-        danmakuStatusTask = nil
-        danmakuConnectionStatus = status
-        danmakuConnectionIssue = nil
-        guard let duration = status?.visibleDuration else { return }
-        danmakuStatusTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: duration) } catch { return }
-            guard !Task.isCancelled, let self else { return }
-            self.danmakuConnectionIssue = issue
-            self.danmakuConnectionStatus = nil
-            self.danmakuStatusTask = nil
-        }
-    }
-
-    @MainActor
-    func suspendDanmakuTranslationForBackground() {
-        interruptPlaybackDiagnostics()
-        isDanmakuTranslationSuspended = true
-        danmakuTranslationPipeline.reset()
-    }
-
-    @MainActor
-    func resumeDanmakuTranslationAfterBackground() {
-        guard !playbackDiagnosticsEnded else { return }
-        playbackDiagnosticsSuspended = false
-        isDanmakuTranslationSuspended = false
-    }
-
     func reactivateDirectStreamIfNeeded() {
         guard let bookmark = currentRoom.directStreamBookmark, directStreamAddress != bookmark.url else { return }
         refreshPlayback()
     }
 
-    /// 切换弹幕显示状态
-    @MainActor
-    func toggleDanmuDisplay() {
-        guard supportsDanmu else { return }
-        setDanmuDisplay(!danmuSettings.showDanmu)
-    }
-
-    /// 只切换弹幕显示，保留现有连接。
-    @MainActor
-    func setDanmuDisplay(_ enabled: Bool) {
-        guard enabled != danmuSettings.showDanmu else { return }
-        danmuSettings.showDanmu = enabled
-        if enabled {
-            danmuCoordinator.play()
-        } else {
-            danmuCoordinator.clear()
-        }
-    }
-}
-
-// MARK: - WebSocketConnectionDelegate
-extension RoomInfoViewModel: WebSocketConnectionDelegate {
-    func webSocketDidConnect() {
-        updateDanmakuStatus(.connected)
-        Logger.info("弹幕服务已连接", category: .danmu)
-    }
-
-    func webSocketDidDisconnect(error: Error?) {
-        if let error {
-            updateDanmakuStatus(.failed, issue: String(localized: "弹幕连接已断开。"))
-            Logger.error(error, message: "弹幕服务断开", category: .danmu)
-        } else {
-            updateDanmakuStatus(nil)
-        }
-    }
-
-    func webSocketIsReconnecting(attempt: Int, maxAttempts: Int) {
-        guard attempt == 1 else { return }
-        updateDanmakuStatus(.reconnecting, issue: String(localized: "弹幕正在尝试重新连接。"))
-    }
-
-    func webSocketDidReceiveMessage(_ message: DanmakuDisplayMessage) {
-        // 屏蔽词作用于 text:图片弹幕的 text 是降级文案,语义与纯文本弹幕一致
-        let originalText = message.text
-        let blockVersion = danmuSettings.blockedKeywordsVersion
-        guard !danmuSettings.shouldBlockDanmu(originalText) else { return }
-        if isDanmakuTranslationSuspended {
-            deliverDanmakuMessage(message)
-            return
-        }
-        danmakuTranslationPipeline.enqueue(message) { [weak self] translatedMessage in
-            guard let self else { return }
-            if blockVersion != self.danmuSettings.blockedKeywordsVersion {
-                guard !self.danmuSettings.shouldBlockDanmu(originalText) else { return }
-            }
-            self.deliverDanmakuMessage(translatedMessage)
-        }
-    }
-
-    @MainActor
-    private func deliverDanmakuMessage(_ message: DanmakuDisplayMessage) {
-        // 发射到屏幕弹幕（飞过效果）— §6.2 经去突发调度器摊开发射
-        if danmuSettings.showDanmu {
-            let showColorDanmu = danmuSettings.showColorDanmu
-            let alpha = danmuSettings.danmuAlpha
-            let font = CGFloat(danmuSettings.danmuFontSize)
-            danmuShootScheduler.enqueue { [danmuCoordinator] in
-                danmuCoordinator.shoot(message, showColorDanmu: showColorDanmu, alpha: alpha, font: font)
-            }
-        }
-    }
 }
 
 // MARK: - KSPlayer callbacks and recovery
@@ -734,6 +494,7 @@ extension RoomInfoViewModel: PlaybackRecoveryHost {
         let mapped = mapKSPlayerEngineState(state)
         playbackDiagnostics.engineStateChanged(mapped, isPlaying: isPlaying)
         playbackDiagnostics.observeMediaState(state, on: layer)
+        previewSession.changed(state)
         // The paired finish callback classifies EOF before the coordinator decides whether to retry.
         if state != .playedToTheEnd { recoveryCoordinator.stateChanged(mapped) }
     }

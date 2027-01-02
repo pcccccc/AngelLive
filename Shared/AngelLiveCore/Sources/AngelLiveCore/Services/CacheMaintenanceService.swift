@@ -22,6 +22,7 @@ public struct CacheMaintenanceService: Sendable {
         public var pluginOldVersions: Int64
         public var playlistGuide: Int64 = 0
         public var playlistArtwork: Int64 = 0
+        public var playlistPreviewSnapshots: Int64 = 0
 
         public init(imageCache: Int64 = 0, urlCache: Int64 = 0, tmp: Int64 = 0, pluginOldVersions: Int64 = 0) {
             self.imageCache = imageCache
@@ -31,7 +32,7 @@ public struct CacheMaintenanceService: Sendable {
         }
 
         public var total: Int64 {
-            imageCache + urlCache + tmp + pluginOldVersions + playlistGuide + playlistArtwork
+            imageCache + urlCache + tmp + pluginOldVersions + playlistGuide + playlistArtwork + playlistPreviewSnapshots
         }
 
         public var formattedTotal: String {
@@ -188,8 +189,11 @@ public struct CacheMaintenanceService: Sendable {
     public struct PlaylistCaches: Sendable {
         public let guide: AsyncCacheBridge
         public let artwork: AsyncCacheBridge?
+        public let snapshots: PreviewSnapshotStore
 
-        public init(guide: AsyncCacheBridge = .guide(), artwork: AsyncCacheBridge? = nil) {
+        public init(guide: AsyncCacheBridge = .guide(), artwork: AsyncCacheBridge? = nil,
+                    snapshots: PreviewSnapshotStore = .shared) {
+            self.snapshots = snapshots
             self.guide = guide
             self.artwork = artwork
         }
@@ -198,14 +202,24 @@ public struct CacheMaintenanceService: Sendable {
             var result = Sizes()
             result.playlistGuide = try await guide.measure()
             result.playlistArtwork = try await artwork?.measure() ?? 0
+            result.playlistPreviewSnapshots = await snapshots.cacheBytes()
             return result
         }
 
         @discardableResult
         public func purgeAndMeasure() async throws -> Sizes {
-            try await guide.clear()
-            try await artwork?.clear()
-            return try await sizes()
+            let token = await snapshots.pause()
+            do {
+                try await snapshots.deleteWhilePaused()
+                try await guide.clear()
+                try await artwork?.clear()
+                let result = try await sizes()
+                await snapshots.resume(token)
+                return result
+            } catch {
+                await snapshots.resume(token)
+                throw error
+            }
         }
     }
 
@@ -257,16 +271,16 @@ public struct CacheMaintenanceService: Sendable {
         maxPolls: Int = 8,
         pollIntervalNanos: UInt64 = 250_000_000
     ) async -> Int64 {
+        let token = await playlistCaches.snapshots.pause()
         await purgeAll(imageCache: imageCache, playlistCaches: playlistCaches, extraWork: extraWork)
 
         var latest = await currentTotalSize(imageCache: imageCache, playlistCaches: playlistCaches)
-        guard latest > tolerance else { return latest }
-
-        for _ in 0..<maxPolls {
+        for _ in 0..<maxPolls where latest > tolerance {
             try? await Task.sleep(nanoseconds: pollIntervalNanos)
             latest = await currentTotalSize(imageCache: imageCache, playlistCaches: playlistCaches)
-            if latest <= tolerance { return latest }
+            if latest <= tolerance { break }
         }
+        await playlistCaches.snapshots.resume(token)
         return latest
     }
 

@@ -23,7 +23,8 @@ private struct TVGuideDemoPage: View {
         ZStack {
             Color.guideRGB(0x171B24)
             switch scene {
-            case "drawer", "empty":
+            case "preview-settings": TVGuideDemoSettings()
+            case "drawer", "empty", "binding-picker", "timeline-rebind", "unmatched-empty", "unbound-empty":
                 video
                 if open {
                     TVGuideDrawer(model: data.timeline(empty: scene == "empty"),
@@ -34,7 +35,7 @@ private struct TVGuideDemoPage: View {
                 }
             case "editor":
                 TVGuideDemoEditor(now: data.now)
-            case "switcher":
+            case "switcher", "mixed-switcher":
                 video
                 VStack(alignment: .leading, spacing: 24) {
                     Text("换台").font(TVTypography.sectionTitle).padding(.leading, TVLayout.horizontalSafeArea)
@@ -77,6 +78,7 @@ private struct TVGuideDemoPage: View {
                               width: switcher ? 336 : TVLayout.gridCardWidth, switcher: switcher) {
             selected = index
         }
+        .playlistPreviewSample(item)
         .focused($card, equals: index)
     }
 
@@ -91,6 +93,27 @@ private struct TVGuideDemoPage: View {
                     .padding(.horizontal, TVLayout.horizontalSafeArea).padding(.vertical, TVLayout.verticalSafeArea)
             }
             .accessibilityHidden(true)
+    }
+}
+
+private struct TVGuideDemoSettings: View {
+    @State private var preferences = PlaylistPreviewSettingsStore.inMemoryPreview()
+    @State private var cache = PlaylistCacheSettings(samplePlaylist: 42_600_000, total: 138_400_000)
+
+    var body: some View {
+        HStack(spacing: TVLayout.gridCardSpacing) {
+            TVSettingsMenuPreview(title: "频道预览", explanation: PreviewSettingField.footer, summary: Text("设置")) {
+                Image(systemName: "play.tv").font(.system(size: 96)).foregroundStyle(Color.guideRGB(0x2DD4BF))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            TVSettingsColumn {
+                TVPlaylistPreviewSettings(store: preferences)
+                TVSettingsGroup(title: "存储与调试") { TVPlaylistCacheRow(cache: cache) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
+        .background { TVCanvasBackground() }
     }
 }
 

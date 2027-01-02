@@ -46,22 +46,26 @@ public struct PlaylistGuideDemoFixtures {
     }
 
     public func timeline(empty: Bool = false) -> PlaylistTimelineModel {
-        .init(snapshot: .init(phase: empty ? .unconfigured : .ready,
+        if Self.bindingScenes.contains(Self.scene) { return bindingTimeline(scene: Self.scene) }
+        return .init(snapshot: .init(phase: empty ? .unconfigured : .ready,
                               programmes: empty ? [] : programmes, now: now))
     }
+
+    public static let bindingScenes = ["timeline-rebind", "binding-picker", "unmatched-empty", "unbound-empty"]
 
     public struct Channel {
         public let name: String
         public let group: String
         public let guide: PlaylistCardGuide
         public let artwork: PlaylistArtwork?
+        let photo: PlaylistPhoto?
     }
 
     public let now: Date
     public let programmes: [PlaylistProgramme]
     public let channels: [Channel]
 
-    public init() {
+    public init(mixed: Bool = scene == "mixed-list" || scene == "mixed-switcher") {
         let calendar = Calendar(identifier: .gregorian)
         let date = calendar.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 19, minute: 52))!
         now = date
@@ -78,13 +82,15 @@ public struct PlaylistGuideDemoFixtures {
         programmes = rows
         let names = ["综合频道 1", "体育频道 2", "影视频道 3", "纪实频道 4", "文艺频道 5", "新闻频道 6"]
         let groups = ["综合", "运动", "影视", "纪实", "文艺", "资讯"]
-        channels = names.indices.map { index in
+        channels = names.indices.prefix(mixed ? 4 : names.count).map { index in
             let next = PlaylistProgramme(start: date + 480, end: date + 2280, title: index == 1 ? "运动时刻" : "晚间剧场")
             let current = PlaylistProgramme(start: date - Double(1320 - index * 240), end: date + 480,
-                                             title: ["山海之间", "", "城市漫步", "自然观察", "音乐现场", ""][index])
-            let guide = PlaylistCardGuide(current: [1, 5].contains(index) ? nil : current,
+                                             title: ["山海之间", "夜色掠影", "城市漫步", "自然观察", "音乐现场", ""][index])
+            let gap = mixed ? index == 3 : [1, 5].contains(index)
+            let guide = PlaylistCardGuide(current: gap ? nil : current,
                                           next: index == 5 ? nil : next, at: date)
-            return Channel(name: names[index], group: groups[index], guide: guide, artwork: Self.logo(index))
+            return Channel(name: names[index], group: groups[index], guide: guide, artwork: Self.logo(index),
+                           photo: mixed ? Self.sample(index, now: date) : nil)
         }
     }
 

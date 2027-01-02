@@ -108,7 +108,7 @@ public enum HLSMasterPlaylistParser {
     }
 
     /// `KEY=value,KEY2="quoted, value"`
-    static func parseAttributes(_ text: String) -> [String: String] {
+    public static func parseAttributes(_ text: String) -> [String: String] {
         var result: [String: String] = [:]
         var key = ""
         var value = ""

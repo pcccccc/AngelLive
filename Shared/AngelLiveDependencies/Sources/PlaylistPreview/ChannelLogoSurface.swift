@@ -9,8 +9,10 @@ public struct PlaylistCoverProgressBar: View {
     let progress: Double?
     let size: PlaylistCoverSize
     let surfaceLuminance: Double
+    let photograph: Bool
 
-    public init(progress: Double?, size: PlaylistCoverSize, surfaceLuminance: Double) {
+    public init(progress: Double?, size: PlaylistCoverSize, surfaceLuminance: Double, photograph: Bool = false) {
+        self.photograph = photograph
         self.progress = progress
         self.size = size
         self.surfaceLuminance = surfaceLuminance
@@ -19,11 +21,12 @@ public struct PlaylistCoverProgressBar: View {
     public var body: some View {
         if let progress, progress.isFinite, (0...1).contains(progress) {
             let metrics = size.metrics
-            let fill = LogoColor(rgb: scheme == .dark || size.televisionSize ? 0xE04E2A : 0xD84622)
+            let fill = LogoColor(rgb: photograph ? 0xE8522E : (scheme == .dark || size.televisionSize ? 0xE04E2A : 0xD84622))
             GeometryReader { proxy in
                 let width = proxy.size.width
                 Capsule(style: .continuous)
-                    .fill(surfaceLuminance < 0.45 ? Color.white.opacity(0.24) : Color.black.opacity(0.11))
+                    .fill(photograph ? Color.white.opacity(0.32) :
+                        (surfaceLuminance < 0.45 ? Color.white.opacity(0.24) : Color.black.opacity(0.11)))
                     .overlay(alignment: .leading) {
                         Capsule(style: .continuous).fill(fill.swiftUIColor)
                             .frame(width: min(width, max(metrics.minimum, width * progress)))
@@ -46,9 +49,12 @@ public struct ChannelLogoSurface: View {
     let size: PlaylistCoverSize
     let progress: Double?
     let avatar: Bool
+    let badge: Bool
+    @Environment(\.playlistPhoto) private var photo
 
     public init(name: String, artwork: PlaylistArtwork?, size: PlaylistCoverSize, progress: Double? = nil,
-                avatar: Bool = false) {
+                avatar: Bool = false, badge: Bool = false) {
+        self.badge = badge
         self.name = name
         self.artwork = artwork
         self.size = size
@@ -100,11 +106,20 @@ public struct ChannelLogoSurface: View {
                 }
                 .overlay {
                     #if !os(tvOS)
-                    if subdued && !size.switcher {
+                    if photo == nil && subdued && !size.switcher {
                         shape.strokeBorder(.white.opacity(0.08), lineWidth: 1 / scale)
                     }
                     #endif
                 }
+                .overlay {
+                    if let photo {
+                        PlaylistPhotoLayer(photo: photo, size: size, progress: progress, badge: badge)
+                            .id(photo.candidate.purgeGeneration)
+                    }
+                }
+                #if os(tvOS)
+                .modifier(TelevisionPreviewLease())
+                #endif
                 .accessibilityHidden(true)
         }
     }

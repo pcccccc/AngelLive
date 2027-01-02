@@ -10,7 +10,6 @@ import AngelLiveCore
 import AngelLiveDiagnosticsUI
 import AngelLiveDependencies
 import Combine
-import Kingfisher
 import SharedAssets
 
 extension Int: @retroactive Identifiable {
@@ -22,7 +21,7 @@ struct SettingView: View {
     let appearancePlatforms: PlatformViewModel
     let playlistArtworkRevision: UInt
 
-    private static let titles = ["账号管理", "来源管理", "通用设置", "弹幕设置", "数据同步", "历史记录", "开源许可", "清除缓存", "关于", "问题诊断与反馈", "翻译与字幕", "播放时间轴", "赞助商"]
+    private static let titles = ["账号管理", "来源管理", "通用设置", "弹幕设置", "数据同步", "历史记录", "开源许可", "频道预览快照与节目单缓存", "关于", "问题诊断与反馈", "翻译与字幕", "播放时间轴", "赞助商"]
     private static let sponsorsIndex = 12
     private static let platformAppearanceIndex = 13
     private static let menuIcons: [Int: (icon: KubaiIconName, palette: AngelLiveSettingIconPalette)] = [
@@ -59,9 +58,8 @@ struct SettingView: View {
     @FocusState private var focusedIndex: Int?
     @State private var previewIndex: Int?
     @State private var licenseSummary = "正在读取开源许可…"
-    @State private var cacheSizeText: String = "计算中..."
-    @State private var isClearingCache = false
-    @State private var showClearCacheConfirm = false
+    @State private var cache = PlaylistCacheSettings { await PluginAppGroupSync.syncToAppGroupAsync() }
+    @State private var field: PreviewSettingField?
 
     // 需要在右侧半屏显示的页面索引
     private var halfScreenIndices: Set<Int> { [0, 2, 3, 4, 10, Self.platformAppearanceIndex] }
@@ -77,28 +75,23 @@ struct SettingView: View {
             .onChange(of: appViewModel.showPluginManagement) { _, presented in
                 if !presented, appViewModel.selection == 3 { restoreFullScreenFocus() }
             }
-            .task {
-                await refreshCacheSize()
-            }
-            .alert(
-                "确认清除所有缓存?",
-                isPresented: $showClearCacheConfirm
-            ) {
-                Button("取消", role: .cancel) {}
-                Button("清除", role: .destructive) {
-                    Task { await clearAllCaches() }
-                }
-            } message: {
-                Text("将清理图片缓存、旧版本和网络临时文件，保留收藏与登录状态。")
+            .onChange(of: focusedIndex) { _, value in
+                if let value { field = nil; previewIndex = value }
             }
     }
 
     private var settingsContent: some View {
         HStack(spacing: TVLayout.gridCardSpacing) {
             ZStack {
-                preview(for: activePreviewIndex)
-                    .id(activePreviewIndex)
-                    .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
+                if let field {
+                    TVSettingsMenuPreview(title: field.title, explanation: PreviewSettingField.footer, summary: Text("频道预览")) {
+                        Image(systemName: field.icon).font(.system(size: 96)).foregroundStyle(field.color(dark: true))
+                    }
+                } else {
+                    preview(for: activePreviewIndex)
+                        .id(activePreviewIndex)
+                        .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
+                }
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .padding(.vertical, TVLayout.verticalSafeArea)
@@ -137,10 +130,17 @@ struct SettingView: View {
         ScrollViewReader { proxy in
             TVSettingsColumn {
                 ForEach(Self.menuGroups, id: \.title) { group in
+                    if group.indices.contains(7) {
+                        TVPlaylistPreviewSettings(store: .shared) { field = $0 }
+                    }
                     TVSettingsGroup(title: group.title) {
                         ForEach(group.indices.filter { shouldShowMenuItem($0) }, id: \.self) { index in
-                            settingsMenuRow(index)
-                                .id(index)
+                            if index == 7 {
+                                TVPlaylistCacheRow(cache: cache)
+                                    .focused($focusedIndex, equals: index).id(index)
+                            } else {
+                                settingsMenuRow(index).id(index)
+                            }
                         }
                     }
                 }
@@ -162,16 +162,13 @@ struct SettingView: View {
             previewIndex = index
             if index == 1 {
                 appViewModel.showPluginManagement = true
-            } else if index == 7 {
-                showClearCacheConfirm = true
             } else if halfScreenIndices.contains(index) {
                 selectedIndex = index
             } else {
                 fullScreenIndex = index
             }
         } label: {
-            MenuRowLabel(index: index, title: menuTitle(for: index), status: rowStatus(for: index),
-                         isClearingCache: index == 7 && isClearingCache) {
+            MenuRowLabel(index: index, title: menuTitle(for: index), status: rowStatus(for: index)) {
                 guard focusedIndex == index, selectedIndex == nil, fullScreenIndex == nil else { return }
                 previewIndex = index
             }
@@ -179,7 +176,6 @@ struct SettingView: View {
         .buttonStyle(TVSettingButtonStyle())
         .focusEffectDisabled()
         .focused($focusedIndex, equals: index)
-        .disabled(index == 7 && isClearingCache)
         .accessibilityHint(previewExplanation(for: index))
     }
 
@@ -187,7 +183,6 @@ struct SettingView: View {
         let index: Int
         let title: String
         let status: String?
-        let isClearingCache: Bool
         let preview: () -> Void
         @Environment(\.isFocused) private var focused
 
@@ -202,7 +197,6 @@ struct SettingView: View {
                 Text(title)
             }) { isFocused in
                 HStack(spacing: 12) {
-                    if isClearingCache { ProgressView() }
                     if let status {
                         Text(status)
                             .font(TVTypography.cardMeta)
@@ -283,7 +277,7 @@ struct SettingView: View {
             : "管理收藏和平台页外观的 iCloud 同步。"
         case 5: "查看最近看过的直播、短剧和点播内容，继续观看或删除记录。"
         case 6: "查看 AngelLive 使用的开源组件及其许可条款。"
-        case 7: "清理图片缓存、旧版本和网络临时文件，保留收藏与登录状态。"
+        case 7: PlaylistCacheSettings.explanation
         case 8: "查看 AngelLive 版本、使用说明和反馈方式。"
         case 9: "录制出现问题时的操作和诊断信息，帮助排查故障。"
         case 10: "自动翻译房间标题和弹幕，管理实时字幕需要的识别文件和语音包。"
@@ -308,7 +302,7 @@ struct SettingView: View {
         case 2: return "启动页：\(appViewModel.startupTab.displayTitle)"
         case 3: return appViewModel.danmuSettingsViewModel.showDanmu ? "已开启" : "已关闭"
         case 4: return syncSummary
-        case 7: return isClearingCache ? "清理中…" : cacheSizeText
+        case 7: return cache.sizeLabel
         case 9: return supportDiagnosticsService.isRecording ? "录制中" : nil
         default: return nil
         }
@@ -451,49 +445,6 @@ struct SettingView: View {
     }
 
     // MARK: - 缓存维护
-    private func refreshCacheSize() async {
-        let total = await CacheMaintenanceService.currentTotalSize(
-            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
-        )
-        await MainActor.run {
-            guard !isClearingCache else { return }
-            cacheSizeText = CacheMaintenanceService.formatBytes(total)
-        }
-    }
-
-    private func clearAllCaches() async {
-        await MainActor.run { isClearingCache = true }
-        let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(
-            imageCache: Self.kingfisherBridge, playlistCaches: Self.playlistCaches
-        )
-        await PluginAppGroupSync.syncToAppGroupAsync()
-        await MainActor.run {
-            cacheSizeText = CacheMaintenanceService.formatBytes(total)
-            isClearingCache = false
-        }
-    }
-
-    private static let playlistCaches = CacheMaintenanceService.PlaylistCaches(
-        artwork: PlaylistArtworkProvider.shared.cacheBridge
-    )
-
-    private static let kingfisherBridge = CacheMaintenanceService.ImageCacheBridge(
-        measureBytes: {
-            await withCheckedContinuation { (cont: CheckedContinuation<Int64, Never>) in
-                ImageCache.default.calculateDiskStorageSize { result in
-                    cont.resume(returning: (try? result.get()).map(Int64.init) ?? 0)
-                }
-            }
-        },
-        clearDisk: {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                ImageCache.default.clearDiskCache { cont.resume() }
-            }
-        },
-        clearMemory: {
-            ImageCache.default.clearMemoryCache()
-        }
-    )
 }
 
 #Preview {

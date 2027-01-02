@@ -46,6 +46,8 @@ public struct PlaylistLineMetadata: Equatable, Sendable {
     public let logo: String?
     public let catchup: CatchupDescriptor?
     public let headerScopes: Set<HeaderScope>
+    public internal(set) var manifestHeaders: [String: String] = [:]
+    public internal(set) var streamHeaders: [String: String] = [:]
     public enum HeaderScope: Sendable { case stream, manifest, common }
 
     init(_ attributes: [String: String], defaults: CatchupDescriptor?, scopes: Set<HeaderScope>) {

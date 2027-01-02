@@ -29,7 +29,8 @@ private struct MacGuideDemoPage: View {
             switch scene {
             case "editor":
                 MacGuideDemoEditor(now: data.now)
-            case "switcher", "player", "empty":
+            case "preview-settings": PlaylistPreviewDemoSettings()
+            case "switcher", "mixed-switcher", "player", "empty", "binding-picker", "timeline-rebind", "unmatched-empty", "unbound-empty":
                 ZStack(alignment: .trailing) {
                     Color.guideRGB(0x171B24).overlay {
                         Image(systemName: "play.fill").font(.system(size: 38)).foregroundStyle(.white.opacity(0.76))
@@ -38,9 +39,9 @@ private struct MacGuideDemoPage: View {
                         Text(data.channels[selected].name).font(.headline).foregroundStyle(.white).padding(24)
                     }
                     if !open {
-                        Button(scene == "switcher" ? "换台" : "节目单") { open = true }
+                        Button(["switcher", "mixed-switcher"].contains(scene) ? "换台" : "节目单") { open = true }
                             .padding()
-                    } else if scene == "switcher" {
+                    } else if ["switcher", "mixed-switcher"].contains(scene) {
                         switcher
                     } else {
                         MacGuideInspector(model: data.timeline(empty: scene == "empty"),
@@ -55,6 +56,7 @@ private struct MacGuideDemoPage: View {
                         ForEach(data.channels.indices, id: \.self) { index in
                             let item = data.channels[index]
                             MacPlaylistCard(name: item.name, group: item.group, guide: item.guide, artwork: item.artwork)
+                                .playlistPreviewSample(item)
                         }
                     }
                     .padding(24)
@@ -82,6 +84,7 @@ private struct MacGuideDemoPage: View {
                     Button { selected = index } label: {
                         MacPlaylistSwitcherRow(name: item.name, group: item.group, guide: item.guide,
                                                artwork: item.artwork, isCurrent: selected == index)
+                            .playlistPreviewSample(item)
                     }
                     .buttonStyle(.plain)
                 }

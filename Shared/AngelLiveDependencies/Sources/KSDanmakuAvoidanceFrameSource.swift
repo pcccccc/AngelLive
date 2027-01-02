@@ -98,6 +98,9 @@ final class KSDanmakuAvoidanceFrameSource: DanmakuAvoidanceFrameSource {
         let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
         guard itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
               let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else { return nil }
+        if let attachedItem {
+            AVPreviewFrameExchange.offer(buffer, from: output, item: attachedItem, orientation: orientation)
+        }
         return .decoded(buffer, applying: orientation)
     }
 
@@ -112,7 +115,7 @@ final class KSDanmakuAvoidanceFrameSource: DanmakuAvoidanceFrameSource {
         detachOutput()
     }
 
-    private static func videoBackend(_ player: any MediaPlayerProtocol) -> (any MediaPlayerProtocol)? {
+    static func videoBackend(_ player: any MediaPlayerProtocol) -> (any MediaPlayerProtocol)? {
         if let dual = player as? DualStreamPlayer { return videoBackend(dual.danmakuVideoBackend) }
         if let transform = player as? MediaTransformPlayer { return transform.danmakuVideoBackend }
         return player
@@ -120,7 +123,7 @@ final class KSDanmakuAvoidanceFrameSource: DanmakuAvoidanceFrameSource {
 
     // The wrappers pin their child edge-to-edge. Include each actual view transform,
     // even when the renderer has chosen not to apply the track's recorded rotation.
-    private static func surfaceTransform(from surface: UIView, through root: UIView) -> CGAffineTransform {
+    static func surfaceTransform(from surface: UIView, through root: UIView) -> CGAffineTransform {
         var transform = CGAffineTransform.identity
         var current: UIView? = surface
         while let view = current {

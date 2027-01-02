@@ -21,17 +21,36 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
 
     @Observable fileprivate final class Presentation {
         var content = AnyView(EmptyView())
+        var viewport = PlaylistCellViewport()
     }
 
     private struct CardHost: View {
         let presentation: Presentation
 
         var body: some View {
-            presentation.content.arcLoadingStyle()
+            presentation.content.arcLoadingStyle().playlistCellViewport(presentation.viewport)
         }
     }
 
     private let presentation = Presentation()
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        updatePreview(in: nil)
+    }
+
+    func updatePreview(in list: UICollectionView?, moving: Bool = false) {
+        guard lastRoom?.playlistChannel != nil else { return }
+        let next: PlaylistCellViewport
+        if let list, !moving, !list.isDragging, !list.isDecelerating {
+            let bounds = list.bounds.inset(by: list.adjustedContentInset)
+            let clip = list.window.map { list.convert($0.bounds, from: $0).intersection(bounds) } ?? bounds
+            next = PlaylistCellViewport(frame: convert(self.bounds, to: list), viewport: clip)
+        } else {
+            next = .init()
+        }
+        if presentation.viewport != next { presentation.viewport = next }
+    }
+
     private var hostingController: UIHostingController<CardHost>?
     private var lastRoom: LiveModel?
     private var lastStyle: Style?
@@ -42,6 +61,7 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
         if case .poster = style { poster = true } else { poster = false }
         guard lastStyle != style || lastRoom?.matchesCardDisplay(room, poster: poster) != true else { return false }
         onDelete = nil
+        if lastRoom?.playlistChannel != room.playlistChannel { presentation.viewport = .init() }
         lastRoom = room
         lastStyle = style
         return true
@@ -161,5 +181,14 @@ class LiveRoomCollectionViewCell: UICollectionViewCell {
         }
         parent.addChild(hosting)
         hosting.didMove(toParent: parent)
+    }
+}
+
+extension UIScrollView {
+    func updatePlaylistPreviews(moving: Bool = false) {
+        guard let list = self as? UICollectionView else { return }
+        for case let cell as LiveRoomCollectionViewCell in list.visibleCells {
+            cell.updatePreview(in: list, moving: moving)
+        }
     }
 }

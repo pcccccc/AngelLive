@@ -197,7 +197,7 @@ private struct MacRoomSwitcherRow: View {
 
     var body: some View {
         if let channel = room.playlistChannel {
-            PlaylistChannelContent(channel: channel, logo: room.roomCover, width: 104) { guide, artwork in
+            PlaylistChannelContent(channel: channel, logo: room.roomCover, width: 104, selected: isCurrent) { guide, artwork in
                 MacPlaylistSwitcherRow(name: room.roomTitle, group: room.userName, guide: guide, artwork: artwork,
                                        isCurrent: isCurrent, isSwitching: isSwitching, failure: failureMessage)
             }

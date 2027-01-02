@@ -107,6 +107,7 @@ extension RoomInfoViewModel {
             return
         }
         statusCheckTask?.cancel()
+        previewSession.suspend()
         switchFailure = nil
         let operationID = SupportDiagnosticsService.shared.recordAction(
             .openedRoom, context: SupportDiagnosticActionContext.room(

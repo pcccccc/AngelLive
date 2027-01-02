@@ -1,5 +1,6 @@
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 import SwiftUI
 
 struct TVPlayerGuideOverlay: View {
@@ -34,7 +35,7 @@ struct TVGuideDrawer: View {
     @FocusState private var focus: Stop?
 
     private enum Stop: Hashable {
-        case close, refresh, day(Int), locate, action, programme(Date)
+        case close, refresh, binding, warning, alternate, day(Int), locate, action, programme(Date)
     }
 
     private var initialFocus: Stop {
@@ -46,7 +47,7 @@ struct TVGuideDrawer: View {
             if let current = layout.current {
                 return .programme(current)
             }
-            return .day(model.day)
+            return model.showsDates ? .day(model.day) : .binding
         }
     }
 
@@ -54,22 +55,35 @@ struct TVGuideDrawer: View {
         GeometryReader { geometry in
             ZStack(alignment: .trailing) {
                 TVSurface.drawerScrim.ignoresSafeArea().accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 20) {
-                    header
-                    if model.phase != .unconfigured { dates }
-                    switch model.phase {
-                    case .ready: schedule
-                    case .loading:
-                        ProgressView("正在载入节目单")
-                            .font(TVTypography.cardTitle)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    case .empty, .unconfigured: empty
+                ZStack(alignment: .topLeading) {
+                    if model.picker.presented {
+                        TelevisionChannelBindingPicker(model.picker, controlStyle: TVSettingButtonStyle())
+                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    } else {
+                        VStack(alignment: .leading, spacing: 20) {
+                            header
+                            if model.showsDates || model.picker.warning != nil {
+                                VStack(spacing: 10) {
+                                    if model.showsDates { dates }
+                                    if let warning = model.picker.warning { notice(warning) }
+                                }
+                            }
+                            switch model.phase {
+                            case .ready: schedule
+                            case .loading:
+                                ProgressView("正在载入节目单")
+                                    .font(TVTypography.cardTitle)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            case .empty, .unconfigured: empty
+                            }
+                        }
                     }
                 }
                 .monospacedDigit()
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(.regularMaterial, in: .rect(cornerRadius: 28, style: .continuous))
+                .background(Color.guideRGB(0x161922))
+                .clipShape(.rect(cornerRadius: 28, style: .continuous))
                 .tvPlayerPanelFrame(in: geometry.size)
                 .transition(.tvRightDrawerTransition(reduceMotion: reduceMotion))
             }
@@ -81,9 +95,14 @@ struct TVGuideDrawer: View {
         .defaultFocus($focus, initialFocus)
         .onChange(of: model.phase) { _, phase in
             if phase == .empty || phase == .unconfigured { focus = .action }
-            if phase == .ready && !model.hasCurrent { focus = .day(model.day) }
+            if phase == .ready && !model.hasCurrent { focus = initialFocus }
         }
-        .tvBackCommand(perform: close)
+        .onChange(of: model.picker.presented) { _, presented in
+            if !presented { focus = .binding }
+        }
+        .tvBackCommand {
+            if model.picker.presented { model.picker.presented = false } else { close() }
+        }
         .observePlaylistSchedule(model)
         .onDisappear { refreshTask?.cancel() }
     }
@@ -95,6 +114,9 @@ struct TVGuideDrawer: View {
             if model.phase != .unconfigured {
                 icon(.refresh, "arrow.clockwise", "刷新节目源", action: refresh)
             }
+            let setup = model.phase == .unconfigured
+            icon(.binding, "link", setup ? "配置节目单" : "频道绑定设置",
+                 action: setup ? configure : model.picker.open)
             icon(.close, "xmark", "关闭节目单", action: close)
         }
         .focusSection()
@@ -166,7 +188,9 @@ struct TVGuideDrawer: View {
             .accessibilityHint(item.brief.isEmpty ? "" : expanded == item.id ? "收起简介" : "展开简介")
             .accessibilityIdentifier(live ? "playlist.guide.live" : "playlist.guide.programme")
             .onMoveCommand { direction in
-                if direction == .up && model.programmes.first?.id == item.id { focus = .day(model.day) }
+                if direction == .up && model.programmes.first?.id == item.id {
+                    focus = model.showsDates ? .day(model.day) : .binding
+                }
             }
         }
         .id(model.day)
@@ -188,25 +212,61 @@ struct TVGuideDrawer: View {
         refreshTask = Task { await model.refresh() }
     }
 
+    private func notice(_ text: String) -> some View {
+        let active = focus == .warning
+        return HStack(spacing: 8) {
+            Circle().fill(Color.guideRGB(0xFBBF24)).frame(width: 6, height: 6)
+            Text(text).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.guideRGB(0xFCD34D))
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: model.picker.open) {
+                Text("重新绑定").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(active ? Color.guideRGB(0x111318) : .guideRGB(0xFDE68A))
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .background(active ? Color.white : Color.guideRGB(0xFBBF24).opacity(0.24),
+                                in: .rect(cornerRadius: 6, style: .continuous))
+                    .frame(height: 44).contentShape(.rect)
+            }
+            .buttonStyle(TVSettingButtonStyle()).focusEffectDisabled().focused($focus, equals: .warning)
+            .fixedSize().padding(.vertical, -8)
+        }
+        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
+        .frame(minHeight: 40, maxHeight: 48).fixedSize(horizontal: false, vertical: true)
+        .background(Color.guideRGB(0xF59E0B).opacity(0.15), in: .rect(cornerRadius: 12, style: .continuous))
+    }
+
     private var empty: some View {
         let setup = model.phase == .unconfigured
+        let muted = model.picker.unbound
         return VStack(spacing: 22) {
-            Image(systemName: "calendar.badge.clock").font(.system(size: 56)).accessibilityHidden(true)
-            Text(setup ? "暂未配置节目单" : "暂无匹配的节目信息").font(TVTypography.sectionTitle)
-            if setup {
-                Text("在播放列表中启用节目单并选择节目源。")
-                    .font(TVTypography.cardMeta).foregroundStyle(.secondary)
+            SettingRowKubaiIcon(.calendarSearch, tone: .neutral, size: 48, frameWidth: 48)
+                .accessibilityHidden(true)
+            Text(setup ? "暂未配置节目单" : (muted ? "已设为不关联节目单" : "未匹配到节目单"))
+                .font(TVTypography.sectionTitle)
+            if !muted {
+                Text(setup ? "在播放列表中启用节目单并选择节目源。" : "可手动选择对应频道，或刷新节目源。")
+                    .font(.system(size: 23)).foregroundStyle(.secondary)
             }
-            Button(action: setup ? configure : refresh) {
-                Text(setup ? "配置节目单" : "刷新节目源").font(TVTypography.panelSection)
-                    .padding(.horizontal, 28).frame(height: 64)
-                    .modifier(TVGuideFocus(active: focus == .action, tinted: true))
+            HStack(spacing: 10) {
+                emptyAction(setup ? "配置节目单" : muted ? "更改绑定设置" : "手动绑定频道",
+                            stop: .action, run: setup ? configure : model.picker.open)
+                if !setup && !muted { emptyAction("刷新节目源", stop: .alternate, run: refresh) }
             }
-            .buttonStyle(TVSettingButtonStyle()).focusEffectDisabled()
-            .focused($focus, equals: .action)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .offset(y: -16)
+    }
+
+    private func emptyAction(_ title: String, stop: Stop, run: @escaping () -> Void) -> some View {
+        let background = stop == .alternate ? Color.guideRGB(0x2C2C2E)
+            : model.picker.unbound ? .guideRGB(0xE85632).opacity(0.18) : .guideRGB(0xD64521)
+        return Button(action: run) {
+            Text(title).font(.system(size: 23, weight: .semibold))
+                .padding(.horizontal, 24).frame(height: model.phase == .unconfigured ? 56 : 38)
+                .foregroundStyle(focus == stop ? Color.guideRGB(0x111318) : .white)
+                .background(focus == stop ? .white : background, in: Capsule(style: .continuous))
+                .frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(TVSettingButtonStyle()).focusEffectDisabled().focused($focus, equals: stop)
     }
 }
 

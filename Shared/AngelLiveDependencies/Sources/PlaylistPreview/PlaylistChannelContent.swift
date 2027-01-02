@@ -16,12 +16,22 @@ public struct PlaylistChannelContent<Content: View>: View {
     let channel: PlaylistChannelID
     let logo: String
     let width: CGFloat
+    let selected: Bool
     @ViewBuilder let content: (PlaylistCardGuide, PlaylistArtwork?) -> Content
 
     @State private var model = PlaylistGuideCardModel()
+    @State private var controller = PlaylistCoverController()
+    @State private var expiration = UUID()
+    private let preferences = PlaylistPreviewSettingsStore.shared
     @State private var artwork: PlaylistArtwork?
     @Environment(\.scenePhase) private var phase
     @Environment(\.displayScale) private var scale
+
+    private struct CoverTask: Equatable {
+        let request: PlaylistCoverController.Request
+        let expiration: UUID
+        let lineChange: UUID
+    }
 
     private struct Request: Equatable {
         let logo: String
@@ -30,13 +40,16 @@ public struct PlaylistChannelContent<Content: View>: View {
         let generation: String?
         let scope: String
         let active: Bool
+        let epoch: UUID
+        let purge: UInt64?
     }
 
-    public init(channel: PlaylistChannelID, logo: String, width: CGFloat,
+    public init(channel: PlaylistChannelID, logo: String, width: CGFloat, selected: Bool = false,
                 @ViewBuilder content: @escaping (PlaylistCardGuide, PlaylistArtwork?) -> Content) {
         self.channel = channel
         self.logo = logo
         self.width = width
+        self.selected = selected
         self.content = content
     }
 
@@ -44,14 +57,34 @@ public struct PlaylistChannelContent<Content: View>: View {
         let request = Request(logo: logo, channel: channel, pixels: Int(ceil(width * scale)),
                               generation: logo.isEmpty ? model.binding?.generation : nil,
                               scope: logo.isEmpty ? model.binding?.key.scope ?? "playlist" : "playlist",
-                              active: phase == .active)
+                              active: phase == .active && preferences.state?.paused != true, epoch: preferences.epoch,
+                              purge: preferences.state?.purgeGeneration)
+        let cover = PlaylistCoverController.Request(channel: channel, epoch: request.epoch, binding: model.binding,
+                                                    active: request.active, state: preferences.state, policy: preferences.settings)
+        let demand = controller.identity.flatMap { identity -> PlaylistPreviewDemand? in
+            guard request.active, preferences.settings.liveStreamPreviewMode != .off,
+                  preferences.state?.settings == preferences.settings, PlaylistChannelID(identity.key) == channel else { return nil }
+            return PlaylistPreviewDemand(identity: identity, interval: cover.interval, selected: selected)
+        }
         content(model.guide, artwork)
+            .environment(\.playlistPhoto, controller.display(cover))
+            #if os(tvOS)
+            .environment(\.televisionDemand, demand)
+            #else
+            .modifier(VisiblePreviewLease(demand: demand))
+            #endif
+            .task(id: CoverTask(request: cover, expiration: expiration, lineChange: controller.lineChange)) { await controller.observe(cover) }
+            .task(id: controller.expiry) {
+                guard let expiry = controller.expiry else { return }
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) } catch { return }
+                expiration = UUID()
+            }
             .task(id: phase) {
                 if phase == .active { await model.observe(channel) }
             }
             .task(id: request) {
-                guard request.active else { return }
                 artwork = nil
+                guard request.active else { return }
                 let key = ChannelKey(scope: request.scope, instanceID: channel.instanceID, roomID: channel.roomID)
                 let revision = request.generation ?? String(
                     PlaylistInstanceStore.shared.instance(id: channel.instanceID)?.updatedAt.timeIntervalSince1970 ?? 0
