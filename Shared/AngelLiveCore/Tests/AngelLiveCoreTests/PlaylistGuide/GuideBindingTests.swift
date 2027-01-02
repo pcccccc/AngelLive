@@ -5,6 +5,26 @@ import Testing
 struct GuideBindingTests {
     let h = GuideHarness()
 
+    @Test func programmePosterRequiresCurrentAuthorizedSourceAndDomain() async throws {
+        let dir = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let input = GuideHarness.xml.replacingOccurrences(of: "<title>Old</title>", with:
+            "<title>Old</title><icon src='https://art.example.invalid/poster'/>")
+        let repo = GuideRepository(directory: dir, download: GuideFeed(input))
+        let s = try h.source()
+        let key = h.key(s)
+        let identity = PreviewIdentity(key: key, sourceRevision: "source", contentRevision: "line")
+        try await repo.replace([s.key: s])
+        try await repo.refresh(sourceKey: s.key, at: h.date)
+        let programme = try #require(await repo.nowNext(keys: [key], at: h.date)[key]?.current)
+        let allowed = PlaylistPreviewSettings(allowExternalPosterDomains: true)
+        #expect(try await repo.programmePosterURL(for: identity, programme: programme, settings: .init(), at: h.date) == nil)
+        #expect(try await repo.programmePosterURL(for: identity, programme: programme, settings: allowed, at: h.date)?.path == "/poster")
+        #expect(try await repo.programmePosterURL(for: identity, programme: programme, settings: allowed, at: h.date + 1200) == nil)
+        try await repo.setChannelUnbound(key)
+        #expect(try await repo.programmePosterURL(for: identity, programme: programme, settings: allowed, at: h.date) == nil)
+    }
+
     @Test func searchByExactThenPrefixWithCursorAndIndexedPlan() async throws {
         let root = try GuideFixture.directory()
         defer { try? FileManager.default.removeItem(at: root) }

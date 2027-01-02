@@ -263,6 +263,25 @@ public actor GuideRepository: GuideReading {
         return stamp == revision && !paused ? url : nil
     }
 
+    /// 只解封当前绑定、当前档的节目图。地址和请求头不会写入展示数据。
+    public func programmePosterURL(for identity: PreviewIdentity, programme: GuideProgramme,
+                                   settings: PlaylistPreviewSettings, at date: Date = .now) async throws -> URL? {
+        guard settings.useProgrammePosters, !paused, let reference = programme.iconReference,
+              let latest = try await nowNext(keys: [identity.key], at: date)[identity.key],
+              latest.match.isBound, latest.current == programme, let source = sources[latest.sourceKey],
+              let member = source.members[identity.key.instanceID],
+              source.privacy.scope == identity.key.scope else { return nil }
+        if let instances {
+            guard let current = instances.instance(id: member.catalog.instanceID),
+                  source.privacy.key([current.sourceURL]) == identity.sourceRevision else { return nil }
+        }
+        let plain = try source.privacy.open(reference, context: latest.sourceKey + latest.generation)
+        guard let url = PlaylistGuideCandidate.normalized(plain),
+              settings.allowExternalPosterDomains || (url.host == source.url.host && url.scheme == source.url.scheme
+                                                     && url.port == source.url.port) else { return nil }
+        return url
+    }
+
     public func schedule(key: ChannelKey, interval: DateInterval, cursor: GuideCursor? = nil) async throws -> GuideSchedule {
         guard !paused else { throw GuideIssue.obsolete }
         let stamp = revision

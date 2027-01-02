@@ -45,7 +45,14 @@ private extension LogoPalette {
     }
 }
 
-public actor PlaylistArtworkProvider {
+public struct PlaylistProgrammePoster: Sendable {
+    public let image: CGImage
+    public let candidate: PreviewCandidate
+    public let needsSoftBackdrop: Bool
+    public let expiresAt: Date
+}
+
+public actor PlaylistArtworkProvider: ProgrammePosterProviding {
     public static let shared = PlaylistArtworkProvider()
     public enum Failure: Error, Sendable { case invalidImage, invalidURL, tooLarge }
     typealias Loader = @Sendable (URL) async throws -> Data
@@ -121,6 +128,40 @@ public actor PlaylistArtworkProvider {
 
     /// 同一资源可在头像和主卡之间复用。只缓存缩放后的首帧，不持有下载原文。
     public func artwork(url: URL, instanceID: UUID, revision: String, scope: String, pixels: Int) async throws -> PlaylistArtwork {
+        try await loadArtwork(url: url, instanceID: instanceID, revision: revision, scope: scope, pixels: pixels,
+                              isPoster: false)
+    }
+
+    public func poster(for identity: PreviewIdentity, programme: GuideProgramme) async throws -> PreviewCandidate? {
+        try await programmePoster(for: identity, programme: programme)?.candidate
+    }
+
+    public func programmePoster(for identity: PreviewIdentity, programme: GuideProgramme,
+                                repository: GuideRepository = .shared, store: PreviewSnapshotStore = .shared)
+        async throws -> PlaylistProgrammePoster? {
+        let state = await store.state
+        let epoch = generation
+        guard !state.paused, !clearing, let end = programme.endUTC, let ref = programme.iconReference,
+              let url = try await repository.programmePosterURL(for: identity, programme: programme, settings: state.settings),
+              await store.state == state, epoch == generation else { return nil }
+        let revision = "poster:" + identity.sourceRevision + identity.contentRevision + ref
+        let item = try await loadArtwork(url: url, instanceID: identity.key.instanceID, revision: revision,
+                                         scope: identity.key.scope, pixels: 960, isPoster: true)
+        guard try await repository.programmePosterURL(for: identity, programme: programme, settings: state.settings) == url,
+              await store.state == state, epoch == generation else { return nil }
+        let interval = DateInterval(start: Date(timeIntervalSince1970: Double(programme.startUTC)),
+                                    end: Date(timeIntervalSince1970: Double(end)))
+        let size = CGSize(width: item.image.width, height: item.image.height)
+        let key = Self.cacheKey(url: url, instanceID: identity.key.instanceID, revision: revision,
+                                scope: identity.key.scope, pixels: 960)
+        let candidate = PreviewCandidate(level: .programmePoster, identity: identity, reference: key, capturedAt: .now,
+                                         programme: interval, pixels: size, purgeGeneration: state.purgeGeneration)
+        return .init(image: item.image, candidate: candidate,
+                     needsSoftBackdrop: item.image.width * 9 != item.image.height * 16, expiresAt: interval.end)
+    }
+
+    private func loadArtwork(url: URL, instanceID: UUID, revision: String, scope: String, pixels: Int,
+                             isPoster: Bool) async throws -> PlaylistArtwork {
         guard !clearing else { throw CancellationError() }
         try Task.checkCancellation()
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -137,7 +178,7 @@ public actor PlaylistArtworkProvider {
             let id = UUID()
             let epoch = generation
             let task = Task(priority: .utility) {
-                try await self.retrieve(url, key: key, pixels: Self.bucket(pixels), epoch: epoch, id: id)
+                try await self.retrieve(url, key: key, pixels: Self.bucket(pixels), epoch: epoch, id: id, isPoster: isPoster)
             }
             work = Work(id: id, task: task, observers: [observer])
             running[key] = work
@@ -159,7 +200,8 @@ public actor PlaylistArtworkProvider {
         if running[key]?.observers.isEmpty == true { running[key]?.task.cancel() }
     }
 
-    private func retrieve(_ url: URL, key: String, pixels: Int, epoch: UUID, id: UUID) async throws -> PlaylistArtwork {
+    private func retrieve(_ url: URL, key: String, pixels: Int, epoch: UUID, id: UUID,
+                          isPoster: Bool) async throws -> PlaylistArtwork {
         if active >= 2 {
             await withCheckedContinuation { waiters.append($0) }
         } else { active += 1 }
@@ -171,7 +213,7 @@ public actor PlaylistArtworkProvider {
         guard generation == epoch else { throw CancellationError() }
         let backend = try disk()
         if let data = try backend.value(forKey: key, extendingExpiration: .none) {
-            if let hit = try? Self.decode(data, pixels: pixels) {
+            if let hit = try? Self.decode(data, pixels: pixels, isPoster: isPoster) {
                 memory.store(value: hit, forKey: key)
                 return hit
             }
@@ -181,7 +223,7 @@ public actor PlaylistArtworkProvider {
         try Task.checkCancellation()
         guard generation == epoch else { throw CancellationError() }
         guard data.count <= 2 << 20 else { throw Failure.tooLarge }
-        let result = try Self.decode(data, pixels: pixels)
+        let result = try Self.decode(data, pixels: pixels, isPoster: isPoster)
         try Task.checkCancellation()
         let preview = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(preview, UTType.png.identifier as CFString, 1, nil)
@@ -196,12 +238,18 @@ public actor PlaylistArtworkProvider {
         return result
     }
 
-    private static func decode(_ data: Data, pixels: Int) throws -> PlaylistArtwork {
+    static func decode(_ data: Data, pixels: Int, isPoster: Bool) throws -> PlaylistArtwork {
+        guard data.count <= 2 << 20 else { throw Failure.tooLarge }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
               let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { throw Failure.invalidImage }
         guard width <= 12_000_000 / height else { throw Failure.tooLarge }
+        if isPoster {
+            let rotated = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1)
+            let (w, h) = rotated ? (height, width) : (width, height)
+            guard w >= 320, h >= 180, (1.4...2.1).contains(Double(w) / Double(h)) else { throw Failure.invalidImage }
+        }
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
