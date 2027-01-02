@@ -106,11 +106,15 @@ struct PreviewImageTests {
         func event(_ progress: Double) -> PreviewPlaybackSample {
             .init(session: session, identity: id, progress: progress, stable: true, foreground: true)
         }
-        #expect(!gate.take(event(0), now: start))
-        #expect(gate.take(event(3), now: start.advanced(by: .seconds(3))))
+        let first = gate.take(event(0), now: start)
+        let due = gate.take(event(3), now: start.advanced(by: .seconds(3)))
+        #expect(!first)
+        #expect(due)
         gate.skipDisabledAttempt(event(3))
-        #expect(!gate.take(event(4), now: start.advanced(by: .seconds(4))))
-        #expect(gate.take(event(7), now: start.advanced(by: .seconds(7))))
+        let resumed = gate.take(event(4), now: start.advanced(by: .seconds(4)))
+        let stable = gate.take(event(7), now: start.advanced(by: .seconds(7)))
+        #expect(!resumed)
+        #expect(stable)
     }
 
     @Test func onlyExistingPlaybackAfterProgressAndCooldown() {
