@@ -45,9 +45,9 @@ extension DualStreamPlayer {
         let drift = audio.currentPlaybackTime - primary.currentPlaybackTime
         return drift.isFinite ? drift : nil
     }
-}
 
-extension DualStreamPlayer: AVPlaybackCoordinatorPlaybackControlDelegate {
+    // MARK: - AVPlaybackCoordinatorPlaybackControlDelegate
+
     public func playbackCoordinator(_: AVDelegatingPlaybackCoordinator, didIssue command: AVDelegatingPlaybackCoordinatorPlayCommand) async {
         guard command.expectedCurrentItemIdentifier == coordinator.currentItemIdentifier else { return }
         play()

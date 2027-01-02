@@ -15,7 +15,8 @@ import AppKit
 /// KSPlayerLayer owns the synchronous legacy API on MainActor. Seeking also has a
 /// nonisolated callback entry because MediaPlayback's async extension leaves that actor.
 @MainActor
-public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtocol, MediaPlayerDelegate {
+public final class DualStreamPlayer: NSObject, @preconcurrency MediaPlayerProtocol, MediaPlayerDelegate,
+                                     AVPlaybackCoordinatorPlaybackControlDelegate {
     typealias PlayerFactory = @MainActor (URL, KSOptions) -> any MediaPlayerProtocol
     typealias ManifestWriter = @Sendable (SeparateAudioManifest) async throws -> Void
     private let primaryFactory: PlayerFactory
