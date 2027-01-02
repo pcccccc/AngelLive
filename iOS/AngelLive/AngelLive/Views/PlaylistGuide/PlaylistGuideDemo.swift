@@ -22,7 +22,9 @@ struct PlaylistGuideDemo: View {
     var body: some View {
         Group {
             switch scene {
-            case "switcher": switcher
+            case "switcher", "mixed-switcher": switcher
+            case "preview-settings": PlaylistPreviewDemoSettings()
+            case "binding-picker", "timeline-rebind", "unmatched-empty", "unbound-empty": player
             case "portrait", "ipad", "empty", "missing", "loading", "chat": player
             case "landscape", "drawer", "drawer-empty": landscape
             case "editor": DemoEditor(now: data.now)
@@ -54,6 +56,7 @@ struct PlaylistGuideDemo: View {
                             let item = data.channels[index]
                             PlaylistRoomCard(name: item.name, group: item.group, guide: item.guide, artwork: item.artwork,
                                              compact: metrics.itemWidth < 136)
+                                .playlistPreviewSample(item)
                         }
                     }
                     .padding(.horizontal, metrics.horizontalPadding)
@@ -75,6 +78,7 @@ struct PlaylistGuideDemo: View {
                                 PlaylistSwitcherRow(name: item.name, group: item.group, guide: item.guide,
                                                     artwork: item.artwork, showTime: proxy.size.width >= 320,
                                                     current: selected == index)
+                                    .playlistPreviewSample(item)
                             }
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(selected == index ? .isSelected : [])
@@ -88,6 +92,7 @@ struct PlaylistGuideDemo: View {
     }
 
     private var model: PlaylistTimelineModel {
+        if Fixtures.bindingScenes.contains(scene) { return data.bindingTimeline(scene: scene) }
         let phase: PlaylistTimelineModel.Phase
         switch scene {
         case "empty", "drawer-empty": phase = .unconfigured

@@ -1,0 +1,93 @@
+import AngelLiveCore
+import Foundation
+import Testing
+@testable import AngelLiveDependencies
+
+@MainActor
+struct PlaylistPreviewHostTests {
+    @Test func railOnlyWhereContentNeedsIt() {
+        let heights: [(PlaylistCoverSize, CGFloat)] = [
+            (.standard, 24), (.compact, 18), (.desktop, 24),
+            (.television, 38), (.switcher, 16), (.televisionSwitcher, 28)
+        ]
+        for (size, height) in heights {
+            #expect(size.railHeight(progress: nil, badge: false) == 0)
+            #expect(size.railHeight(progress: .nan, badge: false) == 0)
+            #expect(size.railHeight(progress: 0, badge: false) == height)
+            #expect(size.railHeight(progress: 0.7, badge: true) == ([.standard, .desktop].contains(size) ? 36 : height))
+            if size.switcher { #expect(size.railHeight(progress: nil, badge: true) == 0) }
+        }
+    }
+
+    @Test func posterSafeCropEndpoints() {
+        for w in [380, 444, 505] {
+            #expect(!PlaylistPosterGeometry.needsBackdrop(.init(width: w, height: 250)))
+        }
+        for w in [350, 379, 506, 525] {
+            #expect(PlaylistPosterGeometry.needsBackdrop(.init(width: w, height: 250)))
+        }
+    }
+
+    @Test func clippedAreaAndMotion() {
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        #expect(PlaylistCellViewport(frame: rect, viewport: rect.offsetBy(dx: 40, dy: 0)).fraction == 0.6)
+        #expect(PlaylistCellViewport(frame: rect, viewport: rect.offsetBy(dx: 40, dy: 1)).fraction < 0.6)
+        #expect(PlaylistCellViewport(frame: rect, viewport: rect, scrolling: true).fraction == 0)
+        #expect(PlaylistCellViewport(frame: .zero, viewport: rect).fraction == 0)
+    }
+
+    #if DEBUG
+    @Test func fourLayersUseMemoryOnly() {
+        let data = PlaylistGuideDemoFixtures(mixed: true)
+        #expect(data.channels.map { $0.photo?.candidate.level ?? .logo } ==
+            [.watchedSnapshot, .networkFrame, .programmePoster, .logo])
+        #expect(data.channels.prefix(3).allSatisfy { $0.guide.progress != nil })
+        #expect(data.channels[3].guide.current == nil && data.channels[3].guide.next != nil)
+        #expect(data.channels[2].photo?.soft == true)
+        #expect(data.channels.allSatisfy { $0.artwork != nil })
+    }
+
+    @Test func pickerFilteringAndBindingModes() async throws {
+        let data = PlaylistGuideDemoFixtures()
+        let picker = data.bindingTimeline(scene: "binding-picker").picker
+        #expect(picker.presented && picker.manual && picker.query.isEmpty)
+        await picker.load(picker.search)
+        #expect((3...5).contains(picker.recommended.count))
+        #expect(picker.total == 24 && picker.results.count == 24)
+        picker.source = "source-b"
+        picker.query = "CHANNEL-0"
+        await picker.load(picker.search)
+        #expect(picker.recommended.isEmpty && !picker.results.isEmpty)
+        #expect(picker.results.allSatisfy { $0.id.source == "source-b" && $0.id.xml.hasPrefix("channel-0") })
+        let value = try #require(picker.results.last)
+        picker.choose(value.choice)
+        #expect(picker.chosen == value.id && picker.feedback == 1)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!picker.presented)
+        let stale = data.bindingTimeline(scene: "timeline-rebind").picker
+        #expect(stale.manual && stale.warning != nil)
+        let muted = data.bindingTimeline(scene: "unbound-empty")
+        #expect(muted.picker.unbound && muted.picker.warning == nil && muted.phase == .empty)
+        let unmatched = data.bindingTimeline(scene: "unmatched-empty")
+        #expect(!unmatched.picker.unbound && unmatched.phase == .empty)
+        stale.choose(.automatic)
+        #expect(!stale.manual && stale.warning == nil)
+    }
+
+    @Test func previewSettingsAndClearRemainIsolated() async {
+        let store = PlaylistPreviewSettingsStore.inMemoryPreview()
+        #expect(store.settings.liveStreamPreviewMode == .off && store.settings.saveWatchSnapshots)
+        #expect(store.settings.useProgrammePosters && !store.settings.allowExternalPosterDomains)
+        PreviewSettingField.posters.toggle(in: store)?.wrappedValue = false
+        store.binding(\.liveStreamPreviewMode).wrappedValue = .wifiOnly
+        #expect(!store.settings.useProgrammePosters && store.settings.liveStreamPreviewMode == .wifiOnly)
+        #expect(!store.settings.allowExternalPosterDomains)
+        let cache = PlaylistCacheSettings(samplePlaylist: 42_600_000, total: 110_000_000)
+        #expect(cache.sizeLabel == "42.6 MB")
+        await cache.clear(all: false)
+        #expect(cache.playlist == 0 && cache.total == 67_400_000)
+        await cache.clear(all: true)
+        #expect(cache.total == 0 && !cache.clearing)
+    }
+    #endif
+}
