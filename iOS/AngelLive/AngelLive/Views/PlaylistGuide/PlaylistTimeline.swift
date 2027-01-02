@@ -2,6 +2,12 @@ import SwiftUI
 import SharedAssets
 import AngelLiveDependencies
 
+private nonisolated struct TimelineMeasurement: Equatable, Sendable {
+    let current: Date?
+    let viewport: CGSize
+    let content: CGSize
+}
+
 struct PlaylistTimeline<Header: View>: View {
     let model: PlaylistTimelineModel
     var drawer = false
@@ -10,7 +16,7 @@ struct PlaylistTimeline<Header: View>: View {
     @ViewBuilder let header: () -> Header
     @State private var expanded: Date?
     @State private var visible = true
-    @State private var measured: Measurement?
+    @State private var measured: TimelineMeasurement?
     @State private var positionedViewport: CGSize?
     @State private var returning = false
     @State private var refreshTask: Task<Void, Never>?
@@ -23,12 +29,6 @@ struct PlaylistTimeline<Header: View>: View {
         PlaylistGuideLayout(programmes: model.programmes, day: model.day, now: model.now)
     }
     private var anchor: UnitPoint { UnitPoint(x: 0.5, y: PlaylistGuideLayout.anchorY) }
-
-    private nonisolated struct Measurement: Equatable, Sendable {
-        let current: Date?
-        let viewport: CGSize
-        let content: CGSize
-    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -133,8 +133,8 @@ struct PlaylistTimeline<Header: View>: View {
             .padding(.horizontal, margin)
             .padding(.top, layout.topInset(viewportHeight: viewportSize.height, drawer: drawer))
             .padding(.bottom, layout.bottomInset(viewportHeight: viewportSize.height))
-            .onGeometryChange(for: Measurement.self) { geometry in
-                Measurement(current: layout.current, viewport: viewportSize, content: geometry.size)
+            .onGeometryChange(for: TimelineMeasurement.self) { geometry in
+                TimelineMeasurement(current: layout.current, viewport: viewportSize, content: geometry.size)
             } action: { measured = $0 }
         }
         .coordinateSpace(name: viewport)
