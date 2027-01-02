@@ -200,6 +200,23 @@ public actor GuideRepository: GuideReading {
         }
     }
 
+    /// 索引被清空时仍可展示用户保存的模式，不能把待重建当成自动匹配或绑定失效。
+    public func savedBinding(for key: ChannelKey) -> BindingDiagnostics? {
+        guard !paused, let source = eligible(key.instanceID).first, source.privacy.scope == key.scope,
+              let member = source.members[key.instanceID], let entry = member.overrides[key.roomID] else { return nil }
+        let reason: BindingReason
+        if entry.stale { reason = .needsRebind }
+        else {
+            switch entry.choice {
+            case .automatic: return nil
+            case .unbound: reason = .unbound
+            case .manual: reason = .pendingImport
+            }
+        }
+        return BindingDiagnostics(choice: entry.choice, confidence: .unmatched, reason: reason,
+                                  matchedSourceKey: nil, matchedXMLChannelID: nil)
+    }
+
     public func channelKey(instanceID: UUID, roomID: String) -> ChannelKey? {
         guard let source = sources.values.first(where: { $0.members[instanceID]?.fingerprints[roomID] != nil }) else {
             return nil
@@ -336,11 +353,11 @@ public actor GuideRepository: GuideReading {
                 try FileManager.default.removeItem(at: directory)
             }
         } catch {
-            await coordinator.resume()
             paused = false
+            await coordinator.resume()
             throw error
         }
-        await coordinator.resume()
         paused = false
+        await coordinator.resume()
     }
 }

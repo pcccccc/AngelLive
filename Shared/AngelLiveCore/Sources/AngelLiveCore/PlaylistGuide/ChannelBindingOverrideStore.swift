@@ -18,7 +18,7 @@ public struct BindingDiagnostics: Sendable, Equatable {
     public let matchedSourceKey: String?
     public let matchedXMLChannelID: String?
     public var isManual: Bool { if case .manual = choice { true } else { false } }
-    public var isAmbiguous: Bool { confidence == .ambiguous }
+    public var isAmbiguous: Bool { confidence == .ambiguous || reason == .ambiguous }
     public var needsAttention: Bool { needsRebind || isAmbiguous || reason == .pendingImport || reason == .unmatched }
     public var needsRebind: Bool { reason == .needsRebind }
 }

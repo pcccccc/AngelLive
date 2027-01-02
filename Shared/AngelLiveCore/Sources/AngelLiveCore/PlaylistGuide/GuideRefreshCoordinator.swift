@@ -207,5 +207,8 @@ actor GuideRefreshCoordinator {
         emit(.invalidated)
     }
 
-    func resume() { paused = false }
+    func resume() {
+        paused = false
+        emit(.invalidated)
+    }
 }

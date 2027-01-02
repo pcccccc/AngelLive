@@ -5,6 +5,29 @@ import Testing
 struct GuideBindingTests {
     let h = GuideHarness()
 
+    @Test func duplicateSourceNamesKeepScheduleAndUnboundSurvivesPurge() async throws {
+        let root = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = GuideRepository(directory: root, download: GuideFeed(GuideHarness.xml))
+        let source = try h.source(["tvg-name=Alpha"])
+        let key = h.key(source)
+        let catalog = try #require(source.members[h.instance.id]?.catalog)
+        var config = GuideSettings(instance: h.instance)
+        config.enabled = true
+        config.manual = [ManualGuideSource(address: h.url),
+                         ManualGuideSource(address: "https://guide.example.invalid/extra.xml")]
+        var registry = GuideSourceRegistry(privacy: h.privacy)
+        registry.include(catalog, settings: config)
+        try await repo.replace(registry.sources)
+        for source in registry.sources.values { try await repo.refresh(sourceKey: source.key, at: h.date) }
+        let match = try #require(await repo.nowNext(keys: [key], at: h.date)[key])
+        #expect(match.current?.title == "Old" && match.isAmbiguous && match.reason == .ambiguous)
+        try await repo.setChannelUnbound(key)
+        try await repo.clearCache()
+        #expect(await repo.savedBinding(for: key)?.choice == .unbound)
+        #expect(await repo.savedBinding(for: key)?.reason == .unbound)
+    }
+
     @Test func programmePosterRequiresCurrentAuthorizedSourceAndDomain() async throws {
         let dir = try GuideFixture.directory()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -27,7 +27,7 @@ private struct GuideBinding {
     let xmlID: String?
     let logo: String?
     let checked: Int64
-    let diagnostics: BindingDiagnostics
+    var diagnostics: BindingDiagnostics
     let revision: String?
 
     var values: [GuideDatabase.Value] {
@@ -55,6 +55,7 @@ actor GuideReader {
 
     private func binding(_ db: GuideDatabase, key: ChannelKey, sources: [GuideSource]) throws -> GuideBinding? {
         var best: GuideBinding?
+        var nameMatches = Set<String>()
         let lookup = try db.statement("""
             SELECT a.active_g,b.c,b.confidence,d.xml_id,d.logo_ref,a.checked_at,b.fingerprint,v.revision,r.c
             FROM source_state a JOIN channel_binding b ON b.s=a.s AND b.g=a.active_g
@@ -94,6 +95,9 @@ actor GuideReader {
                         }
                     }
                 }
+                if choice == .automatic, grade == .name || grade == .qualitySuffix {
+                    nameMatches.insert(source.key)
+                }
                 if let best, (best.match.rawValue, best.priority) <= (grade.rawValue, member.priority) { return }
                 let diagnostic = BindingDiagnostics(choice: choice, confidence: grade, reason: reason,
                     matchedSourceKey: grade.isBound ? source.key : nil, matchedXMLChannelID: row.string(3))
@@ -101,6 +105,12 @@ actor GuideReader {
                                     c: row.optionalInt(1), match: grade, xmlID: row.string(3),
                                     logo: row.string(4), checked: row.int(5), diagnostics: diagnostic, revision: stamp)
             }
+        }
+        // 保留原有来源优先级和时间轴，只对多来源同名自动命中提示人工确认。
+        if var winner = best, nameMatches.count > 1, nameMatches.contains(winner.source.key) {
+            winner.diagnostics = .init(choice: .automatic, confidence: winner.match, reason: .ambiguous,
+                                       matchedSourceKey: winner.source.key, matchedXMLChannelID: winner.xmlID)
+            return winner
         }
         return best
     }

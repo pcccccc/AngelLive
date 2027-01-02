@@ -103,10 +103,12 @@ public final class PlaylistTimelineModel {
             var live = false
             let key = await repo.channelKey(instanceID: channel.instanceID, roomID: channel.roomID)
             var value: GuideNowNext?
+            var saved: BindingDiagnostics?
             if let key,
                let target = Calendar.autoupdatingCurrent.date(byAdding: .day, value: day, to: date),
                let interval = GuideWindow.day(containing: target) {
                 value = try await repo.nowNext(keys: [key], at: date)[key]
+                if value == nil { saved = await repo.savedBinding(for: key) }
                 var cursor: GuideCursor?
                 repeat {
                     try Task.checkCancellation()
@@ -122,7 +124,7 @@ public final class PlaylistTimelineModel {
             }
             guard !Task.isCancelled, id == requestID, revision == stamp else { return }
             loadedDay = day
-            picker.sync(key: key, binding: value, statuses: statuses)
+            picker.sync(key: key, binding: value, saved: saved, statuses: statuses)
             sources = statuses
             hasCurrent = live
             programmes = rows

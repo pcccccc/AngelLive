@@ -80,7 +80,7 @@ public final class ChannelBindingPickerModel {
 
     init(channel: PlaylistChannelID?) { self.channel = channel }
 
-    func sync(key: ChannelKey?, binding: GuideNowNext?, statuses: [GuideSourceStatus]) {
+    func sync(key: ChannelKey?, binding: GuideNowNext?, saved: BindingDiagnostics?, statuses: [GuideSourceStatus]) {
         self.key = key
         var labels: [String: Int] = [:]
         sources = statuses.map { status in
@@ -91,8 +91,8 @@ public final class ChannelBindingPickerModel {
         if !sources.contains(where: { $0.id == source }) { source = nil }
         lastBinding = binding
         if saving && (!applied || binding?.binding.choice != choice) { return }
-        choice = binding?.binding.choice ?? .automatic
-        reason = binding?.reason ?? .unmatched
+        choice = binding?.binding.choice ?? saved?.choice ?? .automatic
+        reason = binding?.reason ?? saved?.reason ?? .unmatched
         chosen = nil
         if let source = binding?.matchedSourceKey, let xml = binding?.matchedXMLChannelID {
             chosen = Item.ID(source: source, xml: xml)
