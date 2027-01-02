@@ -11,8 +11,8 @@ struct GuidePrivacy: Sendable {
         scope = Data(HMAC<SHA256>.authenticationCode(for: Data(owner.utf8), using: secret)).base64EncodedString()
     }
 
-    static func device(owner: String) throws -> Self {
-        let storage = PlaylistInstanceKeychain(account: "guide-index-key")
+    static func device(owner: String, account: String = "guide-index-key") throws -> Self {
+        let storage = PlaylistInstanceKeychain(account: account)
         if let saved = try storage.load() {
             guard saved.count == 32 else { throw GuideSettingsError.unavailable }
             return Self(secret: SymmetricKey(data: saved), owner: owner)

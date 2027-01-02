@@ -23,15 +23,17 @@ public struct PreviewCandidate: Equatable, Sendable {
     public let capturedAt: Date
     public let programme: DateInterval?
     public let pixels: CGSize?
+    public let purgeGeneration: UInt64
 
     public init(level: CoverLevel, identity: PreviewIdentity, reference: String, capturedAt: Date,
-                programme: DateInterval? = nil, pixels: CGSize? = nil) {
+                programme: DateInterval? = nil, pixels: CGSize? = nil, purgeGeneration: UInt64 = 0) {
         self.level = level
         self.identity = identity
         self.reference = reference
         self.capturedAt = capturedAt
         self.programme = programme
         self.pixels = pixels
+        self.purgeGeneration = purgeGeneration
     }
 }
 
