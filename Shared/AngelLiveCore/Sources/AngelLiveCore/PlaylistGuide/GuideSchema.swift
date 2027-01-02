@@ -1,7 +1,7 @@
 import Foundation
 
 enum GuideSchema {
-    static let rules: Int64 = 1
+    static let rules: Int64 = 2
     static func prepare(_ db: GuideDatabase) throws {
         let version = try db.scalar("PRAGMA user_version")
         guard version == 0 || version == 1 else { throw GuideIssue.incompatibleSchema }
@@ -44,6 +44,23 @@ enum GuideSchema {
                 """)
             }
         }
+        // 仅加表和索引。旧版的有效代次可直接阅读，首次重建前保留它的白名单。
+        try db.transaction {
+            try db.execute("""
+            CREATE TABLE IF NOT EXISTS binding_revision(
+                s TEXT,g TEXT,instance_id TEXT,room_id TEXT,revision TEXT,
+                original_c INTEGER,confidence INTEGER,evidence INTEGER,
+                PRIMARY KEY(s,g,instance_id,room_id)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS alias_reverse ON channel_alias(s,g,c,kind,alias);
+            """)
+            if try db.scalar("SELECT count(*) FROM sqlite_master WHERE name='retained_channel'") == 0 {
+                try db.execute("""
+                CREATE TABLE retained_channel(s TEXT,g TEXT,c INTEGER, PRIMARY KEY(s,g,c)) WITHOUT ROWID;
+                INSERT OR IGNORE INTO retained_channel SELECT s,g,c FROM channel_binding WHERE c IS NOT NULL;
+                """)
+            }
+        }
         try discardUnused(db)
     }
 
@@ -63,13 +80,14 @@ enum GuideSchema {
     static func discard(_ db: GuideDatabase, key: String, generation: String) throws {
         let pair: [GuideDatabase.Value] = [.string(key), .string(generation)]
         // 动态部分仅来自固定的表名集合。逐批回收，避免一次删除钉住大 WAL。
-        for table in ["programme", "channel_alias", "guide_channel", "channel_binding", "source_member", "import_run"] {
+        for table in ["programme", "channel_alias", "guide_channel", "channel_binding", "binding_revision",
+                      "retained_channel", "source_member", "import_run"] {
             let columns: String
             switch table {
             case "programme": columns = "c,start_utc"
             case "channel_alias": columns = "kind,alias,c"
-            case "guide_channel": columns = "c"
-            case "channel_binding": columns = "instance_id,room_id"
+            case "guide_channel", "retained_channel": columns = "c"
+            case "channel_binding", "binding_revision": columns = "instance_id,room_id"
             case "source_member": columns = "instance_id"
             default: columns = "g"
             }

@@ -27,6 +27,8 @@ private struct GuideBinding {
     let xmlID: String?
     let logo: String?
     let checked: Int64
+    let diagnostics: BindingDiagnostics
+    let revision: String?
 
     var values: [GuideDatabase.Value] {
         [.string(source.key), .string(generation), c.map(GuideDatabase.Value.number) ?? .null]
@@ -42,7 +44,7 @@ actor GuideReader {
 
     func close() { connection = nil }
 
-    private func database() throws -> GuideDatabase? {
+    func database() throws -> GuideDatabase? {
         guard FileManager.default.fileExists(atPath: file.path) else { connection = nil; return nil }
         if let connection { return connection }
         let db = try GuideDatabase(file, readOnly: true)
@@ -54,9 +56,11 @@ actor GuideReader {
     private func binding(_ db: GuideDatabase, key: ChannelKey, sources: [GuideSource]) throws -> GuideBinding? {
         var best: GuideBinding?
         let lookup = try db.statement("""
-            SELECT a.active_g,b.c,b.confidence,d.xml_id,d.logo_ref,a.checked_at,b.fingerprint
+            SELECT a.active_g,b.c,b.confidence,d.xml_id,d.logo_ref,a.checked_at,b.fingerprint,v.revision,r.c
             FROM source_state a JOIN channel_binding b ON b.s=a.s AND b.g=a.active_g
             LEFT JOIN guide_channel d ON d.s=b.s AND d.g=b.g AND d.c=b.c
+            LEFT JOIN binding_revision v ON v.s=b.s AND v.g=b.g AND v.instance_id=b.instance_id AND v.room_id=b.room_id
+            LEFT JOIN retained_channel r ON r.s=b.s AND r.g=b.g AND r.c=b.c
             WHERE b.instance_id=?1 AND b.room_id=?2 AND a.s=?3 AND b.origin=?4
             """)
         for source in sources {
@@ -67,10 +71,35 @@ actor GuideReader {
             try lookup.each(values) { row in
                 guard let generation = row.string(0), let grade = GuideMatch(rawValue: Int(row.int(2))),
                       row.string(6) == fingerprint else { return }
+                let entry = member.overrides[key.roomID]
+                let choice = entry?.choice ?? .automatic
+                let stamp = entry.map { $0.revision.uuidString + ($0.stale ? "-stale" : "") }
+                guard row.string(7) == stamp else { return }
+                let reason: BindingReason
+                if entry?.stale == true {
+                    reason = .needsRebind
+                } else {
+                    switch choice {
+                    case .automatic:
+                        reason = [.exactID, .normalizedID, .name, .qualitySuffix, .ambiguous, .unmatched][grade.rawValue - 1]
+                    case .unbound: reason = .unbound
+                    case .manual(let target, let identifier):
+                        if source.key != target {
+                            if sources.contains(where: { $0.key == target && $0.members[key.instanceID] != nil }) { return }
+                            reason = .needsRebind
+                        } else if row.string(3) != identifier {
+                            reason = .needsRebind
+                        } else {
+                            reason = row.optionalInt(8) == nil ? .pendingImport : .manual
+                        }
+                    }
+                }
                 if let best, (best.match.rawValue, best.priority) <= (grade.rawValue, member.priority) { return }
+                let diagnostic = BindingDiagnostics(choice: choice, confidence: grade, reason: reason,
+                    matchedSourceKey: grade.isBound ? source.key : nil, matchedXMLChannelID: row.string(3))
                 best = GuideBinding(source: source, priority: member.priority, generation: generation,
                                     c: row.optionalInt(1), match: grade, xmlID: row.string(3),
-                                    logo: row.string(4), checked: row.int(5))
+                                    logo: row.string(4), checked: row.int(5), diagnostics: diagnostic, revision: stamp)
             }
         }
         return best
@@ -94,7 +123,9 @@ actor GuideReader {
                 let stale = b.source.interval.map { Double(time - b.checked) >= $0 } ?? false
                 results[key] = GuideNowNext(key: key, sourceKey: b.source.key, generation: b.generation,
                                            match: b.match, xmlChannelID: b.xmlID, logoReference: b.logo,
-                                           current: active, next: upcoming, stale: stale || failed.contains(b.source.key))
+                                           current: active, next: upcoming,
+                                           stale: stale || failed.contains(b.source.key) || b.diagnostics.needsRebind,
+                                           binding: b.diagnostics, bindingRevision: b.revision)
             }
             return results
         }
@@ -105,7 +136,7 @@ actor GuideReader {
         return try db.transaction {
             guard let b = try binding(db, key: value.key, sources: sources),
                   b.source.key == value.sourceKey, b.generation == value.generation,
-                  b.logo == reference, b.match.isBound else { return nil }
+                  b.revision == value.bindingRevision, b.logo == reference, b.match.isBound else { return nil }
             let plain = try b.source.privacy.open(reference, context: b.source.key + b.generation)
             guard let url = PlaylistGuideCandidate.normalized(plain),
                   allowExternalHost || (url.host == b.source.url.host && url.scheme == b.source.url.scheme
@@ -122,7 +153,7 @@ actor GuideReader {
             guard let b = try binding(db, key: key, sources: sources), b.c != nil else { return empty }
             if let cursor {
                 guard cursor.key == key, cursor.interval == interval, cursor.source == b.source.key,
-                      cursor.generation == b.generation else { throw GuideIssue.obsolete }
+                      cursor.generation == b.generation, cursor.bindingRevision == b.revision else { throw GuideIssue.obsolete }
             }
             let first = Int64(ceil(interval.start.timeIntervalSince1970))
             let last = Int64(ceil(interval.end.timeIntervalSince1970))
@@ -139,7 +170,8 @@ actor GuideReader {
             if result.count > pageSize {
                 result.removeSubrange(pageSize...)
                 next = GuideCursor(key: key, interval: interval, source: b.source.key,
-                                   generation: b.generation, after: result[pageSize - 1].startUTC)
+                                   generation: b.generation, after: result[pageSize - 1].startUTC,
+                                   bindingRevision: b.revision)
             }
             return GuideSchedule(sourceKey: b.source.key, generation: b.generation,
                                  xmlChannelID: b.xmlID, programmes: result, cursor: next)

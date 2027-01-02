@@ -45,7 +45,8 @@ actor GuideRefreshCoordinator {
         }
     }
 
-    func replace(_ values: [String: GuideSource]) async throws {
+    @discardableResult
+    func replace(_ values: [String: GuideSource]) async throws -> [String: Set<String>] {
         guard !paused else { throw GuideIssue.obsolete }
         let old = sources
         sources = values
@@ -55,12 +56,14 @@ actor GuideRefreshCoordinator {
             failures[key] = nil
             phases[key] = nil
         }
+        let missing = try await writer.reconcile(values)
         emit(.invalidated)
         if !reconciled || old.keys.contains(where: { values[$0] == nil }) {
             reconciled = false
             try await writer.retainSources(Set(values.keys))
             reconciled = true
         }
+        return missing
     }
 
     func cancel(_ key: String) { jobs[key]?.task.cancel() }

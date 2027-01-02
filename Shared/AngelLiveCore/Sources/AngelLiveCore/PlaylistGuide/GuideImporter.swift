@@ -97,7 +97,7 @@ final class GuideImporter: XMLTVConsumer {
         if began && !replay {
             // 延迟声明只回放一次。同一输入仍在受保护的暂存文件中。
             began = false
-            for table in ["channel_binding", "source_member", "programme"] {
+            for table in ["channel_binding", "source_member", "programme", "binding_revision", "retained_channel"] {
                 try db.run("DELETE FROM \(table) WHERE s=? AND g=?", pair)
             }
             try db.execute("DELETE FROM temp.boundary; DELETE FROM temp.parts;")
@@ -136,6 +136,10 @@ final class GuideImporter: XMLTVConsumer {
                        pair + [.number(c), .string(channel.id), .optional(logo)])
             try alias(.normalizedID, GuideNameNormalizer.id(channel.id), c)
         }
+        if let first = channel.aliases.first {
+            try db.run("INSERT OR IGNORE INTO channel_alias VALUES(?,?,-1,?,?)",
+                       pair + [.string(first), .number(c)])
+        }
         for name in channel.aliases {
             for (kind, text) in GuideNameNormalizer.variants(name) where !text.isEmpty {
                 try alias(kind, text, c)
@@ -169,6 +173,11 @@ final class GuideImporter: XMLTVConsumer {
         synthetic = channelCount == 0
         if synthetic {
             for member in source.members.values {
+                for entry in member.overrides.values where !entry.stale {
+                    if case .manual(let key, let identifier) = entry.choice, key == source.key {
+                        try declare(.init(id: identifier))
+                    }
+                }
                 for channel in member.catalog.channels {
                     if let id = channel.metadata.tvgID, id.utf8.count <= 512 { try declare(.init(id: id)) }
                 }
@@ -188,13 +197,24 @@ final class GuideImporter: XMLTVConsumer {
                 try batch()
             }
         }
+        // 保留自动目标，恢复自动时不需要再次下载。
+        try retainBindings()
+        _ = try GuideBindingIndex.reconcile(db, source: source, generation: generation)
+        try retainBindings()
+    }
+
+    private func retainBindings() throws {
+        try db.run("""
+            INSERT OR IGNORE INTO retained_channel SELECT s,g,c FROM channel_binding
+            WHERE s=? AND g=? AND c IS NOT NULL
+            """, pair)
     }
 
     func identify(_ id: String) throws -> Int64? {
         if let cached = lookupCache[id] { return cached == 0 ? nil : cached }
         let c = try db.scalar("""
             SELECT c FROM guide_channel AS d WHERE d.s=?1 AND d.g=?2 AND d.xml_id=?3
-            AND EXISTS(SELECT 1 FROM channel_binding b WHERE b.s=?1 AND b.g=?2 AND b.c=d.c)
+            AND EXISTS(SELECT 1 FROM retained_channel b WHERE b.s=?1 AND b.g=?2 AND b.c=d.c)
             """, pair + [.string(id)])
         if lookupCache.count >= 4096 { lookupCache.removeAll(keepingCapacity: true) }
         lookupCache[id] = c

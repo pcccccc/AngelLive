@@ -57,6 +57,10 @@ actor GuideIndexWriter {
     /// 同一实例收缩白名单可沿用旧数据，扩张或同名频道标识变化必须重放。
     private func covers(_ db: GuideDatabase, source: GuideSource, generation: String) throws -> Bool {
         let base: [Value] = [.string(source.key), .string(generation)]
+        if try db.scalar("""
+            SELECT EXISTS(SELECT 1 FROM channel_binding b WHERE b.s=?1 AND b.g=?2 AND b.c IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM retained_channel r WHERE r.s=b.s AND r.g=b.g AND r.c=b.c))
+            """, base) != 0 { return false }
         for (id, member) in source.members {
             let args = base + [.string(id.uuidString)]
             if try db.scalar("SELECT 1 FROM source_member WHERE s=? AND g=? AND instance_id=? AND revision=?",
@@ -146,4 +150,18 @@ actor GuideIndexWriter {
     }
 
     func close() { connection = nil }
+
+    func reconcile(_ sources: [String: GuideSource]) throws -> [String: Set<String>] {
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return [:] }
+        let db = try database()
+        return try db.transaction {
+            var changes: [String: Set<String>] = [:]
+            for source in sources.values {
+                guard let g = try db.statement("SELECT active_g FROM source_state WHERE s=?")
+                    .first([.string(source.key)], { $0.string(0)! }) else { continue }
+                changes[source.key] = try GuideBindingIndex.reconcile(db, source: source, generation: g)
+            }
+            return changes
+        }
+    }
 }

@@ -51,6 +51,12 @@ struct GuideSource: Sendable {
         let frequency: GuideFrequency
         let revision: String
         let fingerprints: [String: String]
+        var overrides: [String: ChannelBindingOverrideStore.Entry] = [:]
+
+        var bindingStamp: String {
+            guard !overrides.isEmpty else { return revision }
+            return revision + overrides.keys.sorted().compactMap { overrides[$0]?.revision.uuidString }.joined()
+        }
     }
 
     let key: String
@@ -60,7 +66,7 @@ struct GuideSource: Sendable {
 
     var interval: TimeInterval? { members.values.compactMap { $0.frequency.seconds }.min() }
 
-    var identity: [UUID: String] { members.mapValues(\.revision) }
+    var identity: [UUID: String] { members.mapValues(\.bindingStamp) }
 
     static func fingerprint(_ channel: PlaylistCatalogSnapshot.Channel) -> String {
         let guide = channel.metadata

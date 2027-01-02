@@ -51,6 +51,16 @@ public struct GuideNowNext: Sendable, Equatable {
     public let current: GuideProgramme?
     public let next: GuideProgramme?
     public let stale: Bool
+    public let binding: BindingDiagnostics
+    public let bindingRevision: String?
+    public var confidence: GuideMatch { binding.confidence }
+    public var reason: BindingReason { binding.reason }
+    public var isManual: Bool { binding.isManual }
+    public var isAmbiguous: Bool { binding.isAmbiguous }
+    public var needsAttention: Bool { binding.needsAttention }
+    public var needsRebind: Bool { binding.needsRebind }
+    public var matchedSourceKey: String? { binding.matchedSourceKey }
+    public var matchedXMLChannelID: String? { binding.matchedXMLChannelID }
 }
 
 public struct GuideCursor: Sendable, Equatable {
@@ -59,6 +69,7 @@ public struct GuideCursor: Sendable, Equatable {
     let source: String
     let generation: String
     let after: Int64
+    let bindingRevision: String?
 }
 
 public struct GuideSchedule: Sendable, Equatable {

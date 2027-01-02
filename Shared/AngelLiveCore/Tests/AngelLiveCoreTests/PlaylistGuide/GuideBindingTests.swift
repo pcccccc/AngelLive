@@ -1,0 +1,131 @@
+import Foundation
+import Testing
+@testable import AngelLiveCore
+
+struct GuideBindingTests {
+    let h = GuideHarness()
+
+    @Test func searchByExactThenPrefixWithCursorAndIndexedPlan() async throws {
+        let root = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let xml = GuideHarness.xml.replacingOccurrences(of: "<tv>", with: """
+        <tv><channel id="ab"><display-name>Alphabet</display-name><display-name>Alpha Beta</display-name></channel>
+        <channel id="alpha"><display-name>Other</display-name></channel>
+        """)
+        let repo = GuideRepository(directory: root, download: GuideFeed(xml))
+        let s = try h.source()
+        try await repo.replace([s.key: s])
+        try await repo.refresh(sourceKey: s.key, at: h.date)
+        var cursor: GuideChannelCursor?
+        var results: [GuideChannelResult] = []
+        repeat {
+            let page = try await repo.searchChannels(instanceID: h.instance.id, sourceKey: s.key, query: "Ａlpha",
+                                                     limit: 1, cursor: cursor, at: h.date)
+            results += page.channels
+            cursor = page.cursor
+        } while cursor != nil && results.count < 8
+        #expect(results.map(\.xmlChannelID) == ["alpha", "a", "ab"])
+        #expect(results[1].displayName == "Alpha")
+        #expect(results[1].logoRef != nil)
+        #expect(results[1].current?.title == "Old" && results[1].next?.title == "New")
+        let db = try GuideDatabase(root.appendingPathComponent("guide.sqlite"), readOnly: true)
+        for exact in [true, false] {
+            let sql = GuideQueries.channels(exact: exact)
+            var plan: [String] = []
+            try db.statement("EXPLAIN QUERY PLAN " + sql).each(Array(repeating: .number(1), count: 7)) {
+                plan.append($0.string(3) ?? "")
+            }
+            print("CHANNEL_SEARCH_PLAN", exact, plan)
+            #expect(plan.contains { $0.contains("SEARCH a USING PRIMARY KEY") && $0.contains("alias") })
+            #expect(plan.contains { $0.contains("SEARCH d USING PRIMARY KEY") })
+            #expect(!plan.contains { $0.contains("SCAN") || $0.contains("TEMP") })
+        }
+    }
+
+    @Test func overrideReplaySurvivesCacheAndDoesNotFollowIntegerOrName() async throws {
+        let root = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let feed = GuideFeed(GuideHarness.xml)
+        let db = root.appendingPathComponent("cache")
+        let config = root.appendingPathComponent("config")
+        let repo = GuideRepository(directory: db, download: feed, bindingDirectory: config)
+        let s = try h.source()
+        let k = h.key(s)
+        try await repo.replace([s.key: s])
+        try await repo.refresh(sourceKey: s.key, at: h.date)
+        var events = await repo.changes().makeAsyncIterator()
+        try await repo.applyManualBinding(for: k, sourceKey: s.key, xmlChannelID: "b", at: h.date)
+        #expect(await events.next() == .invalidated)
+        #expect(await feed.history.count == 2)
+        #expect(await feed.history.allSatisfy { $0 == nil })
+        let value = try #require(await repo.nowNext(keys: [k], at: h.date)[k])
+        #expect(value.current?.title == "Other" && value.isManual && !value.needsAttention)
+        #expect(value.bindingRevision != nil && value.matchedXMLChannelID == "b")
+        try await repo.clearCache()
+        let again = GuideRepository(directory: db, download: feed, bindingDirectory: config)
+        try await again.replace([s.key: s])
+        try await again.refresh(sourceKey: s.key, at: h.date)
+        #expect(try await again.nowNext(keys: [k], at: h.date)[k]?.current?.title == "Other")
+        await feed.respond(GuideHarness.xml.replacingOccurrences(of: "\"b\"", with: "\"c\""))
+        try await again.refresh(sourceKey: s.key, at: h.date)
+        let lost = try #require(await again.nowNext(keys: [k], at: h.date)[k])
+        #expect(lost.needsRebind && lost.stale && lost.current == nil && lost.xmlChannelID == nil)
+        try await again.setChannelUnbound(k)
+        let off = try #require(await again.nowNext(keys: [k], at: h.date)[k])
+        #expect(off.reason == .unbound && off.current == nil && !off.needsAttention)
+        try await again.clearManualBinding(for: k)
+        let automatic = try #require(await again.nowNext(keys: [k], at: h.date)[k])
+        #expect(!automatic.isManual && automatic.current?.title == "Old" && automatic.reason == .exactID)
+        try await again.replace([:])
+        await #expect(throws: GuideIssue.obsolete) {
+            try await again.applyManualBinding(for: k, sourceKey: s.key, xmlChannelID: "b")
+        }
+        #expect(await feed.history.count == 4)
+    }
+
+    @Test func tupleChangeAndNewSourceRequireExplicitRebind() async throws {
+        let root = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let s = try h.source()
+        let k = h.key(s)
+        let feed = GuideFeed(GuideHarness.xml)
+        let repo = GuideRepository(directory: root, download: feed)
+        try await repo.replace([s.key: s])
+        try await repo.refresh(sourceKey: s.key, at: h.date)
+        try await repo.applyManualBinding(for: k, sourceKey: s.key, xmlChannelID: "a", at: h.date)
+        #expect(await feed.history.count == 1)
+        let edited = try h.source(["tvg-id=a group-title=changed"])
+        try await repo.replace([edited.key: edited])
+        try await repo.refresh(sourceKey: edited.key, at: h.date)
+        let moved = h.key(edited)
+        #expect(try await repo.staleBindings(instanceID: k.instanceID) == [k])
+        #expect(try await repo.nowNext(keys: [moved], at: h.date)[moved]?.needsRebind == true)
+        let new = PlaylistInstance(id: h.instance.id, name: "other", iconURL: nil, sourceURL: "https://example.invalid/new")
+        let changed = try h.registry(["tvg-id=a"], other: new)
+        try await repo.replace(changed.sources)
+        try await repo.refresh(sourceKey: s.key, at: h.date)
+        #expect(try await repo.nowNext(keys: [k], at: h.date)[k]?.needsRebind == true)
+    }
+
+    @Test func conflictingIDsRequireManualChoiceAndDisabledSourceCannotStart() async throws {
+        let root = try GuideFixture.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let s = try h.source(["tvg-name=shared"])
+        let xml = GuideHarness.xml.replacingOccurrences(of: "</display-name>", with:
+            "</display-name><display-name>shared</display-name>")
+        let feed = GuideFeed(xml)
+        let repo = GuideRepository(directory: root, download: feed)
+        let k = h.key(s)
+        try await repo.replace([s.key: s])
+        try await repo.refresh(sourceKey: s.key, at: h.date)
+        #expect(try await repo.nowNext(keys: [k], at: h.date)[k]?.isAmbiguous == true)
+        await #expect(throws: GuideIssue.accessDenied) {
+            try await repo.applyManualBinding(for: k, sourceKey: "disabled", xmlChannelID: "a")
+        }
+        #expect(await feed.history.count == 1)
+        try await repo.applyManualBinding(for: k, sourceKey: s.key, xmlChannelID: "a", at: h.date)
+        #expect(try await repo.nowNext(keys: [k], at: h.date)[k]?.current?.title == "Old")
+        try await repo.clearManualBinding(for: k)
+        #expect(try await repo.nowNext(keys: [k], at: h.date)[k]?.isAmbiguous == true)
+    }
+}

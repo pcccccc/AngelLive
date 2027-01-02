@@ -4,7 +4,8 @@ import Foundation
 public actor GuideRepository: GuideReading {
     public static let shared = GuideRepository(
         directory: URL.cachesDirectory.appendingPathComponent("PlaylistGuide", isDirectory: true),
-        download: GuideDownload(), instances: .shared, settings: .shared, platform: .shared
+        download: GuideDownload(), instances: .shared, settings: .shared, platform: .shared,
+        bindingDirectory: URL.applicationSupportDirectory.appendingPathComponent("PlaylistGuideBindings")
     )
 
     private let directory: URL
@@ -22,9 +23,11 @@ public actor GuideRepository: GuideReading {
     private var paused = false
     private var privacy: GuidePrivacy?
     private var privacyOwner: String?
+    private var bindings: ChannelBindingOverrideStore
 
     init(directory: URL, download: any GuideDownloading, instances: PlaylistInstanceStore? = nil,
-         settings: GuideSettingsStore? = nil, platform: PlaylistPlatformService? = nil) {
+         settings: GuideSettingsStore? = nil, platform: PlaylistPlatformService? = nil, bindingDirectory: URL? = nil) {
+        bindings = ChannelBindingOverrideStore(directory: bindingDirectory)
         self.directory = directory
         self.instances = instances
         self.settings = settings
@@ -112,11 +115,80 @@ public actor GuideRepository: GuideReading {
         if active, !paused, stamp == rebuilding { refreshIfDue() }
     }
 
-    func replace(_ new: [String: GuideSource]) async throws {
+    @discardableResult
+    func replace(_ new: [String: GuideSource]) async throws -> [String: Set<String>] {
         guard !paused else { throw GuideIssue.obsolete }
         revision = UUID()
-        sources = new
-        try await coordinator.replace(new)
+        do {
+            sources = try bindings.applying(to: new)
+        } catch {
+            sources = [:]
+            try await coordinator.replace([:])
+            throw error
+        }
+        return try await coordinator.replace(sources)
+    }
+
+    public func searchChannels(instanceID: UUID, sourceKey: String, query: String, limit: Int = 30,
+                               cursor: GuideChannelCursor? = nil, at date: Date = .now) async throws -> GuideChannelPage {
+        guard !paused, let source = eligible(instanceID).first(where: { $0.key == sourceKey }) else {
+            throw GuideIssue.obsolete
+        }
+        let stamp = revision
+        let page = try await readers[1].search(instanceID: instanceID, source: source, query: query,
+                                               limit: limit, cursor: cursor, date: date)
+        guard !paused, stamp == revision else { throw GuideIssue.obsolete }
+        return page
+    }
+
+    public func applyManualBinding(for key: ChannelKey, sourceKey: String, xmlChannelID: String,
+                                   at date: Date = .now) async throws {
+        guard !xmlChannelID.isEmpty, xmlChannelID.utf8.count <= 512,
+              !xmlChannelID.contains("\0") else { throw GuideSettingsError.invalidSettings }
+        try await edit(key, choice: .manual(sourceKey: sourceKey, xmlChannelID: xmlChannelID), at: date)
+    }
+
+    public func clearManualBinding(for key: ChannelKey) async throws {
+        try await edit(key, choice: .automatic, at: .now)
+    }
+
+    public func setChannelUnbound(_ key: ChannelKey) async throws {
+        try await edit(key, choice: .unbound, at: .now)
+    }
+
+    /// 即使改名导致 roomID 消失，也可在管理页看到需要重新选择的原房间。
+    public func staleBindings(instanceID: UUID) throws -> [ChannelKey] {
+        guard !paused, let source = eligible(instanceID).first, let member = source.members[instanceID] else { return [] }
+        return try bindings.load(instanceID, privacy: source.privacy).compactMap { room, entry in
+            guard entry.choice != .automatic,
+                  member.fingerprints[room] == nil || member.overrides[room]?.stale == true else { return nil }
+            return ChannelKey(scope: source.privacy.scope, instanceID: instanceID, roomID: room)
+        }
+    }
+
+    private func edit(_ key: ChannelKey, choice: ChannelBindingOverride, at date: Date) async throws {
+        if settings != nil { try await reload() }
+        let enabled = eligible(key.instanceID)
+        guard !paused, let source = enabled.first, source.privacy.scope == key.scope,
+              let member = source.members[key.instanceID] else { throw GuideIssue.obsolete }
+        if case .manual(let target, _) = choice, !enabled.contains(where: { $0.key == target }) {
+            throw GuideIssue.accessDenied
+        }
+        var saved = try bindings.load(key.instanceID, privacy: source.privacy)
+        if let channel = member.catalog.channels.first(where: { $0.roomID == key.roomID }), !channel.identityCollision {
+            saved[key.roomID] = .init(channel, member: member, privacy: source.privacy, choice: choice)
+        } else if choice == .automatic, saved[key.roomID] != nil {
+            saved[key.roomID] = nil
+        } else { throw GuideIssue.obsolete }
+        try Task.checkCancellation()
+        try bindings.save(saved, id: key.instanceID, privacy: source.privacy)
+        rebuilding = UUID()
+        let missing = try await replace(sources)
+        // 先发布绑定。需要补建时 covers 将阻止使用旧验证头，失败仍保留选择。
+        if case .manual(let target, _) = choice, missing[target]?.contains(key.roomID) == true,
+           sources[target]?.members[key.instanceID]?.overrides[key.roomID] == saved[key.roomID] {
+            try await refresh(sourceKey: target, at: date)
+        }
     }
 
     public func channelKey(instanceID: UUID, roomID: String) -> ChannelKey? {
