@@ -1,5 +1,6 @@
 import AngelLiveCore
 import AngelLiveDependencies
+import SharedAssets
 import SwiftUI
 
 struct TVPlayerGuideOverlay: View {
@@ -208,20 +209,24 @@ struct TVGuideDrawer: View {
 
     private func notice(_ text: String) -> some View {
         let active = focus == .warning
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Circle().fill(Color.guideRGB(0xFBBF24)).frame(width: 6, height: 6)
-            Text(text).font(.system(size: 23, weight: .medium)).foregroundStyle(Color.guideRGB(0xFCD34D))
-                .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Text(text).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.guideRGB(0xFCD34D))
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: model.picker.open) {
-                Text("重新绑定").font(.system(size: 23, weight: .semibold))
+                Text("重新绑定").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(active ? Color.guideRGB(0x111318) : .guideRGB(0xFDE68A))
-                    .frame(width: 130, height: 52)
+                    .padding(.horizontal, 10).frame(height: 28)
                     .background(active ? Color.white : Color.guideRGB(0xFBBF24).opacity(0.24),
                                 in: .rect(cornerRadius: 6, style: .continuous))
+                    .frame(height: 44).contentShape(.rect)
             }
             .buttonStyle(TVSettingButtonStyle()).focusEffectDisabled().focused($focus, equals: .warning)
+            .fixedSize().padding(.vertical, -8)
         }
         .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
+        .frame(minHeight: 40, maxHeight: 48).fixedSize(horizontal: false, vertical: true)
         .background(Color.guideRGB(0xF59E0B).opacity(0.15), in: .rect(cornerRadius: 12, style: .continuous))
     }
 
@@ -229,15 +234,15 @@ struct TVGuideDrawer: View {
         let setup = model.phase == .unconfigured
         let muted = model.picker.unbound
         return VStack(spacing: 22) {
-            Image(systemName: "calendar.badge.clock").font(.system(size: 56))
-                .foregroundStyle(Color.guideRGB(0x9FC5F2)).accessibilityHidden(true)
+            SettingRowKubaiIcon(.calendarSearch, tone: .neutral, size: 48, frameWidth: 48)
+                .accessibilityHidden(true)
             Text(setup ? "暂未配置节目单" : (muted ? "已设为不关联节目单" : "未匹配到节目单"))
                 .font(TVTypography.sectionTitle)
             if !muted {
                 Text(setup ? "在播放列表中启用节目单并选择节目源。" : "可手动选择对应频道，或刷新节目源。")
                     .font(.system(size: 23)).foregroundStyle(.secondary)
             }
-            HStack(spacing: 16) {
+            HStack(spacing: 10) {
                 emptyAction(setup ? "配置节目单" : muted ? "更改绑定设置" : "手动绑定频道",
                             stop: .action, run: setup ? configure : model.picker.open)
                 if !setup && !muted { emptyAction("刷新节目源", stop: .alternate, run: refresh) }
@@ -251,9 +256,10 @@ struct TVGuideDrawer: View {
             : model.picker.unbound ? .guideRGB(0xE85632).opacity(0.18) : .guideRGB(0xD64521)
         return Button(action: run) {
             Text(title).font(.system(size: 23, weight: .semibold))
-                .padding(.horizontal, 24).frame(height: 56)
+                .padding(.horizontal, 24).frame(height: model.phase == .unconfigured ? 56 : 38)
                 .foregroundStyle(focus == stop ? Color.guideRGB(0x111318) : .white)
                 .background(focus == stop ? .white : background, in: Capsule(style: .continuous))
+                .frame(minHeight: 44).contentShape(.rect)
         }
         .buttonStyle(TVSettingButtonStyle()).focusEffectDisabled().focused($focus, equals: stop)
     }
